@@ -12,7 +12,7 @@
  * 收起设置或关掉实时转写时窗口缩回该档首帧高。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { IconButton } from "../../components/ui/IconButton";
 import { useTranslation } from "react-i18next";
@@ -24,7 +24,7 @@ import {
 } from "./use-recording";
 import { formatClock } from "../../lib/format-duration";
 import { compactVoiceLevels, voiceLevelBucket } from "../voice-input/voice-waveform";
-import type { RecordingStatus } from "../../ipc/bindings";
+import { commands, events, type RecordingAudioPreflight, type RecordingStatus } from "../../ipc/bindings";
 import {
   BookmarkIcon,
   CheckSquareIcon,
@@ -47,6 +47,7 @@ import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
 import { buildSubtitleView } from "./live-subtitle";
 import { LiveSubtitleView } from "./LiveSubtitleView";
 import { SubtitleLangFlow } from "./SubtitleLangFlow";
+import { RecordingSoundCheck } from "./RecordingSoundCheck";
 import { useTranslationMirror } from "./use-translation-mirror";
 import { pickRecordingBanner } from "./recording-banner";
 import { bookmarkAutoDismissMs } from "./bookmark-toast-policy";
@@ -93,6 +94,7 @@ export function RecordingHud() {
   const { t } = useTranslation("recording");
   const { t: tCommon } = useTranslation("common");
   const { t: tSettings } = useTranslation("settings");
+  const startBlocked = useRef(false);
   const {
     state,
     levels,
@@ -107,6 +109,7 @@ export function RecordingHud() {
     hypotheses,
     translations,
     microphoneMuted,
+    microphoneFallback,
     archivedNote,
     clearArchivedNote,
     transcribeEnabled,
@@ -118,7 +121,7 @@ export function RecordingHud() {
     captureSource,
     inputDevice,
     actions,
-  } = useRecording();
+  } = useRecording({ startBlocked });
 
   const bars = useMemo(() => compactVoiceLevels(levels, RECORDING_METER_FRAMES), [levels]);
   const systemBars = useMemo(
@@ -127,7 +130,7 @@ export function RecordingHud() {
   );
   // 双电平条（PRD-04-052「两者」）：Both 会话显示「我/对方」两行；数据驱动兜底——
   // 副轨真有电平帧也显示（设置在会话中被改走时不误隐藏正在跳动的副轨）。
-  const dualMeter = captureSource === "both" || systemLevels.length > 0;
+  const dualMeter = !microphoneFallback && (captureSource === "both" || systemLevels.length > 0);
   const subtitleView = useMemo(
     () => buildSubtitleView(transcript, hypotheses, translations, RECORDING_MAX_CUES),
     [transcript, hypotheses, translations],
@@ -153,6 +156,46 @@ export function RecordingHud() {
 
   // 设置始终默认折叠：空闲态也先呈现稳定的控制条，设备/语言按需展开。
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [soundCheckOpen, setSoundCheckOpen] = useState(false);
+  const [checkingSound, setCheckingSound] = useState(false);
+  const [preflight, setPreflight] = useState<RecordingAudioPreflight | null>(null);
+  const preflightRequest = useRef(0);
+  startBlocked.current = checkingSound;
+  const refreshPreflight = useCallback(() => {
+    const request = ++preflightRequest.current;
+    void commands.recordingAudioPreflight().then((result) => {
+      if (request === preflightRequest.current) setPreflight(result);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshPreflight();
+    window.addEventListener("focus", refreshPreflight);
+    const unlisten = [
+      events.recordingPrepareAudio.listen(() => {
+        setSoundCheckOpen(true);
+        refreshPreflight();
+      }),
+      events.recordingStateChanged.listen(({ payload }) => {
+        if (!isRecordingSessionOpen(payload.status)) refreshPreflight();
+      }),
+      events.settingsChanged.listen(({ payload }) => {
+        if (payload.key === "recording.capture_source") refreshPreflight();
+      }),
+    ];
+    return () => {
+      ++preflightRequest.current;
+      window.removeEventListener("focus", refreshPreflight);
+      for (const listener of unlisten) void listener.then((stop) => stop());
+    };
+  }, [refreshPreflight]);
+
+  useEffect(() => {
+    if (state.status === "error") refreshPreflight();
+  }, [refreshPreflight, state.status, state.message_key]);
+
+  const needsMicrophone = preflight?.microphone_required ?? (state.message_key === "recording:error.microphone_permission");
+  const microphoneFallbackAvailable = preflight?.microphone_fallback === true;
   const captureSourceLabel = tSettings(`option.recording.capture_source.${captureSource}`);
   const processingLabel = translateActive
     ? translationDetached
@@ -315,10 +358,15 @@ export function RecordingHud() {
       <button
         type="button"
         className="luna-btn luna-btn--primary luna-rec-hud__start"
-        onClick={() => void actions.start()}
+        disabled={checkingSound}
+        onClick={() => {
+          if (needsMicrophone) setSoundCheckOpen(true);
+          else void actions.start(microphoneFallbackAvailable);
+        }}
       >
         <MicIcon size={15} />
-        {t("action.start")}
+        {t(needsMicrophone ? "sound_check.prepare_microphone" :
+          microphoneFallbackAvailable ? "sound_check.start_microphone_only" : "action.start")}
       </button>
     );
 
@@ -393,7 +441,7 @@ export function RecordingHud() {
         />
         {/* 静音常驻（只作用于麦克风轨；回环单源本就没有麦克风可静，PRD-04-052）——常用操作
             不进二级菜单（真机 2026-10-02 反馈）。 */}
-        {captureSource !== "system_loopback" ? (
+        {captureSource !== "system_loopback" || microphoneFallback ? (
           <IconButton
             density="hud"
             label={microphoneMuted ? t("action.unmute") : t("action.mute")}
@@ -456,10 +504,15 @@ export function RecordingHud() {
       autoGrow
       // 档位（ADR-112 ③ / PRD-04-003 修订）：纯录音 = 控制条；开实时转写 = 带最近两条字幕；
       // 设置展开 = 面板。收起设置或关掉实时转写时窗口缩回该档（真机 D 反馈：此前只涨不缩）。
-      tier={settingsOpen ? "panel" : transcribeEnabled ? "card" : "bar"}
+      tier={settingsOpen || soundCheckOpen ? "panel" : transcribeEnabled ? "card" : "bar"}
       // Esc 逃生通道（ADR-111 ⑤⑵）：dismiss 经 stateRef 自守卫，录音/暂停中只藏窗不中断
       // （「关闭恒在、关窗不停会话」，ADR-111 已知代价 ③）。设置开着先收设置（V8 退一层）。
       onDismiss={() => {
+        if (soundCheckOpen) {
+          void commands.recordingCancelSoundCheck();
+          setSoundCheckOpen(false);
+          return;
+        }
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
@@ -506,6 +559,10 @@ export function RecordingHud() {
         }
       />
 
+      {sessionOpen && microphoneFallback && (
+        <p className="luna-rec-hud__sound-check-description" role="status">{t("sound_check.recording_microphone_only")}</p>
+      )}
+
       {/* 非阻断横幅（PRD-04-061 / ADR-083 ⑧ / ADR-038 ⑧）：录音**继续**，只是实时字幕
           或译文停了、或负载降级。四类文案各自独立（说的是不同的后果），但同一时刻只上屏
           一条；被折叠的几条列在 title 里。 */}
@@ -528,6 +585,34 @@ export function RecordingHud() {
         </aside>
       )}
 
+      {!sessionOpen && (
+        <section className="luna-rec-hud__sound-check" data-no-drag>
+          <button type="button" className="luna-btn luna-btn--secondary luna-rec-hud__sound-check-toggle"
+            aria-expanded={soundCheckOpen}
+            aria-controls={soundCheckOpen ? "recording-sound-check" : undefined}
+            onClick={() => {
+              if (soundCheckOpen) void commands.recordingCancelSoundCheck();
+              setSoundCheckOpen(!soundCheckOpen);
+            }}>
+            {t("sound_check.title")}
+            <ChevronDownIcon size={13} />
+          </button>
+          {soundCheckOpen && <RecordingSoundCheck
+            key={inputDevice}
+            microphone={preflight?.microphone}
+            systemAudio={preflight?.system_audio}
+            onBusy={setCheckingSound}
+            onRefresh={refreshPreflight}
+          />}
+          {!soundCheckOpen && (needsMicrophone || microphoneFallbackAvailable) && (
+            <p className="luna-rec-hud__sound-check-description" role="status">
+              {t(needsMicrophone ? "sound_check.microphone_before_meeting" :
+                preflight?.system_audio === "unsupported" ? "sound_check.system_unsupported" : "sound_check.system_before_meeting")}
+            </p>
+          )}
+        </section>
+      )}
+
       {/* 设置（面板档，ADR-137 H5）：采集源、麦克风只在空闲可改；转写 / 转译 / 语言可录音中
           现场切换（PRD-04-041）。由空闲行的配置摘要或「⋯ → 录音设置」打开，Esc 先收它。 */}
       {settingsOpen && (
@@ -540,6 +625,7 @@ export function RecordingHud() {
               <SelectBox
                 className="luna-rec-hud__device-select"
                 value={captureSource}
+                disabled={checkingSound}
                 onChange={(event) => actions.setCaptureSource(event.currentTarget.value)}
                 ariaLabel={t("option.captureSource")}
               >
@@ -557,6 +643,7 @@ export function RecordingHud() {
               <SelectBox
                 className="luna-rec-hud__device-select"
                 value={inputDevice}
+                disabled={checkingSound}
                 onChange={(event) => actions.setInputDevice(event.currentTarget.value)}
                 ariaLabel={t("option.device")}
               >

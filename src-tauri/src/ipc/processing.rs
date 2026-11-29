@@ -164,11 +164,14 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             ProcTaskKind::History { .. } => Err("HISTORY_NOT_RUNNABLE".to_owned()),
             ProcTaskKind::Import {
                 path,
+                local_only,
                 folder,
                 link_from,
+                ..
             } => {
-                let done =
-                    process_import(&app, ImportSource::local(path, folder), &report, &cancel).await;
+                let mut source = ImportSource::local(path, folder);
+                source.local_only = local_only;
+                let done = process_import(&app, source, &report, &cancel).await;
                 // 「导入素材」（ADR-162 ⑯）：转写成功才在研究笔记里链上它；链不上只记日志。
                 if let (Ok(Some(note_rel)), Some(research)) = (&done, &link_from) {
                     super::creator_quote::link_material(&app, research, note_rel);
@@ -398,7 +401,7 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             record_material_import(&app, grant, &status, import_started_ms);
         }
         let unsuccessful = matches!(status, ProcStatus::Failed { .. } | ProcStatus::Cancelled);
-        app.state::<AppState>().processing.set_status(id, status);
+        let notify_in_background = app.state::<AppState>().processing.set_status(id, status);
         if unsuccessful {
             record_queue_outcome(&app, id);
         }
@@ -409,7 +412,12 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             super::knowledge_curation::discard_applied_sealed_plan(&app, operation_id);
         }
         if completed {
-            notify_processing_done(&app, tag, result.ok().and_then(|d| d.note_rel).as_deref());
+            notify_processing_done(
+                &app,
+                tag,
+                result.ok().and_then(|d| d.note_rel).as_deref(),
+                notify_in_background,
+            );
             // 一次成功的处理任务可能就是这台设备上的**首个 AI 结果**（PRD-14-050）。引导的
             // 「第一个任务」判的正是它，而判定在 `setup_status` 的用量回填里——不发这一条，
             // 装机状态要等窗口重新聚焦才重读。真机 2026-09-11：点「转写示例」后笔记落了库、
@@ -819,7 +827,12 @@ fn note_route(app: &tauri::AppHandle, note_rel: Option<&str>) -> String {
 /// 走前台 toast 的年代成立。现在路由按在场态分流：在前台是一条 8 秒自动消散的 toast，
 /// 切走或收起窗口时才发系统横幅——而后者正是「导入几个小时的会议录音然后去干别的」这个
 /// PRD-05-014 场景最需要的那一条提醒（真机 2026-09-06：收起窗口等转写完，什么都没弹）。
-fn notify_processing_done(app: &tauri::AppHandle, tag: &str, note_rel: Option<&str>) {
+fn notify_processing_done(
+    app: &tauri::AppHandle,
+    tag: &str,
+    note_rel: Option<&str>,
+    notify_in_background: Option<bool>,
+) {
     let mut kind = match tag {
         "import" => "transcribe_imported",
         "translate" => "transcript_translated",
@@ -841,18 +854,21 @@ fn notify_processing_done(app: &tauri::AppHandle, tag: &str, note_rel: Option<&s
         };
     }
     if let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() {
-        nc.publish(
-            crate::notifications::NotificationEvent::completion(
-                kind,
-                crate::notifications::NotificationTarget::Route(match tag {
-                    // 笔记 AI 可以跑在任何一篇上，故按这一篇自己的类型选空间。
-                    "note_ai" => note_space_route(app, note_rel),
-                    _ => note_route(app, note_rel),
-                }),
-                crate::notifications::PrivatePayload::new(note_rel.unwrap_or("").to_string()),
-            ),
-            app,
+        let event = crate::notifications::NotificationEvent::completion(
+            kind,
+            crate::notifications::NotificationTarget::Route(match tag {
+                // 笔记 AI 可以跑在任何一篇上，故按这一篇自己的类型选空间。
+                "note_ai" => note_space_route(app, note_rel),
+                _ => note_route(app, note_rel),
+            }),
+            crate::notifications::PrivatePayload::new(note_rel.unwrap_or("").to_string()),
         );
+        let event = if notify_in_background == Some(false) {
+            event.in_app_only()
+        } else {
+            event
+        };
+        nc.publish(event, app);
     }
 }
 
@@ -878,6 +894,7 @@ pub(crate) struct ImportSource {
     keep_media: bool,
     /// 笔记建在哪个文件夹（库相对路径）；`None` = 转写笔记的默认文件夹。
     folder: Option<String>,
+    local_only: bool,
 }
 
 impl ImportSource {
@@ -894,6 +911,7 @@ impl ImportSource {
             source_url: None,
             keep_media: true,
             folder,
+            local_only: false,
         }
     }
 
@@ -911,6 +929,7 @@ impl ImportSource {
             source_url: Some(url.to_owned()),
             keep_media,
             folder,
+            local_only: false,
         }
     }
 }
@@ -931,7 +950,11 @@ async fn process_import(
     // 同步解析所需输入（含批量档模型按需加载；State 在首个 await 前释放）。
     let (provider_id, queue, vault_arc, transcripts_dir, model_name, lang, glossary) = {
         let state = app.state::<AppState>();
-        let provider_id = state.ensure_batch_asr_provider(app)?;
+        let provider_id = if source.local_only {
+            state.ensure_local_batch_asr_provider(app)?
+        } else {
+            state.ensure_batch_asr_provider(app)?
+        };
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
         let transcripts_dir = source
@@ -994,6 +1017,7 @@ async fn process_import(
             lang,
             glossary: &glossary,
             keep_media,
+            require_text: source.local_only,
         },
         pcm,
         &src,
@@ -1005,6 +1029,12 @@ async fn process_import(
     match outcome {
         Ok((note_rel, translated)) => {
             emit_vault_changed(app, &note_rel, false);
+            if source.local_only {
+                let state = app.state::<AppState>();
+                super::onboarding::mark_first_task_done(app, &state);
+                super::onboarding::record_first_audio_result(app, &src);
+                return Ok(Some(note_rel));
+            }
             maybe_enqueue_auto_diarize(app, &note_rel);
             spawn_distill_if_configured(app, &note_rel);
             // 导入转写已权威写回：本设备授权录音/转写作为来源时，为把它当候选的主题准备建议。
@@ -1337,6 +1367,7 @@ struct ImportRun<'a> {
     glossary: &'a [luna_core::GlossaryEntry],
     /// 见 [`ImportSource::keep_media`]：`false` 时跳过媒体落库与分片登记。
     keep_media: bool,
+    require_text: bool,
 }
 
 /// 媒体落库 → 登记 → 转写 →（可选）转译 → 权威写回。任一步失败即整体失败，
@@ -1390,6 +1421,13 @@ async fn import_after_plan(
         report.on_queue,
     )
     .await?;
+    if run.require_text
+        && segments
+            .iter()
+            .all(|segment| segment.text.trim().is_empty())
+    {
+        return Err("ONBOARDING_NO_SPEECH".to_owned());
+    }
     // 如实记下谁跑的（PRD-17-033）。`None` = 本机，保持默认。
     (report.on_executor)(executor);
 

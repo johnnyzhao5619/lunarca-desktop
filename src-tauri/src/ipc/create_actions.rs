@@ -416,12 +416,11 @@ fn snapshot(app: &tauri::AppHandle, state: &AppState, revision: u32) -> CreateAc
                     voice_session_block(state),
                 )
                 .or_else(|| asr_block(state, app)),
-                // 录音**不要求转写就绪**：没有模型也照样录得下来（降级为纯录音），
-                // 而把它判成不可用会让用户丢掉一段本来录得到的会议。
+                // 入口只开 HUD。具体声源的会前准备与降级由 recording_audio_preflight 提供。
                 CreateActionIdDto::StartRecording => capture_block(
                     CAPTURE_PLATFORM_SUPPORTED,
                     vault_ok,
-                    permission,
+                    PermissionStatus::Unsupported,
                     mic_idle,
                     recording_session_block(state),
                 ),

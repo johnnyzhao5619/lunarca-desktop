@@ -1,4 +1,28 @@
 {
+  "sound_check": {
+    "prepare_microphone": "设置麦克风",
+    "microphone_before_meeting": "请在开会前通过会前检查开启麦克风权限。",
+    "system_before_meeting": "请在开会前试一下电脑声音。会议已开始时，可以先用麦克风录音。",
+    "system_unsupported": "此设备无法采集电脑声音，仍可使用麦克风录音。",
+    "start_microphone_only": "仅用麦克风开始",
+    "recording_microphone_only": "本次仅录麦克风。使用耳机时可能录不到对方的声音。",
+    "system_test_hint": "试音前请在其他应用播放一段声音。如果 macOS 提示授权或重新打开 Lunarca，请在开会前完成，回来再试一次。",
+    "system_settings": "打开系统音频设置",
+    "title": "会前检查",
+    "description": "逐个测试你准备使用的声源。试音只检测电平，不保存音频，也不转写。",
+    "microphone": "试我的声音",
+    "system": "试电脑声音",
+    "listening_microphone": "正在检测，请说一句话。",
+    "listening_system": "正在检测，请在其他应用播放声音。",
+    "stop": "停止试音",
+    "result": {
+      "signal": "已收到声音",
+      "no_signal": "未检测到明显声音。请检查设备和权限，或播放一段声音后重试。",
+      "unavailable": "这个声源暂不可用。请检查系统权限和设备设置。",
+      "busy": "音频采集进行中，请结束后再试。",
+      "cancelled": "已结束试音。"
+    }
+  },
   "title": "录音",
   "status": {
     "idle": "$t(common:hud.status.idle)",
@@ -110,6 +134,8 @@
     "uplink_idle_named": "说话时音频将交给「{{name}}」转写"
   },
   "error": {
+    "microphone_permission": "开始前请检查麦克风权限。",
+    "system_audio_preparation": "请先检查电脑声音，或在录音面板中选择仅用麦克风开始。",
     "note_create_failed": "创建笔记失败",
     "start_failed": "启动录音失败",
     "stop_failed": "停止录音失败",

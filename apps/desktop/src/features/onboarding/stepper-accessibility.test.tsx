@@ -59,7 +59,7 @@ function controller(goTo = vi.fn()): OnboardingController {
     goNext: vi.fn(),
     goTo,
     open: vi.fn(() => Promise.resolve()),
-    finish: vi.fn(() => Promise.resolve()),
+    finish: vi.fn(() => Promise.resolve(true)),
     refresh: vi.fn(() => Promise.resolve(null)),
   };
 }

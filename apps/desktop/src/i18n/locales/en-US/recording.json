@@ -1,4 +1,28 @@
 {
+  "sound_check": {
+    "prepare_microphone": "Set up microphone",
+    "microphone_before_meeting": "Allow microphone access in the audio check before your meeting.",
+    "system_before_meeting": "Check computer audio before your meeting. Until then, you can start with the microphone.",
+    "system_unsupported": "Computer audio is unavailable on this device. You can still record with your microphone.",
+    "start_microphone_only": "Record mic only",
+    "recording_microphone_only": "Microphone only. With headphones, the other side of the call may be missing.",
+    "system_test_hint": "Play sound in another app before testing. If macOS asks for access or to reopen Lunarca, finish here and test again before the meeting.",
+    "system_settings": "Open system audio settings",
+    "title": "Check audio before a meeting",
+    "description": "Test the sources you plan to use. The check measures audio levels without saving or transcribing audio.",
+    "microphone": "Test my microphone",
+    "system": "Test computer audio",
+    "listening_microphone": "Listening. Say a few words.",
+    "listening_system": "Listening. Play audio in another app.",
+    "stop": "Stop test",
+    "result": {
+      "signal": "Sound detected",
+      "no_signal": "No clear signal. Check your device and permissions or play some audio and try again.",
+      "unavailable": "This source is unavailable. Check system permissions and device settings.",
+      "busy": "Audio capture is in progress. Stop it and try again.",
+      "cancelled": "Sound check ended."
+    }
+  },
   "title": "Recording",
   "status": {
     "idle": "$t(common:hud.status.idle)",
@@ -110,6 +134,8 @@
     "uplink_idle_named": "When you speak, audio will be transcribed by “{{name}}”"
   },
   "error": {
+    "microphone_permission": "Check microphone access before recording.",
+    "system_audio_preparation": "Check computer audio first, or start with the microphone in the recording panel.",
     "note_create_failed": "Failed to create note",
     "start_failed": "Failed to start recording",
     "stop_failed": "Failed to stop recording",

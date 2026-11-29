@@ -6,7 +6,7 @@
  * - Archived 事件触发 luna:recording-archived 自定义事件，供 WorkspaceShell 刷新列表。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import {
   commands,
@@ -51,6 +51,7 @@ export type RecordingMode = "record" | "caption";
 export interface UseRecordingOptions {
   /** 形态（默认 record）。字幕面板传 "caption"：不建笔记、不归档。 */
   mode?: RecordingMode;
+  startBlocked?: RefObject<boolean>;
 }
 
 // ─── 常量 ─────────────────────────────────────────────────────────────────────
@@ -89,7 +90,7 @@ export interface TranslationEntry {
 }
 
 export interface RecordingActions {
-  start: () => Promise<void>;
+  start: (confirmMicrophoneFallback?: boolean) => Promise<void>;
   stop: () => Promise<void>;
   pause: () => Promise<{ ok: true } | { error: string }>;
   resume: () => Promise<{ ok: true } | { error: string }>;
@@ -168,6 +169,7 @@ export interface UseRecordingResult {
   translations: TranslationEntry[];
   /** 当前会话麦克风静音位（系统音频不受影响；会话起点恒为未静音）。 */
   microphoneMuted: boolean;
+  microphoneFallback: boolean;
   /** 刚归档的那一篇的相对路径（HUD「已保存 · 打开」回执）；新会话开始即清。 */
   archivedNote: string | null;
   clearArchivedNote: () => void;
@@ -231,6 +233,7 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
   const [hypotheses, setHypotheses] = useState<HypothesisLine[]>([]);
   const [translations, setTranslations] = useState<TranslationEntry[]>([]);
   const [microphoneMuted, setMicrophoneMutedState] = useState(false);
+  const [microphoneFallback, setMicrophoneFallback] = useState(false);
   /**
    * 刚归档的那一篇（ADR-137 H5）：HUD 据此给「已保存 · 打开」回执。Rust 归档后停留几秒
    * 再收起 HUD，回执才看得见；新会话开始即清。
@@ -252,6 +255,8 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
   const rafRef = useRef<number | null>(null);
   const startingRef = useRef(false);
   const stateRef = useRef(state);
+  const captureSourceRef = useRef(captureSource);
+  captureSourceRef.current = captureSource;
   const translateEnabledRef = useRef(translateEnabled);
   // 完整字幕累积（不受显示上限约束）：仅用于「保存为笔记」（PRD-04-045）。显示态另有上限截断。
   const fullTranscriptRef = useRef<TranscriptLine[]>([]);
@@ -436,21 +441,45 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
 
   // ── 命令 ──────────────────────────────────────────────────────────────────
 
-  async function start() {
-    if (startingRef.current || isRecordingSessionOpen(stateRef.current.status)) return;
+  async function start(confirmMicrophoneFallback = false) {
+    if (options.startBlocked?.current || startingRef.current || isRecordingSessionOpen(stateRef.current.status)) return;
     startingRef.current = true;
     setArchivedNote(null);
+    if (mode === "record") {
+      const preflight = await commands.recordingAudioPreflight().catch(() => null);
+      const blocked = preflight?.microphone_required ? "microphone_permission" :
+        preflight?.fallback_requires_confirmation && !confirmMicrophoneFallback
+          ? "system_audio_preparation" : null;
+      if (blocked) {
+        setState((cur) => ({ ...cur, status: "error", message_key: `recording:error.${blocked}`, message_detail: null }));
+        startingRef.current = false;
+        return;
+      }
+    } else if (captureSourceRef.current !== "system_loopback") {
+      const permission = await commands.checkPermission("microphone").catch(() => null);
+      if (permission?.status === "not_determined" || permission?.status === "denied") {
+        setState((cur) => ({
+          ...cur, status: "error", message_key: "recording:error.microphone_permission", message_detail: null,
+        }));
+        try {
+          if (permission.status === "not_determined") await commands.requestPermission("microphone");
+        } finally {
+          startingRef.current = false;
+        }
+        return;
+      }
+    }
 
     // 录音形态先创建归档笔记（后端 finalize 时写入转写内容）；字幕形态不建笔记（不归档）。
     let noteRel = "";
     if (mode === "record") {
-      const noteResult = await commands.createNote("recording");
-      if (noteResult.status === "error") {
+      const noteResult = await commands.createNote("recording").catch(() => null);
+      if (!noteResult || noteResult.status === "error") {
         setState((cur) => ({
           ...cur,
           status: "error",
           message_key: "recording:error.note_create_failed",
-          message_detail: noteResult.error,
+          message_detail: noteResult?.error ?? null,
         }));
         startingRef.current = false;
         return;
@@ -469,6 +498,7 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
     setLevels([]);
     setSystemLevels([]);
     setMicrophoneMutedState(false);
+    setMicrophoneFallback(false);
     setDegradedTier(null);
     setDegradedReason(null);
     setDetectedLang(null);
@@ -583,6 +613,9 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
             message_key: `recording:error.${event.data.code.toLowerCase()}`,
           }));
           break;
+        case "microphone_fallback":
+          setMicrophoneFallback(true);
+          break;
       }
     };
 
@@ -594,7 +627,7 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
               sessionId,
               eventChannel,
             )
-          : await commands.recordingStart(sessionId, noteRel, eventChannel);
+          : await commands.recordingStart(sessionId, noteRel, confirmMicrophoneFallback, eventChannel);
     } catch (error) {
       setState((cur) => ({
         ...cur,
@@ -610,8 +643,9 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
       setState((cur) => ({
         ...cur,
         status: "error",
-        message_key: "recording:error.start_failed",
-        message_detail: result.error,
+        message_key: result.error === "MICROPHONE_PERMISSION_REQUIRED" ? "recording:error.microphone_permission" :
+          result.error === "SYSTEM_AUDIO_PREPARATION_REQUIRED" ? "recording:error.system_audio_preparation" : "recording:error.start_failed",
+        message_detail: ["MICROPHONE_PERMISSION_REQUIRED", "SYSTEM_AUDIO_PREPARATION_REQUIRED"].includes(result.error) ? null : result.error,
       }));
     } else {
       setState(result.data);
@@ -812,6 +846,7 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
     hypotheses,
     translations,
     microphoneMuted,
+    microphoneFallback,
     archivedNote,
     clearArchivedNote: () => setArchivedNote(null),
     transcribeEnabled,

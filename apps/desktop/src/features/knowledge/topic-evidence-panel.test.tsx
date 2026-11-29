@@ -325,6 +325,7 @@ describe("TopicEvidencePanel", () => {
           executed_by: null,
           queue: null,
           restored: false,
+          notify_in_background: null,
         },
       ],
     });

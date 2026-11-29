@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
@@ -198,6 +199,8 @@ pub enum RecordingEvent {
         /// 错误码（无正文）。
         code: String,
     },
+    /// 本次使用麦克风单轨，保留配置的声源供下次使用。
+    MicrophoneFallback,
     /// 这次转写由谁执行、音频会不会离开设备（ADR-038 ④ 的「联网指示」）。
     ///
     /// **必须与录音指示同时在场**——麦克风内容是常开的那条路径，用户有权在开录的那一刻
@@ -397,6 +400,7 @@ pub struct RecordingController {
     /// 于是转移在这里广播（App 装配时挂的是 Tauri 全窗事件），任何表面都能以它为准。
     /// 只在转移时叫，不在每帧计时更新时叫：计时走会话 Channel 的节流 `State`。
     state_observer: Mutex<Option<StateObserver>>,
+    pub(crate) sound_check: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 /// 状态转移观察者（见 [`RecordingController::state_observer`]）。
@@ -417,6 +421,7 @@ impl Default for RecordingController {
             }),
             level_channels: Mutex::new(HashMap::new()),
             state_observer: Mutex::new(None),
+            sound_check: Mutex::new(None),
         }
     }
 }
@@ -2575,6 +2580,95 @@ fn start_system_capture(
     }
 }
 
+/// 会前试音的单路结果。无明显声音时设备或权限状态仍未知。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundCheckOutcome {
+    Signal,
+    NoSignal,
+    Unavailable,
+    Busy,
+    Cancelled,
+}
+
+struct SoundCheckLease(Arc<Mutex<MicArbiter>>);
+
+impl Drop for SoundCheckLease {
+    fn drop(&mut self) {
+        if let Ok(mut arbiter) = self.0.lock() {
+            arbiter.release(MicHolder::SoundCheck);
+        }
+    }
+}
+
+/// 复用正式采集与电平消费管线。一次只检查一轨，用户重复试音时重新打开设备。
+pub(crate) fn check_sound(
+    mic: Arc<Mutex<MicArbiter>>,
+    source: CaptureSource,
+    cancelled: &AtomicBool,
+) -> SoundCheckOutcome {
+    use SoundCheckOutcome::*;
+    if cancelled.load(Ordering::Acquire) {
+        return Cancelled;
+    }
+    let acquired = mic.lock().is_ok_and(|mut arbiter| {
+        arbiter.is_idle() && arbiter.try_acquire(MicHolder::SoundCheck).is_ok()
+    });
+    if !acquired {
+        return Busy;
+    }
+    let _lease = SoundCheckLease(mic);
+    let system = matches!(source, CaptureSource::SystemLoopback);
+    let config = CaptureConfig {
+        mode: CaptureMode::Recording,
+        emit_level: true,
+        save: None,
+        source,
+        ..CaptureConfig::default()
+    };
+    let (send, recv) = std::sync::mpsc::channel();
+    let stream = if system {
+        start_system_capture(&config, send, None, None)
+    } else {
+        start_capture(&config, send, None, None)
+            .map(|handle| (handle, SystemSourceGuard::none()))
+            .map_err(|error| error.to_string())
+    };
+    let Ok((handle, platform_source)) = stream else {
+        return Unavailable;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let mut audible_frames = 0;
+    let outcome = loop {
+        if cancelled.load(Ordering::Acquire) {
+            break Cancelled;
+        }
+        if std::time::Instant::now() >= deadline {
+            break NoSignal;
+        }
+        match recv.recv_timeout(Duration::from_millis(100)) {
+            Ok(CaptureEvent::Level(bytes)) => {
+                for frame in bytes.chunks_exact(2) {
+                    // RMS 约 -34 dBFS，三帧连续有声才确认，过滤瞬态底噪。
+                    audible_frames = if frame[1] >= 5 { audible_frames + 1 } else { 0 };
+                    if audible_frames >= 3 {
+                        break;
+                    }
+                }
+                if audible_frames >= 3 {
+                    break Signal;
+                }
+            }
+            Ok(CaptureEvent::Diagnostic(CaptureDiagnostic::DeviceLost))
+            | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Unavailable,
+            _ => {}
+        }
+    };
+    drop(platform_source);
+    handle.stop();
+    outcome
+}
+
 /// 组装 part 落盘文件路径（Both 双轨以后缀区分轨："-mic"/"-sys"；混流产物无后缀）。
 fn part_file(
     dir: &Path,
@@ -2862,6 +2956,10 @@ fn handle_capture_diagnostic(
         // S11 口径）：升级健康通知引导授权。**非致命**——会话保持（音频轨静默但计时/落盘
         // 结构完好），用户授权后重新开录即恢复；绝不静默让用户录了个寂寞。
         CaptureDiagnostic::NoCaptureData { .. } => {
+            #[cfg(target_os = "macos")]
+            if !mic_track {
+                crate::ipc::recording::invalidate_system_audio_check(app);
+            }
             publish_recording_health(
                 app,
                 "recording_system_audio_no_data",
@@ -3334,6 +3432,7 @@ pub fn recording_event_is_log_safe(event: &RecordingEvent) -> bool {
         | RecordingEvent::Degraded { .. }
         | RecordingEvent::Archived { .. }
         | RecordingEvent::Failed { .. }
+        | RecordingEvent::MicrophoneFallback
         // 仅语言码（如 "zh"），无正文。
         | RecordingEvent::TranscribeLangDetected { .. }
         // 仅执行者展示名与"是否离开设备"，无正文。

@@ -118,6 +118,7 @@ pub(crate) use account::{handle_incoming_deep_link, AccountChanged};
 mod popup;
 mod providers;
 use popup::*;
+mod permission_recovery;
 mod shell;
 use shell::*;
 mod translate;
@@ -4110,6 +4111,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             onboarding_set_reminder_dismissed,
             onboarding_sample_available,
             onboarding_transcribe_sample,
+            onboarding_transcribe_first,
+            onboarding_set_task_notification,
             onboarding_funnel_enter,
             onboarding_funnel,
             setup_status,
@@ -4426,6 +4429,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             open_user_templates_dir,
             check_permission,
             request_permission,
+            open_permission_settings,
+            permission_recovery::open_task_permission_settings,
+            permission_recovery::pending_task_permission_recovery,
+            permission_recovery::clear_task_permission_recovery,
             spike_show_popup,
             popup_show_input,
             voice_input_state,
@@ -4442,6 +4449,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             recording_state,
             subscribe_recording_levels,
             recording_start,
+            recording_check_sound,
+            recording_audio_preflight,
+            recording_show_audio_preparation,
+            recording_cancel_sound_check,
             recording_stop,
             recording_pause,
             recording_resume,
@@ -4624,6 +4635,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             EditorFlushCancelled,
             AppReady,
             recording::RecordingStateChanged,
+            recording::PrepareRecordingAudio,
             WorkspaceNavigate,
             ChatTurnEnded,
             ChatPrefillReady,

@@ -58,6 +58,10 @@ beforeEach(() => {
   setCommandReply("recordingState", { status: "idle", session_id: null, note_rel: null });
   setCommandReply("listAudioInputDevices", []);
   setCommandReply("listSettings", { status: "ok", data: [] });
+  setCommandReply("recordingAudioPreflight", {
+    microphone: "granted", system_audio: "ready", microphone_required: false,
+    microphone_fallback: false, fallback_requires_confirmation: false,
+  });
 });
 afterEach(cleanup);
 
@@ -93,6 +97,40 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
     expect(commandMock("recordingStart")).not.toHaveBeenCalled();
     await waitFor(() => expect(result.current.state.status).toBe("error"));
     expect(result.current.state.message_key).toBe("recording:error.note_create_failed");
+  });
+
+  it("缺麦克风权限时，开录既不弹系统授权，也不创建空录音笔记", async () => {
+    setCommandReply("recordingAudioPreflight", {
+      microphone: "not_determined", system_audio: "needs_check", microphone_required: true,
+      microphone_fallback: true, fallback_requires_confirmation: false,
+    });
+    const { result } = renderHook(() => useRecording());
+    await act(async () => { await result.current.actions.start(); });
+
+    expect(commandMock("requestPermission")).not.toHaveBeenCalled();
+    expect(commandMock("createNote")).not.toHaveBeenCalled();
+    expect(commandMock("recordingStart")).not.toHaveBeenCalled();
+    expect(result.current.state.message_key).toBe("recording:error.microphone_permission");
+  });
+
+  it("仅电脑声音必须明确选择改用麦克风，且不会修改全局声源", async () => {
+    setCommandReply("recordingAudioPreflight", {
+      microphone: "granted", system_audio: "needs_check", microphone_required: false,
+      microphone_fallback: true, fallback_requires_confirmation: true,
+    });
+    setCommandReply("createNote", { status: "ok", data: { path: "Recordings/Meeting.md" } });
+    setCommandReply("recordingStart", { status: "ok", data: { status: "recording" } });
+    const { result } = renderHook(() => useRecording());
+    await act(async () => { await result.current.actions.start(); });
+    expect(commandMock("createNote")).not.toHaveBeenCalled();
+    expect(result.current.state.message_key).toBe("recording:error.system_audio_preparation");
+
+    await act(async () => { await result.current.actions.start(true); });
+    expect(commandMock("recordingStart")).toHaveBeenCalledWith(
+      expect.any(String), "Recordings/Meeting.md", true, expect.anything(),
+    );
+    expect(commandMock("setSetting")).not.toHaveBeenCalled();
+    expect(commandMock("requestPermission")).not.toHaveBeenCalled();
   });
 });
 

@@ -83,12 +83,7 @@ pub struct SetupStatusDto {
     pub first_task_done: bool,
     /// 各步骤三态，顺序即呈现顺序。
     pub steps: Vec<OnboardingStepStatusDto>,
-    /// 计入「完成设置 (n/N)」的步骤 id（按引导顺序）。哪些算数由这里裁决，前端只按
-    /// `steps` 里的三态去数——两处各写一份"谁该计入"，迟早对同一件事给出两个分母。
-    ///
-    ///  分母 = 步进条的步数（七步），故两处数字对得上；唯一不计入的是**权限全被明确
-    ///  拒绝**的情形——应用再问也弹不出系统框，它就没有可补的对象了
-    /// （见 `derive_steps`）。
+    /// 工作区提示所跟踪的 Vault 和首次任务。
     pub tracked_ids: Vec<String>,
     /// 用户关掉了「完成设置」提醒。横幅与启动概览的「有事才弹」共读这一个事实——
     /// 只关一半等于没关。
@@ -150,16 +145,6 @@ pub(crate) fn derive_steps(facts: &SetupFacts) -> (Vec<OnboardingStepStatusDto>,
         )
     };
     let permissions_ok = satisfied(facts.microphone) && satisfied(facts.accessibility);
-    // 权限这一步什么时候还该计入「完成设置」：**已经满足**（它贡献一个 done，分母里
-    // 少了它反而不诚实），**或**还有东西能在应用里补（至少一项没问过）。
-    //
-    // 两者皆非 = 全被明确拒绝：应用再问也弹不出那个系统框（macOS 只弹一次），只能请
-    // 用户去系统设置——那件事归各功能视图的「能力未就绪」空态（PRD-14-061），不是横幅
-    // 每次启动都该催的。不这么判的话，明确拒绝过辅助功能的用户会被这条横幅跟一辈子。
-    let permissions_askable = [facts.microphone, facts.accessibility]
-        .iter()
-        .any(|status| matches!(status, PermissionStatus::NotDetermined));
-    let permissions_counted = permissions_ok || permissions_askable;
     let steps: Vec<OnboardingStepStatusDto> = ONBOARDING_STEP_IDS
         .iter()
         .map(|&id| {
@@ -200,17 +185,10 @@ pub(crate) fn derive_steps(facts: &SetupFacts) -> (Vec<OnboardingStepStatusDto>,
             }
         })
         .collect();
-    // `tracked_ids` = 「完成设置 (n/N)」的**分母**，也是「还差：…」那张名单的取值范围。
-    //
-    // **步进条几步，横幅就几步**（2026-09-10 真机，经过见 CHANGELOG）：两个数字对不上时，
-    // 用户不会去想"哪几步被排除了"，只会觉得其中一个是错的。到访即完成的那几步照常计入
-    // ——它们没有"可补的对象"，但按过一次「继续」就是 Done，分子分母同时 +1，n 与「还差」
-    // 的条数之和恒等于 N。
-    //
-    // 唯一的例外是权限——理由在上面 `permissions_counted` 那里，不在这儿说第二遍。
+    // 可选设置随具体任务提供。工作区横幅只承接库和首个任务。
     let tracked_ids = steps
         .iter()
-        .filter(|step| step.id != "permissions" || permissions_counted)
+        .filter(|step| matches!(step.id.as_str(), "vault" | "first_task"))
         .map(|step| step.id.clone())
         .collect();
     (steps, tracked_ids)
@@ -357,7 +335,7 @@ pub(crate) fn onboarding_mark_step(
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn onboarding_funnel_enter(app: tauri::AppHandle, step: String) {
-    if !ONBOARDING_STEP_IDS.contains(&step.as_str()) {
+    if step != "first_task_screen" && !ONBOARDING_STEP_IDS.contains(&step.as_str()) {
         return;
     }
     record_funnel(&app, &step);
@@ -547,7 +525,76 @@ pub(crate) fn onboarding_transcribe_sample(
         .filter(|path| path.is_file())
         .ok_or_else(|| format!("ONBOARDING_SAMPLE_MISSING: {ONBOARDING_SAMPLE_REL}"))?;
     let paths = vec![path.to_string_lossy().into_owned()];
-    super::transcribe::import_media_paths(app.clone(), state, paths)
+    let root = state.vault_root().ok_or_else(|| state.vault_not_open())?;
+    super::transcribe::enqueue_media_import_tasks(&app, &state, paths, None, None, Some(&root))
+        .map(|ids| ids.len() as u32)
+}
+
+/// 首屏录音转写。返回处理队列 ID，由该任务的真实产物定位笔记。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn onboarding_transcribe_first(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: Option<String>,
+    expected_root: String,
+) -> Result<String, String> {
+    if super::vaults::vault_status_of(&state).root.as_deref() != Some(expected_root.as_str()) {
+        return Err("ONBOARDING_VAULT_CHANGED".to_owned());
+    }
+    let submitted = if path.is_some() {
+        "personal_audio_submitted"
+    } else {
+        "sample_audio_submitted"
+    };
+    let path = path
+        .map(PathBuf::from)
+        .or_else(|| sample_path(&app))
+        .ok_or_else(|| "ONBOARDING_SAMPLE_MISSING".to_owned())?;
+    let task_id = super::transcribe::enqueue_media_import_tasks(
+        &app,
+        &state,
+        vec![path.to_string_lossy().into_owned()],
+        None,
+        None,
+        Some(Path::new(&expected_root)),
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(|| "ONBOARDING_MEDIA_INVALID".to_owned())?;
+    record_funnel(&app, submitted);
+    Ok(task_id)
+}
+
+/// 首屏长任务的完成提醒。切库和终态后不再接受修改。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn onboarding_set_task_notification(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    expected_root: String,
+    enabled: bool,
+) -> bool {
+    let Ok(id) = id.parse() else { return false };
+    let updated =
+        state
+            .processing
+            .set_first_task_notification(Path::new(&expected_root), id, enabled);
+    if updated {
+        super::transcribe::emit_processing_queue(&app);
+    }
+    updated
+}
+
+/// 由 worker 在转写笔记落盘后以无内容的标记记录真实结果。
+pub(crate) fn record_first_audio_result(app: &tauri::AppHandle, source: &Path) {
+    let mark = if sample_path(app).as_deref() == Some(source) {
+        "sample_audio_saved"
+    } else {
+        "personal_audio_saved"
+    };
+    record_funnel(app, mark);
 }
 
 /// 设备算力摘要 + 推荐模型档位（PRD-14-010/011）。采样在阻塞线程，避免占用 async worker。
@@ -673,7 +720,7 @@ mod tests {
         assert!(steps
             .iter()
             .all(|s| s.state == OnboardingStepState::Pending));
-        assert_eq!(tracked, ONBOARDING_STEP_IDS);
+        assert_eq!(tracked, ["vault", "first_task"]);
     }
 
     /// 收场必须同时写两个键：`completed` 与「把提醒恢复成开」。
@@ -731,41 +778,19 @@ mod tests {
         );
     }
 
-    /// 权限全被明确拒绝 → 不再计入「完成设置」。
-    ///
-    /// 应用没法再弹那个系统框（macOS 只弹一次），横幅每次启动催一遍也改变不了任何事；
-    /// 去系统设置补授权归各功能视图的「能力未就绪」空态（PRD-14-061）。
-    /// 反向验证：把 `permissions_actionable` 恒设为 true，这条当场红。
     #[test]
-    fn fully_denied_permissions_stop_being_counted() {
-        let mut f = facts();
-        f.microphone = PermissionStatus::Denied;
-        f.accessibility = PermissionStatus::Denied;
-        let (_, tracked) = derive_steps(&f);
-        // 分母从七退到六：其余六步照常计入（分母对齐步进条），只有权限掉出来。
-        assert_eq!(
-            tracked,
-            [
-                "welcome",
-                "vault",
-                "compute",
-                "models",
-                "shortcuts",
-                "first_task"
-            ]
-        );
-
-        // 只要还有一项没问过，它就仍然可补——那一项应用还能自己弹框。
-        f.microphone = PermissionStatus::NotDetermined;
-        let (_, tracked) = derive_steps(&f);
-        assert!(tracked.contains(&"permissions".to_owned()));
-
-        // 已经授予的照常计入：它贡献一个 done，把它从分母里拿掉反而不诚实
-        // （用户会看到「完成设置 3/3」而不是 4/4）。
-        f.microphone = PermissionStatus::Granted;
-        f.accessibility = PermissionStatus::Granted;
-        let (_, tracked) = derive_steps(&f);
-        assert!(tracked.contains(&"permissions".to_owned()));
+    fn permission_state_never_changes_workspace_setup_actions() {
+        for status in [
+            PermissionStatus::Denied,
+            PermissionStatus::NotDetermined,
+            PermissionStatus::Granted,
+        ] {
+            let mut f = facts();
+            f.microphone = status;
+            f.accessibility = status;
+            let (_, tracked) = derive_steps(&f);
+            assert_eq!(tracked, ["vault", "first_task"]);
+        }
     }
 
     fn state_of(steps: &[OnboardingStepStatusDto], id: &str) -> OnboardingStepState {
@@ -836,8 +861,7 @@ mod tests {
         };
         let (steps, tracked) = derive_steps(&f);
         assert!(steps.iter().all(|s| s.state == OnboardingStepState::Done));
-        // 全 Done 时 `tracked` 仍是全部七步——「还剩几项」由前端按三态去数，不是这里的事。
-        assert_eq!(tracked, ONBOARDING_STEP_IDS);
+        assert_eq!(tracked, ["vault", "first_task"]);
     }
 
     /// Windows 上两项权限都查不到（`Unsupported`）——没有东西可补，必须算满足。

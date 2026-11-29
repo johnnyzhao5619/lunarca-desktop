@@ -99,6 +99,7 @@ export function useOnboarding(
     if (result.status === "ok") {
       setDone(true);
     }
+    return result.status === "ok";
   }, []);
 
   // 「还不知道该画哪一面」——两种情形：① 快照未到（且不会有快照时以 setup_status 为准）；

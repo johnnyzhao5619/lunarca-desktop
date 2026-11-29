@@ -42,7 +42,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/johnnyzhao5619/lunarca-desktop"
@@ -164,7 +164,7 @@ fastcdc = "3"
 # 走 §4.4 字节级 round-trip，绝不全量反序列化。serde_yaml 已 archive，改用维护中的 serde_yaml_ng（MIT）。
 serde_yaml_ng = "0.10"
 # 派生索引/搜索（§3）。trigram 分词器是中文搜索命门；bundled 锁定 SQLite 版本（≥3.34 含 trigram）。
-rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions", "fallible_uint"] }
 # 文件监听（§4）：notify-debouncer-full 处理原子保存的 create/rename + 网盘幽灵事件。
 notify-debouncer-full = "0.3"
 # 删除入系统回收站（§4.6，macOS Trash / 平台 API），不直接 unlink。

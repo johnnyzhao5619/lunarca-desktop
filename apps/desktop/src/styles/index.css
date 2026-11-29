@@ -28,6 +28,7 @@
 @import "../components/pager.css" layer(primitives);
 @import "../components/indexing-notice.css" layer(primitives);
 @import "../components/hud.css" layer(primitives);
+@import "../components/permission-recovery.css" layer(primitives);
 @import "../components/task-status.css" layer(primitives);
 @import "@lunarca/styles/markdown.css" layer(primitives);
 @import "../components/progress.css" layer(primitives);
@@ -72,6 +73,7 @@
 @import "../features/playback/playback.css" layer(features);
 @import "../features/settings/settings.css" layer(features);
 @import "../features/onboarding/onboarding.css" layer(features);
+@import "../features/onboarding/first-task-screen.css" layer(features);
 @import "../features/settings/compute-card.css" layer(features);
 @import "../features/dashboard/dashboard.css" layer(features);
 @import "../features/workspace/workspace.css" layer(features);

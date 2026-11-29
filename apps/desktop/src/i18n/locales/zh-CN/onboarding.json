@@ -1,4 +1,55 @@
 {
+  "permission_resume": {
+    "system_audio_recording": "继续检查电脑声音",
+    "voice_input": "继续语音输入",
+    "recording": "继续准备录音",
+    "replace_translation": "继续弹窗翻译",
+    "screenshot_translation": "继续截屏翻译",
+    "description": "可重新打开原功能，并按当前系统权限继续。",
+    "open": "打开功能"
+  },
+  "permission_recovery": {
+    "ready": "权限已开启，可以再次执行刚才的操作。",
+    "request_microphone": "请求麦克风权限",
+    "recheck": "重新检查权限",
+    "microphone": {
+      "purpose": "允许麦克风后可以采集你的声音。已有录音可直接导入。",
+      "settings": "打开麦克风设置"
+    },
+    "accessibility": {
+      "purpose": "允许辅助功能后可尝试把译文写回原处，也可以直接复制译文。",
+      "settings": "打开辅助功能设置"
+    },
+    "screen_recording": {
+      "purpose": "截屏翻译需要读取你框选的区域，也可以粘贴原文继续翻译。",
+      "settings": "打开屏幕录制设置"
+    }
+  },
+  "first_screen": {
+    "completion_reminder": "完成时通知我",
+    "notification_settings": "完成提醒设置",
+    "title": "把一段录音变成笔记",
+    "setup": "语言与设置",
+    "sample": "随包示例朗读",
+    "pick_audio": "选择我的音频…",
+    "use_sample": "使用示例",
+    "placeholder": "转写完成后可打开并编辑笔记。",
+    "processing": "正在本机转写…",
+    "saved": "笔记已保存，可以打开编辑。",
+    "save_to": "保存到 {{path}}",
+    "change_folder": "更改位置",
+    "transcribe": "在本机转写",
+    "continue": "在工作区继续",
+    "vault_changed": "笔记库已切换，请在对应库查看任务。",
+    "open_vault": "打开已有笔记库",
+    "other_tasks": "其他任务",
+    "record": "会议录音",
+    "prepare_recording": "提前准备会议录音",
+    "prepare_recording_hint": "在第一场会议前检查麦克风和电脑声音。",
+    "one_file": "请一次拖入一个音频文件。",
+    "action_error": "暂时无法完成，请重试。",
+    "import_error": "转写未完成，请检查音频文件或重试。"
+  },
   "title": "欢迎使用 Lunarca",
   "action": {
     "next": "继续",

@@ -100,24 +100,46 @@ fn microphone_authorization_status() -> PermissionStatus {
 }
 
 fn request_microphone_access() {
-    let media_type = NSString::from_str(AV_MEDIA_TYPE_AUDIO);
     global_block! {
         static REQUEST_MICROPHONE_ACCESS = |_granted: Bool| {};
     }
+    start_microphone_request(&REQUEST_MICROPHONE_ACCESS);
+}
+
+pub(crate) async fn request_microphone_access_and_wait() {
+    if microphone_authorization_status() != PermissionStatus::NotDetermined {
+        return;
+    }
+    let (answer, response) = tokio::sync::oneshot::channel();
+    {
+        let answer = std::sync::Mutex::new(Some(answer));
+        let completion = block2::RcBlock::new(move |_granted: Bool| {
+            if let Ok(mut sender) = answer.lock() {
+                if let Some(sender) = sender.take() {
+                    let _ = sender.send(());
+                }
+            }
+        });
+        start_microphone_request(&completion);
+    }
+    let _ = response.await;
+}
+
+fn start_microphone_request(completion: &block2::Block<dyn Fn(Bool)>) {
+    let media_type = NSString::from_str(AV_MEDIA_TYPE_AUDIO);
     // SAFETY: `requestAccessForMediaType:completionHandler:` starts the system TCC prompt if
-    // status is not determined. The completion block is static and intentionally carries no
-    // user data; callers re-check state via `check`.
+    // status is not determined. AVFoundation copies the completion block for asynchronous use.
     unsafe {
         let _: () = msg_send![
             class!(AVCaptureDevice),
             requestAccessForMediaType: &*media_type,
-            completionHandler: &*REQUEST_MICROPHONE_ACCESS
+            completionHandler: completion
         ];
     }
 }
 
 /// 打开「系统设置 › 隐私与安全性」对应面板（尽力而为，引导用户手动开启）。
-fn open_settings_pane(kind: PermissionKind) {
+pub(crate) fn open_settings_pane(kind: PermissionKind) {
     let url = match kind {
         PermissionKind::Accessibility => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -181,7 +203,12 @@ impl PermissionManager for MacPermissionManager {
             let _ = prompt_accessibility_trust();
         }
         if kind == PermissionKind::Microphone {
-            request_microphone_access();
+            match self.check(kind) {
+                PermissionStatus::NotDetermined => request_microphone_access(),
+                PermissionStatus::Denied => open_settings_pane(kind),
+                PermissionStatus::Granted | PermissionStatus::Unsupported => {}
+            }
+            return;
         }
         if kind == PermissionKind::ScreenRecording {
             let _ = request_screen_capture_access();

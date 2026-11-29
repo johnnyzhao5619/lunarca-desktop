@@ -53,6 +53,9 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # chrono（RUSTSEC-2026-0543）是停止维护公告，无已知漏洞。客户端与现有依赖仍使用它；
+    # 下一次日期库迁移（jiff / time）去掉本项，其他 chrono 安全公告继续阻断。
+    "RUSTSEC-2026-0543",
     # unsafe-libyaml（luna-vault 解析 frontmatter：serde_yaml_ng 的后端）2026-10 被标 unmaintained，
     # 无已知漏洞。换维护中的 YAML 库是单独一批（解析行为要逐条对齐），在那之前显式登记。
     "RUSTSEC-2024-0449",

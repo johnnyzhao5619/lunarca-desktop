@@ -27,8 +27,8 @@ describe("HUD 档位（ADR-112 ③）", () => {
     expect(voiceRaw).toContain('const tier = configOpen ? "panel" : card ? "card" : "pill";');
     expect(voiceRaw).toContain("tier={tier}");
     expect(voiceRaw).not.toMatch(/tier=\{[^}]*"settings"/);
-    // 控制条里没有下拉菜单（常用操作都常驻成图标），档位只随设置与实时转写变。
-    expect(recordingRaw).toContain('tier={settingsOpen ? "panel" : transcribeEnabled ? "card" : "bar"}');
+    // 控制条里没有下拉菜单（常用操作都常驻成图标），档位随设置、会前检查与实时转写变。
+    expect(recordingRaw).toContain('tier={settingsOpen || soundCheckOpen ? "panel" : transcribeEnabled ? "card" : "bar"}');
   });
 
   it("前端没有第二份几何表，也不自己缩窗", () => {

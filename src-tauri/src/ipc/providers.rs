@@ -355,6 +355,14 @@ impl AppState {
             RemoteBatchAsr::Ready(id) => return Ok(id),
         }
 
+        self.ensure_local_batch_asr_provider(app)
+    }
+
+    pub(crate) fn ensure_local_batch_asr_provider(
+        &self,
+        app: &tauri::AppHandle,
+    ) -> Result<ProviderId, String> {
+        let settings = self.settings_snapshot();
         let root = self.models_root(app);
         let default_path = whisper_model_path_from_settings_and_root(&settings, &root);
         let batch_path = whisper_model_path_for_assignment(&settings, &root, "batch_asr")
@@ -365,7 +373,7 @@ impl AppState {
 
         // 与实时档同模型 → 复用实时档 Provider（避免双份权重驻留）。
         if default_path.as_ref() == Some(&batch_path) {
-            self.ensure_asr_provider_ready(app)?;
+            self.ensure_local_whisper(&batch_path)?;
             return Ok(ProviderId::from(WHISPER_PROVIDER_ID));
         }
 

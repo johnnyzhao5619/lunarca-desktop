@@ -26,6 +26,7 @@ function running(id: string, noteRel: string, done: number): ProcTaskDto {
     executed_by: null,
     queue: null,
     restored: false,
+    notify_in_background: null,
   } as ProcTaskDto;
 }
 

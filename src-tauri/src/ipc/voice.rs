@@ -361,7 +361,9 @@ pub(crate) fn ensure_microphone_permission() -> Result<(), String> {
         let manager = crate::platform::macos::MacPermissionManager;
         let status = manager.check(PermissionKind::Microphone);
         if status != PermissionStatus::Granted {
-            manager.request(PermissionKind::Microphone);
+            if status == PermissionStatus::NotDetermined {
+                manager.request(PermissionKind::Microphone);
+            }
             let report = crate::platform::permissions::report(PermissionKind::Microphone, status);
             return Err(report.guidance_zh);
         }

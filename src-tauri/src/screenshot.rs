@@ -262,6 +262,11 @@ pub async fn run_screenshot_translate(app: tauri::AppHandle) {
 
     if !crate::platform::macos::permissions::has_screen_capture_access() {
         // 触发系统 TCC 弹框（每版本仅一次）+ 应用内引导（含降级说明），本次中止。
+        if let Some(state) = app.try_state::<crate::ipc::AppState>() {
+            if let Ok(mut blur) = state.popup_blur().lock() {
+                blur.hold_for_permission_settings();
+            }
+        }
         let _ = crate::platform::macos::permissions::request_screen_capture_access();
         notify(&app, NotificationEvent::screenshot_permission_missing());
         return;

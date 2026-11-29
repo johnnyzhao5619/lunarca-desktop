@@ -11,6 +11,221 @@
 //! 复用的共享 helper（AppState、`create_unique_note` 等）经 `use super::*` 从 `mod.rs` 取。
 
 use super::*;
+use crate::platform::permissions::{PermissionKind, PermissionStatus};
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SystemAudioPreparation {
+    Ready,
+    NeedsCheck,
+    Unsupported,
+}
+
+#[derive(Serialize, Type)]
+pub(crate) struct RecordingAudioPreflight {
+    microphone: PermissionStatus,
+    system_audio: SystemAudioPreparation,
+    microphone_required: bool,
+    microphone_fallback: bool,
+    fallback_requires_confirmation: bool,
+}
+
+fn audio_preflight(
+    source: RecordingCaptureSource,
+    microphone: PermissionStatus,
+    system_audio: SystemAudioPreparation,
+) -> RecordingAudioPreflight {
+    let microphone_fallback = source != RecordingCaptureSource::Mic
+        && !matches!(system_audio, SystemAudioPreparation::Ready);
+    RecordingAudioPreflight {
+        microphone,
+        system_audio,
+        microphone_required: (source.uses_microphone() || microphone_fallback)
+            && matches!(
+                microphone,
+                PermissionStatus::Denied | PermissionStatus::NotDetermined
+            ),
+        microphone_fallback,
+        fallback_requires_confirmation: microphone_fallback
+            && source == RecordingCaptureSource::SystemAudio,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn system_audio_check_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    Some(
+        app.path()
+            .app_config_dir()
+            .ok()?
+            .join("system-audio-checked"),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn invalidate_system_audio_check(app: &tauri::AppHandle) {
+    if let Some(path) = system_audio_check_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn system_audio_preparation(app: &tauri::AppHandle) -> SystemAudioPreparation {
+    #[cfg(target_os = "macos")]
+    {
+        if !crate::platform::macos::system_audio_tap::is_supported() {
+            return SystemAudioPreparation::Unsupported;
+        }
+        // 一次真实试音的本机凭据，不能当作系统授权状态。
+        if system_audio_check_path(app).is_some_and(|path| path.is_file()) {
+            SystemAudioPreparation::Ready
+        } else {
+            SystemAudioPreparation::NeedsCheck
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        if cfg!(target_os = "windows") {
+            SystemAudioPreparation::Ready
+        } else {
+            SystemAudioPreparation::Unsupported
+        }
+    }
+}
+
+fn configured_source(settings: &Settings) -> RecordingCaptureSource {
+    RecordingCaptureSource::from_setting(
+        settings.get_str("recording.capture_source").as_deref(),
+        RecordingCaptureSource::Mic,
+    )
+}
+
+fn source_for_recording(
+    source: RecordingCaptureSource,
+    preflight: &RecordingAudioPreflight,
+    confirm_microphone_fallback: bool,
+) -> Result<RecordingCaptureSource, String> {
+    if preflight.fallback_requires_confirmation && !confirm_microphone_fallback {
+        return Err("SYSTEM_AUDIO_PREPARATION_REQUIRED".into());
+    }
+    let selected = if preflight.microphone_fallback || confirm_microphone_fallback {
+        RecordingCaptureSource::Mic
+    } else {
+        source
+    };
+    if selected.uses_microphone()
+        && matches!(
+            preflight.microphone,
+            PermissionStatus::Denied | PermissionStatus::NotDetermined
+        )
+    {
+        return Err("MICROPHONE_PERMISSION_REQUIRED".into());
+    }
+    Ok(selected)
+}
+
+/// 静默读取会前准备情况，不触发系统请求或打开采集设备（PRD-04-069）。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn recording_audio_preflight(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> RecordingAudioPreflight {
+    audio_preflight(
+        configured_source(&state.settings_snapshot()),
+        super::shell::check_permission(PermissionKind::Microphone).status,
+        system_audio_preparation(&app),
+    )
+}
+
+#[derive(Clone, Serialize, Deserialize, Type, Event)]
+#[tauri_specta(event_name = "recording://prepare-audio")]
+pub(crate) struct PrepareRecordingAudio;
+
+/// 主动进入会前准备时只展开试音面板。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn recording_show_audio_preparation(app: tauri::AppHandle) -> Result<(), String> {
+    recording_show_hud(app.clone())?;
+    if app
+        .try_state::<AppState>()
+        .is_some_and(|state| !state.recording.state().session_open())
+    {
+        let _ = PrepareRecordingAudio.emit(&app);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+
+    #[test]
+    fn dual_track_uses_microphone_until_system_audio_has_been_checked() {
+        let source = RecordingCaptureSource::Both;
+        let unchecked = audio_preflight(
+            source,
+            PermissionStatus::Granted,
+            SystemAudioPreparation::NeedsCheck,
+        );
+        assert!(unchecked.microphone_fallback);
+        assert_eq!(
+            source_for_recording(source, &unchecked, false),
+            Ok(RecordingCaptureSource::Mic)
+        );
+
+        let ready = audio_preflight(
+            source,
+            PermissionStatus::Granted,
+            SystemAudioPreparation::Ready,
+        );
+        assert!(!ready.microphone_fallback);
+        assert_eq!(source_for_recording(source, &ready, false), Ok(source));
+        assert_eq!(
+            source_for_recording(source, &ready, true),
+            Ok(RecordingCaptureSource::Mic)
+        );
+    }
+
+    #[test]
+    fn system_only_does_not_switch_to_a_microphone_without_confirmation() {
+        let source = RecordingCaptureSource::SystemAudio;
+        let unchecked = audio_preflight(
+            source,
+            PermissionStatus::Granted,
+            SystemAudioPreparation::NeedsCheck,
+        );
+        assert!(unchecked.fallback_requires_confirmation);
+        assert_eq!(
+            source_for_recording(source, &unchecked, false),
+            Err("SYSTEM_AUDIO_PREPARATION_REQUIRED".into())
+        );
+        assert_eq!(
+            source_for_recording(source, &unchecked, true),
+            Ok(RecordingCaptureSource::Mic)
+        );
+
+        let ready = audio_preflight(
+            source,
+            PermissionStatus::Denied,
+            SystemAudioPreparation::Ready,
+        );
+        assert!(!ready.microphone_required);
+        assert_eq!(source_for_recording(source, &ready, false), Ok(source));
+    }
+
+    #[test]
+    fn no_microphone_permission_never_starts_the_microphone() {
+        for status in [PermissionStatus::Denied, PermissionStatus::NotDetermined] {
+            let source = RecordingCaptureSource::Both;
+            let plan = audio_preflight(source, status, SystemAudioPreparation::Unsupported);
+            assert!(plan.microphone_required);
+            assert_eq!(
+                source_for_recording(source, &plan, true),
+                Err("MICROPHONE_PERMISSION_REQUIRED".into())
+            );
+        }
+    }
+}
 
 // ─── 录音状态跨窗广播（B2 / H2）────────────────────────────────────────────────
 
@@ -102,19 +317,21 @@ pub(crate) fn recording_start(
     state: tauri::State<'_, AppState>,
     session_id: String,
     note_rel: String,
+    confirm_microphone_fallback: bool,
     on_event: tauri::ipc::Channel<RecordingEvent>,
 ) -> Result<RecordingState, String> {
     // 录音格式 + 转写语种 + 设备 + 转写开关（设置驱动，去硬编码/去死键）：
     // 当前仅 WAV 实现；语种 "auto" = 自动检测；设备空串 = 系统默认。
     let settings = state.settings_snapshot();
-    let capture_source = crate::recording::RecordingCaptureSource::from_setting(
-        settings.get_str("recording.capture_source").as_deref(),
-        crate::recording::RecordingCaptureSource::Mic,
-    );
-    if capture_source.uses_microphone() {
-        ensure_microphone_permission()?;
-    }
+    let source = configured_source(&settings);
+    let microphone = super::shell::check_permission(PermissionKind::Microphone).status;
+    let preflight = audio_preflight(source, microphone, system_audio_preparation(&app));
+    let capture_source = source_for_recording(source, &preflight, confirm_microphone_fallback)?;
+    let microphone_fallback = capture_source != source;
     state.ensure_asr_provider_ready(&app)?;
+    if microphone_fallback {
+        let _ = on_event.send(RecordingEvent::MicrophoneFallback);
+    }
 
     // 音频落盘目录 = vault_root/<录音笔记附件目录>（录音音频作为笔记附件，遵循附件位置策略，
     // 与粘贴/图片附件同源；不再散落在录音归档根目录下，PRD-04-030 / PRD-06-012 收口）。
@@ -405,6 +622,92 @@ pub struct AudioInputDeviceDto {
     /// 是否系统默认输入。
     pub is_default: bool,
 }
+/// 试音只读取当前指定声源的电平。
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn recording_check_sound(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    system_audio: bool,
+) -> Result<crate::recording::SoundCheckOutcome, String> {
+    use crate::recording::{check_sound, SoundCheckOutcome};
+    let (source, cancelled) = {
+        let mut slot = state
+            .recording
+            .sound_check
+            .lock()
+            .map_err(|_| "SOUND_CHECK_BUSY")?;
+        if slot.is_some() {
+            return Ok(SoundCheckOutcome::Busy);
+        }
+        let source = if system_audio {
+            luna_audio::CaptureSource::SystemLoopback
+        } else {
+            if matches!(
+                super::shell::check_permission(PermissionKind::Microphone).status,
+                PermissionStatus::Denied | PermissionStatus::NotDetermined
+            ) {
+                return Ok(SoundCheckOutcome::Unavailable);
+            }
+            let name = state
+                .settings_snapshot()
+                .get_str("recording.input_device")
+                .filter(|name| !name.is_empty());
+            luna_audio::CaptureSource::InputDevice(name)
+        };
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *slot = Some(Arc::clone(&cancelled));
+        (source, cancelled)
+    };
+    #[cfg(target_os = "macos")]
+    if system_audio
+        && matches!(
+            system_audio_preparation(&app),
+            SystemAudioPreparation::NeedsCheck
+        )
+    {
+        super::permission_recovery::remember_task_permission_recovery(
+            &app,
+            super::permission_recovery::TaskPermissionTarget::SystemAudioRecording,
+        );
+    }
+    let mic = state.mic_handle();
+    let outcome = tokio::task::spawn_blocking(move || check_sound(mic, source, &cancelled)).await;
+    #[cfg(target_os = "macos")]
+    if system_audio && matches!(outcome, Ok(SoundCheckOutcome::Signal)) {
+        if let Some(path) = system_audio_check_path(&app) {
+            if luna_vault::atomic::write_atomic(&path, b"checked\n").is_ok() {
+                super::permission_recovery::clear_task_permission_recovery(
+                    app.clone(),
+                    super::permission_recovery::TaskPermissionTarget::SystemAudioRecording,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    *state
+        .recording
+        .sound_check
+        .lock()
+        .map_err(|_| "SOUND_CHECK_BUSY")? = None;
+    outcome.map_err(|_| "SOUND_CHECK_FAILED".to_owned())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn recording_cancel_sound_check(state: tauri::State<'_, AppState>) {
+    cancel_sound_check(&state);
+}
+
+fn cancel_sound_check(state: &AppState) {
+    if let Ok(slot) = state.recording.sound_check.lock() {
+        if let Some(cancelled) = slot.as_ref() {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 /// 关闭录音 HUD 面板：隐藏窗口；非会话态顺带复位 idle（清错误残留）。
 ///
 /// **关窗 ≠ 中断**（ADR-111 已知代价 ③）：录音进行中调用只藏窗——`dismiss_idle`
@@ -415,6 +718,7 @@ pub struct AudioInputDeviceDto {
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn recording_hud_dismiss(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
+    cancel_sound_check(&state);
     state.recording.dismiss_idle();
     crate::hide_recording_hud(&app);
     // 录音开着「译文独立窗」时镜像窗随 HUD 收起（同 caption_dismiss 语义，避免孤窗）。

@@ -1,4 +1,55 @@
 {
+  "permission_resume": {
+    "system_audio_recording": "Resume computer audio setup",
+    "voice_input": "Resume voice input",
+    "recording": "Resume recording setup",
+    "replace_translation": "Resume popup translation",
+    "screenshot_translation": "Resume screenshot translation",
+    "description": "Reopen the feature and continue with your current system permissions.",
+    "open": "Open feature"
+  },
+  "permission_recovery": {
+    "ready": "Access is enabled. You can try the action again.",
+    "request_microphone": "Request microphone access",
+    "recheck": "Check access again",
+    "microphone": {
+      "purpose": "Microphone access lets you capture your voice. You can also import an existing recording.",
+      "settings": "Open microphone settings"
+    },
+    "accessibility": {
+      "purpose": "Accessibility access enables replacing the original text. You can also copy the translation.",
+      "settings": "Open accessibility settings"
+    },
+    "screen_recording": {
+      "purpose": "Screen recording access lets Lunarca read the selected area. You can also paste text to translate.",
+      "settings": "Open screen recording settings"
+    }
+  },
+  "first_screen": {
+    "completion_reminder": "Notify me when complete",
+    "notification_settings": "Completion notification settings",
+    "title": "Turn a recording into a note",
+    "setup": "Language and setup",
+    "sample": "Sample recording",
+    "pick_audio": "Choose my audio…",
+    "use_sample": "Use the sample",
+    "placeholder": "Open and edit your note after transcription.",
+    "processing": "Transcribing on this device…",
+    "saved": "Your note is ready to edit.",
+    "save_to": "Save to {{path}}",
+    "change_folder": "Change location",
+    "transcribe": "Transcribe on this device",
+    "continue": "Continue in workspace",
+    "vault_changed": "The vault changed. Open the original vault to view the task.",
+    "open_vault": "Open an existing vault",
+    "other_tasks": "Other tasks",
+    "record": "Meeting recording",
+    "prepare_recording": "Prepare for meeting recording",
+    "prepare_recording_hint": "Check your microphone and computer audio before your first meeting.",
+    "one_file": "Drop one audio file at a time.",
+    "action_error": "Could not complete this action. Try again.",
+    "import_error": "Transcription did not finish. Check the audio or try again."
+  },
   "title": "Welcome to Lunarca",
   "action": {
     "next": "Continue",

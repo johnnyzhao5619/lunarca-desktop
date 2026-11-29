@@ -1,3 +1,4 @@
+import { PermissionRecovery } from "../../components/ui/PermissionRecovery";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { IconButton } from "../../components/ui/IconButton";
@@ -80,6 +81,8 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
   const { t: tVoice } = useTranslation("voice-input");
   const presetIds = useMemo(() => presets.map((preset) => preset.id), [presets]);
   const [popupIn, setPopupIn] = useState("");
+  const [permissionRepair, setPermissionRepair] =
+    useState<"accessibility" | "screen_recording" | null>(null);
   const [popupMode, setPopupMode] = useState<PopupMode>("input");
   // 展示模式的会话源文本（原文可见 + 「编辑原文」预填，PRD-01-006）。
   const [popupSource, setPopupSource] = useState<string | null>(null);
@@ -483,6 +486,9 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
   }
 
   function replaceSlot(slot: PopupSlot) {
+    void commands.checkPermission("accessibility").then((report) => {
+      if (report.status === "denied") setPermissionRepair("accessibility");
+    }).catch(() => {});
     void commands.popupReplace(slot.output).then((result) => {
       setSlots((current) =>
         updateSlot(current, slot.id, (currentSlot) => ({
@@ -648,7 +654,12 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
               density="hud"
               label={t("action.screenshot")}
               icon={<CameraIcon size={15} />}
-              onClick={() => void commands.popupScreenshotTranslate()}
+              onClick={() => {
+                void commands.checkPermission("screen_recording").then((report) => {
+                  setPermissionRepair(report.status === "denied" ? "screen_recording" : null);
+                }).catch(() => {});
+                void commands.popupScreenshotTranslate();
+              }}
             />
             <IconButton
               density="hud"
@@ -779,6 +790,10 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
           ))}
         </div>
       )}
+      {permissionRepair && <PermissionRecovery key={permissionRepair}
+        kind={permissionRepair}
+        resumeTarget={permissionRepair === "accessibility" ? "replace_translation" : "screenshot_translation"}
+      />}
       <HudReceipt
         receipt={
           clipboardNotRestored

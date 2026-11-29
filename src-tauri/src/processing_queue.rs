@@ -48,6 +48,12 @@ pub enum ProcTaskKind {
     /// 导入本地音/视频文件（解码 → 建笔记 → 转写 →（可选）转译）。
     Import {
         path: PathBuf,
+        /// 首次任务显式选择本机。任务续跑时继续使用选择的算力。
+        #[serde(default)]
+        local_only: bool,
+        /// 仅首屏长任务。任务结束后的系统通道仍服从全局偏好。
+        #[serde(default)]
+        notify_in_background: bool,
         /// 转写笔记建在哪个文件夹（库相对路径）；`None` = 转写笔记的默认文件夹。创作者发布包页
         /// 「导入成片」用它把成片直接建进项目文件夹（ADR-162 ⑪）。
         folder: Option<String>,
@@ -463,6 +469,8 @@ pub struct ProcTaskDto {
     pub queue: Option<ProcQueueDto>,
     /// 来自上次会话的历史（PRD-04-062）：没有载荷，不可重试，只供回看原因与移除。
     pub restored: bool,
+    /// 首屏任务自己的完成提醒，其他任务由通知策略统一处理。
+    pub notify_in_background: Option<bool>,
 }
 
 /// 服务端排位的展示投影。
@@ -566,6 +574,17 @@ struct ProcTask {
 }
 
 impl ProcTask {
+    fn background_notification(&self) -> Option<bool> {
+        match &self.kind {
+            ProcTaskKind::Import {
+                local_only: true,
+                notify_in_background,
+                ..
+            } => Some(*notify_in_background),
+            _ => None,
+        }
+    }
+
     fn is_hidden(&self) -> bool {
         matches!(
             self.kind,
@@ -587,6 +606,7 @@ impl ProcTask {
             executed_by: self.executed_by.clone(),
             queue: self.queue.clone(),
             restored: matches!(self.kind, ProcTaskKind::History { .. }),
+            notify_in_background: self.background_notification(),
         }
     }
 }
@@ -899,6 +919,28 @@ impl ProcessingQueue {
     /// 入队一件（状态 Queued），返回稳定 id。
     pub fn enqueue(&self, kind: ProcTaskKind, label: String) -> u64 {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
+        Self::enqueue_locked(&mut inner, kind, label)
+    }
+
+    /// 确认队列仍属于提交时选定的库，检查与入队使用同一把锁。
+    pub(crate) fn enqueue_for_vault(
+        &self,
+        root: &Path,
+        kind: ProcTaskKind,
+        label: String,
+    ) -> Result<u64, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "ONBOARDING_QUEUE_UNAVAILABLE")?;
+        if inner.handover || inner.persist_path.as_deref() != Some(queue_state_path(root).as_path())
+        {
+            return Err("ONBOARDING_VAULT_CHANGED".to_owned());
+        }
+        Ok(Self::enqueue_locked(&mut inner, kind, label))
+    }
+
+    fn enqueue_locked(inner: &mut Inner, kind: ProcTaskKind, label: String) -> u64 {
         let id = inner.next_id;
         inner.next_id += 1;
         inner.items.push_back(ProcTask {
@@ -1257,18 +1299,51 @@ impl ProcessingQueue {
         inner.touch();
     }
 
-    /// 置某项终态（Done/Failed/Cancelled）。
-    pub fn set_status(&self, id: u64, status: ProcStatus) {
+    /// 切换指定库的首屏未完成任务提醒。
+    pub(crate) fn set_first_task_notification(&self, root: &Path, id: u64, enabled: bool) -> bool {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
-        if let Some(it) = inner.items.iter_mut().find(|it| it.id == id) {
-            it.status = status;
+        if inner.handover || inner.persist_path.as_deref() != Some(queue_state_path(root).as_path())
+        {
+            return false;
         }
+        let Some(task) = inner
+            .items
+            .iter_mut()
+            .find(|task| task.id == id && !task.status.is_terminal())
+        else {
+            return false;
+        };
+        let ProcTaskKind::Import {
+            local_only: true,
+            notify_in_background,
+            ..
+        } = &mut task.kind
+        else {
+            return false;
+        };
+        *notify_in_background = enabled;
+        inner.touch();
+        true
+    }
+
+    /// 置某项终态并在同一临界区取出完成时的提醒选择。
+    pub fn set_status(&self, id: u64, status: ProcStatus) -> Option<bool> {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let preference = inner
+            .items
+            .iter_mut()
+            .find(|it| it.id == id)
+            .and_then(|it| {
+                it.status = status;
+                it.background_notification()
+            });
         if inner.running.as_ref().is_some_and(|(rid, _)| *rid == id) {
             inner.running = None;
             // 运行项落定：唤醒可能正在定界等待的切库交接。
             self.settled.notify_all();
         }
         inner.touch();
+        preference
     }
 
     /// 开始交接（ADR-025 / TDD-06 §12）：此后 worker 不再领取新任务。
@@ -1452,6 +1527,8 @@ mod tests {
 
     fn import(name: &str) -> ProcTaskKind {
         ProcTaskKind::Import {
+            local_only: false,
+            notify_in_background: false,
             path: PathBuf::from(format!("/src/{name}")),
             folder: None,
             link_from: None,
@@ -1460,11 +1537,44 @@ mod tests {
 
     /// 导入任务的目标文件夹是可缺省的：存档里没有这个字段的导入任务照常读回、落默认文件夹。
     #[test]
+    fn first_task_enqueue_rejects_wrong_vault_and_handover() {
+        let vault = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let queue = ProcessingQueue::new(Some(queue_state_path(vault.path())));
+        let task = || ProcTaskKind::Import {
+            path: PathBuf::from("sample.wav"),
+            local_only: true,
+            notify_in_background: false,
+            folder: None,
+            link_from: None,
+        };
+        assert!(queue
+            .enqueue_for_vault(other.path(), task(), "other".into())
+            .is_err());
+        queue.begin_handover();
+        assert!(queue
+            .enqueue_for_vault(vault.path(), task(), "paused".into())
+            .is_err());
+        queue.end_handover();
+        let id = queue
+            .enqueue_for_vault(vault.path(), task(), "sample".into())
+            .unwrap();
+        assert_eq!(queue.snapshot().len(), 1);
+        assert!(!queue.set_first_task_notification(other.path(), id, true));
+        assert!(queue.set_first_task_notification(vault.path(), id, true));
+        assert_eq!(queue.snapshot()[0].notify_in_background, Some(true));
+        assert_eq!(queue.set_status(id, ProcStatus::Cancelled), Some(true));
+        assert!(!queue.set_first_task_notification(vault.path(), id, false));
+    }
+
+    #[test]
     fn an_import_task_without_a_folder_reads_back_with_the_default_folder() {
         let kind: ProcTaskKind =
             serde_json::from_str(r#"{"kind":"import","path":"/src/a.mp4"}"#).unwrap();
         assert!(matches!(kind, ProcTaskKind::Import { folder: None, .. }));
         let into_project = ProcTaskKind::Import {
+            local_only: false,
+            notify_in_background: false,
             path: PathBuf::from("/src/a.mp4"),
             folder: Some("Creator/第一期".into()),
             link_from: Some("Creator/第一期/第一期-研究.md".into()),

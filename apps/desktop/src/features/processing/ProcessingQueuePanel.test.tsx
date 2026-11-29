@@ -43,6 +43,7 @@ function task(id: string, status: ProcStatus, label = `note-${id}`): ProcTaskDto
     executed_by: null,
     queue: null,
     restored: false,
+    notify_in_background: null,
   };
 }
 

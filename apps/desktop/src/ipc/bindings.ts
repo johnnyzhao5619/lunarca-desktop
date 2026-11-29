@@ -253,6 +253,10 @@ export const commands = {
 	 *  「它真的能用」，不是「你从哪个入口进来的」。
 	 */
 	onboardingTranscribeSample: () => typedError<number, string>(__TAURI_INVOKE("onboarding_transcribe_sample")),
+	/**  首屏录音转写。返回处理队列 ID，由该任务的真实产物定位笔记。 */
+	onboardingTranscribeFirst: (path: string | null, expectedRoot: string) => typedError<string, string>(__TAURI_INVOKE("onboarding_transcribe_first", { path, expectedRoot })),
+	/**  首屏长任务的完成提醒。切库和终态后不再接受修改。 */
+	onboardingSetTaskNotification: (id: string, expectedRoot: string, enabled: boolean) => __TAURI_INVOKE<boolean>("onboarding_set_task_notification", { id, expectedRoot, enabled }),
 	/**
 	 *  记一条「进了哪一步」（PRD-14 §1 的本机漏斗记录）。
 	 *
@@ -2110,6 +2114,14 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	checkPermission: (kind: PermissionKind) => __TAURI_INVOKE<PermissionReport>("check_permission", { kind }),
 	/**  请求授权（尽力而为：辅助功能弹系统框 + 打开「系统设置 › 隐私与安全性」对应面板引导手动开启）。 */
 	requestPermission: (kind: PermissionKind) => __TAURI_INVOKE<void>("request_permission", { kind }),
+	/**  用户主动选择打开对应系统设置。与发起权限请求分开。 */
+	openPermissionSettings: (kind: PermissionKind) => __TAURI_INVOKE<void>("open_permission_settings", { kind }),
+	/**  记录功能入口并打开对应的系统设置。恢复记录不包含素材、选区或原始任务数据。 */
+	openTaskPermissionSettings: (target: TaskPermissionTarget) => __TAURI_INVOKE<void>("open_task_permission_settings", { target }),
+	/**  主窗口初始化时读取有效入口，功能本身等待用户主动打开。 */
+	pendingTaskPermissionRecovery: () => __TAURI_INVOKE<"voice_input" | "recording" | "system_audio_recording" | "replace_translation" | "screenshot_translation" | null>("pending_task_permission_recovery"),
+	/**  只清除正在处理的入口，其他功能的新请求继续可恢复。 */
+	clearTaskPermissionRecovery: (target: TaskPermissionTarget) => __TAURI_INVOKE<void>("clear_task_permission_recovery", { target }),
 	/**
 	 *  **ADR-015 spike 独立入口**：直接显示已预热的非激活弹窗，不依赖双击 Cmd+C（S1）。
 	 *
@@ -2165,7 +2177,14 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  `note_rel` 为预先创建好的归档笔记相对路径（由 `create_note` 生成后传入）。
 	 *  停止后自动调 `luna_vault::finalize_recording` 归档（TDD-06 §2.1/§2.2）。
 	 */
-	recordingStart: (sessionId: string, noteRel: string, onEvent: Channel<RecordingEvent>) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_start", { sessionId, noteRel, onEvent })),
+	recordingStart: (sessionId: string, noteRel: string, confirmMicrophoneFallback: boolean, onEvent: Channel<RecordingEvent>) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_start", { sessionId, noteRel, confirmMicrophoneFallback, onEvent })),
+	/**  试音只读取当前指定声源的电平。 */
+	recordingCheckSound: (systemAudio: boolean) => typedError<SoundCheckOutcome, string>(__TAURI_INVOKE("recording_check_sound", { systemAudio })),
+	/**  静默读取会前准备情况，不触发系统请求或打开采集设备（PRD-04-069）。 */
+	recordingAudioPreflight: () => __TAURI_INVOKE<RecordingAudioPreflight>("recording_audio_preflight"),
+	/**  主动进入会前准备时只展开试音面板。 */
+	recordingShowAudioPreparation: () => typedError<null, string>(__TAURI_INVOKE("recording_show_audio_preparation")),
+	recordingCancelSoundCheck: () => __TAURI_INVOKE<void>("recording_cancel_sound_check"),
 	/**  停止录音会话（收尾转写 + 归档）。 */
 	recordingStop: (sessionId: string | null) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_stop", { sessionId })),
 	/**  暂停录音（释放麦克风，等待继续或停止）。 */
@@ -3174,6 +3193,7 @@ export const events = {
 	noteWritten: makeEvent<NoteWritten>("note://written"),
 	notificationEvent: makeEvent<NotificationEventDto>("notification://event"),
 	processingQueue: makeEvent<ProcessingQueueEvent>("processing://queue"),
+	recordingPrepareAudio: makeEvent<PrepareRecordingAudio>("recording://prepare-audio"),
 	recordingStateChanged: makeEvent<RecordingStateChanged>("recording://state-changed"),
 	resourceUsage: makeEvent<ResourceUsage>("resource://usage"),
 	scanProgress: makeEvent<ScanProgress>("scan://progress"),
@@ -6637,6 +6657,8 @@ export type PopupSessionState = {
 	clipboard_not_restored: boolean,
 };
 
+export type PrepareRecordingAudio = null;
+
 /**  模板的前端投影（紧凑预设选择器用，PRD-01-015）。 */
 export type PresetInfo = {
 	/**  稳定 id。 */
@@ -6822,6 +6844,8 @@ export type ProcTaskDto = {
 	queue: ProcQueueDto | null,
 	/**  来自上次会话的历史（PRD-04-062）：没有载荷，不可重试，只供回看原因与移除。 */
 	restored: boolean,
+	/**  首屏任务自己的完成提醒，其他任务由通知策略统一处理。 */
+	notify_in_background: boolean | null,
 };
 
 /**  队列快照事件（整队列推送，前端替换渲染）。 */
@@ -7137,6 +7161,14 @@ export type RecipeStepDto = { type: "transcribe" } | { type: "translate"; to: st
 /**  `prompt`：包里那份提示词的文件名（不含目录与扩展名）。 */
 { type: "llm"; prompt: string } | { type: "vault_create_note"; dir: string } | { type: "export"; format: string };
 
+export type RecordingAudioPreflight = {
+	microphone: PermissionStatus,
+	system_audio: SystemAudioPreparation,
+	microphone_required: boolean,
+	microphone_fallback: boolean,
+	fallback_requires_confirmation: boolean,
+};
+
 /**
  *  录制前检查（ADR-165 ⑧ / PRD-19-039）：跟读要的麦克风与实时转写，各一条状态；缺什么
  *  带着与「添加内容」同一套修复动作。
@@ -7213,6 +7245,8 @@ export type RecordingEvent =
 	/**  错误码（无正文）。 */
 	code: string,
 } } |
+/**  本次使用麦克风单轨，保留配置的声源供下次使用。 */
+{ kind: "microphone_fallback" } |
 /**
  *  这次转写由谁执行、音频会不会离开设备（ADR-038 ④ 的「联网指示」）。
  *
@@ -8148,14 +8182,7 @@ export type SetupStatusDto = {
 	first_task_done: boolean,
 	/**  各步骤三态，顺序即呈现顺序。 */
 	steps: OnboardingStepStatusDto[],
-	/**
-	 *  计入「完成设置 (n/N)」的步骤 id（按引导顺序）。哪些算数由这里裁决，前端只按
-	 *  `steps` 里的三态去数——两处各写一份"谁该计入"，迟早对同一件事给出两个分母。
-	 *
-	 *   分母 = 步进条的步数（七步），故两处数字对得上；唯一不计入的是**权限全被明确
-	 *   拒绝**的情形——应用再问也弹不出系统框，它就没有可补的对象了
-	 *  （见 `derive_steps`）。
-	 */
+	/**  工作区提示所跟踪的 Vault 和首次任务。 */
 	tracked_ids: string[],
 	/**
 	 *  用户关掉了「完成设置」提醒。横幅与启动概览的「有事才弹」共读这一个事实——
@@ -8193,6 +8220,9 @@ export type SnapshotDto = {
 	/**  字节数。 */
 	size: string,
 };
+
+/**  会前试音的单路结果。无明显声音时设备或权限状态仍未知。 */
+export type SoundCheckOutcome = "signal" | "no_signal" | "unavailable" | "busy" | "cancelled";
 
 /**  一条来源的指南。 */
 export type SourceGuideDto = {
@@ -8493,6 +8523,8 @@ export type SyncStorageDto = {
  */
 export type SyncStorageLimitDto = { kind: "unknown" } | { kind: "not_included" } | { kind: "unlimited" } | { kind: "limited"; bytes: number | null };
 
+export type SystemAudioPreparation = "ready" | "needs_check" | "unsupported";
+
 export type TagEditChangeDto = {
 	path: string,
 	before_hash: string,
@@ -8575,6 +8607,8 @@ export type TagUndoReceiptDto = {
 	restored: string[],
 	kept: string[],
 };
+
+export type TaskPermissionTarget = "voice_input" | "recording" | "system_audio_recording" | "replace_translation" | "screenshot_translation";
 
 /**  新建提词稿的正文从哪来。 */
 export type TeleprompterDraftSourceDto =

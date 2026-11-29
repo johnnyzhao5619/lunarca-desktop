@@ -84,10 +84,6 @@
     white-space: nowrap;
   }
 
-  .luna-setup-banner {
-    flex-wrap: wrap;
-  }
-
   .luna-setup-banner__actions {
     margin-inline-start: auto;
   }

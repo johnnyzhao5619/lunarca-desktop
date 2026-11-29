@@ -285,3 +285,43 @@
   font: inherit;
   font-size: var(--font-size-sm);
 }
+
+.luna-rec-hud__sound-check {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  flex-shrink: 0;
+  min-inline-size: 0;
+  margin-block: var(--space-2);
+}
+
+.luna-rec-hud__sound-check-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.luna-rec-hud__sound-check-panel {
+  display: grid;
+  gap: var(--space-3);
+  justify-self: stretch;
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+}
+
+.luna-rec-hud__sound-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.luna-rec-hud__sound-check-description,
+.luna-rec-hud__sound-check-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}

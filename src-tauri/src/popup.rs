@@ -534,6 +534,7 @@ pub struct PopupBlurState {
     mode: PopupMode,
     became_key: bool,
     pinned: bool,
+    permission_settings_blurred: Option<bool>,
 }
 
 impl PopupBlurState {
@@ -541,14 +542,29 @@ impl PopupBlurState {
         self.mode = mode;
         self.became_key = false;
         self.pinned = false;
+        self.permission_settings_blurred = None;
     }
 
     pub fn set_pinned(&mut self, pinned: bool) {
         self.pinned = pinned;
     }
 
+    /// 保留授权前的会话，直到用户从系统设置回到这扇窗。
+    pub(crate) fn hold_for_permission_settings(&mut self) {
+        self.permission_settings_blurred = Some(false);
+    }
+
     #[must_use]
     pub fn on_focus_changed(&mut self, focused: bool) -> bool {
+        if let Some(blurred) = self.permission_settings_blurred.as_mut() {
+            if !focused {
+                *blurred = true;
+                return false;
+            }
+            if *blurred {
+                self.permission_settings_blurred = None;
+            }
+        }
         if self.mode != PopupMode::Input || self.pinned {
             return false;
         }
@@ -588,6 +604,18 @@ pub fn classify_capture(changecount_incremented: bool, captured_text: Option<&st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn going_to_permissions_keeps_popup_input_until_the_next_normal_blur() {
+        let mut blur = PopupBlurState::default();
+        blur.arm_for_show(PopupMode::Input);
+        assert!(!blur.on_focus_changed(true));
+        blur.hold_for_permission_settings();
+        assert!(!blur.on_focus_changed(false));
+        assert!(!blur.on_focus_changed(false));
+        assert!(!blur.on_focus_changed(true));
+        assert!(blur.on_focus_changed(false));
+    }
 
     #[test]
     fn classify_incremented_with_text_is_display() {

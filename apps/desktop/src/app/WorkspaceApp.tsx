@@ -67,6 +67,7 @@ import { AssetView } from "../features/media/AssetView";
 import { classifyAssetTarget } from "@lunarca/editor-core/asset-kind";
 import { DashboardView } from "../features/dashboard/DashboardView";
 import { LAUNCH_OVERVIEW_KEY } from "../features/dashboard/launch-overview";
+import { PermissionResumeBanner } from "../features/onboarding/PermissionResumeBanner";
 import { SetupBanner } from "../features/onboarding/SetupBanner";
 import { projectSetupBanner, useSetupStatusContext } from "../features/onboarding/use-setup-status";
 import { TrashView } from "../features/workspace/TrashView";
@@ -2762,8 +2763,11 @@ export function WorkspaceApp({
           }}
         />
       )}
-      {/* 概览在场时它自己带着同一行（PRD-07-065 同一事实同屏只说一次）。 */}
-      {dashboardOpen ? null : <SetupBanner setup={setupStatus} />}
+      <div className="luna-workspace__banners">
+        <PermissionResumeBanner />
+        {/* 概览在场时它自己带着同一行（PRD-07-065 同一事实同屏只说一次）。 */}
+        {dashboardOpen ? null : <SetupBanner setup={setupStatus} />}
+      </div>
       <header className="luna-workspace__topbar">
         <div className="luna-workspace__topbar-left">
           <IconButton

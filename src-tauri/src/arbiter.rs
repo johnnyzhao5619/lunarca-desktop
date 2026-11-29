@@ -21,6 +21,8 @@ pub enum MicHolder {
     PopupVoiceButton,
     /// 快捷录音（P1，Cmd+Shift+R）。
     Recording,
+    /// 短时试音，同时由采集仲裁保护。
+    SoundCheck,
     /// 应用即将重启（安装更新、重置应用）：这段时间不许开始新的采集（TDD-13 §5）。
     AppRestart,
 }
@@ -32,7 +34,7 @@ impl MicHolder {
         match self {
             Self::VoiceInput => "mic.holder.voice_input",
             Self::PopupVoiceButton => "mic.holder.popup_voice",
-            Self::Recording => "mic.holder.recording",
+            Self::Recording | Self::SoundCheck => "mic.holder.recording",
             Self::AppRestart => "mic.holder.app_restart",
         }
     }
@@ -44,6 +46,7 @@ impl fmt::Display for MicHolder {
             Self::VoiceInput => "语音输入",
             Self::PopupVoiceButton => "弹窗语音输入",
             Self::Recording => "录音",
+            Self::SoundCheck => "试音",
             Self::AppRestart => "应用重启",
         })
     }

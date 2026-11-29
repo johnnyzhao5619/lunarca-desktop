@@ -22,6 +22,7 @@ import { ChatPanel } from "../features/chat/ChatPanel";
 import { NotificationDrawerHost } from "../features/notifications/NotificationDrawerHost";
 import { ExportOptionsHost } from "../features/transcribe/ExportOptionsHost";
 import { NotificationHost } from "../features/notifications/NotificationHost";
+import { FirstTaskScreen } from "../features/onboarding/FirstTaskScreen";
 import { OnboardingWizard } from "../features/onboarding/OnboardingWizard";
 import { FirstSyncPrompt } from "../features/account/FirstSyncPrompt";
 import { useOnboarding } from "../features/onboarding/use-onboarding";
@@ -65,6 +66,12 @@ export function App() {
   // 打开；引导压在工作区之上而不是替换它——用户正在编辑的东西不该因为想看一眼引导而丢失。
   const [overlayOpen, setOverlayOpen] = useState(false);
   const openOnboarding = onboarding.open;
+  const finishOnboarding = onboarding.finish;
+  const resumeWorkspace = windowLabel === "main" && onboarding.shouldShow &&
+    Boolean(bootstrap?.vault.open || bootstrap?.vault.missing_root);
+  useEffect(() => {
+    if (resumeWorkspace) void finishOnboarding();
+  }, [resumeWorkspace, finishOnboarding]);
   useEffect(() => {
     const handler = (event: Event) => {
       const step = event instanceof CustomEvent ? (event.detail as string | undefined) : undefined;
@@ -180,7 +187,18 @@ export function App() {
     return (
       <>
         <NotificationHost />
-        <OnboardingWizard controller={onboarding} />
+        <FirstTaskScreen
+          onEnter={async (note) => {
+            if (!(await finishOnboarding())) return false;
+            if (!note) return true;
+            const result = await commands.openWorkspaceRoute(`notes://${note}`);
+            return result.status === "ok";
+          }}
+          onSetup={() => void openOnboarding().then(() => setOverlayOpen(true))}
+        />
+        {overlayOpen && (
+          <OnboardingWizard controller={onboarding} overlay onClose={() => setOverlayOpen(false)} />
+        )}
       </>
     );
   }

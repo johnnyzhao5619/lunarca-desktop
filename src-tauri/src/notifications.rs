@@ -177,6 +177,7 @@ pub struct NotificationEvent {
     i18n_key: String,
     params: HashMap<String, String>,
     _private_payload: Option<PrivatePayload>,
+    in_app_only: bool,
 }
 
 impl NotificationEvent {
@@ -212,6 +213,13 @@ impl NotificationEvent {
             Some(target),
         )
         .with_private_payload(private_payload)
+    }
+
+    /// 保留应用内回执和历史，完成时不触发系统通知。
+    #[must_use]
+    pub fn in_app_only(mut self) -> Self {
+        self.in_app_only = true;
+        self
     }
 
     /// 信息类提示（PRD-15「知道更好、忽略无碍」）：前台瞬时 toast + 历史，绝不打断、
@@ -570,6 +578,7 @@ impl NotificationEvent {
             target,
             params: HashMap::new(),
             _private_payload: None,
+            in_app_only: false,
         }
     }
 
@@ -632,6 +641,11 @@ impl NotificationEventDto {
     /// 前端据此经系统通知插件发出横幅（文案只在前端一份）。
     #[must_use]
     pub fn with_presence(event: NotificationEvent, presence: Presence) -> Self {
+        let presence = if event.in_app_only {
+            Presence::Foreground
+        } else {
+            presence
+        };
         let channels = NotificationPolicy
             .route(event.class, presence)
             .into_iter()
@@ -1136,6 +1150,22 @@ fn history_route(event: &NotificationEvent) -> HistoryRoute {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_in_app_completion_keeps_history_without_a_system_banner() {
+        let event = NotificationEvent::completion(
+            "transcribe_imported",
+            NotificationTarget::Route("transcribe://".to_owned()),
+            PrivatePayload::new(""),
+        );
+        let background = NotificationEventDto::with_presence(event.clone(), Presence::Background);
+        let opted_out =
+            NotificationEventDto::with_presence(event.in_app_only(), Presence::Background);
+        assert!(background.channels.contains(&"system".to_owned()));
+        assert!(opted_out.channels.contains(&"toast".to_owned()));
+        assert!(opted_out.channels.contains(&"status".to_owned()));
+        assert!(!opted_out.channels.contains(&"system".to_owned()));
+    }
+
     #[test]
     fn settings_notifications_target_current_registry_pages() {
         use super::{NotificationEvent, NotificationTarget};

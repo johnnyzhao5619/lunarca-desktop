@@ -51,7 +51,9 @@ function subscribe(listener: () => void): () => void {
       heardEvent = true;
       publish({ items: event.payload.items, loaded: true });
     });
-    void commands.processingQueueSnapshot().then((snapshot) => {
+    void disposer.then(async () => {
+      if (epoch !== generation || heardEvent) return;
+      const snapshot = await commands.processingQueueSnapshot();
       if (epoch === generation && !heardEvent) publish({ items: snapshot, loaded: true });
     });
   }

@@ -54,6 +54,7 @@ import {
   voiceFeedbackLabelKey,
   voiceStatusTone,
 } from "./voice-hud-state";
+import { PermissionRecovery } from "../../components/ui/PermissionRecovery";
 import { useVoiceInput } from "./use-voice-input";
 import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
@@ -504,6 +505,7 @@ export function VoiceInputHud() {
       ) : null}
 
       {downloadProgress}
+      {failed && !failureCode && <PermissionRecovery kind="microphone" resumeTarget="voice_input" showReady={false} />}
       <HudReceipt receipt={receipt} onExpire={clearLandingReceipt} />
 
       {configOpen ? (

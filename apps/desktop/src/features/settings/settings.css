@@ -1390,10 +1390,10 @@
 
 /* —— 「完成设置」横幅（工作区顶栏之下，PRD-14-064） —— */
 .luna-setup-banner {
-  grid-area: banner;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-4);
   border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
@@ -1403,11 +1403,14 @@
 }
 
 /* 启动概览里的那一份：不是页面家具而是一行内容，故独立成卡、不占 grid-area。 */
-.luna-setup-banner[data-variant="row"] {
-  grid-area: auto;
+.luna-setup-banner[data-variant="row"],
+.luna-setup-banner[data-variant="inline"] {
   border: var(--border-width-thin) solid var(--color-accent);
   border-radius: var(--radius-md);
   padding: var(--space-3);
+}
+
+.luna-setup-banner[data-variant="row"] {
   margin-block-end: var(--space-3);
 }
 
@@ -1417,6 +1420,7 @@
   gap: var(--space-2);
   min-inline-size: var(--space-0);
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .luna-setup-banner__text span {
@@ -1427,7 +1431,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-shrink: 0;
+  min-inline-size: 0;
+  flex-wrap: wrap;
 }
 
 /* 保存状态指示点：已保存 = 就绪绿、未保存 = 注意金（一色一义，与状态色体系对齐）。 */

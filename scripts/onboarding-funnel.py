@@ -34,6 +34,11 @@ TITLES = {
     "permissions": "系统权限",
     "shortcuts": "快捷键",
     "first_task": "第一个任务",
+    "first_task_screen": "首任务首屏",
+    "sample_audio_submitted": "样例转写入队",
+    "personal_audio_submitted": "个人音频入队",
+    "sample_audio_saved": "样例笔记落盘",
+    "personal_audio_saved": "个人音频笔记落盘",
     COMPLETED: "收场进入应用",
 }
 

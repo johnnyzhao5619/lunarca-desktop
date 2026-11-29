@@ -254,35 +254,53 @@ pub(crate) fn enqueue_media_imports(
     folder: Option<String>,
     link_from: Option<String>,
 ) -> Result<u32, String> {
+    enqueue_media_import_tasks(app, state, paths, folder, link_from, None)
+        .map(|ids| ids.len() as u32)
+}
+
+pub(crate) fn enqueue_media_import_tasks(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    paths: Vec<String>,
+    folder: Option<String>,
+    link_from: Option<String>,
+    local_root: Option<&std::path::Path>,
+) -> Result<Vec<String>, String> {
     let media: Vec<PathBuf> = paths
         .into_iter()
         .map(PathBuf::from)
         .filter(|p| p.is_file() && media_kind(&p.to_string_lossy()).is_some())
         .collect();
     if media.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
-    // 早验证放在确认有媒体之后：拖入一堆无关文件不该弹「模型缺失」。
-    state.ensure_batch_asr_provider(app)?;
-    let count = media.len() as u32;
+    // 首次任务在 worker 内解析本机模型，避免首屏提交因加载权重阻塞。
+    if local_root.is_none() {
+        state.ensure_batch_asr_provider(app)?;
+    }
+    let mut ids = Vec::with_capacity(media.len());
     for path in media {
         let label = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("import")
             .to_string();
-        state.processing.enqueue(
-            crate::processing_queue::ProcTaskKind::Import {
-                path,
-                folder: folder.clone(),
-                link_from: link_from.clone(),
-            },
-            label,
-        );
+        let kind = crate::processing_queue::ProcTaskKind::Import {
+            path,
+            local_only: local_root.is_some(),
+            notify_in_background: false,
+            folder: folder.clone(),
+            link_from: link_from.clone(),
+        };
+        let id = match local_root {
+            Some(root) => state.processing.enqueue_for_vault(root, kind, label)?,
+            None => state.processing.enqueue(kind, label),
+        };
+        ids.push(id.to_string());
     }
     emit_processing_queue(app);
     start_processing_worker_if_idle(app);
-    Ok(count)
+    Ok(ids)
 }
 
 // ── 从链接导入（PRD-05-006 / PRD-05-007，ADR-023）──────────────────────────────────

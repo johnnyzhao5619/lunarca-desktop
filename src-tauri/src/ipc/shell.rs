@@ -269,12 +269,26 @@ pub(crate) fn check_permission(
 /// 请求授权（尽力而为：辅助功能弹系统框 + 打开「系统设置 › 隐私与安全性」对应面板引导手动开启）。
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn request_permission(kind: crate::platform::permissions::PermissionKind) {
+pub(crate) async fn request_permission(kind: crate::platform::permissions::PermissionKind) {
     #[cfg(target_os = "macos")]
     {
-        use crate::platform::permissions::PermissionManager as _;
+        use crate::platform::permissions::{PermissionKind, PermissionManager as _};
+        if kind == PermissionKind::Microphone {
+            crate::platform::macos::permissions::request_microphone_access_and_wait().await;
+            return;
+        }
         crate::platform::macos::MacPermissionManager.request(kind);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = kind;
+}
+
+/// 用户主动选择打开对应系统设置。与发起权限请求分开。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn open_permission_settings(kind: crate::platform::permissions::PermissionKind) {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::permissions::open_settings_pane(kind);
     #[cfg(not(target_os = "macos"))]
     let _ = kind;
 }

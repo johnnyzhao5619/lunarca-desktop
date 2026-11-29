@@ -560,3 +560,14 @@
 /* 字幕质量角标 的样式已按 TDD-15 §3.3a 归位到 features/playback/playback.css。 */
 
 /* 清单行尾徽标 的样式已按 TDD-15 §3.3a 归位到 features/workspace/workspace.css。 */
+
+.luna-workspace__banners {
+  grid-area: banner;
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.luna-workspace__banners:empty {
+  display: none;
+}
