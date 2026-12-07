@@ -763,6 +763,8 @@ pub fn read_luna_checked(content: &str) -> Result<LunaMeta> {
 /// - 无 frontmatter → 新建 `---\nluna:…\n---\n` 前缀（正文原样跟随）。
 /// - 开头是 `---` 却没有闭合行 → 拒绝（[`has_unclosed_frontmatter`]），一个字节不动。
 pub fn update_luna(content: &str, meta: &LunaMeta) -> Result<String> {
+    // 调用方的 meta 多半来自宽容的 `read_luna`：别的键坏了它给空 meta，整块替换会抹掉 media/type。
+    read_luna_checked(content)?;
     let block = render_luna_block(meta)?;
     match find_frontmatter(content) {
         Some(span) => {
@@ -841,6 +843,9 @@ mod tests {
         };
         assert!(update_luna("---\ntags: [a]\n---# 标题\n正文\n", &meta).is_err());
         assert!(update_luna("---\n正文里只有一条分隔线\n", &meta).is_err());
+        // 别的键是坏 YAML 时宽容读给的是空 meta，写回必须拒绝，否则原有 luna 块被整块抹掉。
+        let bad = "---\ntitle: 会议: 周一\nluna:\n  type: recording\n---\n正文\n";
+        assert!(update_luna(bad, &read_luna(bad)).is_err());
         let fresh = update_luna("# 标题\n正文\n", &meta).unwrap();
         assert!(fresh.starts_with("---\nluna:") && fresh.ends_with("---\n# 标题\n正文\n"));
         assert!(!has_unclosed_frontmatter("# 标题\n"));

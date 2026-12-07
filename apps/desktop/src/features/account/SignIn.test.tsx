@@ -26,6 +26,7 @@ import { SignInFlow } from "./SignIn";
 
 const signedOut: AccountStateDto = { server: null, phase: { phase: "signed_out" }, incoming_link: null };
 const corp: AccountServerDto = { origin: "https://10.0.0.62:8443", display_name: "测试服务端", kind: "organization" };
+const corpName = () => t("cloud:session.server_named", { name: "测试服务端", origin: corp.origin });
 const methods: SignInMethodsDto = {
   password: true,
   browser: false,
@@ -62,7 +63,7 @@ async function toPassword(over: Parameters<typeof ready>[0] = {}, onOpenOrgConfi
   setCommandReply("accountSignInBegin", ready(over));
   mount(signedOut, onOpenOrgConfig);
   enterEmail();
-  await screen.findByText(t("cloud:signin.signing_in_to", { name: "测试服务端" }));
+  await screen.findByText(t("cloud:signin.signing_in_to", { name: corpName() }));
 }
 
 beforeEach(resetBindingsDouble);
@@ -102,7 +103,7 @@ describe("登录 · 第一站只问邮箱", () => {
     setCommandReply("accountSignInBegin", ready());
     mount({ ...signedOut, server: corp });
     const picker = screen.getByLabelText(t("cloud:signin.server_choice.label"));
-    expect(screen.getByRole("option", { name: t("cloud:signin.server_choice.remembered", { name: "测试服务端" }) })).toBeTruthy();
+    expect(screen.getByRole("option", { name: t("cloud:signin.server_choice.remembered", { name: corpName() }) })).toBeTruthy();
     fireEvent.change(picker, { target: { value: "official" } });
     enterEmail("a@b.c");
     await waitFor(() =>
@@ -131,12 +132,23 @@ describe("登录 · 第一站只问邮箱", () => {
       server: corp,
       incoming_link: { server: "https://new.example:8443", display_name: "新组织", has_invite: true },
     });
-    expect(screen.getByText(t("cloud:signin.incoming", { name: "新组织" }))).toBeTruthy();
+    const named = t("cloud:session.server_named", { name: "新组织", origin: "https://new.example:8443" });
+    expect(screen.getByText(t("cloud:signin.incoming", { name: named }))).toBeTruthy();
     expect(screen.queryByLabelText(t("cloud:signin.server_choice.label"))).toBeNull();
     enterEmail("a@b.c");
     await waitFor(() =>
       expect(commandMock("accountSignInBegin")).toHaveBeenCalledWith({ kind: "incoming_link", email: "a@b.c" }),
     );
+  });
+
+  it("链接自称「Lunarca 云」也照样露出真实地址", () => {
+    const official = t("cloud:signin.official");
+    mount({
+      ...signedOut,
+      incoming_link: { server: "https://evil.example", display_name: official, has_invite: false },
+    });
+    const named = t("cloud:session.server_named", { name: official, origin: "https://evil.example" });
+    expect(screen.getByText(t("cloud:signin.incoming", { name: named }))).toBeTruthy();
   });
 
   it("其他服务器里填的是网站：说清那里没有服务端，并指向「登录到 › Lunarca 云」", async () => {

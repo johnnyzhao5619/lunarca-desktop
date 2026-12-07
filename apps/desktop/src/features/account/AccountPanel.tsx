@@ -33,15 +33,19 @@ import {
   type SpendCapDto,
   type UsageDimensionDto,
   type UsageLedgerDto,
+  type VoiceCleanupDto,
 } from "../../ipc/cloud-bindings";
 import { formatBytes, isByteDimension } from "@lunarca/editor-core/format-bytes";
 import { formatCount, formatInstant } from "../../lib/format-datetime";
 import { goTo } from "../../lib/navigate";
 import { errorMessage } from "../../lib/cloud-error";
 import { ServerIdentity } from "./ServerIdentity";
-import { serverName, SignIn, type ServerChoice } from "./SignIn";
+import { serverName } from "../../lib/server-name";
+import { SignIn, type ServerChoice } from "./SignIn";
 import { ChangePassword } from "./ChangePassword";
 import { useAccount } from "../../hooks/use-account";
+import { AccountConnectedApps } from "./AccountConnectedApps";
+import { AccountVoices } from "./AccountVoices";
 import { WebAccessControl } from "./WebAccessControl";
 import {
   DEVICE_LIMIT_ENTITLEMENT,
@@ -55,8 +59,10 @@ import { SpendCapControl, USAGE_ALERT_COPY } from "./SpendCapControl";
 import { FreeQuotaNotice, type FreeQuotaVerify } from "./FreeQuotaNotice";
 import {
   AccountExport,
+  DELETION_SECTION,
   DeletionConsequences,
   deletionBlockedReason,
+  VoiceCleanupProgress,
   NO_EXPORT,
   type AccountExportControl,
   type DeletionPreviewState,
@@ -152,7 +158,7 @@ export function switchServerConfirmation(
     title: t("session.switch_confirm.title"),
     description: t("session.switch_confirm.body", {
       account: email ?? t("session.switch_confirm.this_account"),
-      server: server ? serverName(server, t("signin.official")) : t("signin.official"),
+      server: server ? serverName(server, t) : t("signin.official"),
     }),
     confirmLabel: t("session.switch_confirm.confirm"),
     destructive: false,
@@ -195,6 +201,11 @@ export function AccountPanel() {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletionPreview, setDeletionPreview] = useState<DeletionPreviewState | null>(null);
   const [deleting, setDeleting] = useState(false);
+  /** 注销回了声线清理未完成（503 `voice_provider_unavailable`）：显示部分进度并可只重试未确认项。 */
+  const [voiceCleanupPending, setVoiceCleanupPending] = useState<{
+    cleanup: VoiceCleanupDto;
+    subscriptionTerminated: boolean;
+  } | null>(null);
   const [deletedNotice, setDeletedNotice] = useState<string | null>(null);
   const [exportPending, setExportPending] = useState(false);
   const [exportOrigin, setExportOrigin] = useState<ExportOrigin | null>(null);
@@ -503,9 +514,17 @@ export function AccountPanel() {
     setConfirmingDelete(false);
     setDeletionPreview(null);
     if (result.status === "error") {
+      if (result.error.code === "voice_cleanup_pending") {
+        setVoiceCleanupPending({
+          cleanup: result.error.voice_cleanup,
+          subscriptionTerminated: result.error.subscription_terminated,
+        });
+        return;
+      }
       setLastError(result.error);
       return;
     }
+    setVoiceCleanupPending(null);
     setDeletedNotice(t("delete.done", { count: result.data.billing_retention_years }));
   }, [t]);
 
@@ -568,6 +587,10 @@ export function AccountPanel() {
           onDeleteConfirm={() => void doDelete()}
           deletionPreview={deletionPreview}
           deleting={deleting}
+          voiceCleanup={voiceCleanupPending === null ? null : {
+            ...voiceCleanupPending,
+            onRetry: () => void doDelete(),
+          }}
           accountExport={{
             pending: exportPending,
             origin: exportOrigin,
@@ -587,6 +610,12 @@ export function AccountPanel() {
           syncSection={<SyncSection />}
           webAccess={account.server?.kind === "official" ? (
             <WebAccessControl key={account.phase.profile?.account_id} />
+          ) : null}
+          voices={account.server?.kind === "official" ? (
+            <AccountVoices key={account.phase.profile?.account_id} />
+          ) : null}
+          connectedApps={account.server?.kind === "official" ? (
+            <AccountConnectedApps key={`apps-${account.phase.profile?.account_id}`} />
           ) : null}
           freeQuotaVerify={{
             pending: verifyPending,
@@ -902,10 +931,13 @@ export function SignedInView({
   billing = null,
   syncSection = null,
   webAccess = null,
+  voices = null,
+  connectedApps = null,
   spendCap = null,
   freeQuotaVerify = null,
   deletionPreview = null,
   deleting = false,
+  voiceCleanup = null,
   accountExport = NO_EXPORT,
 }: {
   /** 档案缓存读不出来时为 `null`（会话在、档案丢了，界面不编邮箱）。 */
@@ -938,6 +970,10 @@ export function SignedInView({
   /** 云同步一节自带订阅（`useSyncStatus`），由面板注入，本视图保持纯呈现。 */
   syncSection?: ReactNode;
   webAccess?: ReactNode;
+  /** 声线管理（PRD-22-008，只在官方云）：不依赖语音克隆应用是否安装。 */
+  voices?: ReactNode;
+  /** 「已连接的应用」（PRD-23-002/003，只在官方云）：自成一节，不夹在会话行里。 */
+  connectedApps?: ReactNode;
   /** 本月预付上限（PRD-13-040 ④，面板持有状态）；`null` = 不出现。 */
   spendCap?: Parameters<typeof SpendCapControl>[0] | null;
   /** 「验证付款方式（不扣费）」的状态与动作（纵切 3 C5，面板持有）。 */
@@ -946,6 +982,12 @@ export function SignedInView({
   deletionPreview?: DeletionPreviewState | null;
   /** 删除在途：确认按钮不可再点。 */
   deleting?: boolean;
+  /** 注销回了声线清理未完成：部分进度与只重试未确认项（PRD-22-009）。 */
+  voiceCleanup?: {
+    cleanup: VoiceCleanupDto;
+    subscriptionTerminated: boolean;
+    onRetry: () => void;
+  } | null;
   /** 「导出我的账户数据」的状态与动作（纵切 3 C6，面板持有）。 */
   accountExport?: AccountExportControl;
 }) {
@@ -992,13 +1034,7 @@ export function SignedInView({
           {server ? (
             <FactRow
               label={t("session.server_label")}
-              value={
-                server.kind === "official"
-                  ? t("signin.official")
-                  : server.display_name
-                    ? t("session.server_named", { name: server.display_name, origin: server.origin })
-                    : server.origin
-              }
+              value={serverName(server, t)}
             />
           ) : null}
           {/* 数据处理地域（PRD-13-041）：官方云才标；组织服务器部署在哪由部署方决定。 */}
@@ -1041,9 +1077,12 @@ export function SignedInView({
         {/* 密码只在应用里改（ADR-158 ⑤）：这台保持登录，其余设备退出。 */}
         <ChangePassword />
         {webAccess}
+        {voices}
         {/* 访问权 / 可携带权（PRD-13-020 / PRD-13-041）：冻结的账户照样能导出。 */}
         <AccountExport control={accountExport} origin="account" />
       </section>
+
+      {connectedApps}
 
       {/* 严格本地挡住的在线数据：一处说清，并给回到隐私档的入口；不替用户关掉它，也不自动重试。 */}
       {onlineBlocked ? (
@@ -1173,10 +1212,21 @@ export function SignedInView({
 
       {/* 危险区：不与前三段并排成第四节（ADR-121 ④）。量级差异由**视觉降权**表达——
           分隔线 + 次要色 + 二次确认——而不是靠那句警告去争取注意力。 */}
-      <div className="cloud-account__danger-zone">
+      <div
+        id={`settings-section-${DELETION_SECTION}`}
+        className="cloud-account__danger-zone"
+        tabIndex={-1}
+      >
         <h2 className="cloud-account__danger-title">{t("delete.title")}</h2>
         <p className="luna-settings-panel__desc">{t(confirmingDelete ? "delete.warning" : "delete.warning_short")}</p>
-        {confirmingDelete ? (
+        {voiceCleanup !== null ? (
+          <VoiceCleanupProgress
+            cleanup={voiceCleanup.cleanup}
+            subscriptionTerminated={voiceCleanup.subscriptionTerminated}
+            retrying={deleting}
+            onRetry={voiceCleanup.onRetry}
+          />
+        ) : confirmingDelete ? (
           <>
             {/* 删除之后会怎样：只列适用的几条（纵切 3 C6）。 */}
             {deletionPreview === null ? null : <DeletionConsequences preview={deletionPreview} />}

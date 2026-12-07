@@ -467,6 +467,8 @@
     "teleprompter_toggle_desc": "Instantly hides the teleprompter if it shows up in a recording; press again to bring it back. Only active when the Teleprompter app is installed.",
     "teleprompter_send": "Send to teleprompter",
     "teleprompter_send_desc": "Sends the selected text to the teleprompter; when no selection can be read (as in Google Docs), sends the clipboard text instead. Only active when the Teleprompter app is installed.",
+    "voice_clone_stop": "Stop speaking",
+    "voice_clone_stop_desc": "Works only while a preview is playing or a Meeting Twin meeting is on: instantly silences the sentence being said.",
     "teleprompter_play": "Teleprompter: Start / pause",
     "teleprompter_play_desc": "While the teleprompter is shown: start or pause auto-scroll.",
     "teleprompter_line_up": "Teleprompter: Previous line",
@@ -536,6 +538,8 @@
     "creator_dir_desc": "Where video project folders and swipe entries are stored.",
     "teleprompter_dir": "Teleprompter scripts folder",
     "teleprompter_dir_desc": "Where “New script” and “New from clipboard” save scripts.",
+    "voice_clone_dir": "Voice Clone folder",
+    "voice_clone_dir_desc": "Where \"Save as audio file\" writes.",
     "translate_space_dir_desc": "Source and translated text you confirm in Translate Space is written here.",
     "knowledge_dir_desc": "Used for new topic pages and knowledge maps only. Existing pages are not moved.",
     "attachment_location_desc": "Whether pasted images and files go to the Vault root, next to the note, a subfolder next to the note, or one specific folder.",
@@ -1433,6 +1437,7 @@
       "TRUST_FILE_NOT_ORG_CONFIG": "This is not a Lunarca organization configuration file. Check that you selected the right file.",
       "TRUST_FILE_UNSUPPORTED_VERSION": "This configuration file uses a newer format than this version supports. Update Lunarca first.",
       "TRUST_FILE_BAD_SERVER_URL": "The server address in the file is invalid (expected https://host:port). Check with your administrator.",
+      "TRUST_FILE_OFFICIAL_SERVER": "This file points at Lunarca Cloud, which does not use or accept configuration files. Sign in directly instead.",
       "TRUST_FILE_BAD_PUBKEY": "A signing key in the file is invalid. Ask your administrator for a new file.",
       "TRUST_CREDENTIAL_CLEAR_FAILED": "Clearing the previous sign-in credentials failed. Unlock the system keychain and try again.",
       "TRUST_CLOUD_UNAVAILABLE": "This build does not include the cloud client."
@@ -1518,6 +1523,7 @@
       "chat": "AI chat",
       "creator": "Create",
       "teleprompter": "Teleprompter",
+      "voice_clone": "Voice Clone",
       "apps": "Apps",
       "trash": "Trash",
       "settings": "Settings"

@@ -248,6 +248,8 @@ async fn fill_quota() -> Value {
         "egress_bytes",
         "requests",
         "sync_storage_bytes",
+        // 语音合成的字符计量（协议 v22，TDD-18 §3.6）：服务端要求策略逐维提交。
+        "tts_characters",
     ]
     .iter()
     .map(|dimension| {

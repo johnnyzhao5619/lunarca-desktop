@@ -166,4 +166,13 @@
   .luna-web-panes__pane {
     flex-basis: 100%;
   }
+
+  .luna-web-note__head .luna-web-menu__list {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+
+  .luna-web-note__status {
+    white-space: normal;
+  }
 }

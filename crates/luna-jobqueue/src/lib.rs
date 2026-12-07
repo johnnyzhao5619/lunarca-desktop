@@ -41,7 +41,7 @@ pub use chat_session::{
 };
 pub use queue::{
     AdmissionCapacity, AsrLoadGauge, JobHandle, JobQueue, JobSink, NoopUsageSink, UsageSink,
-    STREAM_ADMISSION_LIMIT, STREAM_ADMISSION_NOTICE,
+    SPEAK_SESSION_LIMIT, STREAM_ADMISSION_LIMIT, STREAM_ADMISSION_NOTICE,
 };
 pub use realtime::{DegradationReason, DegradedEvent, RealtimeSession};
 pub use realtime_translate::{

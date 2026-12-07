@@ -141,12 +141,13 @@ impl CloudConfig {
             .trim_end_matches('/')
             .to_owned();
         let official = official_keys(&api_base);
+        // 编入的官方钥先于钉住的：官方后端的信任锚不能被任何导入或 TOFU 换掉。
         let lease = debug_env(ENV_LEASE_PUBKEY)
-            .or_else(|| pinned.map(|(l, _)| l.to_owned()))
-            .or_else(|| official.map(|(l, _)| l.to_owned()));
+            .or_else(|| official.map(|(l, _)| l.to_owned()))
+            .or_else(|| pinned.map(|(l, _)| l.to_owned()));
         let catalog = debug_env(ENV_CATALOG_PUBKEY)
-            .or_else(|| pinned.map(|(_, c)| c.to_owned()))
-            .or_else(|| official.map(|(_, c)| c.to_owned()));
+            .or_else(|| official.map(|(_, c)| c.to_owned()))
+            .or_else(|| pinned.map(|(_, c)| c.to_owned()));
         Self {
             lease_pubkey: lease.as_deref().and_then(parse_pubkey_hex),
             catalog_pubkey: catalog.as_deref().and_then(parse_pubkey_hex),

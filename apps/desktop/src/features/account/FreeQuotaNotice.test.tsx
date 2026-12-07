@@ -78,6 +78,7 @@ function entitlements(freeQuota: FreeQuotaDto): EntitlementsDto {
     lease_expires_at: null,
     lease_error: null,
     capabilities: null,
+    speak: null,
     billing_standing: { state: "good" },
     free_quota: freeQuota,
   };

@@ -7,11 +7,11 @@
     "language": "语言",
     "languageName": "简体中文",
     "title": "登录 Lunarca",
-    "subtitle": "在浏览器里查看你同步到 Lunarca 云的笔记。笔记在这个页面里解密，服务端看不到内容。",
+    "subtitle": "打开云端笔记，接着读，也接着写。笔记只在浏览器里解密。",
     "email": "邮箱",
     "password": "口令",
     "keep": "保持登录",
-    "keepHint": "只在自己的电脑上勾选：7 天内用过就续期，最长 30 天。不勾选时关闭浏览器即退出。",
+    "keepHint": "仅在自己的设备上勾选。每次使用可续 7 天，最长 30 天。借用设备时，请在用完后退出。",
     "submit": "登录",
     "submitting": "正在登录…",
     "or": "或",
@@ -25,17 +25,17 @@
   },
   "signup": {
     "title": "注册 Lunarca",
-    "subtitle": "注册后就可以在浏览器里写笔记，并同步到你的各台设备。",
+    "subtitle": "先填邮箱，我们会发一封带验证码的邮件。",
     "sendCode": "发送验证码",
-    "codeSent": "验证码已发到 {{email}}，几分钟内会到，也看一下垃圾邮件。",
+    "codeSent": "验证码已发往 {{email}}。等了几分钟还没收到？看看垃圾邮件。",
     "code": "验证码",
-    "verify": "下一步",
+    "verify": "验证邮箱",
     "password": "设置口令",
-    "passwordHint": "至少 {{count}} 位。口令只在这个浏览器里处理，不会发给服务器。",
+    "passwordHint": "至少 {{count}} 个字符。口令只在浏览器里处理。",
     "agree": "创建账户即表示你同意",
     "and": "和",
     "create": "创建账户",
-    "working": "请稍候…",
+    "working": "正在处理…",
     "haveAccount": "已有账户？",
     "backToSignIn": "去登录",
     "badCode": "验证码不对，或已经过期。"
@@ -47,7 +47,7 @@
     "account_exists": "这个邮箱已有账户，请直接登录。",
     "email_domain_not_allowed": "这个邮箱域名不能用来注册，请换一个邮箱。",
     "signup_mail_failed": "验证码邮件发送失败，请稍后再试。",
-    "terms_required": "请先勾选同意条款。",
+    "terms_required": "请先查看服务条款和云隐私政策，再创建账户。",
     "password_invalid": "口令设置失败，请重试。",
     "rate_limited": "尝试次数太多，请稍后再试。",
     "web_access_disabled": "这个账户关闭了网页访问。可以在桌面端「账户」页重新打开。",
@@ -87,26 +87,26 @@
   },
   "signinError": {
     "provider_unavailable": "暂时连不上这个登录方式，请稍后再试，或改用邮箱与口令登录。",
-    "signin_expired": "登录用的时间太久，已经失效。请重新登录。",
-    "account_unavailable": "这个身份还没有 Lunarca 账户。请先下载桌面版注册，再回来登录。",
+    "signin_expired": "登录已过期，请重新登录。",
+    "account_unavailable": "这个账户暂时无法用此方式登录。可以试试邮箱登录，还没有账户可在这里注册。",
     "web_access_disabled": "这个账户关闭了网页访问。可以在桌面端「账户」页重新打开。",
     "unlock_mismatch": "解锁没有成功：登录的不是这个会话的账户，或这个会话已经结束。",
     "generic": "登录没有完成（{{code}}），请重试。"
   },
   "ended": {
-    "web_session_displaced": "你在别处的新登录让这个浏览器退出了：同一个账户最多同时在 5 个浏览器上登录。",
+    "web_session_displaced": "已达到 5 个浏览器的登录上限。你刚在别处登录，这个浏览器已退出。",
     "web_session_revoked": "这个浏览器的登录已在别处退出或被吊销，请重新登录。"
   },
   "lock": {
-    "title": "已锁定",
-    "body": "空闲太久，这个页面已锁定，笔记已从屏幕上清除。验证身份后在原处继续。",
+    "title": "笔记已锁定",
+    "body": "页面闲置后已自动锁定，笔记已隐藏。解锁后可以接着写。",
     "account": "账户：{{email}}",
     "unlock": "解锁",
     "unlocking": "正在解锁…",
     "google": "用 Google 解锁",
     "facebook": "用 Facebook 解锁",
     "signOut": "退出登录",
-    "sealed": "有 {{count}} 篇笔记的改动还没存到云端，已加密留在这个页面。解锁后会接着保存，请先别关闭或刷新这个页面。"
+    "sealed": "请保留此页，别关闭或刷新。{{count}} 篇笔记的改动已加密暂存在本页，解锁后会继续保存到云端。"
   },
   "header": {
     "account": "账户与会话",
@@ -114,10 +114,10 @@
   },
   "vaults": {
     "title": "选择笔记库",
-    "empty": "还没有笔记库。新建一个，就可以开始写了。",
+    "empty": "给笔记找个家。新建一个笔记库，就能开始写。",
     "create": "新建笔记库",
     "defaultName": "我的笔记",
-    "welcomeBody": "# 欢迎使用 Lunarca\n\n这篇笔记保存在你的云端笔记库里，改动会自动保存。从左侧新建笔记，直接开始写。\n\n想把笔记存成电脑上的 Markdown 文件？安装 Lunarca 桌面应用，登录同一个账户就行。\n",
+    "welcomeBody": "# 欢迎使用 Lunarca\n\n有个念头？直接写在这里，改动会自动存到云端。想另起一篇，点「新建笔记」。\n\n想在电脑上保留 Markdown 文件？在 Lunarca 桌面端登录同一账户，开启笔记同步。\n",
     "notEntitledTitle": "你的方案不含云同步",
     "notEntitled": "网页版显示的是同步到 Lunarca 云的笔记。在桌面端「账户」页开通含云同步的方案并开启同步后，就能在这里查看。",
     "unnamed": "无法显示库名",
@@ -133,44 +133,46 @@
     "inFolder": "新建在「{{folder}}」里",
     "inRoot": "新建在库的根目录",
     "tags": "标签",
-    "trash": "最近删除"
+    "trash": "回收站"
   },
   "search": {
     "label": "搜索标题与路径",
     "placeholder": "搜索标题与路径",
-    "empty": "没有找到匹配的笔记。",
+    "empty": "标题和路径里都没找到。试试别的词，或搜索正文。",
     "fulltext": "搜索正文",
-    "fulltextPlaceholder": "搜索笔记正文"
+    "fulltextPlaceholder": "搜索笔记正文",
+    "failed": "未能搜索标题和路径。请重试。"
   },
   "tree": {
-    "empty": "这个库里还没有笔记。"
+    "empty": "笔记库还是空的。"
   },
   "reader": {
-    "empty": "从左边选一篇笔记来阅读。",
+    "imageFailed": "无法预览「{{name}}」。可以重试，或下载原图。",
+    "empty": "选一篇笔记，接着读或写。",
     "loading": "正在载入…",
-    "mediaHint": "请在桌面端播放",
+    "mediaHint": "这段媒体可以在 Lunarca 桌面端播放。",
     "fileMeta": "{{name}} · {{size}}",
     "back": "返回笔记列表",
     "copy": "复制",
     "copied": "已复制",
-    "diagramTimeout": "渲染超时",
+    "diagramTimeout": "图表加载超时",
     "download": "下载",
     "downloading": "正在下载…"
   },
   "fulltext": {
-    "privacy": "搜索在你的浏览器里完成：第一次用时，会把这个库全部笔记的正文下载到本页、在本页里建索引；不写入任何存储，关闭页面即丢弃。",
-    "start": "下载正文并建索引",
+    "privacy": "正文搜索和标签需要下载这个库里所有笔记的正文。索引只在当前页的内存中，关闭页面即清除。",
+    "start": "下载正文并建立索引",
     "progress": "正在下载正文 {{done}} / {{total}}",
     "cancel": "取消",
     "failed": "没能建好索引：{{reason}}",
-    "empty": "正文里没有找到匹配的内容。",
-    "summary": "{{notes}} 篇笔记里共 {{matches}} 处匹配",
+    "empty": "正文里没有这个词。试试更短的关键词。",
+    "summary": "{{notes}} 篇笔记，{{matches}} 处匹配",
     "truncated": "匹配的笔记太多，只列出最近修改的这些。",
     "moreLines": "这篇还有更多匹配",
     "line": "第 {{line}} 行"
   },
   "tags": {
-    "empty": "这个库里还没有标签。",
+    "empty": "这里还没有标签。在笔记里写个 #灵感 试试。",
     "count": "{{count}} 篇",
     "aiOnly": "AI",
     "aiOnlyHint": "只由 AI 提炼的标签",
@@ -179,8 +181,8 @@
     "none": "没有带这个标签的笔记。"
   },
   "trash": {
-    "hint": "云端保留期内删除的文件，最近删除的在前。恢复后，各台设备上都会重新出现。",
-    "empty": "最近没有删除的文件。",
+    "hint": "这里保留最近删除的文件。保留期内恢复，文件会同步回各台设备。",
+    "empty": "回收站是空的。",
     "deletedAt": "删除于 {{time}}",
     "restore": "恢复",
     "expired": "已过保留期，无法恢复",
@@ -191,7 +193,7 @@
   "history": {
     "open": "版本历史",
     "title": "「{{name}}」的版本历史",
-    "hint": "云端保留期内的版本，新的在前。「恢复为新版本」会以那一版的内容保存一个新版本，现在的内容仍留在历史里。",
+    "hint": "云端保留期内的版本按时间倒序排列。恢复旧版会生成新版本，当前内容仍可在历史中找到。",
     "back": "返回笔记",
     "empty": "还没有别的版本。",
     "loading": "正在载入…",
@@ -203,39 +205,39 @@
     "webUnknown": "网页",
     "webUnknownCurrent": "网页（这个浏览器）",
     "other": "其他设备",
-    "view": "查看",
+    "view": "预览",
     "viewing": "正在查看版本 {{rev}}（只读）",
     "restore": "恢复为新版本",
-    "restored": "已恢复为新版本（版本 {{rev}}）。",
+    "restored": "已用版本 {{rev}} 的内容生成新版本。",
     "notText": "这一版不是文本，网页上不能查看。"
   },
   "upload": {
     "uploading": "正在上传附件…",
-    "done": "附件已上传。",
+    "done": "「{{name}}」的附件已上传。",
     "failed": "附件没能上传：{{reason}}",
-    "cancelled": "笔记已切换，上传的附件没有插入，已删除。",
-    "saveFirst": "笔记还没有保存，附件没有上传。"
+    "cancelled": "附件链接没有插入这篇笔记。",
+    "saveFirst": "请等笔记保存后再上传附件。"
   },
   "account": {
     "title": "账户与会话",
     "signedInAs": "已登录：{{email}}",
     "webAccess": "允许在网页上访问我的笔记",
-    "webAccessHint": "关掉后，所有浏览器上的网页登录立即退出（包括这一个），之后也不能再用网页登录。可以在桌面端「账户」页重新打开。",
-    "webAccessConfirm": "关掉网页访问？所有浏览器上的网页登录会立即退出，包括这一个。",
-    "sessions": "网页会话",
-    "sessionsHint": "同一个账户最多同时在 {{max}} 个浏览器上登录；再登录一个时，最久没用的那个会自动退出。",
+    "webAccessHint": "关闭会立即退出所有浏览器，并暂停网页登录。要重新开启，请到桌面端的「账户」。",
+    "webAccessConfirm": "关闭网页访问？",
+    "sessions": "已登录的浏览器",
+    "sessionsHint": "最多可同时登录 {{max}} 个浏览器。超过上限时，最久没用的浏览器会退出。",
     "current": "当前浏览器",
     "unknownBrowser": "未知浏览器",
     "browserOs": "{{browser}} · {{os}}",
     "lastSeen": "最近使用：{{time}}",
     "keepSignedIn": "保持登录",
-    "revoke": "退出这个会话",
+    "revoke": "退出此会话",
     "revokeAll": "退出全部网页会话",
     "revokeAllConfirm": "退出全部网页会话？包括这个浏览器。",
-    "idle": "空闲锁定",
-    "idleHint": "空闲到这个时长就锁定这个页面，需要重新验证身份。只保存在这个浏览器里。",
+    "idle": "闲置后锁定",
+    "idleHint": "锁定后需要验证身份才能继续。此设置只对当前浏览器有效。",
     "idleOption": {
-      "auto": "默认（未勾选保持登录时 30 分钟）",
+      "auto": "默认（30 分钟，保持登录时不锁定）",
       "15m": "15 分钟",
       "1h": "1 小时",
       "4h": "4 小时",
@@ -261,36 +263,37 @@
     "confirm": "确定"
   },
   "note": {
-    "placeholder": "开始输入…",
+    "placeholder": "先写一句，标题可以晚点想…",
     "untitled": "未命名",
     "conflictLabel": "冲突 网页",
     "status": {
       "saved": "已保存",
       "saving": "保存中…",
-      "offline": "离线，改动暂存在本页",
+      "offline": "离线 · 改动仅留在本页，请保持页面打开",
       "failed": "保存失败：{{reason}}"
     },
     "actions": {
       "rename": "改名",
       "move": "移动",
-      "delete": "删除"
+      "delete": "删除",
+      "menu": "文件操作"
     },
     "readOnly": {
-      "sync_quota_exceeded": "云端容量已满，笔记现在只读。删除笔记可以腾出空间；没能保存的改动还留在这一页。",
-      "sync_read_only": "这个库现在只读：可以阅读，不能修改或删除。没能保存的改动还留在这一页。",
-      "account_frozen": "账户已冻结：笔记只读，不能修改或删除。没能保存的改动还留在这一页。",
+      "sync_quota_exceeded": "云端空间已满。可删除笔记腾出空间。未保存的改动仅留在本页。",
+      "sync_read_only": "笔记库只读，无法修改或删除笔记。未保存的改动仅留在本页。",
+      "account_frozen": "账户已冻结，无法修改或删除笔记。未保存的改动仅留在本页。",
       "generic": "笔记现在只读（{{code}}）。没能保存的改动还留在这一页。"
     },
     "gone": "这篇在别处被删除了。没保存的改动还在这一页，保存就会把它恢复。",
     "remote": {
-      "body": "别处改了这篇，而这一页还有没保存的改动。",
+      "body": "另一处也修改了这篇笔记。本页还有未保存的改动。",
       "compare": "查看对比",
       "hideCompare": "收起对比",
       "merge": "合并",
       "saveMine": "另存我的这份"
     },
     "compare": {
-      "caption": "标 − 的行是别处那一版，标 + 的行是这一页还没保存的改动。",
+      "caption": "− 是另一处已保存的内容，+ 是本页未保存的改动。",
       "same": "两边的内容一样。",
       "degraded": "改动太多，没法逐行比，下面按整段替换显示。"
     },
@@ -300,7 +303,7 @@
       "dismiss": "关闭"
     },
     "conflict": {
-      "body": "两边改了同一段，两份都在：这一篇现在是别处的版本，你的改动另存为「{{path}}」。",
+      "body": "两处改了同一段，两份都已保留。当前显示另一处的版本，你的改动在「{{path}}」。",
       "show": "打开我的这份",
       "dismiss": "知道了"
     },
@@ -312,39 +315,50 @@
     "folder": {
       "title": "新建文件夹",
       "label": "文件夹名",
-      "hint": "空文件夹不同步：文件夹在放进第一篇笔记时才出现在各台设备上。这里会在新文件夹里新建一篇笔记。",
-      "confirm": "新建"
+      "hint": "会在新文件夹里创建一篇笔记。有了第一篇笔记，文件夹才能同步到其他设备。",
+      "confirm": "创建文件夹和笔记"
     },
     "rename": {
       "title": "改名",
-      "label": "新名字",
+      "label": "新文件名",
       "confirm": "改名"
     },
     "move": {
       "title": "移到…",
       "label": "目标文件夹",
       "root": "库的根目录",
-      "confirm": "移动"
+      "confirm": "移动",
+      "occupied": "目标文件夹已有同名文件。换个文件夹，或先给笔记改名。"
     },
     "delete": {
       "title": "删除「{{name}}」？",
-      "body": "笔记会进各台设备的 Lunarca 回收站，在那里可以恢复。",
-      "confirm": "删除",
-      "changedElsewhere": "没有删除：这篇刚在别处改过。先看看新的版本，再决定要不要删。"
+      "body": "这篇笔记会从所有同步设备移入回收站。保留期内可以恢复。",
+      "confirm": "移入回收站",
+      "changedElsewhere": "另一处刚修改了这篇笔记。请先查看最新版本，再决定是否删除。"
     },
     "signOutUnsaved": {
       "title": "还有没保存的改动",
       "body": "有 {{count}} 篇笔记的改动还没存到云端。现在退出，这些改动会丢失。",
       "confirm": "仍然退出"
-    }
+    },
+    "mode": {
+      "edit": "编辑",
+      "read": "阅读",
+      "source": "源码",
+      "live": "可视编辑"
+    },
+    "currentPath": "当前文件：{{path}}"
   },
   "unsaved": {
     "title": "登录已结束",
     "lockedTitle": "页面已锁定",
-    "body": "下面这些笔记的改动没来得及保存到云端。复制下来，重新登录后再贴回去。",
-    "copy": "复制",
+    "body": "这些改动还没存到云端。请逐篇复制，每复制一篇就粘贴到安全的位置，再继续。",
+    "copy": "复制改动",
     "copied": "已复制",
     "continue": "去登录",
-    "continueLocked": "去解锁"
+    "continueLocked": "去解锁",
+    "copyFailed": "复制失败。请允许浏览器复制，然后重试。",
+    "discard": "放弃未复制的改动",
+    "discardHint": "还有草稿没有复制。继续后，本页将清除这些改动。"
   }
 }

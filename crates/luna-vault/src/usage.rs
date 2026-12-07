@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Result, VaultError};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE usage_records (
@@ -23,6 +23,7 @@ CREATE TABLE usage_records (
     audio_seconds REAL,
     tokens_in INTEGER,
     tokens_out INTEGER,
+    characters INTEGER,
     est_cost_minor INTEGER,
     terminal_status TEXT NOT NULL,
     output_truncated TEXT,
@@ -196,8 +197,8 @@ impl UsageStore {
             "INSERT INTO usage_records (
                 job_id, origin, capability, provider_id, model_id, audio_seconds,
                 tokens_in, tokens_out, est_cost_minor, terminal_status, output_truncated,
-                service_class, error_code, finished_at_ms, provider_location
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                service_class, error_code, finished_at_ms, provider_location, characters
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 record.job_id.to_string(),
                 enum_to_str(&record.origin)?,
@@ -216,6 +217,7 @@ impl UsageStore {
                 record
                     .provider_location
                     .map(luna_core::ProviderLocation::as_str),
+                record.usage.characters.map(i64::from),
             ],
         )
         .map_err(map_sqlite)?;
@@ -367,7 +369,7 @@ impl UsageStore {
             .prepare(
                 "SELECT job_id, origin, capability, provider_id, model_id, audio_seconds,
                     tokens_in, tokens_out, est_cost_minor, terminal_status, output_truncated,
-                    service_class, error_code, finished_at_ms, provider_location
+                    service_class, error_code, finished_at_ms, provider_location, characters
                  FROM usage_records
                  WHERE finished_at_ms >= ?1 AND finished_at_ms <= ?2
                  ORDER BY finished_at_ms DESC, id DESC
@@ -523,7 +525,7 @@ fn try_init_db(path: &Path) -> Result<()> {
 /// **是一张表而不是一串 `match` 分支**：分支写法要为每个起点版本各抄一遍后续步骤，
 /// 而抄漏一步的表现是「从 v1 直接升到 v3 的库少一列」——只有那一批用户会遇到，
 /// 且直到读取时才炸。表驱动让「从哪来」只影响筛选条件，不影响步骤本身。
-const SCHEMA_STEPS: [(i64, &str); 7] = [
+const SCHEMA_STEPS: [(i64, &str); 8] = [
     (
         2,
         "ALTER TABLE usage_records ADD COLUMN output_truncated TEXT",
@@ -573,6 +575,8 @@ const SCHEMA_STEPS: [(i64, &str); 7] = [
         7,
         "ALTER TABLE usage_records ADD COLUMN provider_location TEXT",
     ),
+    // v8：语音合成的字符数（TDD-18 §6.3）。历史行留空。
+    (8, "ALTER TABLE usage_records ADD COLUMN characters INTEGER"),
 ];
 
 /// 这一步是不是「列已经在场」——加列必须幂等，理由见 [`add_missing_columns`]。
@@ -658,6 +662,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageRecord> {
             audio_seconds: row.get(5)?,
             tokens_in: row.get::<_, Option<i64>>(6)?.map(|v| v as u32),
             tokens_out: row.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+            characters: row.get::<_, Option<i64>>(15)?.map(|v| v as u32),
             est_cost: est_cost_minor.map(|minor_units| Money { minor_units }),
         },
         terminal_status: row.get(9)?,

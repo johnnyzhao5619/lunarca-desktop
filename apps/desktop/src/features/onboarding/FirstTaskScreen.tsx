@@ -6,7 +6,7 @@ import { commands, events } from "../../ipc/bindings";
 import { PermissionResumeBanner } from "./PermissionResumeBanner";
 import { vaultErrorText } from "../../lib/vault-error";
 import { VaultEditor } from "../editor/VaultEditor";
-import { flushEditorSaves } from "../editor/editor-save-guard";
+import { withEditorSaveGuard } from "../editor/editor-save-guard";
 import { useProcessingQueueSelector } from "../processing/use-processing-queue";
 
 interface FirstTaskScreenProps {
@@ -70,14 +70,13 @@ export function FirstTaskScreen({ onEnter, onSetup }: FirstTaskScreenProps) {
     return () => void drop.then((dispose) => dispose());
   }, [busy, note, t]);
 
-  async function run(action: () => Promise<void>) {
-    if (locked.current || busy) return;
+  async function run(action: () => Promise<void>, allowQueuedTask = false) {
+    if (locked.current || (busy && !allowQueuedTask)) return;
     locked.current = true;
     setSubmitting(true);
     setError(null);
     try {
-      if (!(await flushEditorSaves())) return;
-      await action();
+      if (!(await withEditorSaveGuard(action))) setError(t("first_screen.save_blocked"));
     } catch {
       setError(t("first_screen.action_error"));
     } finally {
@@ -124,11 +123,21 @@ export function FirstTaskScreen({ onEnter, onSetup }: FirstTaskScreenProps) {
     }
   }
 
-  async function openResult() {
+  async function enterWorkspace() {
     const current = await commands.vaultStatus();
-    if (!note || current.root !== submission?.root || !(await onEnter(note))) {
-      setError(t("first_screen.action_error"));
+    if (submission && current.root !== submission.root) {
+      setError(t("first_screen.vault_changed"));
+      return;
     }
+    if (!current.open || (folder && current.root !== folder)) {
+      const target = folder || suggestion;
+      if (!target) {
+        await chooseFolder(true);
+        return;
+      }
+      if (!(await bind(target))) return;
+    }
+    if (!(await onEnter(note ?? undefined))) setError(t("first_screen.action_error"));
   }
 
   async function chooseFolder(enter: boolean) {
@@ -146,16 +155,117 @@ export function FirstTaskScreen({ onEnter, onSetup }: FirstTaskScreenProps) {
     }
   }
 
+  const audioControls = (
+    <div className="luna-first-task__document">
+      <strong>{media?.split(/[/\\]/u).pop() ?? t("first_screen.sample")}</strong>
+      {!media && sampleAvailable && (
+        <>
+          <audio controls preload="metadata" src={sampleAudio} aria-label={t("first_screen.sample")} />
+          <p className="luna-onboarding__hint">{t("step.first_task.clip_credit")}</p>
+        </>
+      )}
+      <div className="luna-first-task__row">
+        <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
+          onClick={() => void run(async () => {
+            const picked = await commands.pickFile();
+            if (picked.status === "error") throw new Error();
+            if (picked.data) chooseMedia(picked.data);
+          })}>
+          {t("first_screen.pick_audio")}
+        </button>
+        {media && sampleAvailable && (
+          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
+            onClick={() => void run(async () => {
+              setMedia(null);
+              setSubmission(null);
+              setMovedNote(null);
+            })}>
+            {t("first_screen.use_sample")}
+          </button>
+        )}
+      </div>
+      {!note && <p role="status">{t(submission && busy ? "first_screen.processing" : "first_screen.placeholder")}</p>}
+      {submission && busy && task?.notify_in_background != null && (
+        <div className="luna-first-task__row">
+          <button type="button" className="luna-btn luna-btn--secondary"
+            aria-pressed={task.notify_in_background}
+            onClick={() => void toggleCompletionReminder()}>
+            {t("first_screen.completion_reminder")}
+          </button>
+          {task.notify_in_background && (
+            <button type="button" className="luna-btn luna-btn--secondary"
+              onClick={() => void commands.openPermissionSettings("notification")}>
+              {t("first_screen.notification_settings")}
+            </button>
+          )}
+        </div>
+      )}
+      {(status === "failed" || status === "cancelled") && (
+        <p role="alert" className="luna-onboarding__error">{t("first_screen.import_error")}</p>
+      )}
+    </div>
+  );
+
   return (
     <main className="luna-onboarding-viewport luna-first-task-viewport">
       <section className="luna-first-task" aria-labelledby="first-task-title">
-        <PermissionResumeBanner inline />
         <header className="luna-first-task__row luna-first-task__header">
-          <h1 id="first-task-title">{t("first_screen.title")}</h1>
-          <button type="button" className="luna-btn luna-btn--secondary" onClick={onSetup}>
-            {t("first_screen.setup")}
-          </button>
+          <div>
+            <h1 id="first-task-title" aria-live="polite">{t(note ? "first_screen.saved" : "title")}</h1>
+            <p className="luna-onboarding__hint">{t(note ? "first_screen.open_result_hint" : "first_screen.welcome_hint")}</p>
+          </div>
+          <div className="luna-first-task__row">
+            <button type="button" className="luna-btn luna-btn--primary" disabled={submitting}
+              onClick={() => void run(enterWorkspace, true)}>{t("first_screen.continue")}</button>
+            <button type="button" className="luna-btn luna-btn--secondary" onClick={onSetup}>{t("first_screen.setup")}</button>
+          </div>
         </header>
+        {error && <p role="alert" className="luna-onboarding__error">{error}</p>}
+        <PermissionResumeBanner inline />
+        {note && (
+          <>
+            <div className="luna-first-task__editor">
+              <VaultEditor path={note} onStatus={setEditorStatus} onSavedPath={setMovedNote} />
+            </div>
+            {editorStatus && <p role="status">{editorStatus}</p>}
+          </>
+        )}
+        {note ? (
+          <details className="luna-first-task__other">
+            <summary>{t("first_screen.recording_details")}</summary>
+            {audioControls}
+            <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
+              onClick={() => void run(async () => {
+                const current = await commands.vaultStatus();
+                if (current.root !== submission?.root) throw new Error();
+                const result = await commands.revealVaultPath(note);
+                if (result.status === "error") setError(vaultErrorText(result.error));
+              })}>
+              {t("common:menu.revealInFileManager")}
+            </button>
+          </details>
+        ) : (
+          <>
+            <h2>{t("first_screen.title")}</h2>
+            {audioControls}
+          </>
+        )}
+        <div className="luna-first-task__row">
+          <span className="luna-first-task__folder">{t("first_screen.save_to", { path: folder || suggestion })}</span>
+          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
+            onClick={() => void run(() => chooseFolder(false))}>{t("first_screen.change_folder")}</button>
+        </div>
+        <div className="luna-first-task__row">
+          {!note && (
+            <button type="button" className="luna-btn luna-btn--secondary"
+              disabled={busy || !(folder || suggestion) || (!sampleAvailable && media === null)}
+              onClick={() => void run(submit)}>
+              {t("first_screen.transcribe")}
+            </button>
+          )}
+          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
+            onClick={() => void run(() => chooseFolder(true))}>{t("first_screen.open_vault")}</button>
+        </div>
         {!note && (
           <div className="luna-first-task__row">
             <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
@@ -166,97 +276,6 @@ export function FirstTaskScreen({ onEnter, onSetup }: FirstTaskScreenProps) {
             <span className="luna-onboarding__hint">{t("first_screen.prepare_recording_hint")}</span>
           </div>
         )}
-
-        <div className="luna-first-task__document">
-          <strong>{media?.split(/[/\\]/u).pop() ?? t("first_screen.sample")}</strong>
-          {!media && sampleAvailable && (
-            <>
-              <audio controls preload="metadata" src={sampleAudio} aria-label={t("first_screen.sample")} />
-              <p className="luna-onboarding__hint">{t("step.first_task.clip_credit")}</p>
-            </>
-          )}
-          <div className="luna-first-task__row">
-            <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
-              onClick={() => void run(async () => {
-                const picked = await commands.pickFile();
-                if (picked.status === "error") throw new Error();
-                if (picked.data) chooseMedia(picked.data);
-              })}>
-              {t("first_screen.pick_audio")}
-            </button>
-            {media && sampleAvailable && (
-              <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
-                onClick={() => void run(async () => {
-                  setMedia(null);
-                  setSubmission(null);
-                  setMovedNote(null);
-                })}>
-                {t("first_screen.use_sample")}
-              </button>
-            )}
-          </div>
-          <p role="status">
-            {t(note ? "first_screen.saved" : busy ? "first_screen.processing" : "first_screen.placeholder")}
-          </p>
-          {submission && busy && task?.notify_in_background != null && (
-            <div className="luna-first-task__row">
-              <button type="button" className="luna-btn luna-btn--secondary"
-                aria-pressed={task.notify_in_background}
-                onClick={() => void toggleCompletionReminder()}>
-                {t("first_screen.completion_reminder")}
-              </button>
-              {task.notify_in_background && (
-                <button type="button" className="luna-btn luna-btn--secondary"
-                  onClick={() => void commands.openPermissionSettings("notification")}>
-                  {t("first_screen.notification_settings")}
-                </button>
-              )}
-            </div>
-          )}
-          {(status === "failed" || status === "cancelled") && (
-            <p role="alert" className="luna-onboarding__error">{t("first_screen.import_error")}</p>
-          )}
-        </div>
-
-        {note && (
-          <>
-            <div className="luna-first-task__row">
-              <button type="button" className="luna-btn luna-btn--primary" disabled={busy}
-                onClick={() => void run(openResult)}>
-                {t("first_screen.continue")}
-              </button>
-              <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
-                onClick={() => void run(async () => {
-                  const current = await commands.vaultStatus();
-                  if (current.root !== submission?.root) throw new Error();
-                  const result = await commands.revealVaultPath(note);
-                  if (result.status === "error") setError(vaultErrorText(result.error));
-                })}>
-                {t("common:menu.revealInFileManager")}
-              </button>
-            </div>
-            <div className="luna-first-task__editor">
-              <VaultEditor path={note} onStatus={setEditorStatus} onSavedPath={setMovedNote} />
-            </div>
-            {editorStatus && <p role="status">{editorStatus}</p>}
-          </>
-        )}
-        <div className="luna-first-task__row">
-          <span className="luna-first-task__folder">{t("first_screen.save_to", { path: folder || suggestion })}</span>
-          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
-            onClick={() => void run(() => chooseFolder(false))}>{t("first_screen.change_folder")}</button>
-        </div>
-        <div className="luna-first-task__row">
-          {!note && (
-            <button type="button" className="luna-btn luna-btn--primary"
-              disabled={busy || !(folder || suggestion) || (!sampleAvailable && media === null)}
-              onClick={() => void run(submit)}>
-              {t("first_screen.transcribe")}
-            </button>
-          )}
-          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy}
-            onClick={() => void run(() => chooseFolder(true))}>{t("first_screen.open_vault")}</button>
-        </div>
         <details className="luna-first-task__other">
           <summary>{t("first_screen.other_tasks")}</summary>
           <div className="luna-first-task__row">
@@ -278,7 +297,6 @@ export function FirstTaskScreen({ onEnter, onSetup }: FirstTaskScreenProps) {
               })}>{t("first_screen.record")}</button>
           </div>
         </details>
-        {error && <p role="alert" className="luna-onboarding__error">{error}</p>}
       </section>
     </main>
   );

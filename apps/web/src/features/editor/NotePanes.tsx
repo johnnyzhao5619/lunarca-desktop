@@ -25,6 +25,10 @@ export interface NotePanesProps {
   registry: SessionRegistry;
   file: FileSummary;
   mode: EditorMode;
+  compact: boolean;
+  jump?: { fileId: string; line: number } | null;
+  onJumpHandled?(): void;
+  onHistory(file: FileSummary): void;
   onModeChange(mode: EditorMode): void;
   readOnly: string | null;
   onOpenPath(path: string): void;
@@ -45,6 +49,8 @@ export function NotePanes(props: NotePanesProps) {
     setActive("main");
   }, [file.file_id]);
 
+  useEffect(() => { if (props.jump) setActive("main"); }, [props.jump]);
+
   async function openCopy(copy: WrittenFile) {
     const summary = await client.call("file_by_path", { path: copy.path }).catch(() => null);
     setCompanion({
@@ -57,6 +63,8 @@ export function NotePanes(props: NotePanesProps) {
     host: props.host,
     registry: props.registry,
     mode: props.mode,
+    compact: props.compact,
+    onHistory: props.onHistory,
     onModeChange: props.onModeChange,
     readOnly: props.readOnly,
     onOpenPath: props.onOpenPath,
@@ -81,6 +89,8 @@ export function NotePanes(props: NotePanesProps) {
         <NoteEditor
           {...editorProps}
           file={file}
+          jump={props.jump}
+          onJumpHandled={props.onJumpHandled}
           onConflictCopy={(copy) => void openCopy(copy)}
           onDelete={props.onDelete}
         />

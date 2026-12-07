@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 官网发布用的 macOS 安装包（客户端分发 D3，TDD-13 §5）。不加入 Apple Developer Program：没有
+# 官网发布用的 macOS 安装包（TDD-13 §5）。不加入 Apple Developer Program：没有
 # Developer ID 与公证，签名用本机那张固定的自签证书（与 build-and-run.sh 同一份签法），自动更新
 # 用发布者自己的 minisign 密钥（tauri-plugin-updater）。构建与签名都在所有者的 Mac 上做，不进 CI。
 #
-# 产物（本脚本不联网：源码快照由 scripts/publish-source-snapshot.sh 推到公开仓，安装包由 vps-edge 的
-# scripts/publish-lunarca-release.sh 传到 https://lunarca.app/releases/，先源码后安装包）：
+# 本脚本不联网。发布顺序是先源码后安装包：scripts/publish-source-snapshot.sh 先把源码快照推到公开仓
+# johnnyzhao5619/lunarca-desktop；vps-edge 的 scripts/publish-lunarca-release.sh 再把整个产物目录传到
+# https://lunarca.app/releases/（应用内更新读那里的 latest.json 与更新包）；官网下载页链的是公开仓同名
+# GitHub Release（v<版本>）里的 DMG 与 SHA256SUMS，由发布者上传到该 Release。产物：
 #   <输出>/latest.json                              更新清单（应用检查更新时读它）
-#   <输出>/<版本>/Lunarca_<版本>_aarch64.dmg          首次安装用（官网下载页链到它）
+#   <输出>/<版本>/Lunarca_<版本>_aarch64.dmg          首次安装用（另传到 GitHub Release，官网下载页链到那里）
 #   <输出>/<版本>/Lunarca_<版本>_aarch64.app.tar.gz   自动更新包（.sig 是它的 minisign 签名）
-#   <输出>/<版本>/SHA256SUMS
+#   <输出>/<版本>/SHA256SUMS                         校验值（同样另传到 GitHub Release）
 #
 # 两种用法：
 #   scripts/release-macos.sh --notes <发布说明.txt>

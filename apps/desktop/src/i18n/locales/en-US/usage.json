@@ -31,7 +31,8 @@
   "embed": "Embed",
   "diarize": "Speaker diarization",
   "ocr": "Text recognition",
-  "custom": "Custom"
+  "custom": "Custom",
+  "speak": "Speech synthesis"
  },
  "origin": {
   "popup_translate": "Popup translate",
@@ -49,7 +50,8 @@
   "ingest": "File into topic",
   "embed": "Semantic index",
   "checkup": "Knowledge checkup",
-  "self_check": "Self-check"
+  "self_check": "Self-check",
+  "voice_clone": "Voice clone"
  },
  "termstatus": {
   "finished": "Completed",

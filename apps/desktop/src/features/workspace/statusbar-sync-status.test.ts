@@ -31,6 +31,7 @@ function overview(vaults: VaultSyncDto[], overrides: Partial<SyncOverviewDto> = 
     read_only: null,
     large_paused: null,
     account_frozen: false,
+    account_erasing: false,
     vaults,
     ...overrides,
   };
@@ -106,6 +107,13 @@ describe("projectStatusBarSync", () => {
         overview([vault({ phase: "error", last_error: "network" })], { account_frozen: true }),
       ).kind,
     ).toBe("account_frozen");
+  });
+
+  it("账户正在注销（TDD-18 §4.4）：与冻结分开说，Rust 已判好是哪一种", () => {
+    expect(projectStatusBarSync(overview([vault()], { account_erasing: true })).kind).toBe(
+      "account_erasing",
+    );
+    expect(projectStatusBarSync(overview([vault()])).kind).not.toBe("account_erasing");
   });
 
   it("全部暂停，或选中的每个库都单独暂停了，才算暂停", () => {

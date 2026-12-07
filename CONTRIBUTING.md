@@ -26,7 +26,9 @@ Rust 版本由 `rust-toolchain.toml` 钉死，Node 版本由 `.nvmrc` 钉死—�
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo nextest run --workspace --profile ci  # CI 用的命令（需安装 cargo-nextest）
+cargo test --workspace --doc                # CI 用的文档测试
+cargo test --workspace                      # 本地等价命令：不装 nextest 时用它代替上面两条
 npm --prefix apps/desktop run typecheck
 npm --prefix apps/desktop run lint
 npm --prefix apps/desktop run lint:css
@@ -64,13 +66,13 @@ cargo run -p luna-app --bin export-bindings
 ## 改文档的规矩
 
 - **DRY**：某个决策只在它的归属文档里修改，其他文档**指向它、不复制**。发现复制即为待收口的债。
-- **先改规格再改实现**：规格变了先改 PRD/TDD，路线图只更新阶段状态。
+- **涉及行为变更先开 issue 讨论**：规格不随本仓分发，由维护者同步。
 - **假设要标注**：需求未明确、由你判断的地方，统一写 `> 假设：…（理由：…）`。
 - 文档用中文；代码标识符、命令、crate 名、Token 与 i18n key 用英文。
 
 ## 关于「验证」的一条硬约定
 
-**不要把 headless 全绿写成已验收。** 需要真实硬件、系统权限、本地模型或跨启动行为才能确认的结论，只有在真机上跑过才算数；没跑过就在 PR 里明写「未验」，说明为什么没跑。这条在本仓库被违反过多次，代价一律是返工。
+**不要把 headless 全绿写成已验收。** 需要真实硬件、系统权限、本地模型或跨启动行为才能确认的结论，只有在真机上跑过才算数；没跑过就在 PR 里明写「未验」，说明为什么没跑。
 
 ## Pull Request
 
@@ -84,5 +86,5 @@ cargo run -p luna-app --bin export-bindings
 ## 许可证与 CLA
 
 - 本仓库以 [AGPL v3](LICENSE) 发行；版权归属见 [COPYRIGHT](COPYRIGHT)，开源版与商业版的边界承诺见 [LICENSE_FAQ.md](LICENSE_FAQ.md)。
-- 项目计划以「AGPL 开源版 + 闭源商业版」双许可发行（ADR-029、TDD-12 §7）。为保持双许可的法律有效性，**外部代码贡献须先签署 CLA**（你保留版权，授予项目方再许可权，草案见 [docs/legal/CLA.md](docs/legal/CLA.md)）。**CLA 签署机制上线前，暂不合并外部代码 PR**——issue、讨论与文档反馈一如既往欢迎。
+- 版权人保留对自有代码另行授予商业许可（双许可）的权利，这不减损任何人依 AGPL v3 享有的自由（见 [COPYRIGHT](COPYRIGHT)，ADR-029、TDD-12 §7）。**外部代码贡献须先签署 CLA**：你保留版权，授予项目方永久、不可撤销的再许可权（含商业与专有许可条款），使双许可对含你贡献的代码同样成立；CLA 目前是未生效的草案，见 [docs/legal/CLA.md](docs/legal/CLA.md)。**CLA 签署机制上线前，暂不合并外部代码 PR**——issue、讨论与文档反馈一如既往欢迎。
 - 任何新增依赖、模型或字体都必须过 License 核查（`cargo deny check`），与 AGPL 不兼容或许可未知的依赖会被 CI 阻断。

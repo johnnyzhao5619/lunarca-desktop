@@ -19,6 +19,7 @@ import type {
   AccountDeletionPreviewDto,
   CloudError,
   DeletionBlockedReasonDto,
+  VoiceCleanupDto,
 } from "../../ipc/cloud-bindings";
 import { errorMessage } from "../../lib/cloud-error";
 import { formatCount } from "../../lib/format-datetime";
@@ -99,6 +100,12 @@ export function AccountExport({ control, origin }: { control: AccountExportContr
   );
 }
 
+/** 注销区的深链尾段与锚点同一个名字（`settings://account/<它>`，锚点 `settings-section-<它>`）。 */
+export const DELETION_SECTION = "deletion";
+
+/** 「查看注销进度」的去处（账户正在注销时，各处的冻结提示都指向这里，TDD-18 §4.4）。 */
+export const DELETION_ROUTE = `settings://account/${DELETION_SECTION}`;
+
 /**
  * 删除之后会怎样：只列适用的几条。取不到时说没取到并给出原因，不编数字——但不拦删除。
  */
@@ -122,7 +129,12 @@ export function DeletionConsequences({ preview }: { preview: DeletionPreviewStat
       </>
     );
   }
-  const { subscription, prepaid_credits: credits, billing_retention_years: years } = preview.preview;
+  const {
+    subscription,
+    prepaid_credits: credits,
+    billing_retention_years: years,
+    voice_cleanup: voices,
+  } = preview.preview;
   const hasCredits = (credits ?? 0) > 0;
   const blocked = deletionBlockedReason(preview);
   return (
@@ -152,6 +164,75 @@ export function DeletionConsequences({ preview }: { preview: DeletionPreviewStat
         <li>{t("delete.consequence_retention", { count: years })}</li>
         {local}
       </ul>
+      <VoiceCleanupItems cleanup={voices} />
     </>
+  );
+}
+
+/**
+ * 声线清理（PRD-22-009、TDD-18 §4.4）：未开始且没有声线时不显示；有声线时先说逐条删除不可逆，再逐项列
+ * 显示名与状态。供应商侧残留说明是服务端给的已核实文本，原样显示，空串时不显示那一段。
+ */
+export function VoiceCleanupItems({ cleanup }: { cleanup: VoiceCleanupDto }) {
+  const { t } = useTranslation("cloud");
+  if (cleanup.state === "not_started" && cleanup.items.length === 0) return null;
+  return (
+    <>
+      <p className="luna-settings-panel__desc">{t("delete.voice.irreversible")}</p>
+      <ul className="cloud-account__consequences">
+        {cleanup.items.map((item) => (
+          <li key={item.voice_id}>
+            {t("delete.voice.item", {
+              label: item.label,
+              state: t(`delete.voice.state.${item.state}`, { defaultValue: item.state }),
+            })}
+          </li>
+        ))}
+      </ul>
+      {cleanup.provider_residuals === "" ? null : (
+        <p className="luna-settings-panel__hint">
+          {t("delete.voice.residuals", { text: cleanup.provider_residuals })}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * 注销回了 503 `voice_provider_unavailable`：显示同形的部分进度，说明账户其余数据照常清除、只保留
+ * 声线清理记录与登录续办，只「重试」尚未确认的项（重复注销请求即接续同一操作）。
+ */
+export function VoiceCleanupProgress({
+  cleanup,
+  subscriptionTerminated,
+  retrying,
+  onRetry,
+}: {
+  cleanup: VoiceCleanupDto;
+  subscriptionTerminated: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation("cloud");
+  return (
+    <div role="status">
+      <p className="luna-settings-panel__desc">{t("delete.voice.pending_title")}</p>
+      <p className="luna-settings-panel__hint">
+        {t("delete.voice.pending_body")}{" "}
+        {t(subscriptionTerminated ? "delete.voice.subscription_terminated" : "delete.voice.subscription_active")}
+      </p>
+      <VoiceCleanupItems cleanup={cleanup} />
+      <div className="luna-settings-panel__actions">
+        <button
+          type="button"
+          className="luna-btn luna-btn--danger"
+          disabled={retrying}
+          aria-busy={retrying}
+          onClick={onRetry}
+        >
+          {t("delete.voice.retry")}
+        </button>
+      </div>
+    </div>
   );
 }

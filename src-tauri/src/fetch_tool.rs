@@ -675,20 +675,11 @@ async fn download_and_verify(
         .await
         .map_err(|e| format!("FETCH_TOOL_INSTALL_FAILED: {e}"))?;
 
-    let actual = hex_lower(&hasher.finalize());
+    let actual = format!("{:x}", hasher.finalize());
     if actual != expected {
         return Err("FETCH_TOOL_CHECKSUM_MISMATCH: 下载文件校验失败，已丢弃".to_owned());
     }
     Ok(())
-}
-
-/// 摘要 → 小写十六进制（与 `SHA2-256SUMS` 的归一化口径一致）。
-fn hex_lower(digest: &[u8]) -> String {
-    use std::fmt::Write as _;
-    digest.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
 }
 
 /// 卸载受管工具（删二进制 + 探测凭证）。用户改用自己装的那份、或想腾出 38 MB 时用。
@@ -822,12 +813,6 @@ mod tests {
         assert!(!managed_js_runtime_path(root).exists(), "运行时已删");
         assert!(managed_path(root).exists(), "yt-dlp 必须原样留着");
         assert!(uninstall_managed_js_runtime(root).is_ok(), "再卸一次仍 ok");
-    }
-
-    #[test]
-    fn hex_lower_is_sha256sums_compatible() {
-        assert_eq!(hex_lower(&[0x0a, 0xff, 0x10]), "0aff10");
-        assert_eq!(hex_lower(&[]), "");
     }
 
     /// 探测凭证靠**时序**绑定二进制：旁文件不早于二进制才算数。

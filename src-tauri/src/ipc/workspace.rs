@@ -634,10 +634,19 @@ pub(crate) async fn download_remote_asset(
             &[("mime", mime.to_string())],
         ));
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("DOWNLOAD_FAILED: {e}"))?;
+    // 边读边数：对方可以一直往下灌，整段读进内存会把应用撑爆。
+    const MAX_PASTED_IMAGE_BYTES: usize = 50 * 1024 * 1024;
+    let bytes = match super::web_clip::read_limited(
+        response,
+        MAX_PASTED_IMAGE_BYTES,
+        &luna_core::cancel::TaskCancel::default(),
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(super::web_clip::ReadError::Network(e)) => return Err(format!("DOWNLOAD_FAILED: {e}")),
+        Err(_) => return Err("DOWNLOAD_FAILED: image larger than 50 MiB".into()),
+    };
     if bytes.is_empty() {
         return Err(coded_error(&app, "EMPTY_ASSET", "empty-asset-download"));
     }

@@ -39,7 +39,8 @@ impl SsePayload {
 /// 累积字节、按事件产出负载（跨 chunk 的半行会被缓冲到下次）。
 #[derive(Default)]
 pub struct SseDecoder {
-    buf: String,
+    /// 按字节缓冲、整行才解码：网络块可能切在一个汉字的三个字节中间，逐块解码会变成「��」。
+    buf: Vec<u8>,
     /// 当前事件已读到的 `event:` 名；产出一条 `data:` 后清空（SSE 的字段作用域是
     /// 「到下一个 `data:` 为止」，不是整条流）。
     pending_event: Option<String>,
@@ -52,12 +53,15 @@ impl SseDecoder {
         Self::default()
     }
 
-    /// 喂入一段文本，返回本次得到的完整负载（不含半行）。
-    pub fn push(&mut self, chunk: &str) -> Vec<SsePayload> {
-        self.buf.push_str(chunk);
+    /// 喂入一段原始字节，返回本次得到的完整负载（不含半行）。
+    pub fn push(&mut self, chunk: impl AsRef<[u8]>) -> Vec<SsePayload> {
+        self.buf.extend_from_slice(chunk.as_ref());
         let mut out = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let line = self.buf[..pos].trim_end_matches('\r').trim().to_string();
+        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&self.buf[..pos])
+                .trim_end_matches('\r')
+                .trim()
+                .to_string();
             self.buf.drain(..=pos);
             if line.is_empty() {
                 // 事件分隔空行：**同时清掉尚未被 `data:` 消费的事件名**。
@@ -96,6 +100,15 @@ mod tests {
         let mut d = SseDecoder::new();
         let out = d.push("data: {\"a\":1}\n\ndata: [DONE]\n\n");
         assert_eq!(out, vec![SsePayload::data("{\"a\":1}"), SsePayload::Done]);
+    }
+
+    #[test]
+    fn a_character_split_across_chunks_stays_intact() {
+        let mut d = SseDecoder::new();
+        let bytes = "data: 译文\n".as_bytes();
+        let cut = "data: 译".len() - 1; // 切在「译」的第三个字节之前
+        assert!(d.push(&bytes[..cut]).is_empty());
+        assert_eq!(d.push(&bytes[cut..]), vec![SsePayload::data("译文")]);
     }
 
     #[test]

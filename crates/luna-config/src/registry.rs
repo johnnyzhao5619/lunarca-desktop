@@ -794,7 +794,7 @@ pub fn setting_page_section(spec: &SettingSpec) -> Option<&'static str> {
     }
 }
 
-/// 简易层预算：恰好 30 个可持续修改的用户偏好（ADR-130）。
+/// 简易层预算：恰好 29 个可持续修改的用户偏好（ADR-130）。
 ///
 /// 内部状态不靠这张表变得可见；其呈现面仍由 `setting_surface` 单独裁决。新增简易项必须
 /// 在本表替换一项或连同 ADR/预算守护一起重审，避免把复杂度藏到面板或子控件里。
@@ -951,6 +951,8 @@ pub fn is_internal(key: &str) -> bool {
         || key == "transcribe.fetch_tool_path"
         // 「从链接导入」的权利声明确认过没有：第一次用时那张确认卡写它（ADR-167 ④）。
         || key.starts_with("link_import.")
+        // 语音克隆的设备级设置（输出设备、语速、「说过的话」保留条数）：入口在应用自己的空间里（PRD-22-004）。
+        || key.starts_with("voice_clone.")
         // 「启动时检查更新」问过没有：首启通知与「关于与更新」提问卡写它（PRD-09-051）。
         || key == "update.startup_check_prompt"
 }
@@ -2568,6 +2570,20 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "settings:vault.teleprompter_dir",
     },
+    // 语音克隆的保存目录（PRD-22-043 / TDD-18 §6.1）：「保存为音频文件」落在这里；归语音克隆应用，
+    // 与提词稿目录同在「库内目录」一节。
+    SettingSpec {
+        key: "vault.voice_clone_dir",
+        group: SettingGroup::Storage,
+        section: Some("dirs"),
+        scope: SettingScope::Vault,
+        default: SettingDefault::Str("Voice Clone"),
+        control: SettingControl::Path {
+            kind: PathKind::VaultRelativeDir,
+        },
+        requires_restart: false,
+        i18n_key: "settings:vault.voice_clone_dir",
+    },
     SettingSpec {
         key: "vault.translate_space_dir",
         group: SettingGroup::Storage,
@@ -3265,6 +3281,20 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "settings:shortcuts.teleprompter_send",
     },
+    // 「停止说话」（PRD-22-037 / TDD-18 §6.4 ⑤）：只在可发声的测试页、本场或语音对话里注册，停的是
+    // 当前正在发声的一方；归「语音克隆」应用。
+    SettingSpec {
+        key: "shortcuts.voice_clone_stop",
+        group: SettingGroup::Shortcuts,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("ctrl+alt+period"),
+        control: SettingControl::Shortcut {
+            scope: ShortcutScope::Global,
+        },
+        requires_restart: false,
+        i18n_key: "settings:shortcuts.voice_clone_stop",
+    },
     // 提词器浮窗的按键（ADR-176 ⑥，PRD-20-011）：只在浮窗显示时注册，收起即解绑；带修饰，
     // 避开系统的输入法切换（⌃Space / ⌃⌥Space）与切换桌面（⌃← / ⌃→）。
     teleprompter_shortcut(
@@ -3554,6 +3584,58 @@ pub static SETTINGS: &[SettingSpec] = &[
         control: SettingControl::Toggle,
         requires_restart: false,
         i18n_key: "teleprompter.follow_enabled",
+    },
+    // 语音克隆的输出设备（TDD-18 §6.4 ①）：空 = 跟随系统默认，否则是设备的稳定 UID；指定设备不在即
+    // 拒播、不回落。内部键（`is_internal` 前缀 `voice_clone.`）：入口在应用自己的空间里（PRD-22-004）。
+    SettingSpec {
+        key: "voice_clone.output_device",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str(""),
+        control: SettingControl::Text {
+            format: TextFormat::Free,
+        },
+        requires_restart: false,
+        i18n_key: "voice_clone.output_device",
+    },
+    // 语音克隆的合成语速（协议 v22 握手 `speed`）：按百分比存（100 = 1.0 倍），范围与步长取自
+    // `SpeakSpeed` 的常量——服务端对越界、不合步长一律拒绝，这里的滑块只能给出合法值。内部键：入口在
+    // 应用自己的测试页（PRD-22-004），与输出设备同一处。
+    SettingSpec {
+        key: "voice_clone.speed",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Int(luna_core::SpeakSpeed::DEFAULT.percent() as i64),
+        control: SettingControl::Number {
+            min: luna_core::SpeakSpeed::MIN_PERCENT as i64,
+            max: luna_core::SpeakSpeed::MAX_PERCENT as i64,
+            step: luna_core::SpeakSpeed::STEP_PERCENT as i64,
+            unit: SettingUnit::Percent,
+            style: NumberStyle::Slider,
+        },
+        requires_restart: false,
+        i18n_key: "voice_clone.speed",
+    },
+    // 测试页本机合成记录保留最近多少条（PRD-22-042）：`0` = 全部保留（默认），超出从最旧的删起。
+    // 内部键：入口在应用自己的测试页（PRD-22-004）。上限与 `voice_clone::history::KEEP_MAX` 一致
+    // （那边有用例钉住）。
+    SettingSpec {
+        key: "voice_clone.history_keep",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Int(0),
+        control: SettingControl::Number {
+            min: 0,
+            max: 1000,
+            step: 1,
+            unit: SettingUnit::None,
+            style: NumberStyle::Stepper,
+        },
+        requires_restart: false,
+        i18n_key: "voice_clone.history_keep",
     },
     // 一方应用的启用状态（ADR-165 ③）：内部键（`is_internal` 前缀 `apps.`），只由「应用」页的
     // 启用 / 停用改；与活动栏布局同一归属层（设备）、同一种值（每个应用一位开关，默认全关）。
@@ -4413,6 +4495,7 @@ mod tests {
             "vault.chats_dir",
             "vault.creator_dir",
             "vault.teleprompter_dir",
+            "vault.voice_clone_dir",
             "vault.translate_space_dir",
             "vault.knowledge_dir",
         ] {
@@ -4429,6 +4512,7 @@ mod tests {
             ("vault.chats_dir", "Chats"),
             ("vault.creator_dir", "Creator"),
             ("vault.teleprompter_dir", "Teleprompter"),
+            ("vault.voice_clone_dir", "Voice Clone"),
             ("vault.translate_space_dir", "TranslateSpace"),
             ("vault.knowledge_dir", "Knowledge"),
         ] {
@@ -4939,7 +5023,7 @@ mod tests {
             .filter(|spec| spec.visibility() == SettingVisibility::Standard)
             .map(|spec| spec.key)
             .collect();
-        // 预算上限 30（PRD-09-081）；服务器地址随统一登录移出设置（ADR-155），现为 29。
+        // 简易层恰好 29 个独立偏好（PRD-09-081）。
         assert_eq!(simple.len(), 29, "简易层是经评审的 29 个独立偏好");
         for key in [
             "appearance.theme",
@@ -5166,6 +5250,7 @@ mod ordered_multi_select_tests {
                     "chat",
                     "creator",
                     "teleprompter",
+                    "voice_clone",
                     "hidden:search"
                 ]
                 .iter()
@@ -5184,6 +5269,7 @@ mod ordered_multi_select_tests {
             "notes",
             "creator",
             "teleprompter",
+            "voice_clone",
             "hidden:search",
         ]);
         assert_eq!(normalize(spec, kept.clone()), kept);

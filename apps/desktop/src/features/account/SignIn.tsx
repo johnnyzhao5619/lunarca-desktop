@@ -30,6 +30,7 @@ import {
 import { commands as appCommands } from "../../ipc/bindings";
 import { useComputeStatus } from "../../hooks/use-compute-status";
 import { errorAction, errorText } from "../../lib/cloud-error";
+import { nameWithOrigin, serverName } from "../../lib/server-name";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { TrustChangeConfirm } from "./ServerIdentity";
 import { DeviceLimitPicker, type DeviceLimitExit } from "./DeviceLimitPicker";
@@ -54,12 +55,6 @@ type Step =
   | { kind: "code"; ready: Ready; purpose: CodePurpose }
   | { kind: "set_password"; ready: Ready }
   | { kind: "trust"; trust: TrustStatusDto; resume: () => void };
-
-/** 服务器的称呼：部署方给了名字用名字，否则用地址——不拿部署 id 冒充名字。 */
-export function serverName(server: AccountServerDto, officialName: string): string {
-  if (server.kind === "official") return officialName;
-  return server.display_name ?? server.origin;
-}
 
 function ErrorLines({ error }: { error: CloudError }) {
   const { t } = useTranslation("cloud");
@@ -285,7 +280,7 @@ function EmailStep({
       {incoming ? (
         // 邀请链接送达：服务器已经在链接里（ADR-037：送达时只存不发，等用户点「继续」）。
         <p className="luna-settings-panel__desc">
-          {t("signin.incoming", { name: incoming.display_name ?? incoming.server })}
+          {t("signin.incoming", { name: nameWithOrigin(incoming.display_name, incoming.server, t) })}
         </p>
       ) : null}
       <label className="cloud-account__field">
@@ -310,7 +305,7 @@ function EmailStep({
           >
             <option value="default">
               {remembered
-                ? t("signin.server_choice.remembered", { name: serverName(remembered, t("signin.official")) })
+                ? t("signin.server_choice.remembered", { name: serverName(remembered, t) })
                 : t("signin.official")}
             </option>
             {remembered ? <option value="official">{t("signin.official")}</option> : null}
@@ -368,7 +363,7 @@ function ServerLine({ ready, onBack }: { ready: Ready; onBack: () => void }) {
   return (
     <div className="cloud-account__server-line">
       <span className="luna-settings-panel__desc">
-        {t("signin.signing_in_to", { name: serverName(ready.server, t("signin.official")) })}
+        {t("signin.signing_in_to", { name: serverName(ready.server, t) })}
       </span>
       <span className="luna-settings-panel__hint">{ready.email}</span>
       <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={onBack}>

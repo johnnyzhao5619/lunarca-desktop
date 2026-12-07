@@ -221,6 +221,11 @@ impl VadDecision {
 pub trait Vad: Send {
     /// 对一帧单声道 16k f32 评分，返回语音/非语音标签。
     fn score(&mut self, frame: &[f32]) -> VadLabel;
+    /// 不更新任何内部估计地判一帧（软静音期间只对混入的克隆声评分，TDD-02 §3.2）：噪声底与
+    /// 子窗计数保持冻结。默认同 [`Self::score`]——没有噪声底可冻的实现（神经 VAD）照常评分。
+    fn score_frozen(&mut self, frame: &[f32]) -> VadLabel {
+        self.score(frame)
+    }
     /// 重置内部状态（会话开始调用）。无状态实现为 no-op。
     fn reset(&mut self);
     /// 最近一次 [`Self::score`] 的判定依据（未评分过时给出初始状态）。
@@ -396,6 +401,14 @@ impl Vad for EnergyVad {
         // 恰好等于门限的构造用例有确定答案（浮点相等在这条路径上是可控的：门限由
         // 常量相加得到，不经开方）。
         if rms_dbfs >= self.threshold_dbfs() {
+            VadLabel::Speech
+        } else {
+            VadLabel::Silence
+        }
+    }
+
+    fn score_frozen(&mut self, frame: &[f32]) -> VadLabel {
+        if dbfs(frame_rms(frame)) >= self.threshold_dbfs() {
             VadLabel::Speech
         } else {
             VadLabel::Silence

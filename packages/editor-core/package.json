@@ -35,6 +35,7 @@
     "./editor-extensions": "./src/editor/editor-extensions.ts",
     "./editor-history": "./src/editor/editor-history.ts",
     "./editor-host": "./src/editor/editor-host.ts",
+    "./tab-focus-mode": "./src/editor/tab-focus-mode.ts",
     "./editor-shortcuts": "./src/editor/editor-shortcuts.ts",
     "./format-commands": "./src/editor/format-commands.ts",
     "./format-icons": "./src/editor/format-icons.ts",

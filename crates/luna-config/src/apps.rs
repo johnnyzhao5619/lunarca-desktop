@@ -52,6 +52,10 @@ pub enum AppPermission {
     Ai,
     /// 下载并运行第三方程序（应用的组件，ADR-167 ⑤：每次下载都由你确认）。
     ExternalPrograms,
+    /// 用你录的本人声音样本训练声线，并用它合成语音（语音克隆，ADR-180）。
+    VoiceClone,
+    /// 接收外部助手送来的草稿，并把已开始说出的句子的最终文字回传给它（会议分身，TDD-18 §6.1）。
+    ExternalDrafts,
 }
 
 impl AppPermission {
@@ -64,6 +68,8 @@ impl AppPermission {
             Self::Network => "network",
             Self::Ai => "ai",
             Self::ExternalPrograms => "external_programs",
+            Self::VoiceClone => "voice_clone",
+            Self::ExternalDrafts => "external_drafts",
         }
     }
 }
@@ -136,6 +142,30 @@ pub struct AppComponent {
     pub need: ComponentNeed,
 }
 
+/// 商店文案覆盖（TDD-18 §6.1「商店展示」）：Rust 声明 i18n 键（`workspace` 命名空间），前端只按
+/// 清单渲染，不按应用写分支。空着的那几项沿用通用文案。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreCopy {
+    /// 详情页「权限与隐私」的首条（通用：不收集数据）。
+    pub privacy_lead: &'static str,
+    /// 安装确认里在权限之后另列的条目（外发与保存的数据、接收方、供应商留存例外）。
+    pub install_notes: &'static [&'static str],
+    /// 停用确认的正文（`None` = 通用；可带 `{{name}}`）。
+    pub disable_description: Option<&'static str>,
+    /// 卸载确认的正文（`None` = 通用）。
+    pub uninstall_description: Option<&'static str>,
+}
+
+impl StoreCopy {
+    /// 通用文案：没有外发例外、停用与卸载只收起入口的应用。
+    pub const GENERIC: Self = Self {
+        privacy_lead: "apps.privacy.noCollection",
+        install_notes: &[],
+        disable_description: None,
+        uninstall_description: None,
+    };
+}
+
 /// 一份一方应用清单。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppManifest {
@@ -161,6 +191,8 @@ pub struct AppManifest {
     /// 它拥有的窗口（Tauri 窗口标签，ADR-169 ⑧）：暂时停用与卸载时收起，未启用时打不开。
     /// 有窗口的应用在 `contributions` 里写 [`AppContribution::Windows`]，由测试钉成一致。
     pub windows: &'static [&'static str],
+    /// 商店文案覆盖（详情页隐私首条、安装确认条目、停用 / 卸载确认）。
+    pub store_copy: StoreCopy,
 }
 
 impl AppManifest {
@@ -235,6 +267,7 @@ first_party_apps! {
         highlights: &["pipeline", "teleprompter", "publish"],
         // 提词器（PRD-19 §3.4）：与「提词器」应用共用这一扇（ADR-176 ③）。
         windows: &["teleprompter"],
+        store_copy: StoreCopy::GENERIC,
     }
 
     /// 「提词器」（PRD-20 / ADR-176）：可单独安装的提词器，有自己的空间；与「创作」共用同一扇
@@ -262,6 +295,7 @@ first_party_apps! {
         components: &[],
         highlights: &["any_note", "follow", "camera"],
         windows: &["teleprompter"],
+        store_copy: StoreCopy::GENERIC,
     }
 
     /// 「从链接导入」（ADR-167 ⑤，PRD-19-045 / PRD-05-006）：从视频网站的链接下载音视频再转写。
@@ -298,6 +332,44 @@ first_party_apps! {
         ],
         highlights: &["paste", "local", "sources"],
         windows: &[],
+        store_copy: StoreCopy::GENERIC,
+    }
+
+    /// 「语音克隆」（PRD-22 / ADR-180）：训练本人声线并用它说话；只由 Lunarca 云提供。空间是设置向导或
+    /// 会议分身首页（两态，TDD-18 §6.7），会议分身本场进行中另有一扇非激活浮窗（PRD-22-032）。
+    VOICE_CLONE_APP = "voice_clone" {
+        space: Some("voice_clone"),
+        note_types: &[],
+        // 保存音频的库内目录与「停止说话」快捷键分别投影到既有的库目录与快捷键页。
+        setting_keys: &["vault.voice_clone_dir", "shortcuts.voice_clone_stop"],
+        // 设备级放输出设备、语速与「说过的话」保留条数（TDD-18 §6.1）；向导进度、常用句等按账户存。
+        setting_prefixes: &["voice_clone."],
+        permissions: &[
+            AppPermission::Microphone,
+            AppPermission::Network,
+            AppPermission::Ai,
+            AppPermission::VoiceClone,
+            AppPermission::ExternalDrafts,
+            AppPermission::VaultFolder,
+        ],
+        contributions: &[
+            AppContribution::Space,
+            AppContribution::Windows,
+            AppContribution::Settings,
+        ],
+        components: &[],
+        highlights: &["record", "preview", "twin", "yours"],
+        windows: &["voice-clone-twin"],
+        store_copy: StoreCopy {
+            privacy_lead: "apps.voice_clone.store.privacy_lead",
+            install_notes: &[
+                "apps.voice_clone.store.install.data",
+                "apps.voice_clone.store.install.recipients",
+                "apps.voice_clone.store.install.retention",
+            ],
+            disable_description: Some("apps.voice_clone.store.disable"),
+            uninstall_description: Some("apps.voice_clone.store.uninstall"),
+        },
     }
 }
 
@@ -712,7 +784,12 @@ mod tests {
         let off = Settings::default();
         assert_eq!(
             ids_of(&with_installed(&off, "link_import", true)),
-            ["off:creator", "off:teleprompter", "link_import"]
+            [
+                "off:creator",
+                "off:teleprompter",
+                "link_import",
+                "off:voice_clone"
+            ]
         );
     }
 
@@ -857,16 +934,31 @@ mod tests {
         let off = Settings::default();
         assert_eq!(
             ids_of(&with_enabled(&off, "creator", true)),
-            ["creator", "off:teleprompter", "off:link_import"]
+            [
+                "creator",
+                "off:teleprompter",
+                "off:link_import",
+                "off:voice_clone"
+            ]
         );
         let on = with(&["creator"]);
         assert_eq!(
             ids_of(&with_enabled(&on, "creator", false)),
-            ["off:creator", "off:teleprompter", "off:link_import"]
+            [
+                "off:creator",
+                "off:teleprompter",
+                "off:link_import",
+                "off:voice_clone"
+            ]
         );
         assert_eq!(
             ids_of(&with_enabled(&on, "bogus", true)),
-            ["creator", "off:teleprompter", "off:link_import"],
+            [
+                "creator",
+                "off:teleprompter",
+                "off:link_import",
+                "off:voice_clone"
+            ],
             "未知 id 写不进去"
         );
     }
@@ -898,6 +990,42 @@ mod tests {
             APPS_INSTALLED_KEY,
         ] {
             assert!(setting_owners(key).next().is_none(), "{key} 不归任何应用");
+        }
+    }
+
+    /// 语音克隆的设置归属（TDD-18 §6.1）：设备级只有输出设备；目录与停止键投影到既有页面。
+    #[test]
+    fn voice_clone_owns_its_device_settings_dir_and_stop_key() {
+        for key in [
+            "voice_clone.output_device",
+            "voice_clone.speed",
+            "voice_clone.history_keep",
+            "vault.voice_clone_dir",
+            "shortcuts.voice_clone_stop",
+        ] {
+            let owners: Vec<&str> = setting_owners(key).map(|app| app.id).collect();
+            assert_eq!(owners, ["voice_clone"], "{key}");
+        }
+        assert_eq!(VOICE_CLONE_APP.windows, ["voice-clone-twin"]);
+        assert!(VOICE_CLONE_APP
+            .permissions
+            .contains(&AppPermission::VoiceClone));
+    }
+
+    /// 商店文案：语音克隆有外发例外，必须用自己的隐私首条、安装确认条目与停用 / 卸载确认；
+    /// 其余应用沿用通用文案。
+    #[test]
+    fn only_voice_clone_overrides_the_store_copy() {
+        for app in FIRST_PARTY_APPS {
+            if app.id == "voice_clone" {
+                assert_ne!(app.store_copy, StoreCopy::GENERIC);
+                assert_ne!(app.store_copy.privacy_lead, StoreCopy::GENERIC.privacy_lead);
+                assert!(!app.store_copy.install_notes.is_empty());
+                assert!(app.store_copy.disable_description.is_some());
+                assert!(app.store_copy.uninstall_description.is_some());
+            } else {
+                assert_eq!(app.store_copy, StoreCopy::GENERIC, "{}", app.id);
+            }
         }
     }
 

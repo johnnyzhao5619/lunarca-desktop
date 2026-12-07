@@ -219,6 +219,7 @@ impl State {
                     "auth": { "login": { "password": true, "browser": false, "providers": [],
                                           "admission": "open", "password_reset": true } },
                     "billing": { "enabled": false },
+                    "twin": { "available": false },
                 })),
             ),
             ("GET", "/v1/trust/keys") => (

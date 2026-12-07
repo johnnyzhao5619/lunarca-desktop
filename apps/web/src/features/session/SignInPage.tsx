@@ -3,6 +3,7 @@
  * 没有账户的转到注册页（PRD-21-054）。退出原因（被挤掉 / 被吊销）与身份源失败码在顶部写明。
  */
 
+import { PolicyLinks } from "./PolicyLinks";
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -106,6 +107,7 @@ export function SignInPage({ notice, onSubmit, onSignUp }: SignInPageProps) {
             {t("signin.signUp")}
           </button>
         </p>
+        <div className="luna-web-auth__policies"><PolicyLinks /></div>
       </section>
     </main>
   );

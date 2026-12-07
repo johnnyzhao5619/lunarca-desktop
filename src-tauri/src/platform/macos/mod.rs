@@ -4,7 +4,9 @@
 //! `TextInjector` / NSPanel 为后续子步骤。
 
 pub mod appearance;
+pub mod audio_output;
 pub mod clipboard;
+mod coreaudio_hal;
 pub mod gpu;
 pub mod injector;
 pub mod keytap;
@@ -15,6 +17,7 @@ pub mod power_network;
 pub mod screen_capture_geometry;
 #[cfg(debug_assertions)]
 pub mod screen_capture_probe;
+pub mod screen_lock;
 pub mod selection;
 pub mod services;
 pub mod spelling;

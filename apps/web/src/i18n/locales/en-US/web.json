@@ -7,11 +7,11 @@
     "language": "Language",
     "languageName": "English",
     "title": "Sign in to Lunarca",
-    "subtitle": "Read the notes you sync to Lunarca Cloud in your browser. Notes are decrypted in this page; the server never sees their content.",
+    "subtitle": "Pick up where you left off in your cloud notes. Your browser decrypts them as you read and write.",
     "email": "Email",
     "password": "Password",
     "keep": "Keep me signed in",
-    "keepHint": "Only on your own computer: renews whenever you use it within 7 days, for up to 30 days. Otherwise you are signed out when the browser closes.",
+    "keepHint": "Use this on your own device. Sign-in expires after 7 inactive days or 30 days total. On a shared device, sign out when you’re done.",
     "submit": "Sign in",
     "submitting": "Signing in…",
     "or": "or",
@@ -25,17 +25,17 @@
   },
   "signup": {
     "title": "Sign up for Lunarca",
-    "subtitle": "Create an account to write notes in your browser and sync them across your devices.",
+    "subtitle": "Start with your email. We’ll send you a verification code.",
     "sendCode": "Send code",
-    "codeSent": "We sent a code to {{email}}. It should arrive within a few minutes; check your spam folder too.",
+    "codeSent": "Check {{email}} for your code. If it’s been a few minutes, try your spam folder.",
     "code": "Code",
-    "verify": "Next",
+    "verify": "Verify email",
     "password": "Choose a password",
-    "passwordHint": "At least {{count}} characters. Your password is processed in this browser and never sent to the server.",
+    "passwordHint": "Use at least {{count}} characters. Your password stays in this browser.",
     "agree": "By creating an account, you agree to the",
     "and": "and",
     "create": "Create account",
-    "working": "Please wait…",
+    "working": "Working…",
     "haveAccount": "Already have an account?",
     "backToSignIn": "Sign in",
     "badCode": "That code is wrong or has expired."
@@ -46,7 +46,7 @@
     "account_exists": "This email already has an account. Please sign in.",
     "email_domain_not_allowed": "This email domain can’t be used to sign up. Please use another email.",
     "signup_mail_failed": "We couldn’t send the code. Please try again later.",
-    "terms_required": "Please agree to the terms first.",
+    "terms_required": "Review the Terms of Service and Cloud Privacy Policy before creating your account.",
     "password_invalid": "Couldn’t set that password. Please try again.",
     "invalid_credentials": "That email or password is not right.",
     "rate_limited": "Too many attempts. Please try again later.",
@@ -87,26 +87,26 @@
   },
   "signinError": {
     "provider_unavailable": "This sign-in option is unavailable right now. Try again later, or sign in with email and password.",
-    "signin_expired": "Signing in took too long and expired. Please sign in again.",
-    "account_unavailable": "This identity has no Lunarca account yet. Download the desktop app to sign up, then come back to sign in.",
+    "signin_expired": "Sign-in expired. Please sign in again.",
+    "account_unavailable": "You can’t use this sign-in for this account. Try signing in with email, or sign up here if you’re new.",
     "web_access_disabled": "Web access is turned off for this account. You can turn it back on in the desktop app under Account.",
     "unlock_mismatch": "Unlocking didn't work: you signed in with a different account, or this session has ended.",
     "generic": "Signing in didn't finish ({{code}}). Please try again."
   },
   "ended": {
-    "web_session_displaced": "A newer sign-in elsewhere signed this browser out: one account can be signed in on at most 5 browsers at a time.",
+    "web_session_displaced": "You signed in on another browser. To stay within the five-browser limit, this browser was signed out.",
     "web_session_revoked": "This browser was signed out or revoked elsewhere. Please sign in again."
   },
   "lock": {
-    "title": "Locked",
-    "body": "This page locked after being idle and your notes were cleared from the screen. Verify it's you to pick up where you left off.",
+    "title": "Notes locked",
+    "body": "Your notes are hidden after a period of inactivity. Unlock to pick up where you left off.",
     "account": "Account: {{email}}",
     "unlock": "Unlock",
     "unlocking": "Unlocking…",
     "google": "Unlock with Google",
     "facebook": "Unlock with Facebook",
     "signOut": "Sign out",
-    "sealed": "Changes to {{count}} notes are not in the cloud yet. They are encrypted and kept on this page, and saving resumes after you unlock. Please do not close or reload this page."
+    "sealed": "Keep this tab open without reloading. Unsynced notes: {{count}}. Your edits are encrypted in this tab and will sync after you unlock."
   },
   "header": {
     "account": "Account & sessions",
@@ -114,10 +114,10 @@
   },
   "vaults": {
     "title": "Choose a vault",
-    "empty": "You don’t have a vault yet. Create one to start writing.",
+    "empty": "Your notes need a home. Create a vault to start writing.",
     "create": "New vault",
     "defaultName": "My Notes",
-    "welcomeBody": "# Welcome to Lunarca\n\nThis note lives in your cloud vault and saves as you type. Create a note from the sidebar and start writing.\n\nWant your notes as Markdown files on your computer? Install the Lunarca desktop app and sign in to the same account.\n",
+    "welcomeBody": "# Welcome to Lunarca\n\nGot a thought? Try it out here. Changes save to your cloud vault as you type. Choose New note for a fresh page.\n\nPrefer Markdown files on your computer? Sign in to the Lunarca desktop app with the same account and turn on note sync.\n",
     "notEntitledTitle": "Your plan does not include cloud sync",
     "notEntitled": "The web app shows notes synced to Lunarca Cloud. Get a plan with cloud sync in the desktop app under Account and turn on sync to see them here.",
     "unnamed": "Vault name unavailable",
@@ -133,44 +133,46 @@
     "inFolder": "Creates it in “{{folder}}”",
     "inRoot": "Creates it at the vault root",
     "tags": "Tags",
-    "trash": "Recently deleted"
+    "trash": "Trash"
   },
   "search": {
     "label": "Search titles and paths",
     "placeholder": "Search titles and paths",
-    "empty": "No matching notes.",
+    "empty": "No matching titles or paths. Try another word or search the note text.",
     "fulltext": "Search note text",
-    "fulltextPlaceholder": "Search note text"
+    "fulltextPlaceholder": "Search note text",
+    "failed": "Couldn’t search titles and paths. Try again."
   },
   "tree": {
-    "empty": "There are no notes in this vault yet."
+    "empty": "A clean slate. No notes here yet."
   },
   "reader": {
-    "empty": "Pick a note on the left to read it.",
+    "imageFailed": "Couldn’t preview {{name}}. Try again or download the original.",
+    "empty": "Open a note to read or edit it.",
     "loading": "Loading…",
-    "mediaHint": "Play it in the desktop app",
+    "mediaHint": "Open this file in the Lunarca desktop app to play it.",
     "fileMeta": "{{name}} · {{size}}",
     "back": "Back to notes",
     "copy": "Copy",
     "copied": "Copied",
-    "diagramTimeout": "rendering timed out",
+    "diagramTimeout": "Diagram took too long to render",
     "download": "Download",
     "downloading": "Downloading…"
   },
   "fulltext": {
-    "privacy": "Search happens in your browser: the first time, the text of every note in this vault is downloaded to this page and indexed here. Nothing is written to storage, and it’s discarded when you close the page.",
-    "start": "Download note text and build the index",
+    "privacy": "Search and tags need the text of every note in this vault. This tab downloads it and builds an index in memory. Closing the tab clears the index.",
+    "start": "Download notes and build index",
     "progress": "Downloading note text {{done}} / {{total}}",
     "cancel": "Cancel",
     "failed": "Couldn’t build the index: {{reason}}",
-    "empty": "No matches in note text.",
-    "summary": "{{matches}} matches in {{notes}} notes",
+    "empty": "No matches in the note text. Try a shorter search.",
+    "summary": "Notes: {{notes}} · Matches: {{matches}}",
     "truncated": "Too many matching notes; showing the most recently modified ones.",
     "moreLines": "More matches in this note",
     "line": "Line {{line}}"
   },
   "tags": {
-    "empty": "No tags in this vault yet.",
+    "empty": "No tags yet. Try adding #idea to a note.",
     "count_one": "{{count}} note",
     "count_other": "{{count}} notes",
     "aiOnly": "AI",
@@ -180,8 +182,8 @@
     "none": "No notes have this tag."
   },
   "trash": {
-    "hint": "Files deleted within the cloud retention period, most recent first. Once restored, they come back on every device.",
-    "empty": "Nothing was deleted recently.",
+    "hint": "Deleted files stay here for a limited time. Restore one to bring it back across your devices.",
+    "empty": "Trash is empty.",
     "deletedAt": "Deleted {{time}}",
     "restore": "Restore",
     "expired": "Past the retention period; can’t be restored",
@@ -192,7 +194,7 @@
   "history": {
     "open": "Version history",
     "title": "Version history of “{{name}}”",
-    "hint": "Versions within the cloud retention period, newest first. “Restore as new version” saves that version’s content as a new version; what’s there now stays in the history.",
+    "hint": "Recent versions appear newest first, within the cloud retention period. Restoring an earlier version adds a new one and keeps the current one in history.",
     "back": "Back to the note",
     "empty": "No other versions yet.",
     "loading": "Loading…",
@@ -204,27 +206,27 @@
     "webUnknown": "Web",
     "webUnknownCurrent": "Web (this browser)",
     "other": "Another device",
-    "view": "View",
+    "view": "Preview",
     "viewing": "Viewing version {{rev}} (read-only)",
     "restore": "Restore as new version",
-    "restored": "Restored as a new version (version {{rev}}).",
+    "restored": "Created a new version from version {{rev}}.",
     "notText": "This version isn’t text, so it can’t be viewed on the web."
   },
   "upload": {
     "uploading": "Uploading attachment…",
-    "done": "Attachment uploaded.",
+    "done": "Attachment uploaded for {{name}}.",
     "failed": "The attachment wasn’t uploaded: {{reason}}",
-    "cancelled": "You switched notes, so the uploaded attachment wasn’t inserted and was removed.",
-    "saveFirst": "The note isn’t saved yet, so the attachment wasn’t uploaded."
+    "cancelled": "The attachment link wasn’t added to this note.",
+    "saveFirst": "Wait for the note to save, then upload the attachment again."
   },
   "account": {
     "title": "Account & sessions",
     "signedInAs": "Signed in as {{email}}",
     "webAccess": "Allow access to my notes on the web",
-    "webAccessHint": "Turning this off signs out every web session right away (this one included) and blocks new web sign-ins. You can turn it back on in the desktop app under Account.",
-    "webAccessConfirm": "Turn off web access? Every web session will be signed out right away, including this one.",
-    "sessions": "Web sessions",
-    "sessionsHint": "One account can be signed in on at most {{max}} browsers at a time; signing in on one more signs out the least recently used.",
+    "webAccessHint": "Turning this off signs out every browser and blocks web sign-in. To turn it back on, open Account in the desktop app.",
+    "webAccessConfirm": "Turn off web access?",
+    "sessions": "Signed-in browsers",
+    "sessionsHint": "You can stay signed in on up to {{max}} browsers. Sign in on one more and the least recently used browser signs out.",
     "current": "This browser",
     "unknownBrowser": "Unknown browser",
     "browserOs": "{{browser}} · {{os}}",
@@ -233,10 +235,10 @@
     "revoke": "Sign out this session",
     "revokeAll": "Sign out all web sessions",
     "revokeAllConfirm": "Sign out all web sessions? This browser too.",
-    "idle": "Idle lock",
-    "idleHint": "Lock this page after being idle this long; you'll need to verify it's you again. Saved only in this browser.",
+    "idle": "Lock after inactivity",
+    "idleHint": "Unlocking requires you to verify your identity. This setting applies only to this browser.",
     "idleOption": {
-      "auto": "Default (30 minutes unless kept signed in)",
+      "auto": "Default (30 min, or never if kept signed in)",
       "15m": "15 minutes",
       "1h": "1 hour",
       "4h": "4 hours",
@@ -262,36 +264,37 @@
     "confirm": "OK"
   },
   "note": {
-    "placeholder": "Start typing…",
+    "placeholder": "Start with a thought. The title can wait…",
     "untitled": "Untitled",
     "conflictLabel": "conflict web",
     "status": {
       "saved": "Saved",
       "saving": "Saving…",
-      "offline": "Offline — changes are kept on this page",
+      "offline": "Offline · Edits are only in this tab. Keep it open.",
       "failed": "Couldn’t save: {{reason}}"
     },
     "actions": {
       "rename": "Rename",
       "move": "Move",
-      "delete": "Delete"
+      "delete": "Delete",
+      "menu": "File actions"
     },
     "readOnly": {
-      "sync_quota_exceeded": "Your cloud storage is full, so notes are read-only. Deleting notes frees up space; unsaved changes are still on this page.",
-      "sync_read_only": "This vault is read-only: you can read it but not change or delete anything. Unsaved changes are still on this page.",
-      "account_frozen": "Your account is frozen: notes are read-only and can’t be changed or deleted. Unsaved changes are still on this page.",
+      "sync_quota_exceeded": "Cloud storage is full. You can delete notes to free up space. Unsaved edits are only in this tab.",
+      "sync_read_only": "This vault is read-only. Editing and deletion are disabled. Unsaved edits are only in this tab.",
+      "account_frozen": "Your account is frozen. Editing and deletion are disabled. Unsaved edits are only in this tab.",
       "generic": "Notes are read-only right now ({{code}}). Unsaved changes are still on this page."
     },
     "gone": "This note was deleted elsewhere. Your unsaved changes are still on this page; saving brings it back.",
     "remote": {
-      "body": "This note changed elsewhere, and this page still has unsaved changes.",
+      "body": "This note changed elsewhere. You also have unsaved edits in this tab.",
       "compare": "Compare",
       "hideCompare": "Hide comparison",
       "merge": "Merge",
       "saveMine": "Save mine separately"
     },
     "compare": {
-      "caption": "Lines marked − are the version saved elsewhere; lines marked + are the unsaved changes on this page.",
+      "caption": "− shows the version saved elsewhere. + shows your unsaved edits in this tab.",
       "same": "Both versions are the same.",
       "degraded": "Too many changes to compare line by line, so the whole section is shown as replaced."
     },
@@ -301,7 +304,7 @@
       "dismiss": "Dismiss"
     },
     "conflict": {
-      "body": "Both sides changed the same part, and both are kept: this note is now the other version, and your changes were saved as “{{path}}”.",
+      "body": "The same passage changed in both places. You’re viewing the other version. Your edits are saved in “{{path}}”.",
       "show": "Open my copy",
       "dismiss": "Got it"
     },
@@ -313,40 +316,51 @@
     "folder": {
       "title": "New folder",
       "label": "Folder name",
-      "hint": "Empty folders don’t sync: a folder shows up on your devices once its first note is in it. A new note will be created inside it.",
-      "confirm": "Create"
+      "hint": "We’ll add a note inside the new folder so it can sync to your other devices.",
+      "confirm": "Create folder and note"
     },
     "rename": {
       "title": "Rename",
-      "label": "New name",
+      "label": "New file name",
       "confirm": "Rename"
     },
     "move": {
       "title": "Move to…",
       "label": "Destination folder",
       "root": "Vault root",
-      "confirm": "Move"
+      "confirm": "Move",
+      "occupied": "This folder already has a file with that name. Choose another folder or rename your note."
     },
     "delete": {
       "title": "Delete “{{name}}”?",
-      "body": "The note goes to the Lunarca trash on each of your devices, where it can be restored.",
-      "confirm": "Delete",
-      "changedElsewhere": "Not deleted: this note was just changed elsewhere. Look at the new version first, then decide."
+      "body": "This moves the note to Trash across your synced devices. You can restore it during the retention period.",
+      "confirm": "Move to Trash",
+      "changedElsewhere": "This note just changed elsewhere. Review the latest version before deleting it."
     },
     "signOutUnsaved": {
       "title": "You have unsaved changes",
       "body_one": "Changes to {{count}} note haven’t reached the cloud yet. Signing out now loses them.",
       "body_other": "Changes to {{count}} notes haven’t reached the cloud yet. Signing out now loses them.",
       "confirm": "Sign out anyway"
-    }
+    },
+    "mode": {
+      "edit": "Edit",
+      "read": "Read",
+      "source": "Source",
+      "live": "Live editor"
+    },
+    "currentPath": "Current file: {{path}}"
   },
   "unsaved": {
     "title": "You were signed out",
     "lockedTitle": "This page was locked",
-    "body": "Changes to the notes below didn’t reach the cloud in time. Copy them, then paste them back after signing in.",
-    "copy": "Copy",
+    "body": "These edits haven’t synced. Copy each draft and paste it somewhere safe before copying the next one or continuing.",
+    "copy": "Copy draft",
     "copied": "Copied",
     "continue": "Sign in",
-    "continueLocked": "Unlock"
+    "continueLocked": "Unlock",
+    "copyFailed": "Couldn’t copy the draft. Allow clipboard access and try again.",
+    "discard": "Discard uncopied edits",
+    "discardHint": "Some drafts haven’t been copied. Continuing will clear those edits from this tab."
   }
 }

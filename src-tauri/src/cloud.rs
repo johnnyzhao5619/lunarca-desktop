@@ -95,6 +95,15 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
     if let Some(cell) = app.try_state::<crate::cloud_artifact::CloudAddress>() {
         crate::cloud_artifact::set_address(&cell.0, &config.api_base);
     }
+    // 「正在注销」（TDD-18 §4.4）：按此刻账户把跨重启的标记灌回唯一判定处；换账户清掉上一个的。
+    crate::account_erasure::seed(app);
+    // 语音克隆：账户身份或部署变了、进入严格本地，都要先收回正在进行的模式（TDD-18 §6.1
+    // 收尾钩子）。与上面的服务器记录同一刻判定，之后的装配才按新身份走。
+    if let Some(runtime) = app.try_state::<crate::voice_clone::VoiceCloneRuntime>() {
+        let account_key = crate::account_scope::current_in(app)
+            .map(|owner| crate::account_scope::account_key(&owner));
+        runtime.on_cloud_reconfigured(account_key, state.strict_local());
+    }
     // ④⑤ 转写两条通道。外发闸先对齐再重装——重装只换新会话用的句柄，
     // 正在跑的那条腿仍持有自己的 `Arc`（`OutboundGate` 的论证）。
     state.sync_outbound_gate();
@@ -110,7 +119,10 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
     state.refresh_realtime_llm_provider(availability);
     // ⑦ 嵌入。它与对话同一台服务端、同一份会话；落点变了它必须一起走——不然用户读到
     // 「AI 由服务端提供」，而全库重建索引仍在他自己那台老机器上跑分钟级。
-    crate::ipc::refresh_embed_provider(state, availability, bearer);
+    crate::ipc::refresh_embed_provider(state, availability, Arc::clone(&bearer));
+    // ⑦b 语音合成（TDD-18 §6.2–6.3）：只有官方云、显式宣告且获授 Speak 才注册，否则解除；从可用
+    // 变为不可用即收尾正在进行的模式。
+    crate::voice_clone::refresh_speak_provider(app, state, availability, bearer);
     // ⑧ 对话上下文窗：落点变了，「窗有多大」的答案也变了（本机问引擎、服务端问服务端）。
     // 派到后台是因为两边都要 await，而本函数在设置写入与启动装配的同步路径上。
     let app_for_catalogs = app.clone();
@@ -130,7 +142,7 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
 
 /// 登录态下后台取一次权益，记下账户可用的 AI 能力（R4b）。清单变了由
 /// [`luna_cloud::commands::fetch_entitlements`] 触发再一次重装；没变则到此为止（不会循环）。
-fn spawn_capabilities_refresh(app: &AppHandle) {
+pub(crate) fn spawn_capabilities_refresh(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let (Some(cloud), Some(observer)) = (

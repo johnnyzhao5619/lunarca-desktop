@@ -209,7 +209,8 @@ pub fn build_chat_messages(registry: &PromptRegistry, job: &Job) -> AssembledPro
         JobKind::Transcribe { .. }
         | JobKind::Ocr { .. }
         | JobKind::Diarize { .. }
-        | JobKind::Embed { .. } => Vec::new(),
+        | JobKind::Embed { .. }
+        | JobKind::Speak { .. } => Vec::new(),
     };
     AssembledPrompt {
         messages,
@@ -670,10 +671,9 @@ impl AIProvider for LlmHttpProvider {
                         return;
                     }
                 };
-                let text = String::from_utf8_lossy(&chunk);
                 {
                     {
-                        for payload in sse.push(&text) {
+                        for payload in sse.push(&chunk) {
                             match payload {
                                 SsePayload::Done => break 'outer,
                                 // OpenAI 兼容流一律匿名 `data:`，故不看事件名。

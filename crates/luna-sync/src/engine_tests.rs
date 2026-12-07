@@ -236,6 +236,38 @@ async fn a_rename_moves_the_file_instead_of_duplicating_it() {
 }
 
 #[tokio::test]
+async fn a_rename_on_one_side_survives_an_edit_on_the_other() {
+    let world = World::new();
+    let (mut a, mut b) = (world.device(), world.device());
+    a.vault.put("old.md", b"v1\n");
+    a.vault.put("x.png", &[1, 2, 3]);
+    a.vault.put("y.png", &[7, 7, 7]);
+    world.sync(&mut a).await;
+    world.sync(&mut b).await;
+
+    // 云端只改名、本地改内容（old.md、x.png）；本地只改名、云端改内容（y.png）。
+    a.vault.rename("old.md", "dir/new.md");
+    a.vault.rename("x.png", "pics/x.png");
+    a.vault.put("y.png", &[8, 8, 8]);
+    b.vault.put("old.md", b"v1\nB\n");
+    b.vault.put("x.png", &[1, 2, 4]);
+    b.vault.rename("y.png", "pics/y.png");
+    world.sync(&mut a).await;
+    let report = world.sync(&mut b).await;
+    assert_eq!(report.conflict_copies, 0, "只改名不是内容冲突");
+    world.sync(&mut a).await;
+
+    for device in [&a, &b] {
+        assert_eq!(device.vault.get("old.md"), None);
+        assert_eq!(text(device, "dir/new.md").as_deref(), Some("v1\nB\n"));
+        assert_eq!(device.vault.get("pics/x.png"), Some(vec![1, 2, 4]));
+        assert_eq!(device.vault.get("pics/y.png"), Some(vec![8, 8, 8]));
+    }
+    assert_eq!(a.vault.snapshot(), b.vault.snapshot());
+    assert_eq!(world.server.live_files(), 3);
+}
+
+#[tokio::test]
 async fn an_unobserved_disappearance_never_becomes_a_deletion() {
     let world = World::new();
     let (mut a, mut b) = (world.device(), world.device());
@@ -1108,6 +1140,27 @@ async fn notes_land_before_a_full_account_stops_the_attachments() {
     world.server.heal();
     world.sync(&mut a).await;
     assert_eq!(world.server.live_files(), 2, "腾出空间后接着传");
+}
+
+#[tokio::test]
+async fn a_round_that_fails_midway_still_records_what_it_committed() {
+    let world = World::new();
+    let mut a = world.device();
+    a.vault.put("note.md", b"note");
+    a.vault.put("big.png", b"attachment");
+    // 同上：第五次调用起断网——笔记那一波已提交，附件那一波失败。
+    world
+        .server
+        .fail_after(4, RemoteError::Network("timeout".into()));
+    assert!(world.try_sync(&mut a, false).await.is_err());
+    let bases = a.state.bases().unwrap();
+    assert!(
+        bases.iter().any(|b| b.path == "note.md"),
+        "已提交的那一份要进基线，否则下一轮当成没发生过"
+    );
+    world.server.heal();
+    assert_eq!(world.sync(&mut a).await.pushed, 1, "只补推附件");
+    assert_eq!(world.server.live_files(), 2);
 }
 
 #[test]

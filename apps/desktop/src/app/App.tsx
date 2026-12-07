@@ -11,6 +11,7 @@ import { DesktopNoteWindow } from "../features/capture/DesktopNoteWindow";
 import { RecordingHud } from "../features/recording/RecordingHud";
 import { CaptionPanel } from "../features/caption/CaptionPanel";
 import { TeleprompterPanel } from "../features/teleprompter/TeleprompterPanel";
+import { TwinFloat } from "../features/voice-clone/TwinFloat";
 import { CaptionTranslationWindow } from "../features/caption/CaptionTranslationWindow";
 import { NoteWindow } from "../features/editor/NoteWindow";
 import { NotePrintView } from "../features/editor/NotePrintView";
@@ -97,6 +98,8 @@ export function App() {
   const isLiveCaptionTranslation = windowLabel === "live-caption-translation";
   // 提词器（ADR-162 ⑤）：标签与 Rust 的 `TELEPROMPTER_LABEL` 同源。
   const isTeleprompter = windowLabel === "teleprompter";
+  // 会议分身浮窗（PRD-22-032）：标签与 Rust 的 `voice_clone::TWIN_PANEL_LABEL` 同源。
+  const isVoiceCloneTwin = windowLabel === "voice-clone-twin";
   // 弹出编辑器独立窗口池：`note-editor-<序号>`（与 Rust NOTE_EDITOR_WINDOW_PREFIX 同源）。
   const isNoteWindow = windowLabel.startsWith("note-editor-");
   // 打印窗口 `note-print-<序号>`（PDF 导出，PRD-11-011）：同一份阅读视图 + 系统打印面板。
@@ -166,6 +169,10 @@ export function App() {
     return <TeleprompterPanel />;
   }
 
+  if (isVoiceCloneTwin) {
+    return <TwinFloat />;
+  }
+
   if (isPrintWindow) {
     return <NotePrintView />;
   }
@@ -190,8 +197,7 @@ export function App() {
         <FirstTaskScreen
           onEnter={async (note) => {
             if (!(await finishOnboarding())) return false;
-            if (!note) return true;
-            const result = await commands.openWorkspaceRoute(`notes://${note}`);
+            const result = await commands.openWorkspaceRoute(`notes://${note ?? ""}`);
             return result.status === "ok";
           }}
           onSetup={() => void openOnboarding().then(() => setOverlayOpen(true))}

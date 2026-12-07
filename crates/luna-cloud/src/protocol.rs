@@ -124,7 +124,19 @@ use serde::{Deserialize, Serialize};
 /// `providers: [{ id, name, kind }]`（`kind` = `org` 组织单点登录 / `google`、`facebook` 公共身份源）；登录页按 `kind`
 /// 画按钮，点了用 `id` 直接打开那一家的浏览器登录（[`crate::CloudClient::login_start`]）。与服务端
 /// `MIN_CLIENT_PROTOCOL` 同升到 21。
-pub const CLIENT_PROTOCOL: u32 = 21;
+/// **v22（ADR-180 ⑫，语音克隆，破坏性）**：`/capabilities` 宣告 `speak`（不列模型与供应商）；
+/// `/inference/v1/speak/stream` 的帧与段错误码、声线与创建操作查询（[`crate::voice`]）；
+/// `GET /v1/account/deletion-preview` 恒带 `voice_cleanup`（[`crate::voice::VoiceCleanupDto`]）。与服务端
+/// `MIN_CLIENT_PROTOCOL` 同升到 22，新字段读成必填。
+/// **v23（ADR-180 ⑫、ADR-181，会议分身与接入层，破坏性）**：`/capabilities` 必带 `twin.available`（本部署
+/// 此刻能否提供草稿中转，[`TwinDto`]）；权益 `inference.speak { training }` 只在获授 Speak 时出现
+/// （[`crate::voice::SpeakEntitlementDto`]，缺席即不可用，`training = null` 即暂停录制）；Speak 握手只带
+/// `voice` 与 `purpose=preview|twin|assistant`，合成模型由服务端按声线定；`GET /inference/v1/voices` 只列本人
+/// 声线并带 `replaces` / `supports_speed` / `needs_rerecord`，创建带用户确认的 `provider` 与可选 `replaces`；
+/// 草稿带 `sender`、播放回执带 `origin`、续租带 `mode`（[`crate::twin`]）；「已连接的应用」
+/// `GET/POST /v1/account/credentials`、`DELETE /v1/account/credentials/{id}`（[`crate::connected_apps`]，形状取
+/// 共享契约 `luna_access_schema`）。与服务端 `MIN_CLIENT_PROTOCOL` 同升到 23，新字段读成必填。
+pub const CLIENT_PROTOCOL: u32 = 23;
 
 /// 协商结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +218,13 @@ pub struct CapabilitiesDto {
     pub deployment: DeploymentDto,
     pub auth: AuthDto,
     pub billing: BillingDto,
+    pub twin: TwinDto,
+}
+
+/// 会议分身的草稿中转（协议 v23）：本部署开了中转且此刻是单活实例。为假时不提供会议分身入口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct TwinDto {
+    pub available: bool,
 }
 
 /// 部署状态（ADR-041 ①）。`setup_incomplete` = 一个上游都没登记，是一等状态，不能由
@@ -228,6 +247,8 @@ pub struct DeploymentFacts {
     pub setup_incomplete: bool,
     /// 真有可用上游的能力（wire 名）。
     pub served: Vec<String>,
+    /// 会议分身的草稿中转此刻可用（协议 v23）。
+    pub twin_available: bool,
 }
 
 impl DeploymentFacts {
@@ -244,6 +265,7 @@ impl From<&CapabilitiesDto> for DeploymentFacts {
             billing_enabled: caps.billing.enabled,
             setup_incomplete: caps.status == DeploymentStatus::SetupIncomplete,
             served: caps.capabilities.clone(),
+            twin_available: caps.twin.available,
         }
     }
 }
@@ -316,6 +338,19 @@ mod tests {
     #[test]
     fn newer_server_accepting_old_client_is_ok() {
         assert_eq!(negotiate(5, 1, 2), Compatibility::Ok);
+    }
+
+    /// v23 双向检查（TDD-18 §7）：本客户端连 v22 服务端判服务端太旧（会议分身、单声线与接入层的
+    /// 线上形状它都没有）；v23 服务端最低要求 23 时 v22 客户端判太旧；同为 23 才通过。
+    #[test]
+    fn v23_is_checked_in_both_directions() {
+        assert_eq!(CLIENT_PROTOCOL, 23);
+        assert_eq!(
+            negotiate(22, 22, CLIENT_PROTOCOL),
+            Compatibility::ServerTooOld
+        );
+        assert_eq!(negotiate(23, 23, 22), Compatibility::ClientTooOld);
+        assert_eq!(negotiate(23, 23, CLIENT_PROTOCOL), Compatibility::Ok);
     }
 
     /// 边界：恰好等于最低要求即通过（`<` 而非 `<=`）。

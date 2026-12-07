@@ -39,6 +39,11 @@ const INFLIGHT_PER_ENGINE: usize = 2;
 /// 共用这一个 worker（句界缓冲按轨分，提交仍是串行的），故这个数与轨数无关、恒为 1。
 const REALTIME_TRANSLATE_LANES: usize = 1;
 
+/// Speak 会话的子上限（TDD-18 §6.3、TDD-01 §5.1.2）：可发声模式互斥，测试页的 A/B 对比
+/// 两条、其余模式至多一条。单独一个信号量：预热中的 Speak 会话占不到采集与转译的预留，
+/// 反过来采集也挤不掉测试页的预热。
+pub const SPEAK_SESSION_LIMIT: usize = 2;
+
 /// 实时路径的**首窗延迟上界**：连续说话时最坏情况下多久必定产出一个窗。
 ///
 /// 直接取自分段器配置而不是另写一个秒数——窗长上限这一周刚从 30 s 改成 ~10 s，任何在别处
@@ -83,6 +88,9 @@ pub struct AdmissionCapacity {
     pub compute: usize,
     /// 会话池：在飞的实时会话的腿（流式 ASR 轨 + 该会话的实时转译）。
     pub session: usize,
+    /// 会话池里 Speak 的子上限（独立信号量，见 [`SPEAK_SESSION_LIMIT`]）。会话池的总额度
+    /// = `session + speak`。
+    pub speak: usize,
 }
 
 impl AdmissionCapacity {
@@ -105,6 +113,7 @@ impl AdmissionCapacity {
         Self {
             compute: Self::compute_default(),
             session: max_capture_tracks + REALTIME_TRANSLATE_LANES,
+            speak: SPEAK_SESSION_LIMIT,
         }
     }
 }
@@ -410,7 +419,9 @@ async fn dispatcher(
 ) {
     let compute_sem = Arc::new(Semaphore::new(capacity.compute.max(1)));
     let session_sem = Arc::new(Semaphore::new(capacity.session.max(1)));
+    let speak_sem = Arc::new(Semaphore::new(capacity.speak.max(1)));
     let mut session: BinaryHeap<QueuedJob> = BinaryHeap::new();
+    let mut speak: BinaryHeap<QueuedJob> = BinaryHeap::new();
     let mut compute: BinaryHeap<QueuedJob> = BinaryHeap::new();
     let mut batch_asr: BinaryHeap<QueuedJob> = BinaryHeap::new();
     let mut batch_gate = load.subscribe();
@@ -426,6 +437,7 @@ async fn dispatcher(
         // 会话堆里最早到期的那条等待时刻（堆很小——上限就是会话池容量）。
         let session_deadline = session
             .iter()
+            .chain(speak.iter())
             .filter_map(QueuedJob::admission_deadline)
             .min();
 
@@ -433,6 +445,7 @@ async fn dispatcher(
             maybe_job = submit_rx.recv() => {
                 match maybe_job {
                     Some(queued) => match queued.job.admission_lane() {
+                        AdmissionLane::Session if queued.job.is_speak() => speak.push(queued),
                         AdmissionLane::Session => session.push(queued),
                         AdmissionLane::Compute if queued.job.is_batch_asr() => batch_asr.push(queued),
                         AdmissionLane::Compute => compute.push(queued),
@@ -442,6 +455,12 @@ async fn dispatcher(
             }
             permit = session_sem.clone().acquire_owned(), if !session.is_empty() => {
                 let queued = session.pop().expect("guard 保证堆非空");
+                spawn_job(
+                    permit.expect("semaphore 不会被关闭"), queued, &router, &registry, &usage_sink, None,
+                );
+            }
+            permit = speak_sem.clone().acquire_owned(), if !speak.is_empty() => {
+                let queued = speak.pop().expect("guard 保证堆非空");
                 spawn_job(
                     permit.expect("semaphore 不会被关闭"), queued, &router, &registry, &usage_sink, None,
                 );
@@ -465,6 +484,7 @@ async fn dispatcher(
             _ = batch_gate.changed() => {}
             () = sleep_until_opt(session_deadline) => {
                 enforce_admission_deadlines(&mut session);
+                enforce_admission_deadlines(&mut speak);
             }
         }
     }

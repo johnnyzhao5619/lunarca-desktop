@@ -87,6 +87,8 @@ export type WorkspaceRouteIntent =
   | { kind: "creator"; target: CreatorTarget; location: WorkspaceLocation }
   /** 提词器（ADR-176 ①）：落提词器首页。 */
   | { kind: "teleprompter"; location: WorkspaceLocation }
+  /** 语音克隆（PRD-22-001）：落语音克隆空间。 */
+  | { kind: "voice_clone"; location: WorkspaceLocation }
   /** 应用（ADR-165 ⑤）：不带 id 落列表，带 id 落那个应用的详情页。 */
   | { kind: "apps"; appId: string | null; location: WorkspaceLocation }
   /** 笔记：落「笔记」，`target` 为空表示这条 `notes://` 解析不出对象。 */
@@ -177,6 +179,9 @@ export function parseWorkspaceRoute(route: string): WorkspaceRouteIntent | null 
   }
   if (route.startsWith("teleprompter://")) {
     return { kind: "teleprompter", location: locationFor("teleprompter") };
+  }
+  if (route.startsWith("voice_clone://")) {
+    return { kind: "voice_clone", location: locationFor("voice_clone") };
   }
   if (route.startsWith("apps://")) {
     return {

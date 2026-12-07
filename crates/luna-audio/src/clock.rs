@@ -92,6 +92,19 @@ impl CaptureClock {
         self.last_nanos.store(t, Ordering::Release);
     }
 
+    /// 会话主机时钟原点。
+    #[must_use]
+    pub fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
+    /// 主机时刻 `at` 落在本会话 16 kHz 管线输出时间轴的第几个样本（可为负：早于首个采集样本）。
+    /// 首个真实批次到达前为 `None`。语义与假设见 [`timeline_index`]。
+    #[must_use]
+    pub fn timeline_index_at(&self, at: Instant) -> Option<i64> {
+        Some(timeline_index(self.epoch, self.snapshot()?, at))
+    }
+
     /// 消费侧读取当前锚点快照；首个真实批次到达前返回 `None`。
     #[must_use]
     pub fn snapshot(&self) -> Option<ClockSnapshot> {
@@ -126,6 +139,30 @@ impl ClockSnapshot {
     pub fn host_span_nanos(&self) -> u64 {
         self.last_nanos.saturating_sub(self.first_nanos)
     }
+}
+
+/// 主机时刻 → 管线 16 kHz 输出样本序号（录音本人轨混入的对齐，TDD-18 §6.5）。
+///
+/// 管线输出第 0 个样本对应首个采集样本；首个样本的主机时刻取首批次到达的时刻
+/// （`epoch + first_nanos`），此后按 16 kHz 线性推进。
+///
+/// > 假设：忽略首批次自身的缓冲时长、输入设备延迟与归一化重采样的固定延迟（三者合计约十到
+/// > 二十毫秒，方向一致：算出的序号略偏晚），也不计采集时钟相对主机的漂移（会话内由漂移闭环
+/// > 校正到毫秒级）。以真机录音逐轨对齐核验。
+#[must_use]
+pub fn timeline_index(epoch: Instant, snapshot: ClockSnapshot, at: Instant) -> i64 {
+    let origin = epoch + std::time::Duration::from_nanos(snapshot.first_nanos);
+    let rate = i128::from(TARGET_SAMPLE_RATE);
+    let nanos: i128 = if at >= origin {
+        i128::try_from(at.duration_since(origin).as_nanos()).unwrap_or(i128::MAX)
+    } else {
+        -i128::try_from(origin.duration_since(at).as_nanos()).unwrap_or(i128::MAX)
+    };
+    i64::try_from(nanos * rate / 1_000_000_000).unwrap_or(if nanos < 0 {
+        i64::MIN
+    } else {
+        i64::MAX
+    })
 }
 
 /// 一次漂移评估结果（消费线程据此上报指标 + 施加校正）。
@@ -237,6 +274,30 @@ impl DriftMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_instants_map_onto_the_16k_output_timeline_from_the_first_batch() {
+        let epoch = Instant::now();
+        let snapshot = ClockSnapshot {
+            first_nanos: 50_000_000, // 首批次在原点后 50 ms 到达
+            last_nanos: 0,
+            produced_samples: 0,
+        };
+        let at = |ms: u64| epoch + std::time::Duration::from_millis(ms);
+        assert_eq!(timeline_index(epoch, snapshot, at(50)), 0);
+        assert_eq!(timeline_index(epoch, snapshot, at(1_050)), 16_000);
+        assert_eq!(
+            timeline_index(epoch, snapshot, at(40)),
+            -160,
+            "早于首个采集样本为负"
+        );
+        let clock = CaptureClock::new(epoch);
+        assert_eq!(
+            clock.timeline_index_at(at(100)),
+            None,
+            "首批次到达前无法换算"
+        );
+    }
     use std::time::Duration;
 
     #[test]

@@ -26,8 +26,14 @@ type Phase =
   | { kind: "signed_out"; notice: string | null }
   | { kind: "locked"; session: SessionSummary }
   | { kind: "ready"; session: SessionSummary; client: WorkerClient }
-  /** 会话结束 / 被锁时还有没存上的改动：先提示，再去 `next`。 */
-  | { kind: "interrupted"; drafts: UnsavedDraft[]; notice: string | null; next: "signed_out" | "locked" };
+  /** 会话结束 / 被锁时还有没存上的改动：先提示，再去 `next`。`session` = 本页自己锁定时已知的会话（离线也锁得上）。 */
+  | {
+      kind: "interrupted";
+      drafts: UnsavedDraft[];
+      notice: string | null;
+      next: "signed_out" | "locked";
+      session?: SessionSummary;
+    };
 
 /** 公共身份源跳回来时带的失败码（`/?signin_error=`，TDD-17 §4）：读一次就从地址栏抹掉。 */
 function takeSigninError(): string | null {
@@ -60,11 +66,11 @@ export function App({ spawn = spawnWorker }: AppProps) {
   const lockPending = useRef(false);
 
   /** 会话没了：还有没存上的改动就先停在提示页（在 Worker 被换掉之前问，问完再换）。 */
-  function interrupted(next: "signed_out" | "locked", notice: string | null): boolean {
+  function interrupted(next: "signed_out" | "locked", notice: string | null, session?: SessionSummary): boolean {
     const drafts = unsavedProbe.current?.() ?? [];
     if (drafts.length === 0) return false;
     unsavedProbe.current = null;
-    setPhase({ kind: "interrupted", drafts, notice, next });
+    setPhase({ kind: "interrupted", drafts, notice, next, session });
     return true;
   }
 
@@ -167,12 +173,14 @@ export function App({ spawn = spawnWorker }: AppProps) {
 
   async function lock(session: SessionSummary): Promise<void> {
     const drafts = unsavedProbe.current?.() ?? [];
-    if (drafts.length > 0) {
+    // 封存的改动只在这一页的内存里，而公共身份源解锁要整页跳走：没有口令的账户封了也接不回来，
+    // 不封，锁定之后先让用户把内容复制走。
+    if (drafts.length > 0 && session.account.has_password) {
       try {
         sealed.current = await worker.current?.call("seal_drafts", { drafts }) ?? null;
       } catch {
         // 封存不了（没有打开的库）：退回提示页，让用户把内容复制走。
-        if (interrupted("locked", null)) {
+        if (interrupted("locked", null, session)) {
           fresh();
           return;
         }
@@ -182,6 +190,10 @@ export function App({ spawn = spawnWorker }: AppProps) {
       await worker.current?.call("lock", {});
     } catch {
       // 服务端没记上锁定（断网）：这边照样清零进锁屏，联网后补上。
+    }
+    if (!session.account.has_password && interrupted("locked", null, session)) {
+      fresh();
+      return;
     }
     await enterLock(session);
   }
@@ -281,7 +293,7 @@ export function App({ spawn = spawnWorker }: AppProps) {
             client={phase.client}
             session={phase.session}
             onLock={() => void lock(phase.session)}
-            onSignOut={() => void signOut()}
+            onSignOut={signOut}
             unsavedProbe={unsavedProbe}
             sealed={sealed.current}
             onSealedRestored={() => {
@@ -295,7 +307,7 @@ export function App({ spawn = spawnWorker }: AppProps) {
             drafts={phase.drafts}
             locked={phase.next === "locked"}
             onContinue={() => {
-              if (phase.next === "locked") void enterLock();
+              if (phase.next === "locked") void enterLock(phase.session);
               else setPhase({ kind: "signed_out", notice: phase.notice });
             }}
           />
@@ -306,7 +318,7 @@ export function App({ spawn = spawnWorker }: AppProps) {
   const signedOut = phase.kind === "signed_out" || phase.kind === "booting" ||
     (phase.kind === "interrupted" && phase.next === "signed_out");
   return (
-    <DialogHost>
+    <DialogHost key={phase.kind === "booting" ? "signed_out" : phase.kind}>
       {signedOut ? (
         <div className="luna-web-shell">
           <SignedOutHeader />

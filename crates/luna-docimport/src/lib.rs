@@ -185,6 +185,9 @@ pub enum DocImportError {
     /// PDF 几乎每页都没有文字（扫描件），要先识别文字。
     #[error("DOC_NO_TEXT_LAYER")]
     NoTextLayer,
+    /// 解压出来超过 [`MAX_DOCUMENT_BYTES`]（压缩炸弹）。
+    #[error("DOC_TOO_LARGE")]
+    TooLarge,
 }
 
 /// 转换时要向调用方要的东西：只有调用方知道附件落在哪、界面是什么语言。

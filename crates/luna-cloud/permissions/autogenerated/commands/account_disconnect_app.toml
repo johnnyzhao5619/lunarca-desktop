@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-account-disconnect-app"
+description = "Enables the account_disconnect_app command without any pre-configured scope."
+commands.allow = ["account_disconnect_app"]
+
+[[permission]]
+identifier = "deny-account-disconnect-app"
+description = "Denies the account_disconnect_app command without any pre-configured scope."
+commands.deny = ["account_disconnect_app"]

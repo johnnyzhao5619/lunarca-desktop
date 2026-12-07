@@ -43,6 +43,9 @@ pub fn remote_error(err: CloudError) -> RemoteError {
         // 账户被冻结（纵切 3 C3）：`check_status` 已把 403 `account_frozen` 认成它；引擎据此暂停上传、
         // 照常下载，不当成一轮失败。
         CloudError::AccountFrozen => RemoteError::AccountFrozen,
+        // 注销进行中的冻结（TDD-18 §4.4）：引擎行为相同（暂停上传、照常下载）；总览按
+        // `luna_cloud::erasure` 说成「正在注销」。
+        CloudError::AccountErasing => RemoteError::AccountFrozen,
         CloudError::WebAccessUnavailable => RemoteError::Other("web_access_unavailable".into()),
         CloudError::RateLimited { retry_after_secs } => RemoteError::RateLimited {
             retry_after_secs: retry_after_secs.map(u64::from),
@@ -78,6 +81,7 @@ pub fn remote_error(err: CloudError) -> RemoteError {
         // 只出现在注销与导出上（纵切 3 C6）：同步不会遇到，同样如实带码。
         CloudError::BillingUnavailable
         | CloudError::LastOrgOwner
+        | CloudError::VoiceCleanupPending { .. }
         | CloudError::ExportWriteFailed { .. } => RemoteError::Other("account_data".into()),
         // 月度预付上限（纵切 3 C4）：只管推理 / 转写从预付扣的那几笔，同步存储不走它；如实带码。
         CloudError::SpendCapReached | CloudError::InvalidSpendCap => {

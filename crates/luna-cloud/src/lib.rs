@@ -33,19 +33,26 @@ pub mod client;
 pub mod commands;
 pub mod config;
 pub mod connect_link;
+pub mod connected_apps;
 pub mod device_limit;
+pub mod erasure;
 pub mod error;
 pub mod fingerprint;
 pub mod first_contact;
+pub mod hookup;
 pub mod lease;
+pub mod oauth_approval;
 #[cfg(test)]
 mod opaque_mock;
 pub mod protocol;
+pub mod sse;
 pub mod store;
 pub mod sync_client;
 pub mod tls_root;
 pub mod trust;
+pub mod twin;
 pub mod usage;
+pub mod voice;
 
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -102,6 +109,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::account_web_sessions,
             commands::account_revoke_web_session,
             commands::account_revoke_all_web_sessions,
+            commands::account_voices,
+            commands::account_delete_voice,
+            commands::account_connected_apps,
+            commands::account_issue_access_key,
+            commands::account_disconnect_app,
             commands::account_deletion_preview,
             commands::account_delete,
             commands::account_export,

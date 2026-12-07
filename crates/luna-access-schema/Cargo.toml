@@ -1,0 +1,21 @@
+[package]
+name = "luna-access-schema"
+description = "外部接入的公共契约（ADR-181）：作用域、接入凭据的请求与返回、错误码、MCP 工具登记与使用说明；零 IO 叶子，客户端与服务端共用"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+# 回跳地址与深链的解析（MIT OR Apache-2.0，工作区里已有）。
+url = "2"
+# 桌面把凭据与会议分身的类型原样交给前端绑定（tauri-specta）；服务端不开这个特性，不带进 specta。
+specta = { workspace = true, optional = true, features = ["uuid", "chrono"] }
+
+[features]
+specta = ["dep:specta"]

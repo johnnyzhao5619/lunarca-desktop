@@ -93,6 +93,7 @@ async function uploadAll(
  * 都在 Worker / WASM），返回落好的链接，由编辑器的附件动作插进正文。只读或还没存成文件时不传、返回空。
  */
 export async function uploadPicked(deps: UploadDeps, target: UploadTarget, files: readonly File[]): Promise<string[]> {
+  if (files.length === 0) return [];
   const gate = target.readOnly();
   if (gate !== null) {
     deps.report({ kind: "failed", code: gate });
@@ -104,22 +105,29 @@ export async function uploadPicked(deps: UploadDeps, target: UploadTarget, files
     return [];
   }
   deps.report({ kind: "uploading" });
-  const links: string[] = [];
+  const uploaded: CommandMap["upload"]["result"][] = [];
+  let failure: { code: string; param?: number } | null = null;
   for (const file of files) {
     try {
       const done = await deps.call("upload", { note_path: notePath, file, name: file.name, mime: file.type, kind: "named" });
-      links.push(done.link);
+      uploaded.push(done);
+      if (target.notePath() !== notePath) break;
     } catch (error) {
-      deps.report({ kind: "failed", ...codeOf(error) });
-      return links;
+      failure = codeOf(error);
+      break;
     }
   }
-  deps.report({ kind: "done" });
-  return links;
+  if (target.notePath() !== notePath) {
+    for (const file of uploaded) void deps.call("delete", { file_id: file.file_id, rev: file.rev }).catch(() => {});
+    deps.report({ kind: "cancelled" });
+    return [];
+  }
+  deps.report(failure ? { kind: "failed", ...failure } : { kind: "done" });
+  return uploaded.map((file) => file.link);
 }
 
 /** 编辑器扩展：粘贴文件、拖入文件即上传并插入链接；纯文本粘贴与别的拖放照常交给编辑器。 */
-export function uploadExtension(deps: UploadDeps, target: UploadTarget): Extension {
+export function uploadExtension(getDeps: () => UploadDeps, target: UploadTarget): Extension {
   return [
     pasteRangeField,
     EditorView.domEventHandlers({
@@ -131,7 +139,7 @@ export function uploadExtension(deps: UploadDeps, target: UploadTarget): Extensi
           .filter((file): file is File => file !== null);
         if (files.length === 0) return false;
         event.preventDefault();
-        void uploadAll(view, deps, target, files, "pasted", view.state.selection.main);
+        void uploadAll(view, getDeps(), target, files, "pasted", view.state.selection.main);
         return true;
       },
       dragover(event) {
@@ -144,24 +152,29 @@ export function uploadExtension(deps: UploadDeps, target: UploadTarget): Extensi
         if (files.length === 0) return false;
         event.preventDefault();
         const at = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head;
-        void uploadAll(view, deps, target, files, "named", { from: at, to: at });
+        void uploadAll(view, getDeps(), target, files, "named", { from: at, to: at });
         return true;
       },
     }),
   ];
 }
 
-/** 上传进展的一份共享状态：编辑器写、工作区读（订阅 + 快照，给 `useSyncExternalStore`）。 */
+/** 每次操作从发起它的笔记报告进度。即使编辑器已切篇，也只更新原笔记。 */
 export class UploadReporter {
-  private status: UploadStatus | null = null;
+  private readonly statuses = new Map<string, UploadStatus>();
   private readonly listeners = new Set<() => void>();
 
-  readonly report = (status: UploadStatus | null): void => {
-    this.status = status;
+  report(fileId: string, status: UploadStatus): void {
+    this.statuses.set(fileId, status);
     for (const listener of this.listeners) listener();
-  };
-
-  readonly dismiss = (): void => this.report(null);
+    if (status.kind === "done") {
+      window.setTimeout(() => {
+        if (this.statuses.get(fileId) !== status) return;
+        this.statuses.delete(fileId);
+        for (const listener of this.listeners) listener();
+      }, 4_000);
+    }
+  }
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -170,5 +183,7 @@ export class UploadReporter {
     };
   };
 
-  readonly snapshot = (): UploadStatus | null => this.status;
+  snapshot(fileId: string): UploadStatus | null {
+    return this.statuses.get(fileId) ?? null;
+  }
 }

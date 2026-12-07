@@ -29,6 +29,11 @@ import { AccountExport, DeletionConsequences, NO_EXPORT, type AccountExportContr
 
 afterEach(cleanup);
 
+/** 声线清理里一项的文案（显示名 + 状态）。 */
+function item(label: string, state: string) {
+  return t("cloud:delete.voice.item", { label, state: t(`cloud:delete.voice.state.${state}`) });
+}
+
 function control(overrides: Partial<AccountExportControl> = {}): AccountExportControl {
   return { ...NO_EXPORT, onExport: vi.fn(), ...overrides };
 }
@@ -38,6 +43,7 @@ const ACTIVE: AccountDeletionPreviewDto = {
   subscription: { state: "active", tier: "pro" },
   prepaid_credits: 250,
   billing_retention_years: 7,
+  voice_cleanup: { state: "not_started", items: [], provider_residuals: "" },
 };
 
 const NOTHING: AccountDeletionPreviewDto = {
@@ -45,6 +51,7 @@ const NOTHING: AccountDeletionPreviewDto = {
   subscription: { state: "none" },
   prepaid_credits: 0,
   billing_retention_years: 7,
+  voice_cleanup: { state: "not_started", items: [], provider_residuals: "" },
 };
 
 describe("导出按钮的几种状态", () => {
@@ -160,6 +167,47 @@ describe("删除之后会怎样", () => {
     render(withI18n(<DeletionConsequences preview={{ state: "loading" }} />));
     expect(screen.getByText(t("cloud:delete.preview_loading"))).toBeTruthy();
   });
+
+  it("声线清理：未开始且没有声线时不出现", () => {
+    render(withI18n(<DeletionConsequences preview={{ state: "loaded", preview: NOTHING }} />));
+    expect(screen.queryByText(t("cloud:delete.voice.irreversible"))).toBeNull();
+  });
+
+  it("声线清理：有声线时说逐条删除不可逆、逐项列状态，残留说明原文显示", () => {
+    const residuals = "Provider keeps generation logs for 30 days.";
+    const withVoices: AccountDeletionPreviewDto = {
+      ...NOTHING,
+      voice_cleanup: {
+        state: "not_started",
+        items: [
+          { voice_id: "v1", label: "Me", state: "pending" },
+          { voice_id: "v2", label: "Me too", state: "unconfirmed" },
+          { voice_id: "v3", label: "Old", state: "deleted" },
+        ],
+        provider_residuals: residuals,
+      },
+    };
+    render(withI18n(<DeletionConsequences preview={{ state: "loaded", preview: withVoices }} />));
+    expect(screen.getByText(t("cloud:delete.voice.irreversible"))).toBeTruthy();
+    expect(screen.getByText(item("Me", "pending"))).toBeTruthy();
+    expect(screen.getByText(item("Me too", "unconfirmed"))).toBeTruthy();
+    expect(screen.getByText(item("Old", "deleted"))).toBeTruthy();
+    expect(screen.getByText(t("cloud:delete.voice.residuals", { text: residuals }))).toBeTruthy();
+  });
+
+  it("声线清理：残留说明为空串时不显示那一段", () => {
+    const withVoices: AccountDeletionPreviewDto = {
+      ...NOTHING,
+      voice_cleanup: {
+        state: "not_started",
+        items: [{ voice_id: "v1", label: "Me", state: "pending" }],
+        provider_residuals: "",
+      },
+    };
+    render(withI18n(<DeletionConsequences preview={{ state: "loaded", preview: withVoices }} />));
+    expect(screen.getByText(t("cloud:delete.voice.irreversible"))).toBeTruthy();
+    expect(document.body.textContent).not.toContain(t("cloud:delete.voice.residuals", { text: "" }).trim());
+  });
 });
 
 function signedIn() {
@@ -225,6 +273,41 @@ describe("账户页接线", () => {
     fireEvent.click(confirmButton());
     await screen.findByText(t("cloud:delete.done", { count: 7 }));
     expect(commandMock("accountDelete")).toHaveBeenCalledTimes(1);
+  });
+
+  it("声线清理没完成（503）：显示部分进度与订阅处境，只重试未确认项；重试成功即删除完成", async () => {
+    signedIn();
+    setCommandReply("accountDeletionPreview", { status: "ok", data: NOTHING });
+    const remove = commandMock("accountDelete")
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          code: "voice_cleanup_pending",
+          subscription_terminated: true,
+          voice_cleanup: {
+            state: "in_progress",
+            items: [
+              { voice_id: "v1", label: "Me", state: "deleted" },
+              { voice_id: "v2", label: "Me too", state: "unconfirmed" },
+            ],
+            provider_residuals: "",
+          },
+        },
+      })
+      .mockResolvedValueOnce({ status: "ok", data: { billing_retention_years: 7 } });
+    renderPanel();
+    await openDeletion();
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    fireEvent.click(confirmButton());
+    await screen.findByText(t("cloud:delete.voice.pending_title"));
+    expect(screen.getByText(item("Me", "deleted"))).toBeTruthy();
+    expect(screen.getByText(item("Me too", "unconfirmed"))).toBeTruthy();
+    expect(document.body.textContent).toContain(t("cloud:delete.voice.subscription_terminated"));
+    // 不当成通用错误横幅。
+    expect(screen.queryByText(t("cloud:error.voice_cleanup_pending"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("cloud:delete.voice.retry") }));
+    await screen.findByText(t("cloud:delete.done", { count: 7 }));
+    expect(remove).toHaveBeenCalledTimes(2);
   });
 
   it("预览取不到：说没取到，但照常可以删除", async () => {

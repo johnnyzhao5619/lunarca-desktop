@@ -3,7 +3,7 @@
  * ——命中的字包成 `<mark>`，不在这里算任何偏移。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { saveErrorText } from "../../lib/error-message";
 import type { FileSummary, FulltextHits } from "../../worker/protocol";
@@ -16,16 +16,22 @@ export interface FulltextResultsProps {
   client: WorkerClient;
   query: string;
   selectedId: string | null;
-  onSelect(file: FileSummary): void;
+  onSelect(file: FileSummary, line?: number): void;
 }
 
 export function FulltextResults({ client, query, selectedId, onSelect }: FulltextResultsProps) {
   const { t, i18n } = useTranslation("web");
   const [hits, setHits] = useState<FulltextHits | null>(null);
+  const lastHit = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (selectedId === null && lastHit.current?.isConnected) lastHit.current.focus();
+  }, [selectedId]);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
+    setHits(null);
+    setProblem(null);
     const timer = window.setTimeout(() => {
       void client.call("search", { query }).then(
         (next) => {
@@ -64,29 +70,40 @@ export function FulltextResults({ client, query, selectedId, onSelect }: Fulltex
           const file: FileSummary = { file_id: note.file_id, path: note.path, name: note.name, size: 0, mtime_ms: note.mtime_ms };
           return (
             <li key={note.file_id}>
-              <button
-                type="button"
-                className="luna-web-list__row"
-                aria-current={note.file_id === selectedId ? "page" : undefined}
-                onClick={() => onSelect(file)}
-              >
-                <span className="luna-web-list__name">{note.title}</span>
-                <span className="luna-web-list__path">{note.path}</span>
-                {note.lines.map((line) => (
-                  <span key={line.line} className="luna-web-hits__line" title={t("fulltext.line", { line: line.line })}>
-                    {line.segments.map((segment, index) =>
-                      segment.hit ? (
-                        <mark key={index} className="luna-web-hits__mark">
-                          {segment.text}
-                        </mark>
-                      ) : (
-                        <span key={index}>{segment.text}</span>
-                      ),
-                    )}
-                  </span>
-                ))}
-                {note.lines_truncated ? <span className="luna-web-list__path">{t("fulltext.moreLines")}</span> : null}
-              </button>
+              {note.lines.length === 0 ? (
+                <button type="button" className="luna-web-list__row" onClick={() => onSelect(file)}>
+                  {note.title}
+                  <span className="luna-web-list__path">{note.path}</span>
+                </button>
+              ) : (
+                <>
+                  <span className="luna-web-list__name" id={note.file_id}>{note.title}</span>
+                  <span className="luna-web-list__path" id={`path-${note.file_id}`}>{note.path}</span>
+                  {note.lines.map((line) => {
+                    const id = `hit-${note.file_id}-${line.line}`;
+                    return (
+                      <button
+                        key={line.line}
+                        type="button"
+                        className="luna-web-list__row"
+                        aria-labelledby={`path-${note.file_id} ${id}`}
+                        onClick={(event) => {
+                          lastHit.current = event.currentTarget;
+                          onSelect(file, line.line);
+                        }}
+                      >
+                        <span id={id} className="luna-web-hits__line">
+                          <span className="luna-web-list__path">{t("fulltext.line", { line: line.line })}</span>
+                          {line.segments.map((segment, index) =>
+                            segment.hit ? <mark key={index} className="luna-web-hits__mark">{segment.text}</mark> : segment.text,
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+              {note.lines_truncated ? <span className="luna-web-list__path">{t("fulltext.moreLines")}</span> : null}
             </li>
           );
         })}

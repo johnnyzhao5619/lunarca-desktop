@@ -11,10 +11,7 @@
 
 ## 主题
 
-| 模式 | 名称 | 画布 | 面板 | 主操作 | 文字 |
-| --- | --- | --- | --- | --- | --- |
-| 深色 | Lunar Workbench | `#18171a` | `#222126` | `#f0d59a` | `#f4f0e8` |
-| 浅色 | Lunar Paper | `#f4f0e8` | `#fbf8f1` | `#363238` | `#2a2726` |
+内置主题由 `crates/luna-content-schema/themes/*.toml` 声明（每个主题含浅色与深色两套取值），生成为 `packages/styles/src/tokens/themes.generated.css`；色值以 TOML 为准，本文不复写。
 
 主题只通过语义 Token 使用：背景 `--color-bg-*`、文字 `--color-text-*`、边界 `--color-border-*`、操作 `--color-action-*`、状态 `--color-status-*`。组件不得写入颜色、尺寸或 inline style；字幕沉浸层是唯一有意不随主题变化的专用 Token 例外。
 
@@ -39,7 +36,7 @@ Lunarca 的统一闭环是 **捕获 → 处理 → 审阅 → 落地 → 继续*
 
 ## 交付检查
 
-- [ ] 亮/暗模式在 Lunar Paper / Lunar Workbench 间即时切换，且对比度可读。
+- [ ] 亮/暗模式即时切换，且对比度可读。
 - [ ] 所有文案经 i18n，前端仅渲染与发命令。
 - [ ] 缺模型、权限、Vault 或任务失败提供就地恢复入口。
 - [ ] 产物可从当前闭环重新打开，且 Vault 仍是唯一事实源。

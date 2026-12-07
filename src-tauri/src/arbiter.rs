@@ -10,8 +10,6 @@
 //!
 //! 归 `luna-app` 的浮层状态机（单一来源）；纯逻辑、零 IO，headless 可测。
 
-use std::fmt;
-
 /// 麦克风占用者（用于互斥裁决 + 拒绝提示 + 确保"谁取谁还"）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MicHolder {
@@ -25,31 +23,8 @@ pub enum MicHolder {
     SoundCheck,
     /// 应用即将重启（安装更新、重置应用）：这段时间不许开始新的采集（TDD-13 §5）。
     AppRestart,
-}
-
-impl MicHolder {
-    /// 面向用户的占用者名（i18n key 基；UI 经 key 取本地化文案）。
-    #[must_use]
-    pub fn i18n_key(self) -> &'static str {
-        match self {
-            Self::VoiceInput => "mic.holder.voice_input",
-            Self::PopupVoiceButton => "mic.holder.popup_voice",
-            Self::Recording | Self::SoundCheck => "mic.holder.recording",
-            Self::AppRestart => "mic.holder.app_restart",
-        }
-    }
-}
-
-impl fmt::Display for MicHolder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::VoiceInput => "语音输入",
-            Self::PopupVoiceButton => "弹窗语音输入",
-            Self::Recording => "录音",
-            Self::SoundCheck => "试音",
-            Self::AppRestart => "应用重启",
-        })
-    }
+    /// 语音克隆的训练录音（含供应商验证录音，TDD-18 §6.6）。
+    VoiceCloneTraining,
 }
 
 /// 申请麦克风失败：已被他者占用。
@@ -62,22 +37,7 @@ pub struct MicBusy {
 }
 
 impl MicBusy {
-    /// 中文拒绝引导（脱敏：不含任何转写文本/音频，隐私铁律）。
-    #[must_use]
-    pub fn guidance_text(self) -> String {
-        match (self.held_by, self.requested_by) {
-            (MicHolder::Recording, _) => {
-                "录音进行中，已暂不开启语音输入。请先结束录音，或将这段话直接录入当前录音。"
-                    .to_string()
-            }
-            (held, MicHolder::Recording) => {
-                format!("{held}进行中，请先结束后再开始录音。")
-            }
-            (held, _) => format!("{held}正在使用麦克风，请先结束后再试。"),
-        }
-    }
-
-    /// i18n key——**UI 只认这个**。`guidance_text` 只服务 CLI 与日志。
+    /// i18n key：拒绝提示经它取本地化文案。
     #[must_use]
     pub fn i18n_key(self) -> &'static str {
         match self.held_by {
@@ -168,7 +128,6 @@ mod tests {
         let err = a.try_acquire(MicHolder::VoiceInput).unwrap_err();
         assert_eq!(err.held_by, MicHolder::Recording);
         assert_eq!(err.i18n_key(), "mic.busy.recording_active");
-        assert!(err.guidance_text().contains("录音进行中"));
     }
 
     #[test]
@@ -177,7 +136,7 @@ mod tests {
         a.try_acquire(MicHolder::VoiceInput).unwrap();
         let err = a.try_acquire(MicHolder::Recording).unwrap_err();
         assert_eq!(err.held_by, MicHolder::VoiceInput);
-        assert!(err.guidance_text().contains("请先结束"));
+        assert_eq!(err.i18n_key(), "mic.busy.capture_active");
     }
 
     #[test]

@@ -92,6 +92,68 @@ test.describe("网页的数据功能", () => {
     await context.close();
   });
 
+  test("图片读取失败时可下载或重试，重连后在原页面得到预览", async () => {
+    await openFolder(page, "附件", "封面.png");
+    await context.setOffline(true);
+    try {
+      await treeItem(page, "封面.png").click();
+      const alert = page.getByRole("alert").filter({ hasText: "封面.png" });
+      await expect(alert).toBeVisible();
+      await expect(page.getByRole("button", { name: zh.reader.download, exact: true })).toBeVisible();
+    } finally {
+      await context.setOffline(false);
+    }
+    await page.getByRole("button", { name: zh.common.retry, exact: true }).click();
+    const image = page.getByRole("img", { name: "封面.png", exact: true });
+    await expect(image).toBeVisible();
+    await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  });
+
+  test("文件夹方向键展开、选中子项并返回父级，Enter 才打开笔记", async () => {
+    const tree = page.getByTestId("note-tree");
+    const folder = treeItem(page, "写作");
+    await folder.focus();
+    await folder.press("ArrowRight");
+    await expect(folder).toHaveAttribute("aria-expanded", "true");
+    await folder.press("ArrowRight");
+    const child = folder.locator("..").getByRole("button").nth(1);
+    await expect(child).toBeFocused();
+    await child.press("ArrowLeft");
+    await expect(folder).toBeFocused();
+    await folder.press("ArrowLeft");
+    await expect(folder).toHaveAttribute("aria-expanded", "false");
+    await folder.press("Home");
+    await expect(tree.getByRole("button").first()).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(tree.getByRole("button").last()).toBeFocused();
+    await treeItem(page, "欢迎.md").press("Enter");
+    await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", "欢迎.md");
+  });
+
+  test("侧栏页签支持键盘预览选项，确认后切换并进入内容", async () => {
+    const tabs = page.getByRole("tablist", { name: zh.nav.label });
+    const tree = tabs.getByRole("tab", { name: zh.nav.tree });
+    const trash = tabs.getByRole("tab", { name: zh.nav.trash });
+    await tree.focus();
+    await tree.press("ArrowLeft");
+    await expect(trash).toBeFocused();
+    await expect(tree).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("recently-deleted")).toHaveCount(0);
+    await trash.press("Space");
+    await expect(page.getByRole("tabpanel", { name: zh.nav.trash })).toBeVisible();
+    await trash.press("Tab");
+    await expect(page.getByRole("tabpanel", { name: zh.nav.trash })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(trash).toBeFocused();
+    await trash.press("Home");
+    await expect(tree).toBeFocused();
+    await tree.press("End");
+    await expect(trash).toBeFocused();
+    await trash.press("ArrowRight");
+    await tree.press("Enter");
+    await expect(page.getByTestId("note-tree")).toBeVisible();
+  });
+
   test("附件下载：在浏览器里解密拼好，以原名下载，字节与桌面拉回的一致", async () => {
     await openFolder(page, "附件", "说明.pdf");
     await treeItem(page, "说明.pdf").click();
@@ -153,6 +215,36 @@ test.describe("网页的数据功能", () => {
     await expect(treeItem(page, "季度-报告.txt")).toBeVisible();
     await treeItem(page, "上传.md").click();
     await switchMode(page, "live");
+  });
+
+  test("上传反馈跟随笔记，超限后在原笔记重试", async () => {
+    await openWritingNote(page, "上传");
+    const pane = mainPane(page);
+    await pane.locator(".cm-content").evaluate((editor) => {
+      const block = new Blob([new Uint8Array(1024 * 1024)]);
+      const data = new DataTransfer();
+      data.items.add(new File(Array<Blob>(201).fill(block), "oversize.bin"));
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    const feedback = pane.getByTestId("upload-status");
+    await expect(feedback).toHaveAttribute("data-status", "failed");
+    await expect(feedback).toContainText("单个文件的上限");
+    await page.getByRole("button", { name: zh.nav.newNote, exact: true }).click();
+    await expect(pane.getByTestId("note-editor")).toHaveAttribute("data-note-path", /未命名_/);
+    await expect(pane.getByTestId("save-status")).toHaveText(zh.note.status.saved);
+    const otherName = await pane.getByRole("heading").first().innerText();
+    await expect(page.getByTestId("upload-status")).toHaveCount(0);
+    await giveFiles(page, "drop", [{ name: "from-B.txt", type: "text/plain", bytes: [66] }]);
+    await expect(feedback).toContainText(otherName);
+    await openWritingNote(page, "上传");
+    await expect(feedback).toHaveAttribute("data-status", "failed");
+    await giveFiles(page, "drop", [{ name: "from-A.txt", type: "text/plain", bytes: [65] }]);
+    await expect(feedback).toContainText("上传.md");
+    await openWritingNote(page, "历史");
+    await page.getByRole("button", { name: zh.history.open, exact: true }).click();
+    await expect(page.getByTestId("history-panel")).toBeVisible();
+    await expect(page.getByTestId("upload-status")).toHaveCount(0);
+    await page.getByTestId("history-panel").getByRole("button", { name: zh.history.back }).click();
   });
 
   test("删除 → 最近删除 → 恢复：同一个 file_id 回来，路径照原样", async () => {
@@ -218,6 +310,13 @@ test.describe("网页的数据功能", () => {
     const results = page.getByTestId("fulltext-results");
     await expect(results.getByRole("button")).toHaveCount(1);
     await expect(results.locator("mark")).toHaveText("琥珀色");
+    await results.getByRole("button").click();
+    await expect(mainPane(page).locator(".cm-activeLine")).toContainText("琥珀色");
+    await input.fill("段");
+    for (const paragraph of ["第三段", "第二段"]) {
+      await results.getByRole("button", { name: new RegExp(`历史.*${paragraph}`, "u") }).press("Enter");
+      await expect(mainPane(page).locator(".cm-activeLine")).toContainText(paragraph);
+    }
     await input.fill("회의");
     await expect(results.getByRole("button", { name: /韩文/u })).toBeVisible();
     // 刚上传进来的附件链接在正文里：网页自己存上的那一篇也在索引里。
@@ -261,7 +360,8 @@ test.describe("网页的数据功能", () => {
     await noHorizontalOverflow(page);
     await page.getByTestId("fulltext-results").getByRole("button", { name: /历史/u }).click();
 
-    await page.getByRole("button", { name: zh.history.open }).click();
+    await page.getByRole("button", { name: zh.note.actions.menu }).click();
+    await page.getByRole("menuitem", { name: zh.history.open }).click();
     await expect(page.getByTestId("history-panel").locator("li")).toHaveCount(3);
     await page.getByTestId("history-panel").locator("li").nth(1).getByRole("button", { name: zh.history.view }).click();
     await expect(page.getByTestId("history-preview")).toBeVisible();

@@ -51,6 +51,7 @@ html {
 .luna-notification-detail__body,
 .luna-notification-detail__meta,
 .luna-install-guide__command code,
+.luna-voice-clone__command,
 input,
 textarea,
 [contenteditable="true"] {

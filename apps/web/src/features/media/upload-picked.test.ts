@@ -57,4 +57,19 @@ describe("uploadPicked", () => {
     expect(await uploadPicked(d, target(), [file("a.pdf"), file("big.pdf"), file("c.pdf")])).toEqual(["附件/a.pdf"]);
     expect(reports.at(-1)).toEqual({ kind: "failed", code: "too_large", param: 1024 });
   });
+
+  it("取消文件选择不提示成功；上传中换篇时不向新笔记返回链接，并回收已经上传的文件", async () => {
+    let path = "笔记/周报.md";
+    const origin = target({ notePath: () => path });
+    const { deps: d, reports, call } = deps(async () => {
+      path = "笔记/下周.md";
+      return { link: "附件/a.pdf" };
+    });
+    expect(await uploadPicked(d, origin, [])).toEqual([]);
+    expect(reports).toEqual([]);
+    expect(await uploadPicked(d, origin, [file("a.pdf"), file("b.pdf")])).toEqual([]);
+    expect(call.mock.calls.map(([cmd]) => cmd)).toEqual(["upload", "delete"]);
+    expect(call.mock.calls[1][1]).toEqual({ file_id: "f", rev: 1 });
+    expect(reports.at(-1)).toEqual({ kind: "cancelled" });
+  });
 });

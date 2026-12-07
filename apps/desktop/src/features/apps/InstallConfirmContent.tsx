@@ -10,13 +10,15 @@ import type { AppPermissionDto } from "../../ipc/bindings";
 
 export interface InstallConfirmContentProps {
   permissions: readonly AppPermissionDto[];
+  /** 清单声明的另列条目（外发与保存的数据、接收方、供应商留存例外；i18n 键）。 */
+  notes: readonly string[];
   /** 要下载的总大小（已格式化）；不用下载为 `null`。 */
   downloadSize: string | null;
   /** 有组件用的是本机已有的那一份。 */
   usesExisting: boolean;
 }
 
-export function InstallConfirmContent({ permissions, downloadSize, usesExisting }: InstallConfirmContentProps) {
+export function InstallConfirmContent({ permissions, notes, downloadSize, usesExisting }: InstallConfirmContentProps) {
   const { t } = useTranslation("workspace");
   return (
     <div className="luna-apps__confirm">
@@ -30,6 +32,9 @@ export function InstallConfirmContent({ permissions, downloadSize, usesExisting 
           </ul>
         </>
       ) : null}
+      {notes.map((note) => (
+        <p key={note}>{t(note)}</p>
+      ))}
       {downloadSize !== null ? <p>{t("apps.install.downloads", { size: downloadSize })}</p> : null}
       {usesExisting ? <p>{t("apps.install.usesExisting")}</p> : null}
       <p className="luna-apps__note">{t("apps.install.note")}</p>

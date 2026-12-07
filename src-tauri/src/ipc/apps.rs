@@ -28,6 +28,10 @@ pub enum AppPermissionDto {
     Network,
     Ai,
     ExternalPrograms,
+    /// 训练本人声线并用它合成（语音克隆）。
+    VoiceClone,
+    /// 接收外部助手的草稿并回传最终文字（会议分身）。
+    ExternalDrafts,
 }
 
 impl From<AppPermission> for AppPermissionDto {
@@ -38,6 +42,8 @@ impl From<AppPermission> for AppPermissionDto {
             AppPermission::Network => Self::Network,
             AppPermission::Ai => Self::Ai,
             AppPermission::ExternalPrograms => Self::ExternalPrograms,
+            AppPermission::VoiceClone => Self::VoiceClone,
+            AppPermission::ExternalDrafts => Self::ExternalDrafts,
         }
     }
 }
@@ -214,6 +220,32 @@ pub struct AppDto {
     pub components: Vec<AppComponentDto>,
     /// 详情页的亮点 id（文案键 `apps.<id>.highlight.<亮点>.title|body`）。
     pub highlights: Vec<String>,
+    /// 商店文案（`workspace` 命名空间的 i18n 键；没有覆盖的应用是通用文案，前端照键渲染）。
+    pub store_copy: AppStoreCopyDto,
+}
+
+/// 商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct AppStoreCopyDto {
+    /// 详情页「权限与隐私」的首条。
+    pub privacy_lead: String,
+    /// 安装确认里在权限之后另列的条目。
+    pub install_notes: Vec<String>,
+    /// 停用确认正文（`None` = 通用）。
+    pub disable_description: Option<String>,
+    /// 卸载确认正文（`None` = 通用）。
+    pub uninstall_description: Option<String>,
+}
+
+impl From<luna_config::apps::StoreCopy> for AppStoreCopyDto {
+    fn from(copy: luna_config::apps::StoreCopy) -> Self {
+        Self {
+            privacy_lead: copy.privacy_lead.to_owned(),
+            install_notes: copy.install_notes.iter().map(|k| (*k).to_owned()).collect(),
+            disable_description: copy.disable_description.map(str::to_owned),
+            uninstall_description: copy.uninstall_description.map(str::to_owned),
+        }
+    }
 }
 
 /// 查过一遍的组件：判定用的事实，加上展示用的路径与版本。
@@ -369,6 +401,7 @@ fn app_dto(
             .iter()
             .map(|h| (*h).to_owned())
             .collect(),
+        store_copy: manifest.store_copy.into(),
     }
 }
 
@@ -493,6 +526,8 @@ fn announce(app: &tauri::AppHandle, state: &AppState) {
     crate::apply_teleprompter_capture(app);
     apply_setting_side_effects(app, state, APPS_INSTALLED_KEY);
     apply_setting_side_effects(app, state, APPS_ENABLED_KEY);
+    // 语音克隆的可用性含「应用生效」一项：装上 / 启用 / 停用 / 卸载后重算（注册或解除 Speak）。
+    crate::voice_clone::refresh_after_app_change(app, state);
     let _ = SettingsChanged {
         key: APPS_ENABLED_KEY.to_owned(),
     }
@@ -693,6 +728,11 @@ pub(crate) fn app_set_enabled(
         with_enabled(&settings, manifest.id, enabled),
     )?;
     if !enabled {
+        crate::voice_clone::on_app_retracted(
+            &app,
+            manifest.id,
+            crate::voice_clone::TeardownReason::Disabled,
+        );
         retract_windows(&app, &state, manifest);
     }
     announce(&app, &state);
@@ -724,6 +764,11 @@ pub(crate) fn app_uninstall(
         APPS_INSTALLED_KEY,
         with_installed(&settings, manifest.id, false),
     )?;
+    crate::voice_clone::on_app_retracted(
+        &app,
+        manifest.id,
+        crate::voice_clone::TeardownReason::Uninstalled,
+    );
     retract_windows(&app, &state, manifest);
     announce(&app, &state);
     let models_root = state.models_root(&app);
@@ -860,6 +905,9 @@ mod tests {
 
     #[test]
     fn every_declared_component_has_an_implementation_and_windows_are_real() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
+        let granted = capability["windows"].as_array().unwrap();
         for app in FIRST_PARTY_APPS {
             for declared in app.components {
                 assert!(
@@ -871,8 +919,18 @@ mod tests {
             // 清单里声明的窗口都是应用真的会建的那几扇（新窗口要在这里与 `retract_window` 里各认一次）。
             for label in app.windows {
                 assert!(
-                    [super::super::teleprompter::TELEPROMPTER_LABEL].contains(label),
+                    [
+                        super::super::teleprompter::TELEPROMPTER_LABEL,
+                        crate::voice_clone::TWIN_PANEL_LABEL,
+                    ]
+                    .contains(label),
                     "{} 声明的窗口 {label} 不是已知窗口",
+                    app.id
+                );
+                // 不在能力清单里的窗口只调得动自定义命令：收不到事件、拖不动、改不了尺寸。
+                assert!(
+                    granted.iter().any(|w| w == *label),
+                    "{} 声明的窗口 {label} 不在 capabilities/default.json 里",
                     app.id
                 );
             }

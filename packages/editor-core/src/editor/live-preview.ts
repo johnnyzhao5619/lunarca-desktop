@@ -107,11 +107,6 @@ export function revealsSyntax(state: EditorState): boolean {
   return selectionShape(state) !== "block";
 }
 
-/** 块级语法（表格预览等）「该不该还原」的完整判定 = 选区形态允许 × 光标点落在其中。 */
-export function syntaxTouches(state: EditorState, from: number, to: number): boolean {
-  return revealsSyntax(state) && caretTouches(state, from, to);
-}
-
 interface TouchPredicates {
   /** 行内元素：光标点触及，或非空选区的端点落在元素内部。 */
   range: (from: number, to: number) => boolean;

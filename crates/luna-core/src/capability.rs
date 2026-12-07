@@ -30,11 +30,16 @@ pub enum Capability {
     Embed,
     /// 模板 / 任意提示词驱动的文本任务。
     Custom,
+    /// 文本 → 本人克隆声线的语音（语音克隆，ADR-180 / TDD-18 §3）。
+    ///
+    /// 只有云端落点：客户端没有本机合成，`CloudSpeakProvider` 是它唯一的宣告者；音频不进
+    /// `ResultPayload`，而是经 [`crate::StreamingSpeech`] 会话直达 Rust 输出流。
+    Speak,
 }
 
 impl Capability {
     /// 全部能力（能力清单/路由匹配的单一来源，DRY——前端能力清单亦由此派生）。
-    pub const ALL: [Capability; 9] = [
+    pub const ALL: [Capability; 10] = [
         Self::Transcribe,
         Self::Translate,
         Self::Summarize,
@@ -44,6 +49,7 @@ impl Capability {
         Self::Diarize,
         Self::Embed,
         Self::Custom,
+        Self::Speak,
     ];
 
     /// 稳定 snake_case 名（与 serde 表示一致；不随文案变）。
@@ -59,6 +65,7 @@ impl Capability {
             Self::Diarize => "diarize",
             Self::Embed => "embed",
             Self::Custom => "custom",
+            Self::Speak => "speak",
         }
     }
 }
@@ -87,7 +94,7 @@ mod tests {
 
     /// 变体总数：与下方 `assert_known` 的穷尽 match 同步维护——新增变体时那个
     /// match 编译失败（E0004）会把改动者带到这里。
-    const VARIANT_COUNT: usize = 9;
+    const VARIANT_COUNT: usize = 10;
 
     /// 穷尽 match（刻意无通配臂）：新增 `Capability` 变体而未同步能力清单时，
     /// 此处编译失败，倒逼更新 `VARIANT_COUNT` 与 `Capability::ALL`。
@@ -101,7 +108,8 @@ mod tests {
             | Capability::Ocr
             | Capability::Diarize
             | Capability::Embed
-            | Capability::Custom => {}
+            | Capability::Custom
+            | Capability::Speak => {}
         }
     }
 

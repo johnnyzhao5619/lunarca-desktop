@@ -427,7 +427,20 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io(e.to_string()))?;
         }
-        std::fs::write(path, toml).map_err(|e| ConfigError::Io(e.to_string()))
+        // 同目录临时文件再改名：`fs::write` 先截断，写到一半断电或磁盘满会留下半截文件，
+        // 下次启动判为损坏、全部设置（含严格本地）回到默认。
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let written = (|| {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(toml.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, path)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written.map_err(|e| ConfigError::Io(e.to_string()))
     }
 }
 

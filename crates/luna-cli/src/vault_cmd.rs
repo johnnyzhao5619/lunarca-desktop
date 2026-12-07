@@ -571,8 +571,9 @@ fn open_link(link: &str) -> std::io::Result<()> {
     let status = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(link).status()?
     } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", link])
+        // 不经 cmd：cmd 会把参数里的 `&` 当命令分隔符。
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", link])
             .status()?
     } else {
         std::process::Command::new("xdg-open").arg(link).status()?

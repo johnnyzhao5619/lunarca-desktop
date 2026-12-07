@@ -20,10 +20,10 @@ const TOKENS: &str = r#"{"access_token":"acc_1","refresh_token":"ref_1"}"#;
 const ME: &str = r#"{"account_id":"acc","email":"a@b.test"}"#;
 
 /// 记下的一条请求：`(方法, 路径, 请求体)`。
-type Seen = Arc<Mutex<Vec<(String, String, serde_json::Value)>>>;
+pub(super) type Seen = Arc<Mutex<Vec<(String, String, serde_json::Value)>>>;
 
 /// 按脚本作答的假服务端：同一路径的多条答复按出现顺序依次用掉；脚本里没有（或已用完）的回 404。
-fn serve_script(script: Vec<(&'static str, u16, &'static str)>) -> (String, Seen) {
+pub(super) fn serve_script(script: Vec<(&'static str, u16, &'static str)>) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let seen: Seen = Arc::default();
@@ -54,7 +54,9 @@ fn serve_script(script: Vec<(&'static str, u16, &'static str)>) -> (String, Seen
 }
 
 /// 读完整的一条请求（头 + `Content-Length` 指定长度的体）。
-fn read_request(stream: &mut std::net::TcpStream) -> (String, String, serde_json::Value) {
+pub(super) fn read_request(
+    stream: &mut std::net::TcpStream,
+) -> (String, String, serde_json::Value) {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();

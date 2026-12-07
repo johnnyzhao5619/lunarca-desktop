@@ -19,12 +19,12 @@ use luna_audio::{DegradationState, SheddingTarget};
 use luna_core::{
     AIProvider, AllowOutbound, AudioRef, CancelToken, Capability, CapabilitySet, Job, JobError,
     JobEvent, JobEventStream, JobKind, JobOrigin, JobResult, Lang, PcmBuffer, ProviderDescriptor,
-    ProviderHealth, ProviderId, ProviderLocation, ResultPayload, StreamId, StreamRelease,
-    StreamingAsr, TextRef, Timestamp, Timings, Usage, WindowInput,
+    ProviderHealth, ProviderId, ProviderLocation, ResultPayload, SpeakPurpose, StreamId,
+    StreamRelease, StreamingAsr, TextRef, Timestamp, Timings, Usage, WindowInput,
 };
 use luna_jobqueue::{
-    AdmissionCapacity, AsrLoadGauge, JobHandle, JobQueue, JobSink, STREAM_ADMISSION_LIMIT,
-    STREAM_ADMISSION_NOTICE,
+    AdmissionCapacity, AsrLoadGauge, JobHandle, JobQueue, JobSink, SPEAK_SESSION_LIMIT,
+    STREAM_ADMISSION_LIMIT, STREAM_ADMISSION_NOTICE,
 };
 use luna_provider::asr_realtime::{
     RealtimeAsrConfig, RealtimeAsrProvider, REALTIME_ASR_PROVIDER_ID,
@@ -172,6 +172,12 @@ fn harness(capacity: AdmissionCapacity) -> Harness {
     registry.register(GatedProvider::register(
         "llm",
         &[Capability::Translate],
+        entered_tx.clone(),
+        release.clone(),
+    ));
+    registry.register(GatedProvider::register(
+        "speak",
+        &[Capability::Speak],
         entered_tx,
         release.clone(),
     ));
@@ -199,6 +205,21 @@ fn stream_job_on(stream_id: StreamId, provider: &str) -> Job {
     );
     // 流式会话必须钉在具体 Provider 实例上（`Router::resolve` 的流式分支）。
     job.routing.preferred_provider = Some(ProviderId::from(provider));
+    job
+}
+
+/// 一条 Speak 会话（试听）。
+fn speak_job() -> Job {
+    let mut job = Job::new(
+        JobKind::Speak {
+            stream: StreamId::new(),
+            voice: "voice-a".into(),
+            purpose: SpeakPurpose::Preview,
+            speed: luna_core::SpeakSpeed::DEFAULT,
+        },
+        JobOrigin::VoiceClone,
+    );
+    job.priority = luna_core::Priority::Interactive;
     job
 }
 
@@ -274,6 +295,7 @@ async fn a_stream_job_is_admitted_while_a_batch_transcription_holds_the_compute_
     let mut h = harness(AdmissionCapacity {
         compute: 1,
         session: 2,
+        speak: SPEAK_SESSION_LIMIT,
     });
 
     let _batch = h.queue.submit(batch_asr_job());
@@ -296,6 +318,7 @@ async fn a_full_compute_lane_does_not_starve_the_session_lane() {
     let mut h = harness(AdmissionCapacity {
         compute: 2,
         session: 1,
+        speak: SPEAK_SESSION_LIMIT,
     });
 
     // 用「有人在等结果」的计算 Job（弹窗翻译）填满计算池——刻意不用批式，
@@ -319,6 +342,7 @@ async fn a_full_session_lane_does_not_starve_the_compute_lane() {
     let mut h = harness(AdmissionCapacity {
         compute: 2,
         session: 1,
+        speak: SPEAK_SESSION_LIMIT,
     });
 
     let _stream = h.queue.submit(stream_asr_job());
@@ -344,6 +368,7 @@ async fn high_load_sheds_the_batch_lane_and_leaves_the_live_legs_running() {
     let mut h = harness(AdmissionCapacity {
         compute: 4,
         session: 3,
+        speak: SPEAK_SESSION_LIMIT,
     });
     let load = h.queue.asr_load();
 
@@ -379,6 +404,7 @@ async fn a_running_second_pass_never_costs_the_live_captions_their_snapshot_wind
     let mut h = harness(AdmissionCapacity {
         compute: 2,
         session: 2,
+        speak: SPEAK_SESSION_LIMIT,
     });
     let load = h.queue.asr_load();
     let (infer_tx, infer_rx) = std::sync::mpsc::sync_channel::<u64>(16);
@@ -472,6 +498,7 @@ async fn a_stream_job_that_cannot_get_in_says_so_before_it_gives_up() {
     let mut h = harness(AdmissionCapacity {
         compute: 2,
         session: 1,
+        speak: SPEAK_SESSION_LIMIT,
     });
 
     let _holder = h.queue.submit(stream_asr_job());
@@ -526,6 +553,7 @@ async fn queueing_in_the_compute_lane_is_normal_and_stays_silent() {
     let mut h = harness(AdmissionCapacity {
         compute: 1,
         session: 2,
+        speak: SPEAK_SESSION_LIMIT,
     });
 
     let _holder = h.queue.submit(batch_asr_job());
@@ -675,6 +703,7 @@ async fn a_stream_job_the_session_lane_rejects_gives_its_registration_back() {
         AdmissionCapacity {
             compute: 2,
             session: 1,
+            speak: SPEAK_SESSION_LIMIT,
         },
         true,
     );
@@ -727,6 +756,7 @@ async fn a_stream_job_whose_provider_went_offline_gives_its_registration_back() 
         AdmissionCapacity {
             compute: 2,
             session: 2,
+            speak: SPEAK_SESSION_LIMIT,
         },
         false,
     );
@@ -753,4 +783,86 @@ async fn a_stream_job_whose_provider_went_offline_gives_its_registration_back() 
         ),
         "路由失败这条出口上，登记连同窗缓冲滞留在 Provider 里"
     );
+}
+
+// ─── 用例 7：Speak 子上限（TDD-01 §5.1.2、TDD-18 §6.3）────────────────────────
+
+/// 会话池推导出的 Speak 子上限就是 2：测试页 A/B 两条，其余可发声模式至多一条。
+#[test]
+fn the_session_pool_reserves_two_speak_sessions_on_top_of_capture_and_translation() {
+    let capacity = AdmissionCapacity::for_capture_tracks(2);
+    assert_eq!(SPEAK_SESSION_LIMIT, 2);
+    assert_eq!(capacity.speak, SPEAK_SESSION_LIMIT);
+    assert_eq!(
+        capacity.session,
+        2 + 1,
+        "采集两轨 + 一条实时转译，Speak 不在其中"
+    );
+}
+
+/// 测试页两条预热会话都在：第三条 Speak 等着，而采集轨照样立刻进来——预热占不到采集的预留。
+#[tokio::test]
+async fn speak_sessions_are_capped_and_never_take_the_capture_reservation() {
+    let mut h = harness(AdmissionCapacity {
+        compute: 1,
+        session: 1,
+        speak: SPEAK_SESSION_LIMIT,
+    });
+
+    let _a = h.queue.submit(speak_job());
+    let _b = h.queue.submit(speak_job());
+    expect_entered(&mut h.entered, "Speak A").await;
+    expect_entered(&mut h.entered, "Speak B").await;
+    let _c = h.queue.submit(speak_job());
+    expect_not_entered(&mut h.entered).await;
+
+    let _stream = h.queue.submit(stream_asr_job());
+    expect_entered(&mut h.entered, "录音的实时 ASR 腿").await;
+
+    h.release.open();
+}
+
+/// 反方向：采集把会话池占满，Speak 照样进来——双轨录音与测试页预热可以并行。
+#[tokio::test]
+async fn a_full_capture_reservation_does_not_block_speak() {
+    let mut h = harness(AdmissionCapacity {
+        compute: 1,
+        session: 1,
+        speak: SPEAK_SESSION_LIMIT,
+    });
+
+    let _stream = h.queue.submit(stream_asr_job());
+    expect_entered(&mut h.entered, "实时 ASR 腿").await;
+    let _stream2 = h.queue.submit(stream_asr_job());
+    expect_not_entered(&mut h.entered).await;
+
+    let _speak = h.queue.submit(speak_job());
+    expect_entered(&mut h.entered, "Speak").await;
+
+    h.release.open();
+}
+
+/// 等不到 Speak 额度同样先说出口、再放弃（排队超时与忙碌提示的文案由编排层按本应用选）。
+#[tokio::test(start_paused = true)]
+async fn a_speak_session_that_cannot_get_in_says_so_before_it_gives_up() {
+    let mut h = harness(AdmissionCapacity {
+        compute: 1,
+        session: 1,
+        speak: 1,
+    });
+    let _holder = h.queue.submit(speak_job());
+    expect_entered(&mut h.entered, "占住 Speak 额度的会话").await;
+
+    let mut waiting = h.queue.submit(speak_job());
+    let mut saw_delay = false;
+    loop {
+        match expect_soon(&mut waiting).await {
+            Some(JobEvent::AdmissionDelayed { .. }) => saw_delay = true,
+            Some(JobEvent::Failed(JobError::LocalSessionBusy { .. })) => break,
+            Some(_) => {}
+            None => panic!("等待中的 Speak 会话没有终态"),
+        }
+    }
+    assert!(saw_delay, "放弃之前必须先报一次「还在等」");
+    h.release.open();
 }

@@ -41,6 +41,103 @@
     "change_submit": "Save new password",
     "changed": "Password changed. Other devices have been signed out."
   },
+  "voices": {
+    "title": "My voice",
+    "loading": "Loading My voice…",
+    "empty": "You don't have a voice yet.",
+    "refresh": "Refresh",
+    "delete": "Delete",
+    "delete_title": "Delete my voice?",
+    "delete_description": "The recipient deletes this voice and it's removed from your account. This can't be undone, and what the deletion covers follows the recipient's terms. Until the deletion is confirmed it still counts toward your limit, and the server keeps checking in the background.",
+    "delete_still_creating": "This voice's result is still being checked, so it can't be deleted yet: please try again later."
+  },
+  "connected_apps": {
+    "title": "Connected apps",
+    "description": "Assistants, scripts and programs you’ve authorized. You can disconnect each one on its own; it loses access immediately and the others aren’t affected.",
+    "loading": "Loading connected apps…",
+    "empty": "No apps connected yet.",
+    "name": "Name",
+    "name_placeholder": "e.g. My meeting assistant",
+    "scopes_label": "What it can do",
+    "scope": {
+      "inference": "Use AI features (counts toward your account’s usage)",
+      "twin_drafts": "Write lines for Meeting Twin and read playback receipts"
+    },
+    "scope_separator": "; ",
+    "issue": "New access key",
+    "create": "Create",
+    "issue_title": "Create an access key?",
+    "issue_description": "A program holding this key can use your account with the permissions you chose, and its usage counts toward your account.",
+    "twin_disclosure": "Once a sentence starts playing, its final text and playback times are shared with the assistant holding this key. They’re kept for up to 1 hour after the session ends so it can catch up.",
+    "issued_title": "Created “{{name}}”",
+    "issued_once": "The key is shown only this once. Copy it to your program; after you close this, only the name and prefix are shown.",
+    "mcp_url": "MCP address: {{url}}",
+    "copy": "Copy key",
+    "copied": "Copied",
+    "done": "Done",
+    "browser_sign_in": "Browser sign-in",
+    "key_prefix": "Access key {{prefix}}…",
+    "last_used": "Last used {{time}}",
+    "never_used": "Not used yet",
+    "full": "You have 10 connected apps, the maximum. Disconnect one you no longer use before creating another.",
+    "disconnect": "Disconnect",
+    "disconnect_title": "Disconnect “{{name}}”?",
+    "disconnect_description": "It loses access immediately and any open connection is closed. You can connect it again later."
+  },
+  "oauth_approval": {
+    "title": "Approve in Lunarca",
+    "title_named": "Allow “{{name}}” to connect to your Lunarca account?",
+    "loading": "Loading the connection request…",
+    "unverified": "Unverified",
+    "unverified_note": "Lunarca can’t confirm who this app is; the name is what it reports about itself. Only approve if you just started this connection yourself.",
+    "redirect": {
+      "website": "When you’re done, your browser returns to the website {{host}}.",
+      "this_computer": "When you’re done, your browser returns to a program on this computer.",
+      "app": "When you’re done, your browser returns to the app “{{scheme}}”."
+    },
+    "granted_title": "If you approve, it can:",
+    "withheld_title": "It also asked for the following, which your account can’t grant right now, so it won’t get them:",
+    "scope": {
+      "inference": "Use Lunarca Cloud AI features, metered against your quota",
+      "twin_drafts": "Send sentences to Meeting Twin and read the session’s status and receipts"
+    },
+    "twin_disclosure": "Once a sentence starts playing, its final text and playback times are shared with it.",
+    "connected": "{{connected}} of {{max}} apps connected.",
+    "block": {
+      "full": "You’ve reached the maximum number of connected apps, so you can’t approve this. Disconnect one you no longer use on the Account page, then reconnect from your browser.",
+      "nothing_grantable": "Your account can’t grant any of what it asked for right now, so you can’t approve this. You can deny it; if you need these features, check your plan on the Account page, then reconnect from that app."
+    },
+    "approve": "Approve",
+    "deny": "Deny",
+    "close": "Close",
+    "retry": "Retry",
+    "reopen": "Try again",
+    "go_sign_in": "Sign in",
+    "go_account": "Open Account",
+    "go_privacy": "Open Privacy settings",
+    "not_signed_in": "You’re not signed in to Lunarca, so this connection can’t be approved.",
+    "not_signed_in_next": "Sign in first, then go back to your browser and reconnect from that app.",
+    "strict_local": "Strict local mode is on, so Lunarca won’t go online and can’t approve this connection.",
+    "strict_local_next": "To connect, turn off strict local mode in Privacy settings, then reconnect from that app.",
+    "other_server": "This connection request comes from {{requested}}, but you’re signed in to {{current}}.",
+    "other_server_next": "To connect to that server, sign in to it on the Account page, then reconnect from that app. Or have that app connect to the server you’re signed in to.",
+    "expired": "This connection request has expired or doesn’t exist.",
+    "reconnect_next": "Go back to that app and connect again.",
+    "decided": "This connection request has already been handled.",
+    "decided_next": "If that app still isn’t connected, go back to it and connect again.",
+    "credentials_full": "You’ve reached the maximum number of connected apps, so the connection wasn’t completed.",
+    "credentials_full_next": "Disconnect one you no longer use on the Account page, then reconnect from that app.",
+    "scope_unavailable": "Your account can’t grant any of what it asked for right now, so the connection wasn’t completed.",
+    "scope_unavailable_next": "Check your plan on the Account page, then reconnect from that app.",
+    "completed": "Done in your browser. Go back to {{name}} to continue.",
+    "completed_next": "You can disconnect it at any time under Connected apps on the Account page.",
+    "denied": "Denied. {{name}} won’t get access.",
+    "denied_next": "The page in your browser tells it the result; you can close that page.",
+    "browser_failed_approved": "Approved, but your browser couldn’t be opened to finish connecting.",
+    "browser_failed_denied": "Denied, but your browser couldn’t be opened to tell that app.",
+    "browser_failed_next": "Try again. If it still won’t open, reconnect from that app.",
+    "failed_next": "Retry later. If it still doesn’t work, reconnect from that app."
+  },
   "web_sessions": {
     "title": "Signed-in browsers",
     "loading": "Loading browsers…",
@@ -194,6 +291,21 @@
     "blocked": {
       "last_org_owner": "You're the only owner of an organization that still has other members. Transfer ownership to another member, or ask an administrator to handle it, before deleting your account."
     },
+    "voice": {
+      "irreversible": "Each voice in your account will be deleted by its recipient. This can't be undone:",
+      "item": "{{label}} · {{state}}",
+      "state": {
+        "pending": "To delete",
+        "unconfirmed": "Awaiting confirmation",
+        "deleted": "Deleted"
+      },
+      "residuals": "What the recipient's deletion doesn't cover: {{text}}",
+      "pending_title": "Voice cleanup isn't finished",
+      "pending_body": "Voices already deleted can't be restored. The rest of your account data is deleted as usual; only the voice cleanup record and sign-in to finish it are kept. You can retry just the ones that aren't confirmed yet.",
+      "subscription_terminated": "Your subscription has ended.",
+      "subscription_active": "Your subscription hasn't ended yet.",
+      "retry": "Retry unconfirmed voices"
+    },
     "export_first": "Before deleting, consider exporting your account data.",
     "confirm": "Confirm deletion",
     "cancel": "Cancel",
@@ -202,6 +314,7 @@
   },
   "error": {
     "not_logged_in": "Not signed in.",
+    "voice_cleanup_pending": "Voice cleanup with the recipients isn't fully confirmed yet.",
     "web_access_unavailable": "Web access settings are unavailable on this server.",
     "needs_relogin": "Your session has expired. Please sign in again.",
     "no_pending_login": "No sign-in in progress.",
@@ -264,6 +377,7 @@
     "export_write_failed": "The export couldn't be written to the chosen location, and no partial file was left behind. Try a different location.",
     "last_org_owner": "You're the only owner of an organization that still has other members, so nothing was deleted. Transfer ownership to another member, or ask an administrator to handle it, before deleting your account.",
     "account_frozen": "Your account is read-only because of a payment dispute: purchases are unavailable and cloud inference and sync uploads are paused. Your data is not affected. Please contact support.",
+    "account_erasing": "Your account is being deleted: we're asking the voice providers to delete your voices, and inference, sync uploads and subscriptions are paused until that finishes. You can follow the progress in your account settings.",
     "spend_cap_reached": "You've reached the monthly prepaid spending cap you set; subscription-included quota isn't affected.",
     "invalid_spend_cap": "Enter a cap of 0 or more.",
     "free_quota_withheld": "This account can't receive free quota right now; prepaid credits and paid plans still work. See Account › Subscription & usage for why and what to do.",
@@ -360,7 +474,8 @@
       "summarize": "Summaries",
       "refine": "Rewriting",
       "embed": "Semantic index",
-      "transcribe": "Transcription"
+      "transcribe": "Transcription",
+      "speak": "Speech synthesis"
     }
   },
   "entitlement": {
@@ -472,6 +587,8 @@
     "strict_local": "Sync is unavailable in strict local mode.",
     "read_only_grace": "Cloud sync is read-only: you can download but not upload changes. Cloud copies are removed on {{date}} unless you renew; notes on this Mac are not affected.",
     "account_frozen": "Your account is read-only because of a payment dispute: sync uploads are paused and downloads continue. Your local changes are kept and will upload once it is resolved.",
+    "account_erasing": "Your account is being deleted: we're asking the voice providers to delete your voices. Until that finishes sync uploads are paused and downloads continue; your local notes are not affected.",
+    "account_erasing_progress": "View deletion progress",
     "restore": {
       "open": "Restore to a point in time…",
       "title": "Restore “{{name}}” to a point in time",

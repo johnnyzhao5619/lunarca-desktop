@@ -3,7 +3,6 @@
   gap: var(--space-5);
   inline-size: var(--size-full);
   max-inline-size: var(--onboarding-card-max-inline);
-  margin-block: auto;
 }
 
 .luna-first-task__row {
@@ -36,10 +35,18 @@
 }
 
 .luna-first-task__header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--z-stage);
   justify-content: space-between;
+  padding-block: var(--space-3);
+  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
 }
 
 .luna-first-task__header h1,
+.luna-first-task__header p,
+.luna-first-task h2,
 .luna-first-task__document p {
   margin: 0;
 }

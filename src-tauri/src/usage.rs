@@ -40,7 +40,9 @@ pub fn route_for_origin(origin: JobOrigin) -> UsageRoute {
         | JobOrigin::Chat
         | JobOrigin::Cli
         | JobOrigin::Screenshot
-        | JobOrigin::SelfCheck => UsageRoute::Device,
+        | JobOrigin::SelfCheck
+        // 克隆声的发声属于账户与设备，与哪个库无关。
+        | JobOrigin::VoiceClone => UsageRoute::Device,
         JobOrigin::FloatingMenu
         | JobOrigin::VoiceInput
         | JobOrigin::Recording

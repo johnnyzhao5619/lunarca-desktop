@@ -1597,29 +1597,41 @@ impl Index {
         self.delete_embeddings(rel_path)
     }
 
-    /// 从索引批量移除文件夹及其下所有子笔记的派生行。
+    /// 从索引批量移除文件夹及其下所有子笔记的派生行（表清单与 [`Index::remove_note`] 一致，另加向量）。
     pub fn remove_directory(&self, rel_dir: &str) -> Result<()> {
         let prefix = format!("{}/", rel_dir);
-        let tx = |sql: &str| {
+        // 按字面前缀比，不用 LIKE：`_` / `%` 在 LIKE 里是通配符，删「2024_Q1」会连「2024-Q1」一起清。
+        let under =
+            |column: &str| format!("({column} = ?1 OR substr({column}, 1, length(?2)) = ?2)");
+        let tx = |sql: String| {
             self.conn
-                .execute(sql, params![rel_dir, prefix])
+                .execute(&sql, params![rel_dir, prefix])
                 .map_err(map_sqlite)
                 .map(|_| ())
         };
         // 先 fts 后 notes：全文行号记在 notes 里。
-        tx("DELETE FROM fts WHERE rowid IN (SELECT fts_rowid FROM notes WHERE path = ?1 OR path LIKE ?2 || '%')")?;
-        tx("DELETE FROM notes WHERE path = ?1 OR path LIKE ?2 || '%'")?;
-        tx("DELETE FROM tags WHERE note_path = ?1 OR note_path LIKE ?2 || '%'")?;
-        tx("DELETE FROM aliases WHERE note_path = ?1 OR note_path LIKE ?2 || '%'")?;
-        tx("DELETE FROM links WHERE src_path = ?1 OR src_path LIKE ?2 || '%'")?;
-        self.conn
-            .execute(
-                "DELETE FROM segments WHERE media_path IN (SELECT path FROM media WHERE note_path = ?1 OR note_path LIKE ?2 || '%')",
-                params![rel_dir, prefix],
-            )
-            .map_err(map_sqlite)?;
-        tx("DELETE FROM media WHERE note_path = ?1 OR note_path LIKE ?2 || '%'")?;
-        tx("DELETE FROM embeddings WHERE note_path = ?1 OR note_path LIKE ?2 || '%'")?;
+        tx(format!(
+            "DELETE FROM fts WHERE rowid IN (SELECT fts_rowid FROM notes WHERE {})",
+            under("path")
+        ))?;
+        tx(format!("DELETE FROM notes WHERE {}", under("path")))?;
+        for table in ["tags", "aliases", "ai_tags_suppressed"] {
+            tx(format!("DELETE FROM {table} WHERE {}", under("note_path")))?;
+        }
+        tx(format!("DELETE FROM links WHERE {}", under("src_path")))?;
+        tx(format!(
+            "DELETE FROM topic_citation_dependencies WHERE {}",
+            under("topic_path")
+        ))?;
+        tx(format!(
+            "DELETE FROM segments WHERE media_path IN (SELECT path FROM media WHERE {})",
+            under("note_path")
+        ))?;
+        tx(format!("DELETE FROM media WHERE {}", under("note_path")))?;
+        tx(format!(
+            "DELETE FROM embeddings WHERE {}",
+            under("note_path")
+        ))?;
         Ok(())
     }
 
@@ -3581,6 +3593,29 @@ mod tests {
         i.index_note("夹外.md", "丁", 0).unwrap();
         i.remove_directory("夹").unwrap();
         assert_eq!(fts_rows(&i), 1, "只剩夹外那篇");
+    }
+
+    /// `_` / `%` 只是字面字符：删「2024_Q1」不碰「2024-Q1」。
+    #[test]
+    fn removing_a_folder_does_not_treat_its_name_as_a_pattern() {
+        let i = idx();
+        i.index_note("2024_Q1/a.md", "#甲 正文", 0).unwrap();
+        i.index_note("2024-Q1/b.md", "#乙 正文", 0).unwrap();
+        i.remove_directory("2024_Q1").unwrap();
+        let notes: Vec<String> = i
+            .conn
+            .prepare("SELECT path FROM notes")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(notes, ["2024-Q1/b.md"]);
+        let tags: i64 = i
+            .conn
+            .query_row("SELECT count(*) FROM tags", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tags, 1, "邻居文件夹的标签还在");
     }
 
     /// 磁盘索引不用 WAL：开着、写着时都没有内存映射的 `-shm`——系统收回那个文件的底层 vnode 会让读它的

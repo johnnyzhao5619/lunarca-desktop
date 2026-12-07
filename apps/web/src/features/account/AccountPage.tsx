@@ -18,7 +18,7 @@ export interface AccountPageProps {
   idleSetting: IdleLockSetting;
   onIdleSettingChange(setting: IdleLockSetting): void;
   onBack(): void;
-  onSignOut(): void;
+  onSignOut(beforeEnd?: () => Promise<unknown>): Promise<void>;
 }
 
 function codeOf(error: unknown): string {
@@ -53,11 +53,11 @@ export function AccountPage({ client, session, idleSetting, onIdleSettingChange,
   async function run(action: () => Promise<unknown>, endsThisSession = false) {
     setBusy(true);
     try {
-      await action();
       if (endsThisSession) {
-        onSignOut();
+        await onSignOut(action);
         return;
       }
+      await action();
       await reload();
     } catch (error) {
       setProblem(codeOf(error));
@@ -177,7 +177,7 @@ export function AccountPage({ client, session, idleSetting, onIdleSettingChange,
         <p className="luna-web-hint">{t("account.idleHint")}</p>
       </div>
 
-      <button type="button" className="luna-web-button" onClick={onSignOut}>
+      <button type="button" className="luna-web-button" disabled={busy} onClick={() => void onSignOut()}>
         {t("account.signOut")}
       </button>
     </section>

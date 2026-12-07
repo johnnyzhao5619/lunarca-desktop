@@ -23,6 +23,11 @@ Lunarca 云客户端：账户与登录、设备管理、账户数据导出与注
 - `allow-account-web-sessions`
 - `allow-account-revoke-web-session`
 - `allow-account-revoke-all-web-sessions`
+- `allow-account-voices`
+- `allow-account-delete-voice`
+- `allow-account-connected-apps`
+- `allow-account-issue-access-key`
+- `allow-account-disconnect-app`
 - `allow-account-deletion-preview`
 - `allow-account-delete`
 - `allow-account-export`
@@ -77,6 +82,32 @@ Denies the account_change_password command without any pre-configured scope.
 <tr>
 <td>
 
+`luna-cloud:allow-account-connected-apps`
+
+</td>
+<td>
+
+Enables the account_connected_apps command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:deny-account-connected-apps`
+
+</td>
+<td>
+
+Denies the account_connected_apps command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `luna-cloud:allow-account-delete`
 
 </td>
@@ -96,6 +127,32 @@ Enables the account_delete command without any pre-configured scope.
 <td>
 
 Denies the account_delete command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:allow-account-delete-voice`
+
+</td>
+<td>
+
+Enables the account_delete_voice command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:deny-account-delete-voice`
+
+</td>
+<td>
+
+Denies the account_delete_voice command without any pre-configured scope.
 
 </td>
 </tr>
@@ -129,6 +186,32 @@ Denies the account_deletion_preview command without any pre-configured scope.
 <tr>
 <td>
 
+`luna-cloud:allow-account-disconnect-app`
+
+</td>
+<td>
+
+Enables the account_disconnect_app command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:deny-account-disconnect-app`
+
+</td>
+<td>
+
+Denies the account_disconnect_app command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `luna-cloud:allow-account-export`
 
 </td>
@@ -148,6 +231,32 @@ Enables the account_export command without any pre-configured scope.
 <td>
 
 Denies the account_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:allow-account-issue-access-key`
+
+</td>
+<td>
+
+Enables the account_issue_access_key command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:deny-account-issue-access-key`
+
+</td>
+<td>
+
+Denies the account_issue_access_key command without any pre-configured scope.
 
 </td>
 </tr>
@@ -512,6 +621,32 @@ Enables the account_state command without any pre-configured scope.
 <td>
 
 Denies the account_state command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:allow-account-voices`
+
+</td>
+<td>
+
+Enables the account_voices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`luna-cloud:deny-account-voices`
+
+</td>
+<td>
+
+Denies the account_voices command without any pre-configured scope.
 
 </td>
 </tr>

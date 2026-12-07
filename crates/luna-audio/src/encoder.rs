@@ -77,7 +77,12 @@ pub trait Encoder: Send {
 pub struct WavEncoder {
     writer: hound::WavWriter<BufWriter<File>>,
     bytes_written: u64,
+    unflushed: u64,
 }
+
+/// 每写这么多字节回写一次文件头（16 kHz 单声道约 5 秒）：进程中途被杀时，文件头里的长度
+/// 停在最后一次回写，录音能读到那里为止，而不是长度为 0、整段不可读。
+const CHECKPOINT_BYTES: u64 = 160_000;
 
 impl WavEncoder {
     /// 创建新 WAV 文件编码器。
@@ -98,6 +103,7 @@ impl WavEncoder {
         Ok(Self {
             writer,
             bytes_written: 0,
+            unflushed: 0,
         })
     }
 
@@ -117,6 +123,11 @@ impl Encoder for WavEncoder {
             let i = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
             self.writer.write_sample(i)?;
             self.bytes_written += 2; // 16-bit = 2 bytes per sample
+        }
+        self.unflushed += samples.len() as u64 * 2;
+        if self.unflushed >= CHECKPOINT_BYTES {
+            self.writer.flush()?;
+            self.unflushed = 0;
         }
         Ok(())
     }
@@ -159,6 +170,18 @@ mod tests {
         assert_eq!(read_samples.len(), 1600, "样本数应一致");
 
         // 清理
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 进程中途被杀（不 finalize、不跑析构）：文件头停在最后一次回写，录音能读到那里。
+    #[test]
+    fn a_killed_recording_stays_readable_up_to_the_last_checkpoint() {
+        let path = std::env::temp_dir().join("luna_test_wav_checkpoint.wav");
+        let mut enc = WavEncoder::create(&path, 16_000).expect("create");
+        enc.write_samples(&vec![0.1; 96_000]).expect("write 6 s");
+        std::mem::forget(enc);
+        let reader = hound::WavReader::open(&path).expect("header must be valid");
+        assert_eq!(reader.len(), 96_000);
         let _ = std::fs::remove_file(&path);
     }
 

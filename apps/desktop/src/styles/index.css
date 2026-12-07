@@ -83,6 +83,7 @@
 @import "../features/graph/graph.css" layer(features);
 @import "../features/creator/creator.css" layer(features);
 @import "../features/teleprompter/teleprompter.css" layer(features);
+@import "../features/voice-clone/voice-clone.css" layer(features);
 @import "../features/apps/apps.css" layer(features);
 @import "../features/vault/vault.css" layer(features);
 @import "../features/search/search.css" layer(features);

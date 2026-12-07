@@ -25,42 +25,30 @@ pub(crate) fn open_external_url(app: tauri::AppHandle, url: String) -> Result<()
             &[("url", trimmed.to_string())],
         ));
     }
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(trimmed)
-        .status();
-    #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", trimmed])
-        .status();
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let status = std::process::Command::new("xdg-open").arg(trimmed).status();
-    match status {
-        Ok(code) if code.success() => Ok(()),
-        Ok(code) => Err(format!("打开浏览器失败：exit={code}")),
-        Err(e) => Err(format!("打开浏览器失败：{e}")),
-    }
+    open_link_with_system(trimmed)
 }
 
-/// 用系统默认程序打开一个 **Vault 内既有文件**（PRD-06-007：非可预览二进制的「外部打开」）。
-/// 经 `resolve_vault_path` 校验路径落在 Vault 根内且文件存在（防越界/穿越）；仅打开本地文件，
-/// 应用自身不发起网络请求（离线纪律不受影响）。
-fn open_local_path(abs: &Path) -> Result<(), String> {
+/// 把一条链接或一个本地路径交给系统打开（浏览器、登记了该协议的应用、或文件的默认程序）。
+/// 调用方负责白名单：外链命令只放 `http`/`https`，「连接你的助手」只打开 Rust 自己拼的安装
+/// 链接，本地路径先经库内校验（PRD-06-007「外部打开」）。应用自身不发起网络请求。
+pub(crate) fn open_link_with_system(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    let target = target.as_ref();
     #[cfg(target_os = "macos")]
     let status = std::process::Command::new("/usr/bin/open")
-        .arg(abs)
+        .arg(target)
         .status();
+    // 不经 cmd：cmd 会把参数里的 `&` 当命令分隔符，链接或文件名就能执行任意命令。
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(abs)
+    let status = std::process::Command::new("rundll32")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(target)
         .status();
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let status = std::process::Command::new("xdg-open").arg(abs).status();
+    let status = std::process::Command::new("xdg-open").arg(target).status();
     match status {
         Ok(code) if code.success() => Ok(()),
-        Ok(code) => Err(format!("打开文件失败：exit={code}")),
-        Err(e) => Err(format!("打开文件失败：{e}")),
+        Ok(code) => Err(format!("交给系统打开失败：exit={code}")),
+        Err(e) => Err(format!("交给系统打开失败：{e}")),
     }
 }
 
@@ -82,7 +70,7 @@ pub(crate) fn open_vault_path(
             )
         })?
     };
-    open_local_path(&abs)
+    open_link_with_system(&abs)
 }
 
 /// 在系统文件管理器中**定位并选中** Vault 内的某个文件/目录（PRD-07-059 右键菜单）。
@@ -247,7 +235,7 @@ pub(crate) fn open_user_templates_dir(state: tauri::State<'_, AppState>) -> Resu
     };
     let absolute = root.join(dir);
     std::fs::create_dir_all(&absolute).map_err(|error| format!("创建模板目录失败：{error}"))?;
-    open_local_path(&absolute)
+    open_link_with_system(&absolute)
 }
 
 /// 查询权限状态 + 降级动作 + 中文引导（TDD-05 §4）。前端据此展示状态与引导（Phase 6 设置 UI 消费）。

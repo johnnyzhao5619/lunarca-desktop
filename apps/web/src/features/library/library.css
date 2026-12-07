@@ -42,6 +42,10 @@
   color: var(--color-text-muted);
 }
 
+.luna-web-hits .luna-web-list__path {
+  display: block;
+}
+
 .luna-web-hits__line {
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);

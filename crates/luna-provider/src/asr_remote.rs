@@ -1035,8 +1035,7 @@ fn watch_events<'a>(
                 Ok(c) => c,
                 Err(e) => { yield WatchEvent::Stop(e); return; }
             };
-            let text = String::from_utf8_lossy(&chunk);
-            for payload in decoder.push(&text) {
+            for payload in decoder.push(&chunk) {
                 // **按事件名分派**（ADR-049 ⑧）：这条流上现在有两种载荷形状——
                 // `phase`（阶段 + 执行者 + 终态）与 `queued`（排位 + 等待区间）。
                 // 此前只有一种，故按形状盲解就够；现在盲解会把排位帧当成一个缺字段的

@@ -16,7 +16,8 @@ import { useTranslation } from "react-i18next";
 
 import { commands } from "../../../ipc/bindings";
 import { refreshComputeStatus, useComputeStatus } from "../../../hooks/use-compute-status";
-import { SignIn, serverName } from "../../account/SignIn";
+import { serverName } from "../../../lib/server-name";
+import { SignIn } from "../../account/SignIn";
 import { useAccount } from "../../../hooks/use-account";
 import { useSettingSpec } from "../../settings/use-settings";
 import {
@@ -44,7 +45,7 @@ export function ComputeStep() {
         <p className="luna-onboarding__ready" role="status">
           {t("step.compute.signed_in_as", {
             account: account.phase.profile?.email ?? tc("session.email_label"),
-            server: server ? serverName(server, tc("signin.official")) : "",
+            server: server ? serverName(server, tc) : "",
           })}
         </p>
         {status.location === "official_cloud" || status.location === "organization" ? (

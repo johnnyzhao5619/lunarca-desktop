@@ -7,13 +7,13 @@
  * - `[[` / `#` 补全候选问 Rust（`vault_wikilink_candidates` / `tag_summaries`）；
  * - 属性面板的规则问 Rust（`note_properties` / `note_property_edit`，同一份 `luna_sync_core::frontmatter_edit`
  *   网页经 WASM 调）；面板与格式工具条里的按钮、下拉与菜单用桌面的控件原语（`editor-ui.tsx`）；
- * - 「Tab 键移动焦点」是桌面会话级的那一份开关（`lib/tab-focus-mode.ts`，状态栏读它）。
+ * - 「Tab 键移动焦点」是桌面会话级的那一份开关（`@lunarca/editor-core/tab-focus-mode`，状态栏读它）。
  */
 
 import type { EditorHost, PropertyRules } from "@lunarca/editor-core/editor-host";
 import { desktopMarkdownHost } from "../../components/markdown/markdown-host";
 import { commands } from "../../ipc/bindings";
-import { toggleTabFocusMode } from "../../lib/tab-focus-mode";
+import { toggleTabFocusMode } from "@lunarca/editor-core/tab-focus-mode";
 import { currentAssetGeneration, onAssetsChanged } from "../media/asset-changes";
 import { desktopEditorUi } from "./editor-ui";
 import { desktopReadingVault } from "./ReadingView";

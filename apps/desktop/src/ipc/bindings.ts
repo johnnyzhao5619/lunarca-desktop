@@ -1598,6 +1598,86 @@ export const commands = {
 needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason: VaultLinkRejectionDto } | null>("vault_link_pending"),
 	/**  链接处理完了（执行了，或用户拒绝了切库 / 新建）。 */
 	vaultLinkDone: () => __TAURI_INVOKE<void>("vault_link_done"),
+	/**
+	 *  取此刻待处理的那一条（没有为 `null`）：核对服务器并经账户会话取同意内容。不清除——界面关掉时
+	 *  调 [`oauth_approval_dismiss`]。
+	 */
+	oauthApprovalPending: () => __TAURI_INVOKE<
+/**  没登录（或会话已失效）：先登录，再回浏览器重新连接。 */
+{ kind: "not_signed_in" } |
+/**  严格本地模式拦着联网。 */
+{ kind: "strict_local" } |
+/**  请求来自另一台服务器（两者都是去掉末尾 `/` 的根地址）。 */
+{ kind: "other_server"; requested: string; current: string } |
+/**  请求不存在或已过期：回到那个应用重新连接。 */
+{ kind: "expired" } |
+/**  这个请求已经同意或拒绝过。 */
+{ kind: "decided" } |
+/**  同意内容；`block` 非空时同意按钮不可点。 */
+{ kind: "ready"; request: AuthorizationRequestView; block: ApprovalBlock | null } |
+/**  提交同意时服务端答满额。 */
+{ kind: "credentials_full" } |
+/**  提交同意时服务端答一项都授不出。 */
+{ kind: "scope_unavailable" } |
+/**  已决定，浏览器已打开完成页（它会跳回客户端）。 */
+{ kind: "completed"; client_name: string; approved: boolean } |
+/**  已决定，但系统浏览器没能打开：完成地址留在进程内存里，可以再试一次。 */
+{ kind: "browser_failed"; client_name: string; approved: boolean } |
+/**  其余失败（连不上、服务端出错……）。 */
+{ kind: "failed"; error: CloudError } | null>("oauth_approval_pending"),
+	/**
+	 *  同意或拒绝界面上那一条（`request` 是同意内容里的请求 ID）。期间送达了另一条时不提交，直接给出
+	 *  新那一条的内容——用户没看过的请求不能被这一下同意。成功后用系统浏览器打开完成页。
+	 */
+	oauthApprovalDecide: (request: string, approve: boolean) => __TAURI_INVOKE<
+/**  没登录（或会话已失效）：先登录，再回浏览器重新连接。 */
+{ kind: "not_signed_in" } |
+/**  严格本地模式拦着联网。 */
+{ kind: "strict_local" } |
+/**  请求来自另一台服务器（两者都是去掉末尾 `/` 的根地址）。 */
+{ kind: "other_server"; requested: string; current: string } |
+/**  请求不存在或已过期：回到那个应用重新连接。 */
+{ kind: "expired" } |
+/**  这个请求已经同意或拒绝过。 */
+{ kind: "decided" } |
+/**  同意内容；`block` 非空时同意按钮不可点。 */
+{ kind: "ready"; request: AuthorizationRequestView; block: ApprovalBlock | null } |
+/**  提交同意时服务端答满额。 */
+{ kind: "credentials_full" } |
+/**  提交同意时服务端答一项都授不出。 */
+{ kind: "scope_unavailable" } |
+/**  已决定，浏览器已打开完成页（它会跳回客户端）。 */
+{ kind: "completed"; client_name: string; approved: boolean } |
+/**  已决定，但系统浏览器没能打开：完成地址留在进程内存里，可以再试一次。 */
+{ kind: "browser_failed"; client_name: string; approved: boolean } |
+/**  其余失败（连不上、服务端出错……）。 */
+{ kind: "failed"; error: CloudError } | null>("oauth_approval_decide", { request, approve }),
+	/**  浏览器没打开时再试一次。 */
+	oauthApprovalReopen: () => __TAURI_INVOKE<
+/**  没登录（或会话已失效）：先登录，再回浏览器重新连接。 */
+{ kind: "not_signed_in" } |
+/**  严格本地模式拦着联网。 */
+{ kind: "strict_local" } |
+/**  请求来自另一台服务器（两者都是去掉末尾 `/` 的根地址）。 */
+{ kind: "other_server"; requested: string; current: string } |
+/**  请求不存在或已过期：回到那个应用重新连接。 */
+{ kind: "expired" } |
+/**  这个请求已经同意或拒绝过。 */
+{ kind: "decided" } |
+/**  同意内容；`block` 非空时同意按钮不可点。 */
+{ kind: "ready"; request: AuthorizationRequestView; block: ApprovalBlock | null } |
+/**  提交同意时服务端答满额。 */
+{ kind: "credentials_full" } |
+/**  提交同意时服务端答一项都授不出。 */
+{ kind: "scope_unavailable" } |
+/**  已决定，浏览器已打开完成页（它会跳回客户端）。 */
+{ kind: "completed"; client_name: string; approved: boolean } |
+/**  已决定，但系统浏览器没能打开：完成地址留在进程内存里，可以再试一次。 */
+{ kind: "browser_failed"; client_name: string; approved: boolean } |
+/**  其余失败（连不上、服务端出错……）。 */
+{ kind: "failed"; error: CloudError } | null>("oauth_approval_reopen"),
+	/**  界面关掉了（决定过或没决定）：清掉这一条。没决定的请求在浏览器里照样等到过期。 */
+	oauthApprovalDismiss: () => __TAURI_INVOKE<void>("oauth_approval_dismiss"),
 	/**  这一篇的 `lunarca://open` 链接（右键「复制 Lunarca 链接」）。按窗口所在的库生成。 */
 	vaultNoteLink: (path: string) => typedError<string, string>(__TAURI_INVOKE("vault_note_link", { path })),
 	/**  当前的库外改名提示（没有为 `None`）。 */
@@ -1704,6 +1784,319 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  （`restart_*`，见 `restart_guard`）、下载或验签失败（`update_install_failed`）。
 	 */
 	appReleaseInstall: () => typedError<null, string>(__TAURI_INVOKE("app_release_install")),
+	/**
+	 *  语音克隆此刻的状态：可用性与原因、向导还是首页（TDD-18 §6.7）。可用而本人声线还没取过时先取
+	 *  一次。应用未生效时拒绝（`APP_DISABLED`）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneState: () => typedError<VoiceCloneStateChanged, string>(__TAURI_INVOKE("voice_clone_state")),
+	/**
+	 *  记下向导的一步做完或跳过（只有试听与连接两步可记，按账户存；之后不再出现）。
+	 *
+	 *  # Errors
+	 *  应用未生效，或写入本机状态失败（`VOICE_CLONE_LOCAL_STATE_FAILED`）。
+	 */
+	voiceCloneSetupComplete: (step: SetupStep) => typedError<VoiceCloneStateChanged, string>(__TAURI_INVOKE("voice_clone_setup_complete", { step })),
+	/**
+	 *  训练页快照（应用未生效时拒绝）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingState: () => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_state")),
+	/**
+	 *  开始录朗读稿的一段：麦克风授权 → 准入表 → 麦克风仲裁 → 停掉在发的克隆声与系统朗读 → 原始采集。
+	 *  不能开始时在快照的 `notice` 里说明原因（拒权给系统设置去处，占用给出持有者）。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceCloneTrainingRecordStart: (scriptIndex: number, levels: Channel<RawBytes>) => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_record_start", { scriptIndex, levels })),
+	/**
+	 *  停止这一段并分析（时长、有效语音、质量提示）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingRecordStop: () => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_record_stop")),
+	/**
+	 *  丢弃一段。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingDiscard: (scriptIndex: number) => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_discard", { scriptIndex })),
+	/**
+	 *  削波段坚持保留 / 改回建议重录。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingKeepClipped: (scriptIndex: number, keep: boolean) => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_keep_clipped", { scriptIndex, keep })),
+	/**
+	 *  试听一段：在所选输出设备上播放这段内存样本（不联网、不落盘）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingPreview: (scriptIndex: number) => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_preview", { scriptIndex })),
+	/**
+	 *  停止试听。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingPreviewStop: () => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_preview_stop")),
+	/**
+	 *  提交本批样本。`provider` 是用户在确认框里看到并同意的接收方；与权益里此刻的录制去向不符即不上传，
+	 *  重取权益后让用户按新接收方重新确认（TDD-18 §6.6）。已有声线时带 `replaces`（重新录制）。操作 ID
+	 *  在这里生成并按账户记下。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceCloneTrainingSubmit: (label: string, provider: TrainingProvider) => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_submit", { label, provider })),
+	/**
+	 *  重新进入或结果未知时：按操作 ID 查询，并刷新本人声线（不恢复样本）。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceCloneTrainingRefresh: () => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_refresh")),
+	/**
+	 *  训练页开了 / 关了（前端挂载与卸载时各发一次）：开着且有待定状态（处理中、结果待确认、待验证、
+	 *  删除中）时由 Rust 退避自动刷新，关了即停。
+	 *
+	 *  # Errors
+	 *  训练控制器没装配。
+	 */
+	voiceCloneTrainingWatch: (open: boolean) => typedError<null, string>(__TAURI_INVOKE("voice_clone_training_watch", { open })),
+	/**
+	 *  移除一条失败的声线（训练页只许移除失败的；其余去账户页删除）。失败的声线不占名额，这里走与
+	 *  账户页「供应商删除」同一个服务端删除，服务端登记随之清掉；之后刷新列表。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceCloneTrainingRemoveFailed: (voiceId: string) => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_remove_failed", { voiceId })),
+	/**
+	 *  「我的声音」页的删除（PRD-22-008）：请服务端删除当前声音，再刷新本人声音与两态（删除后回到向导）。
+	 *  与账户页的删除同一个服务端删除；删除不可恢复，确认在前端。
+	 *
+	 *  # Errors
+	 *  应用未生效；服务端拒绝时回它的错误码（创建结果还在核对为 `voice_unavailable`），其余失败为 `failed`。
+	 */
+	voiceCloneVoiceDelete: (voiceId: string) => typedError<VoiceCloneStateChanged, string>(__TAURI_INVOKE("voice_clone_voice_delete", { voiceId })),
+	/**
+	 *  确认离开训练页：清空本批样本、停掉录音与试听、释放麦克风。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTrainingClear: () => typedError<TrainingSnapshot, string>(__TAURI_INVOKE("voice_clone_training_clear")),
+	/**
+	 *  训练页有没有未提交的段（PRD-22-018）：从活动栏、命令面板或深链切出语音克隆空间之前，工作区据此
+	 *  决定要不要先确认。只读、不发请求；应用未生效或训练控制器没装配时恒为否（没有可丢的样本）。
+	 */
+	voiceCloneTrainingUnsubmitted: () => __TAURI_INVOKE<boolean>("voice_clone_training_unsubmitted"),
+	/**
+	 *  打开试听（「我的声音」页、向导试听步或「说过的话」）：按当前声音建 Speak 会话；「停止说话」键随之
+	 *  注册。电平经这条二进制 Channel。
+	 *
+	 *  # Errors
+	 *  应用未生效、此刻不可用或本场进行中。
+	 */
+	voiceClonePreviewEnter: (levels: Channel<RawBytes>) => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_preview_enter", { levels })),
+	/**
+	 *  离开试听：停下在说的一句、关会话、释放输出流。
+	 *
+	 *  # Errors
+	 *  编排未装配。
+	 */
+	voiceClonePreviewLeave: () => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_preview_leave")),
+	/**
+	 *  试听快照（刷新声线、设备列表、录音状态与保留条数）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceClonePreviewState: () => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_preview_state")),
+	/**
+	 *  试听一句：「说过的话」里有同一句（正文、声音、语速都相同且完整播完）就重播，不联网、不计量；
+	 *  否则合成。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceClonePreviewSay: (text: string) => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_preview_say", { text })),
+	/**
+	 *  停止（立即本机静音）。不做可用性校验：停止永远放行。
+	 *
+	 *  # Errors
+	 *  编排未装配。
+	 */
+	voiceClonePreviewStop: () => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_preview_stop")),
+	/**
+	 *  重播「说过的话」里的一条（不联网、不计量）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneHistoryPlay: (id: string) => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_history_play", { id })),
+	/**
+	 *  删一条「说过的话」（连音频；不动库里已保存的音频文件）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneHistoryDelete: (id: string) => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_history_delete", { id })),
+	/**
+	 *  把「说过的话」里的一条存为音频文件（24 kHz 单声道 WAV，库里语音克隆目录下，文件名只含时间）。
+	 *  录音进行中不提供（这句已在录音里，PRD-22-043）。
+	 *
+	 *  # Errors
+	 *  应用未生效、库未打开或写入失败。
+	 */
+	voiceCloneHistorySave: (id: string) => typedError<PreviewSnapshot, string>(__TAURI_INVOKE("voice_clone_history_save", { id })),
+	/**
+	 *  本账户的常用句。
+	 *
+	 *  # Errors
+	 *  应用未生效；第一次初始化写不下（`VOICE_CLONE_LOCAL_STATE_FAILED`）。
+	 */
+	voiceClonePhrasesList: () => typedError<Phrase[], string>(__TAURI_INVOKE("voice_clone_phrases_list")),
+	/**
+	 *  加一条（末尾）。
+	 *
+	 *  # Errors
+	 *  应用未生效；正文为空或过长、已满 30 条；写入失败。
+	 */
+	voiceClonePhrasesAdd: (text: string) => typedError<Phrase[], string>(__TAURI_INVOKE("voice_clone_phrases_add", { text })),
+	/**
+	 *  改一条。
+	 *
+	 *  # Errors
+	 *  应用未生效；正文为空或过长、这一条已删；写入失败。
+	 */
+	voiceClonePhrasesUpdate: (id: string, text: string) => typedError<Phrase[], string>(__TAURI_INVOKE("voice_clone_phrases_update", { id, text })),
+	/**
+	 *  删一条（已删即成功）。
+	 *
+	 *  # Errors
+	 *  应用未生效；写入失败。
+	 */
+	voiceClonePhrasesRemove: (id: string) => typedError<Phrase[], string>(__TAURI_INVOKE("voice_clone_phrases_remove", { id })),
+	/**
+	 *  把一条挪到 `to`（越界即放到末尾）。
+	 *
+	 *  # Errors
+	 *  应用未生效；这一条已删；写入失败。
+	 */
+	voiceClonePhrasesMove: (id: string, to: number) => typedError<Phrase[], string>(__TAURI_INVOKE("voice_clone_phrases_move", { id, to })),
+	/**
+	 *  把一条填进当前槽（只在本场中、当前槽空着时生效；不出声，点「说出」才说）。离开主线程等编排
+	 *  线程回话（理由同 `ipc/voice_clone_twin.rs`）。
+	 *
+	 *  # Errors
+	 *  应用未生效；这一条已删；编排未装配。
+	 */
+	voiceClonePhrasesFill: (id: string) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_phrases_fill", { id })),
+	/**
+	 *  会议分身快照（刷新设备列表与录音状态）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTwinState: () => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_state")),
+	/**
+	 *  开场（一律半自动）。`takeover` = 用户已确认接管上一次提示的本场。没开成时原因在快照的
+	 *  `problem` 里。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceCloneTwinOpen: (takeover: boolean) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_open", { takeover })),
+	/**
+	 *  结束本场：停播、清空草稿，报完回执后退场。
+	 *
+	 *  # Errors
+	 *  编排未装配。
+	 */
+	voiceCloneTwinEnd: () => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_end")),
+	/**
+	 *  从新稿里选一条做当前稿（`None` = 最早到的那条）。当前稿还在时不换。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTwinSelect: (draftId: string | null) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_select", { draftId })),
+	/**
+	 *  改当前稿的正文（说出发送的是编辑后的最终文字）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTwinEdit: (text: string) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_edit", { text })),
+	/**
+	 *  说出当前稿（手动说出会停掉在播的系统朗读）。
+	 *
+	 *  # Errors
+	 *  应用未生效或此刻不可用。
+	 */
+	voiceCloneTwinSpeak: () => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_speak")),
+	/**
+	 *  舍弃当前稿。
+	 *
+	 *  # Errors
+	 *  编排未装配。
+	 */
+	voiceCloneTwinDiscard: () => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_discard")),
+	/**
+	 *  停止当前一句，排队的退回新稿（模式不变）。
+	 *
+	 *  # Errors
+	 *  编排未装配。
+	 */
+	voiceCloneTwinStop: () => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_stop")),
+	/**
+	 *  切自动（取到水位才算开启）/ 切回半自动（同时停下当前一句）。
+	 *
+	 *  # Errors
+	 *  应用未生效；切自动时此刻不可用。
+	 */
+	voiceCloneTwinSetAuto: (auto: boolean) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_set_auto", { auto })),
+	/**
+	 *  叫出或收起会议分身浮窗（只在本场进行中有效）。
+	 *
+	 *  # Errors
+	 *  编排未装配。
+	 */
+	voiceCloneTwinPanel: (visible: boolean) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_panel", { visible })),
+	/**
+	 *  第一次开场的披露提示（PRD-22-053）：`fill` = 把披露句填进当前稿（当前槽空着时；不出声，用户可改后
+	 *  点「说出」），否则跳过；之后都不再出现。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTwinDisclosure: (fill: boolean) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_disclosure", { fill })),
+	/**
+	 *  「连接你的助手」卡片可见与否：可见时每 30 秒取一次已连接的助手（本场中每分钟一次）。
+	 *
+	 *  # Errors
+	 *  应用未生效。
+	 */
+	voiceCloneTwinConnectWatch: (visible: boolean) => typedError<TwinSnapshot, string>(__TAURI_INVOKE("voice_clone_twin_connect_watch", { visible })),
+	/**
+	 *  用卡片上的安装链接打开 Cursor 或 VS Code（不带密钥，走浏览器授权）。链接只取 Rust 生成的那一份：
+	 *  外开命令只放行 http(s)，前端不能借它打开任意自定义协议。
+	 *
+	 *  # Errors
+	 *  应用未生效；卡片还没取到；系统打不开链接。
+	 */
+	voiceCloneOpenInstallLink: (client: InstallClient) => typedError<null, string>(__TAURI_INVOKE("voice_clone_open_install_link", { client })),
 	/**  提问卡显示与否（判定在 Rust，ADR-003）。 */
 	appReleaseStartupCheckPrompt: () => __TAURI_INVOKE<boolean>("app_release_startup_check_prompt"),
 	/**
@@ -3192,6 +3585,7 @@ export const events = {
 	modelsRelocation: makeEvent<StorageRelocationProgress>("models://relocation"),
 	noteWritten: makeEvent<NoteWritten>("note://written"),
 	notificationEvent: makeEvent<NotificationEventDto>("notification://event"),
+	oauthApprovalReceived: makeEvent<OAuthApprovalReceived>("oauth-approval://received"),
 	processingQueue: makeEvent<ProcessingQueueEvent>("processing://queue"),
 	recordingPrepareAudio: makeEvent<PrepareRecordingAudio>("recording://prepare-audio"),
 	recordingStateChanged: makeEvent<RecordingStateChanged>("recording://state-changed"),
@@ -3212,11 +3606,22 @@ export const events = {
 	vaultSwitchedByApp: makeEvent<VaultSwitchedByApp>("vault://switched-by-app"),
 	vaultsChanged: makeEvent<VaultsChanged>("vaults://changed"),
 	voiceInputHudOpened: makeEvent<VoiceInputHudOpened>("voice-input://hud-opened"),
+	voiceClonePreview: makeEvent<PreviewSnapshot>("voice_clone://preview"),
+	voiceCloneState: makeEvent<VoiceCloneStateChanged>("voice_clone://state"),
+	voiceCloneTraining: makeEvent<TrainingSnapshot>("voice_clone://training"),
+	voiceCloneTwin: makeEvent<TwinSnapshot>("voice_clone://twin"),
 	workspaceMetricsAvailability: makeEvent<WorkspaceMetricsAvailabilityChanged>("workspace-metrics://availability"),
 	workspaceNavigate: makeEvent<WorkspaceNavigate>("workspace-navigate"),
 };
 
 /* Types */
+/**  一项对外能力。 */
+export type AccessScope =
+/**  推理：`/inference/v1/*` 中的推理端点与 `/openai/v1/*`，按账户额度计量。 */
+"inference" |
+/**  会议分身：送稿、本场状态与回执，含对应 MCP 工具（TDD-18 §5）。 */
+"twin_drafts";
+
 /**
  *  账户变了（选定服务器 / 登录 / 退出 / 等浏览器 / 收到链接）。载荷是**全量**状态：
  *  主窗与设置窗各自订阅同一事件、读同一份 Rust 状态，不各自推导。
@@ -3369,6 +3774,8 @@ export type AppDto = {
 	components: AppComponentDto[],
 	/**  详情页的亮点 id（文案键 `apps.<id>.highlight.<亮点>.title|body`）。 */
 	highlights: string[],
+	/**  商店文案（`workspace` 命名空间的 i18n 键；没有覆盖的应用是通用文案，前端照键渲染）。 */
+	store_copy: AppStoreCopyDto,
 };
 
 /**  应用基本信息（命令响应）。`capabilities` 来自 `luna-core::Capability::ALL`。 */
@@ -3409,7 +3816,11 @@ export type AppInstallPlanDto = {
 export type AppLifecycleDto = "not_installed" | "installed" | "paused" | "needs_repair" | "update_available";
 
 /**  一方应用的权限（详情页「权限与数据」）。 */
-export type AppPermissionDto = "vault_folder" | "microphone" | "network" | "ai" | "external_programs";
+export type AppPermissionDto = "vault_folder" | "microphone" | "network" | "ai" | "external_programs" |
+/**  训练本人声线并用它合成（语音克隆）。 */
+"voice_clone" |
+/**  接收外部助手的草稿并回传最终文字（会议分身）。 */
+"external_drafts";
 
 /**  启动就绪事件（低频 typed event）。 */
 export type AppReady = {
@@ -3426,6 +3837,25 @@ export type AppReleaseDto = {
 	date: string | null,
 };
 
+/**  商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。 */
+export type AppStoreCopyDto = {
+	/**  详情页「权限与隐私」的首条。 */
+	privacy_lead: string,
+	/**  安装确认里在权限之后另列的条目。 */
+	install_notes: string[],
+	/**  停用确认正文（`None` = 通用）。 */
+	disable_description: string | null,
+	/**  卸载确认正文（`None` = 通用）。 */
+	uninstall_description: string | null,
+};
+
+/**  同意按钮为什么不能点（Rust 判定，界面只渲染原因）。 */
+export type ApprovalBlock =
+/**  已连接的应用达到上限：先在账户页断开一个。 */
+"full" |
+/**  申请的能力一项都授不出（账户权益 × 部署宣告）。 */
+"nothing_grantable";
+
 /**
  *  转写为什么选不到服务端（见 [`ModelAssignmentDto::server_gate`]）。
  *
@@ -3434,12 +3864,51 @@ export type AppReleaseDto = {
  */
 export type AsrServerGate = { kind: "consent_off" } | { kind: "blocked"; blocker: TranscriptionServerBlocker };
 
+/**  卡片上的一行。 */
+export type AssistantRow = {
+	/**  凭据标识（断开走账户页的同一条命令）。 */
+	id: string,
+	/**  名字（按纯文本显示）。 */
+	name: string,
+	/**  接法：访问密钥或浏览器授权。 */
+	origin: CredentialOrigin,
+	/**  状态。 */
+	status: AssistantStatus,
+	/**  最近一次送稿收下的时刻。 */
+	last_draft_at: string | null,
+};
+
+/**  一个助手的连接状态。 */
+export type AssistantStatus =
+/**  从未连接。 */
+"never" |
+/**  已连接。 */
+"connected" |
+/**  最近没有活动。 */
+"idle";
+
 /**  音频输入设备 DTO（HUD 设备选择）。 */
 export type AudioInputDeviceDto = {
 	/**  设备名（即 `recording.input_device` 设置值）。 */
 	name: string,
 	/**  是否系统默认输入。 */
 	is_default: boolean,
+};
+
+/**  `GET /v1/account/oauth/requests/{id}`：同意框的内容。 */
+export type AuthorizationRequestView = {
+	id: string,
+	client_name: string,
+	/**  预登记或在部署的可信列表里；否则同意框标「未验证」。 */
+	client_verified: boolean,
+	redirect: RedirectTarget,
+	/**  按作用域的线上写法排序，非空。 */
+	scopes: ScopeOffer[],
+	/**  本账户当前有效凭据数（两种合计）。 */
+	connected: number,
+	/**  上限（[`crate::MAX_ACTIVE_CREDENTIALS`]）。 */
+	max_connected: number,
+	expires_at: string,
 };
 
 /**
@@ -3840,6 +4309,180 @@ export type ClipboardContentDto = {
 	html: string | null,
 };
 
+export type CloudError =
+/**  本地无会话（未登录时调用了需登录的命令）。 */
+{ code: "not_logged_in" } |
+/**  会话已失效且静默 refresh 失败——本地凭据已清除，需要重新登录。 */
+{ code: "needs_relogin" } |
+/**  没有进行中的浏览器登录配对。 */
+{ code: "no_pending_login" } |
+/**  配对码已过期/失效（重新发起）。 */
+{ code: "login_expired" } |
+/**  严格本地模式拦截了联网动作（发请求前阻断，TDD-14 §3.1 目录客户端状态机）。 */
+{ code: "strict_local_blocked" } |
+/**
+ *  网络层失败（连接/超时/DNS）。
+ *
+ *  **必须带上打的是哪一台**。此前只有 `detail`（英文技术串，前端不展示），界面
+ *  渲染的是一句笼统的「网络连接失败，请检查网络后重试」——用户于是去查自己的网络，
+ *  而真实情况往往是"那一台服务器不可达"（他刚在引导里选了 Lunarca 云，而官方云地址
+ *  尚未上线；或组织服务端没起来）。**说出主机名，排查方向立刻就对了。**
+ *
+ *  `kind` 把「连不上」再分一档（DNS / 拒绝 / 超时 / TLS / 其它）：每一档对应用户
+ *  一个不同的下一步（改地址 / 让服务端起来 / 查网络 / 装根证书），一句笼统的
+ *  「连不上」等于把这四个方向全推给他自己猜。
+ */
+{ code: "network"; host: string; detail: string; kind: NetworkFailureKind } |
+/**
+ *  服务端地址本身不合法，请求**根本没发出去**（URL 构造阶段就失败）。
+ *
+ *  与 [`Self::Network`] 分开是这条错误存在的**全部意义**。此前二者同码：用户把
+ *  组织服务端地址填成 `10.0.0.62:8090`（缺 scheme），reqwest 在 builder 阶段失败，
+ *  界面却显示「网络连接失败，请检查网络后重试」——于是他去重启路由器，而问题在
+ *  那七个字符。登录时的地址已归一化（`account::normalize_server_address`）堵住主路径，
+ *  这一条兜住其余入口（调试构建的 `LUNARCA_API_BASE` 环境变量）。
+ */
+{ code: "invalid_endpoint"; detail: string } |
+/**
+ *  服务端答了，但这一版客户端读不懂它的形状。
+ *
+ *  与 [`Self::Network`] 分开是这条错误存在的**全部意义**：请求发出去了、连上了、
+ *  服务端回了 200——只是我们解不动那个响应体。归进 `Network` 的代价在真机上兑现过
+ *  （2026-08-10）：`/v1/usage` 的出站字节额度是 5 GiB，超出当时 `u32` 的字段类型，
+ *  反序列化失败被报成「连不上 10.0.0.62:8443」，而同一页的权益、租约、设备**全都刚从
+ *  那台服务端拉回来**。用户按着那句话去查网络，而问题在两侧的类型上。
+ *
+ *  它同时是**版本偏斜**的正确出口：服务端比客户端新、多了一个读不懂的形状时，
+ *  该说的是「升级客户端」而不是「检查网络」。
+ */
+{ code: "unreadable_response"; host: string; detail: string } |
+/**  服务端非预期响应。 */
+{ code: "server"; status: number; error_code: string } |
+/**  触发服务端限频。（u32：specta 禁 64 位整数入 TS，见生成管线；秒级等待值域足够。） */
+{ code: "rate_limited"; retry_after_secs: number | null } |
+/**
+ *  **信任锚变了**——端点自报的两把签名公钥与本机钉住的不一致（ADR-060 ②）。
+ *
+ *  这条错误存在的**全部意义**是不再说那句指错方向的「签名校验失败」。ADR-060 开头
+ *  点名的正是它：换过密钥的服务端会让目录验签失败，而用户拿着「签名校验失败」
+ *  只能去怀疑网络、怀疑服务端坏了，唯独想不到「这台服务端换了身份」——那恰恰是
+ *  唯一该做的判断。收到本码时界面必须**阻断**并要求一次显式的重新确认，
+ *  确认之前验签一律继续用旧钉住钥。
+ */
+{ code: "trust_anchor_changed" } |
+/**  应用内登录 / 设口令被服务端拒绝（ADR-154、ADR-158）。 */
+{ code: "login_rejected"; reason: LoginRejection } |
+/**  信任锚线格式版本不认识 → 如实拒绝并提示**升级客户端**（ADR-046 的诚实拒绝语义）。 */
+{ code: "trust_unsupported_format"; found: number; supported: number } |
+/**  一次只登录一个账户：换服务器先退出（ADR-155）。 */
+{ code: "already_signed_in" } |
+/**  输入既不是邀请链接，也不是服务器地址。 */
+{ code: "not_an_address" } |
+/**
+ *  填的地址上没有 Lunarca 服务端（能力声明 404 或读不懂），按主机名回查
+ *  `.well-known/lunarca` 也没有——多半是填了官网或别的网站（ADR-158 ①）。
+ */
+{ code: "no_server_at_address"; host: string } |
+/**  登录第一步填的不是邮箱（缺 `@` 或域名）：发请求前在本地拒绝。 */
+{ code: "not_an_email" } |
+/**  连接链接坏了（每一条原因对应一个用户能做的动作）。 */
+{ code: "link_rejected"; reason: ConnectLinkRejection } |
+/**
+ *  口令对上了，但服务端送来的身份不可信（ADR-158 ③）：信任包解不开、写的是另一台部署，
+ *  或与邮箱域名上发布的部署不一致。**什么都没钉住**；多半是连到了别的服务器，换一个地址再试。
+ */
+{ code: "server_identity_rejected" } |
+/**  客户端太旧：服务器要求的最低协议版本高于本客户端 → 更新 Lunarca。 */
+{ code: "client_too_old"; min_client_protocol: number } |
+/**  服务器太旧：它的协议版本低于本客户端所需 → 请管理员升级服务器。 */
+{ code: "server_too_old"; server_protocol: number } |
+/**
+ *  这台服务器没有启用收单（billing 端点 503 `billing_disabled`，私有化的正常形态）。
+ *  界面据此收起升级 / 购买入口，而不是把它当成一次失败。
+ */
+{ code: "billing_disabled" } |
+/**  要买的那一项已不在这台服务器的在售价目里（结账 404）：价目列表过时了，重新取一次。 */
+{ code: "plan_unavailable" } |
+/**  这个账户在这台服务器上还没付过款，没有可管理的订阅（账单管理 404）。 */
+{ code: "no_billing_account" } |
+/**
+ *  注销时服务端退不掉在扣费的订阅（`DELETE /v1/account` 回 503 `billing_unavailable`，协议 v14）：
+ *  **什么都没删**，账户与会话原样还在。下一步是稍后再试——不能说成「删除失败了一半」。
+ */
+{ code: "billing_unavailable" } |
+/**
+ *  注销被拦下：这个账户是某个组织里唯一的所有者，而组织还有其他成员（`DELETE /v1/account` 回
+ *  409 `last_org_owner`，协议 v17）。**什么都没删**。预览本来就会把确认按钮收起，走到这里说明
+ *  预览之后处境变了；下一步是先把所有者转给别的成员，或请管理员处理。
+ */
+{ code: "last_org_owner" } |
+/**
+ *  账户数据导出写不进用户选的位置（建临时文件 / 写入 / 落盘 / 改名任一步失败，协议 v14）。
+ *  半份文件已删；`detail` 只带 I/O 错误种类，**不含路径**（路径里有用户名）。
+ */
+{ code: "export_write_failed"; detail: string } |
+/**
+ *  账户因付款争议被冻结为只读（服务端 403 `account_frozen`，纵切 3 C3）：推理、转写、同步
+ *  上传与结账一律拒绝，登录、权益、用量、账单管理与同步下载照常。下一步是联系支持；
+ *  本地数据不受影响。
+ */
+{ code: "account_frozen" } |
+/**
+ *  账户正在注销、供应商侧声线还没全部清完（服务端同样回 403 `account_frozen`，TDD-18 §4.4）：
+ *  推理、同步写入与再订阅暂停，登录、注销预览与重复注销照常。不是付款问题；下一步是看注销进度。
+ *  只由 [`crate::erasure::project`] 从 [`Self::AccountFrozen`] 投影而来。
+ */
+{ code: "account_erasing" } |
+/**
+ *  注销时供应商侧的声线清理还没全部确认（服务端 503 `voice_provider_unavailable`，TDD-18 §4.4）：
+ *  已删项不可恢复，账户其余数据照常清除，只保留声线清理记录与登录续办；重复注销请求即接续同一操作，
+ *  只重试尚未确认的项。带回同形的逐项进度与订阅是否已终止。
+ */
+{ code: "voice_cleanup_pending";
+/**  逐项进度。 */
+voice_cleanup: VoiceCleanupDto;
+/**  收单侧订阅是否已经终止。 */
+subscription_terminated: boolean } |
+/**  网页访问只在启用网页版的官方云上提供（ADR-177 ①）。 */
+{ code: "web_access_unavailable" } |
+/**
+ *  这次预留要从预付 credits 扣，而用户自设的本月预付上限已到（服务端 402 `spend_cap_reached`，
+ *  纵切 3 C4）。下一步是调整上限，不是购买；订阅包含的额度不受上限影响。
+ */
+{ code: "spend_cap_reached" } |
+/**
+ *  要设的本月预付上限不是一个可用的 credits 数（负数、非有限值或大到存不下）。
+ *  发请求前在本地拒绝。
+ */
+{ code: "invalid_spend_cap" } |
+/**
+ *  这个账户此刻领不到免费额度（服务端 402 `free_quota_withheld`，纵切 3 C5）：这台设备上已有别的
+ *  账户领过，或要先做一次零扣费的付款方式验证。成因在权益 `free_quota` 里；预付 credits 与付费
+ *  订阅不受影响。
+ */
+{ code: "free_quota_withheld" } |
+/**
+ *  付款方式验证（`POST /v1/billing/verify-card`）回 409 `verification_not_required`：这个账户
+ *  已经不需要验证了（多半是刚验过，或运营已放行）。界面据此重取权益，而不是把它当成失败。
+ */
+{ code: "verification_not_required" } |
+/**
+ *  这次登录撞上设备上限之后，「移除一台并登录」那一步的授权已失效（`revoke_token` 过期、已用过，
+ *  或这次登录已被取消 / 替换，纵切 3 C5）。挂着的选择已清掉，下一步是重新登录。
+ */
+{ code: "device_limit_expired" } |
+/**
+ *  注册被拒：服务端不接受这个邮箱域名（400 `email_domain_not_allowed`，PRD-13-018 L0 的一次性
+ *  邮箱域名黑名单）。下一步是换一个常用邮箱。
+ */
+{ code: "email_domain_not_allowed" } |
+/**  没有可兑换的邀请（链接没带，或已经用掉）。 */
+{ code: "no_invite" } |
+/**  系统钥匙链读写失败。 */
+{ code: "keychain"; detail: string } |
+/**  客户端内部错误。 */
+{ code: "internal"; detail: string };
+
 /**  「云端库」里的一行。时刻是 Unix 毫秒（`f64` 因 specta 不收 64 位整数）。 */
 export type CloudVaultDto = {
 	id: string,
@@ -4040,6 +4683,25 @@ export type ConflictCopyDto = {
 /**  冲突副本从哪来。 */
 export type ConflictKindDto = "syncthing" | "dropbox" | "icloud" | "git_markers";
 
+/**  卡片：已连接的助手与各客户端接法。 */
+export type ConnectCard = {
+	/**  带会议分身能力的行（顺序同账户页）。 */
+	assistants: AssistantRow[],
+	/**  MCP 地址与各客户端接法（不带密钥）。 */
+	hookup: Hookup,
+};
+
+/**  链接被拒的原因。每一条都指向一个用户能做的动作（同 `OrgConfigRejection` 的纪律）。 */
+export type ConnectLinkRejection =
+/**  不是 `lunarca://connect` 链接（多半粘错了东西）。 */
+{ reason: "not_connect_link" } |
+/**  链接版本比本客户端新：升级 Lunarca。 */
+{ reason: "unsupported_version"; found: string } |
+/**  缺必填参数。 */
+{ reason: "missing"; name: string } |
+/**  `server` 不是合法 origin。 */
+{ reason: "bad_server" };
+
 /**  「检查更新」问的是哪一份目录。 */
 export type ContentCatalogDto = "themes" | "templates";
 
@@ -4207,6 +4869,13 @@ export type CreatorBoardViewDto =
 "table" |
 /**  按计划发布日期排的月历，拖到某一天即改日期（PRD-19-040）。 */
 "calendar";
+
+/**  这行凭据是怎么接入的。 */
+export type CredentialOrigin =
+/**  访问密钥：列表里只显示展示前缀。 */
+{ kind: "key"; prefix: string } |
+/**  浏览器授权：名字取客户端登记的名字；未经预登记或可信列表核实的客户端 `verified = false`。 */
+{ kind: "oauth"; verified: boolean };
 
 /**  转写 Cue 点（前端时间轴跳转，TDD-06 §2.1）。 */
 export type CuePointDto = {
@@ -4597,6 +5266,34 @@ export type DraftNoteDto = {
 	can_merge: boolean,
 };
 
+/**  草稿的一条来源。 */
+export type DraftSourceDto = {
+	label: string,
+	/**  `YYYY-MM-DD`。 */
+	date: string,
+};
+
+/**  一条草稿的状态（TDD-18 §6.8）。 */
+export type DraftState =
+/**  在新稿列表里。 */
+"received" |
+/**  当前稿，编辑中。 */
+"editing" |
+/**  当前稿，正在说。 */
+"speaking" |
+/**  说完了。 */
+"spoken" |
+/**  被停下（用户、锁屏、断网、失去输出、系统朗读抢占）。 */
+"cancelled" |
+/**  没能说出（迟到、出错）。 */
+"failed" |
+/**  没说就到期了。 */
+"expired" |
+/**  用户舍弃。 */
+"discarded" |
+/**  自动排队中过期，跳过。 */
+"skipped";
+
 export type EditorFlushCancelled = null;
 
 export type EditorFlushRequested = {
@@ -4722,6 +5419,33 @@ export type ExternalToolGuideDto = {
 	/**  官方安装说明页（**恒有**）。 */
 	docs_url: string,
 };
+
+/**
+ *  失败的原因归类（按服务端稳定失败码，TDD-18 §4.1）。只有样本问题才建议重录；其余都说明不是样本
+ *  的问题、本批样本可以原样再提交，并按码给出能做的事。所有 `failed` 都已释放名额。
+ */
+export type FailureReason =
+/**  供应商明确说样本有问题（`sample_rejected`）：重录。 */
+{ kind: "sample" } |
+/**  本人验证没有通过或超时（`verification_failed`）：重新提交并完成验证。 */
+{ kind: "verification" } |
+/**  服务方在这家的套餐或密钥权限不含即时克隆（`clone_not_permitted`）：换另一家，或等运营处理。 */
+{ kind: "not_permitted" } |
+/**  供应商侧的声线名额已满（`provider_voice_limit`）：稍后再试或换另一家。 */
+{ kind: "provider_voice_limit" } |
+/**  供应商限流或并发已满（`provider_busy`）：过几分钟再提交。 */
+{ kind: "provider_busy" } |
+/**
+ *  服务端或配置问题，归运营处理（`request_rejected` / `provider_unauthorized`）：稍后再试，仍失败
+ *  联系支持并附上码。
+ */
+{ kind: "operator";
+/**  原样的失败码（给支持看）。 */
+code: string } |
+/**  通用「没建成」（`provider_rejected`），以及不认识的码（按它兜底，带上原码）。 */
+{ kind: "generic";
+/**  不认识的码原样带上；`provider_rejected` 与没有码时为 `None`。 */
+code: string | null };
 
 /**  安装计划里的一件组件（`luna_fetch::install::PlannedComponent` 的投影）。 */
 export type FetchInstallComponentDto = {
@@ -5187,6 +5911,42 @@ export type HfRepoDto = {
 	files: HfGgufFileDto[],
 };
 
+/**  一条合成记录。 */
+export type HistoryEntry = {
+	/**  记录 ID（也是音频文件名）。 */
+	id: string,
+	/**  合成完成的时刻（Unix 秒）。 */
+	created_at: number,
+	/**  来源。 */
+	source: TakeSource,
+	/**  Lunarca 声线 ID。 */
+	voice_id: string,
+	/**  声线显示名（声线日后删了也照样能认出是哪条）。 */
+	voice_label: string,
+	/**  语速（整数百分比）。 */
+	speed_percent: number,
+	/**  正文。 */
+	text: string,
+	/**  时长（毫秒）。 */
+	duration_ms: number,
+	/**  是否完整播完（`false` = 中途停下，只存了已播出的部分）。 */
+	complete: boolean,
+};
+
+/**  一组接法。带密钥的一组只在签发结果里。 */
+export type Hookup = {
+	mcp_url: string,
+	cursor_link: string,
+	vscode_link: string,
+	claude_code_command: string,
+	codex_command: string,
+	/**  Codex 要先把密钥放进这个环境变量；不带密钥时为 `None`（走浏览器授权）。 */
+	codex_key_env_var: string | null,
+	web_guides: WebGuide[],
+	/**  自建助手的开发者文档与示例程序。 */
+	developer_guide: string,
+};
+
 export type HtmlPasteDto = {
 	markdown: string,
 	warnings: string[],
@@ -5240,6 +6000,9 @@ export type IndexStatusDto = {
 	total: number,
 };
 
+/**  卡片上能一键安装的客户端（安装链接是自定义协议，只由 Rust 按卡片上的接法打开）。 */
+export type InstallClient = "cursor" | "vscode";
+
 /**  一次「让 Lunarca 安装」的结果（PRD-05-007 修订：一次点击装齐 yt-dlp + 必要的 JS 运行时）。 */
 export type InstallToolchainDto = {
 	/**  装好的 yt-dlp 版本。 */
@@ -5272,6 +6035,11 @@ export type JobErrorCodeDto = "MODEL_MISSING" | "PERMISSION_DENIED" |
  *  下一步是联系支持，不给「升级」。
  */
 "ACCOUNT_FROZEN" |
+/**
+ *  账户正在注销、供应商侧声线还没清完（服务端同样回 403 `account_frozen`，TDD-18 §4.4）。
+ *  不可重试；不是付款问题，下一步是看注销进度。只由 `luna_cloud::erasure` 从冻结投影而来。
+ */
+"ACCOUNT_ERASING" |
 /**
  *  撞上用户自设的本月预付上限（服务端 402 `spend_cap_reached`，纵切 3 C4）。不可重试；
  *  下一步是调整上限，不给「购买」。
@@ -5514,12 +6282,36 @@ export type KnowledgeWeekDto = {
 
 export type LandingMode = "inject" | "clipboard" | "quick_note";
 
+/**  一条 Speak 会话此刻的连接状态。 */
+export type LaneState =
+/**  建连中。 */
+"preparing" |
+/**  就绪。 */
+"ready" |
+/**  重建中。 */
+"reconnecting" |
+/**  服务繁忙（容量已满）。 */
+"capacity_full" |
+/**  在会话池里排队等额度。 */
+"queued";
+
 /**  大文件为什么暂停（ADR-156 ③）。 */
 export type LargePauseDto =
 /**  按流量计费的网络（手机热点、蜂窝、低数据模式）。 */
 "metered" |
 /**  低电量模式，或用电池且电量低于 20%。 */
 "low_battery";
+
+/**
+ *  电平条上的合适区间（与电平帧同一量化，0..=255；电平条显示自动增益后的电平）：下沿 = 离麦
+ *  太远的判据（增益用满仍够不着的线），上沿 = 削波线。
+ */
+export type LevelZone = {
+	/**  下沿。 */
+	low: number,
+	/**  上沿。 */
+	high: number,
+};
 
 /**  占着名额的一台设备（界面渲染名称、平台、最近使用）。 */
 export type LimitedDeviceDto = {
@@ -5721,6 +6513,20 @@ export type LocalWorkspaceMetricsDto = {
 	rows: WorkspaceMetricAggregateDto[],
 };
 
+/**  应用内登录被拒的原因（服务端稳定码，ADR-154）。每一条对应界面上的一句话。 */
+export type LoginRejection =
+/**
+ *  邮箱与口令（或一次性码）对不上（也覆盖未知邮箱、码已过期或已用、对端不是这个账户的
+ *  那台服务端：反枚举同一句）。
+ */
+"invalid_credentials" |
+/**  账户已被停用。 */
+"account_disabled" |
+/**  账户所在组织已归档。 */
+"organization_archived" |
+/**  新密码不合规（长度 8–128，或与当前密码相同）。 */
+"password_invalid";
+
 /**  包里每一类内容各有几项。 */
 export type MarketTemplateContentsDto = {
 	note_templates: number,
@@ -5855,6 +6661,15 @@ export type MetricRatioDto = {
 	/**  百分比的万分位（10000 = 100%）；无分母为 `None`，前端不反算事实。 */
 	percentage_basis_points: number | null,
 };
+
+/**  麦克风被谁占着（训练被拒时说给用户）。 */
+export type MicOccupant =
+/**  语音输入。 */
+"voice_input" |
+/**  录音。 */
+"recording" |
+/**  应用即将重启。 */
+"app_restart";
 
 /**  一段文字里的一个错词：UTF-16 区间 `[start, end)`（与 CodeMirror 的位置同一单位）。 */
 export type MisspellingDto = {
@@ -6085,6 +6900,30 @@ export type NamedNoteDto = {
 	/**  同名笔记已在目标目录里：打开它，没有新建。 */
 	existed: boolean,
 };
+
+/**
+ *  「连不上」的分档。判据取自 reqwest 错误链（`std::error::Error::source`）里最内层的
+ *  `io::Error` 种类与 TLS/DNS 错误的类型名——reqwest 自己只暴露 `is_connect/is_timeout`，
+ *  分不出 DNS 与拒绝，而那两者的下一步完全不同（地址打错 vs 服务没起）。
+ *
+ *  分不出来时如实 `Other`，不把猜测当结论：错档的指引比不指引更糟。
+ */
+export type NetworkFailureKind =
+/**  主机名解析不出来：地址多半打错，或本机 DNS 不认这个内网名。 */
+"dns" |
+/**  对端拒绝连接：主机通、端口上没有服务（服务端没起，或端口填错）。 */
+"refused" |
+/**  超时：主机不响应（不在同一网络 / 防火墙丢包）。 */
+"timeout" |
+/**  TLS 握手失败：多半是自签根证书没装进系统信任库。 */
+"tls" |
+/**
+ *  没有通往对端的路由（`EHOSTUNREACH` / `ENETUNREACH`）：不在同一网络，或 macOS 的
+ *  「本地网络」权限没给本应用——后者连局域网地址时报的就是这一种，curl 却能通。
+ */
+"unreachable" |
+/**  其余（连接被重置等）。 */
+"other";
 
 /**
  *  新建项目时一并给定的几样（新建项目对话框，ADR-165 评审遗留 S6c）：发到哪些渠道（`None` =
@@ -6382,6 +7221,34 @@ export type NotificationPageDto = {
 	unread: number,
 };
 
+/**  同意框此刻的样子。 */
+export type OAuthApprovalDto =
+/**  没登录（或会话已失效）：先登录，再回浏览器重新连接。 */
+{ kind: "not_signed_in" } |
+/**  严格本地模式拦着联网。 */
+{ kind: "strict_local" } |
+/**  请求来自另一台服务器（两者都是去掉末尾 `/` 的根地址）。 */
+{ kind: "other_server"; requested: string; current: string } |
+/**  请求不存在或已过期：回到那个应用重新连接。 */
+{ kind: "expired" } |
+/**  这个请求已经同意或拒绝过。 */
+{ kind: "decided" } |
+/**  同意内容；`block` 非空时同意按钮不可点。 */
+{ kind: "ready"; request: AuthorizationRequestView; block: ApprovalBlock | null } |
+/**  提交同意时服务端答满额。 */
+{ kind: "credentials_full" } |
+/**  提交同意时服务端答一项都授不出。 */
+{ kind: "scope_unavailable" } |
+/**  已决定，浏览器已打开完成页（它会跳回客户端）。 */
+{ kind: "completed"; client_name: string; approved: boolean } |
+/**  已决定，但系统浏览器没能打开：完成地址留在进程内存里，可以再试一次。 */
+{ kind: "browser_failed"; client_name: string; approved: boolean } |
+/**  其余失败（连不上、服务端出错……）。 */
+{ kind: "failed"; error: CloudError };
+
+/**  有一条批准链接送达（载荷为空：内容只经 [`oauth_approval_pending`] 取）。 */
+export type OAuthApprovalReceived = Record<string, never>;
+
 /**  一次建议（只列出与当前不同的部分）。 */
 export type ObsidianSuggestionDto = {
 	/**  附件位置要改成哪一档（`vault.attachment_location` 的取值）；与当前一致时为 `null`。 */
@@ -6453,6 +7320,16 @@ export type OutgoingLinkDto = {
 	path: string,
 	/**  库里真有这一篇吗。`false` = 断链，面板呈现为「未创建」且不可点。 */
 	exists: boolean,
+};
+
+/**  一个输出设备。 */
+export type OutputDeviceDto = {
+	/**  稳定 UID。 */
+	uid: string,
+	/**  显示名。 */
+	name: string,
+	/**  是否系统默认。 */
+	is_default: boolean,
 };
 
 /**  项目概览里的一类（顺序即页面上的顺序）。 */
@@ -6576,6 +7453,14 @@ export type PermissionStatus =
 /**  本平台/本阶段未接入查询（诚实占位，非伪 Granted）。 */
 "unsupported";
 
+/**  一条常用句。 */
+export type Phrase = {
+	/**  本机生成的标识（排序、修改、删除、填入都按它）。 */
+	id: string,
+	/**  正文。 */
+	text: string,
+};
+
 export type PinnedAnchorDto = {
 	/**  Unix 秒（u32：specta 禁 64 位整数入 TS，与 `lease_expires_at` 同口径）。 */
 	pinned_at: number,
@@ -6670,6 +7555,53 @@ export type PresetInfo = {
 	 *  `target_lang_mode` 判定——此前前端按 `id.startsWith("to_")` 猜（ADR-003）。
 	 */
 	group: string,
+};
+
+/**  最近一句没能出声的原因（不能停在「已就绪」什么都不发生）。 */
+export type PreviewProblem =
+/**  这一句结束了，却一个音频样本都没收到。 */
+"no_audio" |
+/**  封口后等了太久没有任何回音（会话的句超时）。 */
+"timed_out";
+
+/**  试听快照——命令返回值与 `voice_clone://preview` 事件负载（低频）。 */
+export type PreviewSnapshot = {
+	/**  试听是否打开（收尾后为否，界面据此重新进入）。 */
+	open: boolean,
+	/**  试听用的声音（没有能说话的声音为 `None`）。 */
+	voice: VoiceRef | null,
+	/**  会话状态（没有会话为 `None`）。 */
+	lane: LaneState | null,
+	/**  正在播一句。 */
+	speaking: boolean,
+	/**  正在播的是「说过的话」里的一句（不是刚合成的）。 */
+	playing_local: boolean,
+	/**  最近一句没能出声的原因。 */
+	problem: PreviewProblem | null,
+	/**  示例句（随应用发布；用户可改，不保存）。 */
+	sample: string,
+	/**  语速（改了之后下一句用新语速：会话在说之前重新握手）。 */
+	speed: SpeedDto,
+	/**  记录可保存为音频文件（不在录音中：录音里已经有这句）。 */
+	can_save: boolean,
+	/**  「说过的话」（最新的在前）。 */
+	history: HistoryEntry[],
+	/**  保留最近多少条（`0` = 全部保留）。 */
+	history_keep: number,
+	/**  保留条数的上限。 */
+	history_keep_max: number,
+	/**  会议录音进行中。 */
+	recording: boolean,
+	/**  录音进行中时的混入判定。 */
+	recording_mix: RecordingMixDto | null,
+	/**  提示。 */
+	notice: SpeakNotice | null,
+	/**  输出设备设置（空串 = 跟随系统默认）。 */
+	output_device: string,
+	/**  可选的输出设备。 */
+	output_devices: OutputDeviceDto[],
+	/**  最近一次保存的库内相对路径。 */
+	saved_path: string | null,
 };
 
 /**  执行者的展示投影。不含地址与凭据线索（那是运营信息，不发给终端用户）。 */
@@ -7128,6 +8060,13 @@ export type ReadOnlyGraceDto = {
 	purge_after_ms: number | null,
 };
 
+/**  说出的这句从哪来。 */
+export type ReceiptOrigin =
+/**  经中转收到的稿。 */
+"assistant" |
+/**  用户自己输入或常用句（`draft_id` 由桌面生成）。 */
+"local";
+
 export type ReceiptOutcome = "saved" | "queued" | "updated" | "degraded" | "failed";
 
 /**  一份能运行的配方（笔记 / 录音右键菜单的「运行配方」）。 */
@@ -7339,6 +8278,13 @@ export type RecordingEvent =
 	code: string,
 } };
 
+/**  录音进行中时克隆声与本人轨的关系（界面说明，TDD-18 §6.5）。 */
+export type RecordingMixDto =
+/**  判定为数字混入。 */
+"digital" |
+/**  外放：由麦克风拾到的外放声记录。 */
+"acoustic";
+
 /**
  *  发给前端的录音会话状态快照（脱敏）。
  *
@@ -7394,6 +8340,15 @@ export type RecordingStatus =
 "mic_busy" |
 /**  发生错误。 */
 "error";
+
+/**  授权后跳回的地方，同意框按它说明「会跳回哪里」。 */
+export type RedirectTarget =
+/**  HTTPS 网站：展示主机名。 */
+{ kind: "website"; host: string } |
+/**  本机回环（`127.0.0.1` / `[::1]` / `localhost`）：这台电脑上的程序。 */
+{ kind: "this_computer" } |
+/**  原生应用的私有 scheme（RFC 8252 §7.1）。 */
+{ kind: "app"; scheme: string };
 
 /**  「相关」面板数据（PRD-16-013）。仅下行（Rust → 前端），故不派生 `Deserialize`。 */
 export type RelatedNotesDto = {
@@ -7517,6 +8472,21 @@ export type ReplacePlanDto = {
 	/**  写盘失败的笔记路径 + 原因（其余笔记照常完成）。 */
 	failures: ReplaceFailureDto[],
 	truncated: boolean,
+};
+
+/**  一家的时长要求。 */
+export type Requirements = {
+	/**  有效语音下限（毫秒）。 */
+	min_voiced_ms: number,
+	/**  实际提交总时长上限（毫秒）。 */
+	max_total_ms: number,
+	/**  单段时长下限（毫秒；0 = 无）。 */
+	min_segment_ms: number,
+	/**
+	 *  计入的段里至少要有一段连续语音不短于它（毫秒；0 = 无。连续的口径见
+	 *  [`luna_audio::training::longest_run_ms`]）。
+	 */
+	min_continuous_ms: number,
 };
 
 /**  整组恢复的显示范围。Rust 按注册表算实际 key，前端绝不从 DOM 拼列表。 */
@@ -7645,11 +8615,25 @@ export type ScanProgress = {
 	cancelled: boolean,
 };
 
+/**  一项申请的能力能否授出（账户权益 × 部署宣告）。 */
+export type ScopeOffer = {
+	scope: AccessScope,
+	grantable: boolean,
+};
+
 /**  起草好的脚本落在哪。 */
 export type ScriptDraftDto = {
 	path: string,
 	/**  写进了项目脚本（它原本还是空骨架）；否则是另起的一篇「脚本初稿」。 */
 	into_script: boolean,
+};
+
+/**  朗读稿的一段与它的录音。 */
+export type ScriptLineDto = {
+	/**  原文。 */
+	text: string,
+	/**  已录的样本（未录为 `None`）。 */
+	take: TakeDto | null,
 };
 
 /**  一篇脚本的分段与时长（PRD-19-012）。 */
@@ -8137,6 +9121,17 @@ export type SettingsImportSummaryDto = {
 	vault: number,
 };
 
+/**  回到录制的原因。 */
+export type SetupReason =
+/**  这家此刻没有可用的合成模型：声音不能说话，要重新录制。 */
+{ kind: "needs_rerecord" } |
+/**  声音被供应商停用。 */
+{ kind: "disabled" } |
+/**  最近一次没做成。 */
+{ kind: "failed";
+/**  原因归类。 */
+reason: FailureReason };
+
 /**
  *  「装机就绪状态可能变了」（`setup://changed`）：引擎就绪核查完清单之后发一次——那是
  *  启动后第一次能回答「本机文本模型到底装没装」的时刻；不发的话横幅要等窗口重新聚焦
@@ -8191,6 +9186,17 @@ export type SetupStatusDto = {
 	reminder_dismissed: boolean,
 };
 
+/**  向导的步骤。 */
+export type SetupStep =
+/**  录制。 */
+"record" |
+/**  等声音做好。 */
+"waiting" |
+/**  试听。 */
+"preview" |
+/**  连接助手（可跳过）。 */
+"connect";
+
 /**
  *  快捷键运行诊断 DTO（PRD-09-003 ②③）。
  *
@@ -8235,6 +9241,35 @@ export type SourceGuideDto = {
 /**  一条来源是什么（ADR-167 ③）：界面据此给类型标。 */
 export type SourceKindDto = "media" | "document" | "web" | "text" | "note";
 
+/**  发声的提示（试听与会议分身共用，界面按它选文案）。 */
+export type SpeakNotice =
+/**  服务繁忙（容量已满）。 */
+"busy" |
+/**  本应用的会话额度在排队（会话池忙）。 */
+"session_busy" |
+/**  指定的输出设备不在。 */
+"device_unavailable" |
+/**  播放中输出设备失效。 */
+"device_lost" |
+/**  声音不可用（刷新声线列表）。 */
+"voice_unavailable" |
+/**  句子为空。 */
+"text_empty" |
+/**  句子太长。 */
+"text_too_long" |
+/**  此刻不能发声（录制进行中）。 */
+"blocked" |
+/**  还没有可用的声音或会话还没建好。 */
+"not_ready" |
+/**  字符额度用尽。 */
+"quota_exceeded" |
+/**  本月支出上限已到。 */
+"spend_cap_reached" |
+/**  服务端不认这个语速（越界或不合步长）。 */
+"speed_invalid" |
+/**  其余失败（上游失败、超时、网络）。 */
+"failed";
+
 /**  重指派作用范围（DTO ↔ [`luna_core::AssignScope`]，PRD-04-056）。 */
 export type SpeakerScopeDto =
 /**  仅这一条。 */
@@ -8260,6 +9295,18 @@ export type SpeakingRateCalibrationDto =
 { kind: "calibrated"; cjk_per_minute: number | null; words_per_minute: number | null; sample_minutes: number | null; recordings: number } |
 /**  录音里属于用户本人的话还不够（每类至少一分钟），没有保存任何东西。 */
 { kind: "not_enough"; minutes: number | null };
+
+/**  语速：当前值与范围（百分比，100 = 1.0 倍；范围同设置注册表 `voice_clone.speed`）。 */
+export type SpeedDto = {
+	/**  当前语速。 */
+	percent: number,
+	/**  下界。 */
+	min: number,
+	/**  上界。 */
+	max: number,
+	/**  步长。 */
+	step: number,
+};
 
 /**  一个拼错的词的候选更正（按系统给的顺序，可能为空）。 */
 export type SpellingSuggestionsDto = {
@@ -8295,6 +9342,16 @@ export type StartupMilestone =
 /**  本机推理引擎首轮编排完成（随包 llama-server，ADR-143）。 */
 "engine_ready";
 
+/**  提交后的状态卡：这一次提交走到哪一步。 */
+export type StatusCard = {
+	/**  供应商（wire 名）。 */
+	provider: string,
+	/**  进展。 */
+	progress: VoiceProgress,
+	/**  本批样本是否还在（失败后可原样再提交，不必重录）。 */
+	samples_kept: boolean,
+};
+
 /**  模型存储占用汇总 DTO。 */
 export type StorageInfoDto = {
 	/**  模型存储根目录。 */
@@ -8328,6 +9385,29 @@ export type StorageRelocationProgress = {
 	error: string | null,
 };
 
+/**  不能提交的原因（提交按钮旁直接写出；没有原因 = 可以提交）。 */
+export type SubmitBlocker =
+/**  正在上传。 */
+{ kind: "submitting" } |
+/**  上一次提交结果暂不确定：只能先查询（TDD-18 §6.6）。 */
+{ kind: "unknown" } |
+/**  正在录音。 */
+{ kind: "recording" } |
+/**  此刻暂停录制（权益里没有录制去向）。 */
+{ kind: "training_closed" } |
+/**  超过总时长上限：丢弃几段。 */
+{ kind: "over_limit";
+/**  超出的秒数（向上取整）。 */
+excess_seconds: number } |
+/**  有效语音不够。 */
+{ kind: "need_more_speech";
+/**  还差的秒数（向上取整：差半秒也说差 1 秒，不说差 0 秒）。 */
+missing_seconds: number } |
+/**  没有一段连续语音够长（百炼）：重录一段，连贯读完、中间不停。 */
+{ kind: "need_continuous_speech";
+/**  要求的连续秒数。 */
+seconds: number };
+
 /**
  *  字幕规范问题（DTO ↔ [`luna_core::SubtitleIssue`]，PRD-05-033）。
  *
@@ -8348,6 +9428,13 @@ export type SuggestionSurfaceDto =
  *  ——合并上报会让这条度量答不出「用户到底在哪儿看见的」。
  */
 "knowledge_overview" | "graph" | "note";
+
+/**  空间显示哪一面。 */
+export type Surface =
+/**  设置向导。 */
+"setup" |
+/**  会议分身首页。 */
+"home";
 
 /**  写回结果：写了几条；没写成的（写法改不了、写回期间被改过、已不是灵感）列出标题。 */
 export type SwipeApplyDto = {
@@ -8435,6 +9522,11 @@ export type SyncOverviewDto = {
 	 *  改动留着等解冻。判据是服务端这一轮的真实答复（任一选中的库报了冻结），不是缓存的权益。
 	 */
 	account_frozen: boolean,
+	/**
+	 *  上一轮上传被拒是因为账户正在注销（服务端同样回 `account_frozen`，TDD-18 §4.4）：与
+	 *  `account_frozen` 互斥，界面说「正在注销」并引向注销进度，而不是付款争议。
+	 */
+	account_erasing: boolean,
 	vaults: VaultSyncDto[],
 };
 
@@ -8607,6 +9699,44 @@ export type TagUndoReceiptDto = {
 	restored: string[],
 	kept: string[],
 };
+
+/**  一段已录的样本。 */
+export type TakeDto = {
+	/**  段在朗读稿里的序号。 */
+	script_index: number,
+	/**  实际时长（毫秒）。 */
+	duration_ms: number,
+	/**  有效语音（毫秒）。 */
+	voiced_ms: number,
+	/**  质量提示。 */
+	hints: TakeHint[],
+	/**  短于单段下限：不计入、不提交。 */
+	too_short: boolean,
+	/**  削波但用户坚持保留。 */
+	keep_clipped: boolean,
+	/**  自动增益（dB，四舍五入到整数）：这一段被放大了多少。 */
+	gain_db: number,
+};
+
+/**  一段的质量提示（wire）。 */
+export type TakeHint =
+/**  没收到声音（整段数字静音）：不计入、不提交，检查麦克风后重录。 */
+"no_signal" |
+/**  环境太吵。 */
+"noisy" |
+/**  削波：默认建议重录，用户可坚持保留。 */
+"clipped" |
+/**  离麦太远。 */
+"too_far";
+
+/**  一句从哪里来。 */
+export type TakeSource =
+/**  试听。 */
+"preview" |
+/**  会议分身里助手送来的稿。 */
+"assistant" |
+/**  会议分身里自己输入的稿。 */
+"local";
 
 export type TaskPermissionTarget = "voice_input" | "recording" | "system_audio_recording" | "replace_translation" | "screenshot_translation";
 
@@ -9209,6 +10339,89 @@ export type TopicUpgradeRestoreDto = { status: "restored"; path: string } | { st
 /**  一页升级的落盘回执；多页请求逐页独立，不承诺整批原子。 */
 export type TopicUpgradeResultDto = { status: "upgraded"; path: string; backup_id: string; index_updated: boolean; baseline_recorded: boolean; maintenance: TopicMaintenanceStateDto } | { status: "rejected"; path: string; code: TopicUpgradeRejectionCodeDto };
 
+/**  训练页此刻要说的一句话（提示，不是错误弹窗）。 */
+export type TrainingNotice =
+/**  麦克风未授权：给系统设置去处。 */
+{ kind: "mic_permission_denied" } |
+/**  麦克风被占用：给出持有者。 */
+{ kind: "mic_busy";
+/**  持有者。 */
+holder: MicOccupant } |
+/**  本场 / 语音对话 / 系统朗读等让训练不能开始。 */
+{ kind: "blocked" } |
+/**  打不开麦克风。 */
+{ kind: "mic_unavailable" } |
+/**  屏幕锁定或休眠，当前这段已停止。 */
+{ kind: "stopped_by_lock" } |
+/**  提交时网络或服务端不可达：结果未知，先查询。 */
+{ kind: "submit_unknown" } |
+/**  移除失败的声线没有成功：可以稍后再试。 */
+{ kind: "remove_failed";
+/**  哪一条（提示写在那一行下面）。 */
+voice_id: string;
+/**
+ *  服务端的稳定码（如 `voice_unavailable`：创建结果还在核对）；网络问题或服务端受理了却
+ *  没动它为 `None`。
+ */
+code: string | null } |
+/**  被服务端拒绝（稳定码：名额、权益、样本……）；本批样本保留。 */
+{ kind: "submit_rejected";
+/**  稳定码。 */
+code: string };
+
+/**  时长与可提交判定。 */
+export type TrainingProgress = {
+	/**  计入的有效语音（毫秒）。 */
+	voiced_ms: number,
+	/**  将要提交的总时长（毫秒）。 */
+	total_ms: number,
+	/**  计入的段里最长的一段连续语音（毫秒）。 */
+	longest_run_ms: number,
+	/**  要求。 */
+	requirements: Requirements,
+	/**  达到下限、未超上限，可以提交。 */
+	ready: boolean,
+	/**  超过上限（提示删减）。 */
+	over_limit: boolean,
+};
+
+/**  录制的接收方（wire 与权益 `inference.speak.training.provider` 同名）。 */
+export type TrainingProvider =
+/**  ElevenLabs 即时克隆。 */
+"elevenlabs" |
+/**  Cartesia 即时克隆。 */
+"cartesia" |
+/**  DeepInfra（Qwen3-TTS 克隆）。 */
+"deepinfra" |
+/**  阿里云百炼（国际站）。建声线是异步的：供应商审核通过才可用。 */
+"bailian";
+
+/**  训练页快照——命令返回值与 `voice_clone://training` 事件负载（低频）。 */
+export type TrainingSnapshot = {
+	/**  新录制的去向（时长要求、验证步骤与提交确认里的接收方都按它；暂停录制为 `None`）。 */
+	provider: TrainingProvider | null,
+	/**  朗读稿与各段录音。 */
+	lines: ScriptLineDto[],
+	/**  正在录的段（`None` = 不在录）。 */
+	recording: number | null,
+	/**  正在试听的段。 */
+	previewing: number | null,
+	/**  时长判定（暂停录制为 `None`）。 */
+	progress: TrainingProgress | null,
+	/**  这一次提交走到哪一步（没有提交过为 `None`）。 */
+	status_card: StatusCard | null,
+	/**  此刻能不能提交（= 没有 [`Self::submit_blocker`]）。 */
+	can_submit: boolean,
+	/**  不能提交的原因（提交按钮旁照写）。 */
+	submit_blocker: SubmitBlocker | null,
+	/**  电平条上的合适区间。 */
+	level_zone: LevelZone,
+	/**  失败的声线：默认折叠，可以移除（不占名额，越积越多只会挡住有用的条目）。 */
+	failed_voices: VoiceRow[],
+	/**  提示。 */
+	notice: TrainingNotice | null,
+};
+
 /**  转写导出内容（与回放视图双语三态对齐，PRD-04-025 / PRD-11-003）。 */
 export type TranscriptExportContent =
 /**  仅原文。 */
@@ -9522,6 +10735,130 @@ export type TtsStatus =
 /**  已暂停。 */
 "paused";
 
+/**  一条草稿的展示形态。 */
+export type TwinDraftView = {
+	/**  稿 ID（空白的本地稿还没有，说出时由桌面生成）。 */
+	draft_id: string,
+	/**  正文（当前稿是编辑后的）。 */
+	text: string,
+	/**  来源（每条带日期）。 */
+	sources: DraftSourceDto[],
+	/**  经中转收到的稿，还是自己输入的本地稿。 */
+	origin: ReceiptOrigin,
+	/**  送稿方（服务端给的凭据名字，按纯文本显示）；本地稿没有。 */
+	sender: string | null,
+	/**  状态。 */
+	state: DraftState,
+	/**  距到期还有多久（毫秒；已到期为 0）；本地稿不过期，为 `None`。 */
+	expires_in_ms: number | null,
+	/**  在自动队列里。 */
+	queued: boolean,
+};
+
+/**  状态机此刻的展示形态（编排层再加上本场外的信息下发）。 */
+export type TwinMachineView = {
+	/**  本场进行中。 */
+	active: boolean,
+	/**  自动开关。 */
+	mode: TwinMode,
+	/**  当前稿；本场中没有当前稿时是一条空白的本地稿（当前槽位就是输入框）。 */
+	current: TwinDraftView | null,
+	/**  当前槽空着（空白本地稿）：可以选新稿或填入常用句。 */
+	slot_free: boolean,
+	/**  新稿（按到达顺序）。 */
+	drafts: TwinDraftView[],
+	/**  上一条当前稿的结局（说完、停下、舍弃、到期……）。 */
+	last: TwinDraftView | null,
+	/**  本机收到后忽略的无效稿条数（不显示正文）。 */
+	ignored: number,
+	/**  提示。 */
+	notice: TwinNotice | null,
+	/**  订阅连着。 */
+	connected: boolean,
+	/**  播放租约有效。 */
+	lease_ok: boolean,
+	/**  Speak 会话状态。 */
+	lane: LaneState | null,
+	/**  本场声线。 */
+	voice: VoiceRef | null,
+	/**  系统朗读在播（自动队列暂停出队）。 */
+	tts_paused: boolean,
+};
+
+/**  自动开关。 */
+export type TwinMode =
+/**  半自动（默认）：没有用户点击，任何草稿都不出声。 */
+"semi_auto" |
+/**  正在取水位：取到才算自动开启。 */
+"arming" |
+/**  自动：水位之后到达的有效稿依次说出。 */
+"auto";
+
+/**  会议分身的提示（界面按它选文案）。 */
+export type TwinNotice =
+/**  与试听同口径的发声问题（服务繁忙、额度、设备、正文……）。 */
+{ kind: "speak"; notice: SpeakNotice } |
+/**  2 秒内没能说出（PRD-22-038）。 */
+{ kind: "late" } |
+/**  屏幕已锁：停下并退回半自动。 */
+{ kind: "locked" } |
+/**  网络断开：停下并退回半自动。 */
+{ kind: "network_lost" } |
+/**  播放租约失效：停下并退回半自动。 */
+{ kind: "lease_lost" } |
+/**  没取到水位，自动没有开启。 */
+{ kind: "watermark_failed" } |
+/**  另一台设备接管了本场。 */
+{ kind: "taken_over" } |
+/**  本场已结束（服务端结束、中转重启或权益变化）。 */
+{ kind: "session_ended" };
+
+/**  开场没成的原因（界面按它选文案）。 */
+export type TwinOpenProblem =
+/**  还没有声音（先录制）。 */
+{ kind: "no_voice" } |
+/**  当前声音此刻不能说话（停用、待重新录制或还没就绪）。 */
+{ kind: "voice_unavailable" } |
+/**  本账户已有本场（另一台设备或本机上一次）：确认后可接管。 */
+{ kind: "session_active" } |
+/**  服务端此刻不提供会议分身。 */
+{ kind: "unavailable" } |
+/**  准入表拒绝（训练录音或语音对话进行中）。 */
+{ kind: "blocked" } |
+/**  其余失败（网络、服务端错误）。 */
+{ kind: "failed" };
+
+/**  本场所处的阶段。 */
+export type TwinPhase =
+/**  没有本场。 */
+"idle" |
+/**  正在开场（含接管时等旧设备排空）。 */
+"opening" |
+/**  本场进行中。 */
+"active";
+
+/**  会议分身快照——命令返回值与 `voice_clone://twin` 事件负载（低频）。 */
+export type TwinSnapshot = {
+	/**  阶段。 */
+	phase: TwinPhase,
+	/**  本场的草稿、模式与提示。 */
+	session: TwinMachineView,
+	/**  开场没成的原因。 */
+	problem: TwinOpenProblem | null,
+	/**  输出设备设置（空串 = 跟随系统默认）。 */
+	output_device: string,
+	/**  可选的输出设备。 */
+	output_devices: OutputDeviceDto[],
+	/**  会议录音进行中时克隆声与本人轨的关系。 */
+	recording_mix: RecordingMixDto | null,
+	/**  浮窗此刻显示着（本场开始时出现，可收起、可再叫出）。 */
+	panel: boolean,
+	/**  本账户在这台设备上第一次开场：提示一次可以先说一句披露（PRD-22-053）；填入当前稿或跳过后消失。 */
+	disclosure_tip: string | null,
+	/**  「连接你的助手」卡片（卡片可见或本场中才取；还没取到为 `None`）。 */
+	connect: ConnectCard | null,
+};
+
 /**  一处未链接提及（PRD-16-013）。 */
 export type UnlinkedMentionDto = {
 	/**  行号（1-based，相对整篇文件）。 */
@@ -9624,6 +10961,8 @@ export type UsageRecordDto = {
 	audio_seconds: number | null,
 	tokens_in: number | null,
 	tokens_out: number | null,
+	/**  语音合成的字符数；其余能力与这一列出现之前的历史行为 `null`。 */
+	characters: number | null,
 	est_cost_minor: string | null,
 	terminal_status: string,
 	/**
@@ -9912,6 +11251,66 @@ export type VaultSyncLinkDto =
  */
 export type VaultsChanged = Record<string, never>;
 
+/**  注销预览的 `voice_cleanup`（v22 必填；没有声线也没开始时 `items` 为空）。 */
+export type VoiceCleanupDto = {
+	/**  `not_started` / `in_progress` / `done`。 */
+	state: string,
+	/**  逐项进度。 */
+	items: VoiceCleanupItemDto[],
+	/**  供应商侧删除不覆盖的残留说明（运营按目标套餐核实后的文本）。 */
+	provider_residuals: string,
+};
+
+/**  注销预览里一条声线的清理处境。 */
+export type VoiceCleanupItemDto = {
+	/**  Lunarca 声线 ID。 */
+	voice_id: string,
+	/**  显示名。 */
+	label: string,
+	/**  `pending` / `unconfirmed` / `deleted`。 */
+	state: string,
+};
+
+/**  可用性与不可用的原因（界面据此只显示对应原因与可执行动作，PRD-22-002）。 */
+export type VoiceCloneAvailability =
+/**  可用。 */
+"available" |
+/**  应用未安装或已停用。 */
+"app_disabled" |
+/**  严格本地：在发请求前拦截。 */
+"strict_local" |
+/**  未登录：引向账户。 */
+"signed_out" |
+/**  账户正在注销、供应商侧声线还在清理：引向注销进度（不是付款问题）。 */
+"account_erasing" |
+/**  连着组织服务端：本应用只由 Lunarca 云提供。 */
+"organization_server" |
+/**  官方云此刻没宣告 Speak：服务未就绪。 */
+"service_not_ready" |
+/**  账户未获授 Speak：引向档位。 */
+"no_entitlement";
+
+/**
+ *  语音克隆的状态快照——`voice_clone_state` 的返回值与 `voice_clone://state` 事件负载（低频）。
+ *  两态由 Rust 判定（TDD-18 §6.7），前端只按它选向导或首页。
+ */
+export type VoiceCloneStateChanged = {
+	/**  可用性与不可用的原因。 */
+	availability: VoiceCloneAvailability,
+	/**  向导还是首页（不可用或本人声线还没取到时为 `None`）。 */
+	surface: Surface | null,
+	/**  向导步骤（首页为 `None`）。 */
+	setup_step: SetupStep | null,
+	/**  回到录制的原因。 */
+	setup_reason: SetupReason | null,
+	/**  当前声线。 */
+	voice: VoiceRow | null,
+	/**  替换中的声线（重新录制在途；旧声音照常试听与使用）。 */
+	replacement: VoiceRow | null,
+	/**  新录制的去向（暂停录制为 `None`）。 */
+	training_provider: TrainingProvider | null,
+};
+
 export type VoiceInputEvent = { kind: "state"; data: VoiceInputState } |
 /**
  *  按住说话期间的实时识别反馈（PRD-02-004）：`text` 为本会话累计已定稿（committed）
@@ -9999,7 +11398,73 @@ export type VoiceInputState = {
 
 export type VoiceInputStatus = "idle" | "recording" | "recognizing" | "landing" | "copied_fallback" | "cancelled" | "error" | "mic_busy";
 
+/**  一条声线（或这一次提交）此刻走到哪一步：状态卡与声线列表共用。时刻均为 Unix 秒。 */
+export type VoiceProgress =
+/**  正在上传样本。 */
+{ kind: "submitting" } |
+/**  供应商处理中（`creating` / `processing`）。 */
+{ kind: "processing" } |
+/**  已就绪，可以试听。 */
+{ kind: "ready" } |
+/**  供应商要求本人验证。 */
+{ kind: "pending_verification" } |
+/**  失败。 */
+{ kind: "failed";
+/**  原因归类。 */
+reason: FailureReason } |
+/**  结果待确认：服务端后台核对。 */
+{ kind: "unknown";
+/**  送出时刻（不知道为 `None`）。 */
+submitted_at: number | null;
+/**  最早约何时有结论（送出 + [`UNKNOWN_SETTLE_SECS`]）。 */
+settle_after: number | null;
+/**  最迟何时转人工（送出 + [`UNKNOWN_MANUAL_SECS`]）。 */
+manual_after: number | null } |
+/**  删除中（`deleting` / `delete_unknown`）。 */
+{ kind: "deleting" } |
+/**  被供应商停用。 */
+{ kind: "disabled" } |
+/**  供应商侧已没有这条声线。 */
+{ kind: "revoked" };
+
+/**  说话用的声线。 */
+export type VoiceRef = {
+	/**  Lunarca 声线 ID。 */
+	id: string,
+	/**  显示名。 */
+	label: string,
+	/**  认不认语速（不认的握手一律按默认语速）。 */
+	supports_speed: boolean,
+};
+
 export type VoiceRefineMode = "general" | "email" | "slack" | "code_comment" | "raw";
+
+/**  「你的声线」的一行。 */
+export type VoiceRow = {
+	/**  Lunarca 声线 ID。 */
+	id: string,
+	/**  供应商（wire 名）。 */
+	provider: string,
+	/**  显示名。 */
+	label: string,
+	/**  创建时刻（Unix 秒；同名的多条据它区分）。 */
+	created_at: number | null,
+	/**  进展。 */
+	progress: VoiceProgress,
+	/**  认不认语速（不认的不显示语速）。 */
+	supports_speed: boolean,
+	/**  这家此刻没有可用的合成模型：要重新录制。 */
+	needs_rerecord: boolean,
+};
+
+/**  只能在网页里接的助手。 */
+export type WebAssistant = "chatgpt" | "claude";
+
+/**  一个网页助手的分步说明入口。 */
+export type WebGuide = {
+	assistant: WebAssistant,
+	url: string,
+};
 
 /**  「近 7 天」收进来、还没被任何主题页引用的一篇来源。 */
 export type WeekSourceDto = {
@@ -10224,7 +11689,7 @@ export type WorkspaceMetricRatioDto = {
 export type WorkspaceMetricStatusSurfaceDto = "notifications" | "queue" | "usage";
 
 /**  用户去过的界面（封闭维度，与 `WORKSPACE_IA` 的位置一一对应）。 */
-export type WorkspaceMetricSurfaceDto = "search" | "notes" | "knowledge_topics" | "knowledge_tags" | "knowledge_network" | "quick_notes" | "recordings" | "transcripts" | "chat" | "creator" | "teleprompter" | "apps" | "trash" | "settings";
+export type WorkspaceMetricSurfaceDto = "search" | "notes" | "knowledge_topics" | "knowledge_tags" | "knowledge_network" | "quick_notes" | "recordings" | "transcripts" | "chat" | "creator" | "teleprompter" | "voice_clone" | "apps" | "trash" | "settings";
 
 /**
  *  观测存储的状态变了（`workspace-metrics://availability`，TDD-12 §2.1 末条）。
@@ -10338,6 +11803,8 @@ export type WorkspaceSpaceDto = "search" | "notes" | "knowledge" | "quick_notes"
 "creator" |
 /**  提词器空间（ADR-176 ①）：归一方应用「提词器」，应用未生效时不在活动栏上。 */
 "teleprompter" |
+/**  语音克隆空间（PRD-22-001）：归一方应用「语音克隆」，应用未生效时不在活动栏上。 */
+"voice_clone" |
 /**  「应用」目的地（ADR-165 ⑤）：系统区，贴底在回收站之上。 */
 "apps" | "trash" | "settings";
 
@@ -10391,5 +11858,5 @@ export const SETTINGS_PAGES = ["general","appearance","shortcuts","ai_services",
 
 export const SETTINGS_PAGE_DESCRIPTION_INLINE = {"account":true,"ai_services":false,"appearance":false,"general":false,"glossary":false,"local_models":false,"notes":false,"privacy":true,"recording":false,"shortcuts":false,"translate":false,"voice_input":false} as const;
 
-export const FIRST_PARTY_APP_IDS = ["creator","teleprompter","link_import"] as const;
+export const FIRST_PARTY_APP_IDS = ["creator","teleprompter","link_import","voice_clone"] as const;
 export type AppId = (typeof FIRST_PARTY_APP_IDS)[number];

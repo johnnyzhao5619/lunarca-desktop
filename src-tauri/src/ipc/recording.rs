@@ -454,6 +454,10 @@ pub(crate) fn recording_start(
         finalize_fn,
         // 录音不需要旁听者。
         partial_observer: None,
+        speak_mix: luna_config::apps::is_enabled(
+            &state.settings_snapshot(),
+            crate::voice_clone::APP_ID,
+        ),
     };
 
     let started = state.recording.start(
@@ -787,7 +791,8 @@ impl Drop for PostStopTicket {
 
 pub(crate) fn spawn_post_stop_retranscribe(app: tauri::AppHandle, note_rel: String) {
     let ticket = PostStopTicket::take(&app);
-    tauri::async_runtime::spawn(async move {
+    // 首次要加载批量档权重：放阻塞线程池，不占 tokio 工作线程。
+    tauri::async_runtime::spawn_blocking(move || {
         let _ticket = ticket;
         // State 借用限于块内，出块即释放，随后 emit/启动 worker 可再借 app。
         {

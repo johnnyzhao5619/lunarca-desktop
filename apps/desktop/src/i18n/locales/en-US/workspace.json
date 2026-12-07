@@ -16,6 +16,7 @@
     "transcripts": "Transcripts",
     "creator": "Create",
     "teleprompter": "Teleprompter",
+    "voiceClone": "Voice Clone",
     "apps": "Apps",
     "sectionNav": "Sections",
     "section": {
@@ -519,6 +520,7 @@
       "locked": "Sync: key unavailable",
       "readOnly": "Sync: read-only",
       "accountFrozen": "Sync: uploads paused",
+      "accountErasing": "Sync: account being deleted",
       "offline": "Sync: offline",
       "error": "Sync error",
       "paused": "Sync paused",
@@ -2272,7 +2274,8 @@
       "microphone": "Use the microphone when you ask it to",
       "network": "Go online when you take an action (never in strict local mode)",
       "ai": "Use AI, following your compute settings (on this computer first)",
-      "external_programs": "Run open-source download tools on this computer"
+      "external_programs": "Run open-source download tools on this computer",
+      "voice_clone": "Make My voice from recordings of your own voice and use it to say the sentences you confirm"
     },
     "progress": {
       "installing": "Installing…",
@@ -2383,6 +2386,52 @@
           "title": "Straight into your projects",
           "body": "With Create installed, a video link can be a project source."
         }
+      }
+    },
+    "voice_clone": {
+      "name": "Voice Clone",
+      "summary": "Record your own voice to make My voice, then use it in meetings to say the sentences you confirm.",
+      "description": "Read the English script one part at a time to make your own voice. Once you like how it sounds, start a meeting: sentences your connected assistant (ChatGPT, Claude, Cursor and others) writes show up as they arrive. Glance, tweak a word or two, and click Say to hear them in your voice on this device, or type your own, use a saved phrase, or switch to auto-play. Offered only by Lunarca Cloud; requires signing in and a plan that includes it.",
+      "contribution": {
+        "space": "\"Voice Clone\" in the activity bar: a setup guide until you have a voice, then the Meeting Twin home with My voice and Said; \"Go to: Voice Clone\" in the command palette",
+        "windows": "Meeting Twin floating window: during a meeting it shows the current line (a blank box when there's none), saved phrases, Say and Stop; clicking doesn't take focus from your meeting app",
+        "settings": "The Voice Clone folder in Settings › Note vault, and the \"Stop speaking\" key in Settings › Shortcuts"
+      },
+      "permission": {
+        "microphone": "Microphone: used only while you record your voice; recordings stay in memory and are cleared after you submit",
+        "network": "Network: your recordings and the sentences you confirm go through Lunarca Cloud to the recipient; Meeting Twin receives sentences from your assistants through Lunarca Cloud; nothing is sent in Strict Local mode",
+        "ai": "AI: Lunarca Cloud says the sentences you confirm in your voice, metered by character",
+        "voice_clone": "My voice: makes a voice from recordings of your own voice and registers it in your account",
+        "external_drafts": "Lines from assistants: receives sentences from assistants you connect; once a sentence starts playing, its final text and playback times are sent back to them",
+        "vault_folder": "Files: what you've said is kept in this device's app data so you can replay it (set how many in Said); only when you click \"Save as audio file\" is an entry saved to the Voice Clone folder in your vault"
+      },
+      "highlight": {
+        "record": {
+          "title": "Ready after a few parts",
+          "body": "Read the English script part by part, with live hints for noise, clipping, or being too far from the mic."
+        },
+        "preview": {
+          "title": "Hear a sentence right away",
+          "body": "Preview a sentence in your voice; hearing the same one again replays it offline."
+        },
+        "twin": {
+          "title": "Speak in meetings in your voice",
+          "body": "Sentences your assistant writes land in front of you; tweak a word and click to say them, type your own, or switch to auto-play."
+        },
+        "yours": {
+          "title": "Your voice stays yours",
+          "body": "My voice is registered in your account and can be deleted any time; connected assistants can be disconnected any time."
+        }
+      },
+      "store": {
+        "privacy_lead": "Sends data out: your recordings and the sentences you confirm go through Lunarca Cloud to ElevenLabs, Cartesia, DeepInfra or Alibaba Cloud Model Studio (whichever Lunarca Cloud is currently set up with). Lunarca records your voice's registration and character usage and doesn't keep recording files. The recipient keeps your voice and the recordings used to make it until you delete them — an exception to Lunarca Cloud's zero retention. Once a Meeting Twin sentence starts playing, its final text and playback times are shared with your connected assistants.",
+        "install": {
+          "data": "Data sent and kept: recordings, the sentences you confirm, your voice's registration and character usage. Meeting Twin sentences are relayed through Lunarca Cloud in memory, and once a sentence starts playing, its final text and playback times are sent back to your connected assistants.",
+          "recipients": "Possible recipients: ElevenLabs (processed in the US by default), Cartesia (processed at the nearest location, which isn't fixed), DeepInfra (US; how long recordings are kept follows its terms) and Alibaba Cloud Model Studio (international site, Singapore). Lunarca Cloud's current setup decides which one, and you're told before you submit.",
+          "retention": "Retention exception: your voice and the recordings used to make it are kept by the recipient until you delete them. Training use and logs are turned off wherever that's possible; everything else follows the recipient's terms."
+        },
+        "disable": "\"{{name}}\" will be put away, and any recording or speaking in progress stops immediately. My voice and your connected assistants stay in your account; you can delete or disconnect them on the Account page. When you turn it on again it starts idle. Nothing in your vault changes.",
+        "uninstall": "\"{{name}}\" will be removed from every entry point, and any recording or speaking in progress stops immediately. My voice and your connected assistants stay in your account; you can delete or disconnect them on the Account page. Nothing in your vault changes."
       }
     },
     "components": {
@@ -2617,6 +2666,536 @@
       "gone": "This workflow can no longer run (its template pack was uninstalled or disabled).",
       "export": "This step's export format can't be used: subtitle formats need a transcript that hasn't been translated or rewritten.",
       "failed": "The workflow did not finish. Any note it already created is kept; you can delete it."
+    }
+  },
+  "voiceClone": {
+    "title": "Voice Clone",
+    "loading": "Loading…",
+    "reason": {
+      "app_disabled": {
+        "title": "Voice Clone isn't turned on",
+        "body": "Turn it on in Apps to use it.",
+        "action": "Go to Apps"
+      },
+      "account_erasing": {
+        "title": "Your account is being deleted",
+        "body": "We're deleting the voice in your account; until that finishes, this app is paused. You can follow the progress on the Account page.",
+        "action": "See deletion progress"
+      },
+      "signed_out": {
+        "title": "Sign in to Lunarca Cloud",
+        "body": "This app is only offered by Lunarca Cloud. Sign in to record and speak.",
+        "action": "Go to Account"
+      },
+      "no_entitlement": {
+        "title": "Your plan doesn't include speaking in your voice",
+        "body": "Switch to a plan that includes it to use this app. You can still manage your existing voice on the Account page.",
+        "action": "See plans"
+      },
+      "organization_server": {
+        "title": "Your organization's server doesn't offer this app",
+        "body": "This app is only offered by Lunarca Cloud and won't switch servers on its own. To use it, switch to Lunarca Cloud on the Account page.",
+        "action": "Go to Account"
+      },
+      "service_not_ready": {
+        "title": "Not available right now",
+        "body": "Lunarca Cloud isn't offering this right now. Please check back later."
+      },
+      "strict_local": {
+        "title": "Not available in Strict Local mode",
+        "body": "This app needs the internet, and Strict Local mode blocks every request before it's sent. To use it, turn off Strict Local mode in Privacy settings first.",
+        "action": "Go to Privacy settings"
+      }
+    },
+    "setup": {
+      "steps": "Setup steps",
+      "step_label": "{{number}}. {{name}}",
+      "step": {
+        "record": "Record my voice",
+        "waiting": "Processing",
+        "preview": "Preview",
+        "connect": "Connect your assistant"
+      },
+      "record": {
+        "title": "Record my voice",
+        "body": "Read the English script below, one part at a time. Once you've recorded enough, submit and we'll make your voice from these recordings. You can leave any time and pick up where you left off."
+      },
+      "waiting": {
+        "title": "Processing",
+        "body": "Your recordings are in and your voice is being made. You can leave this page; progress will be here when you come back."
+      },
+      "preview": {
+        "title": "Preview",
+        "body": "Hear a sentence in your voice. If you're happy, go on; if not, you can record again later in My voice.",
+        "next": "Next"
+      },
+      "connect": {
+        "title": "Connect your assistant",
+        "body": "Once an assistant is connected, it can send sentences to Meeting Twin and you decide what gets said. You can skip this and connect any time from the home page.",
+        "done": "Done",
+        "skip": "Skip for now"
+      },
+      "reason": {
+        "needs_rerecord": "Your voice can't speak anymore because the service no longer supports how it was made. Please record again.",
+        "disabled": "The service turned off your voice. Please record again; you can delete the old recordings on the Account page.",
+        "failed": "Your voice couldn't be made last time."
+      }
+    },
+    "record": {
+      "consent": "Record only your own voice. Your recordings are used only to make your voice; before you submit, we'll tell you who receives them and how long they're kept.",
+      "paused": "Recording a new voice is paused right now. Please check back later. Your existing voice still works.",
+      "requirement": {
+        "elevenlabs": "60 to 180 seconds of speech, at least 5 seconds per part.",
+        "cartesia": "10 to 60 seconds of speech.",
+        "deepinfra": "10 to 30 seconds of speech.",
+        "bailian": "10 to 20 seconds of speech, with at least one part of 5 seconds without pauses. After you submit, it goes through review and can be used once approved."
+      },
+      "progress": "Recorded {{recorded}} s / at least {{min}} s",
+      "over_limit": "Over the {{max}}-second limit: discard a few parts before submitting.",
+      "line": {
+        "name": "Part {{number}}",
+        "record": "Record this part",
+        "stop": "Stop",
+        "rerecord": "Record again",
+        "preview": "Play back",
+        "preview_stop": "Stop playback",
+        "discard": "Discard",
+        "recording": "Recording…",
+        "level": "Input level",
+        "level_zone": "The app adjusts the volume for you: it's fine as long as the bar stays mostly inside the marked range while you speak. If it's still below the range at full gain you're too far from the mic; touching the right end means clipping.",
+        "recorded": "Recorded {{seconds}} s ({{voiced}} s of speech)",
+        "gain": "Boosted by {{db}} dB",
+        "too_short": "Shorter than 5 s, not counted",
+        "keep_clipped": "Keep anyway",
+        "undo_keep": "Mark to record again"
+      },
+      "hint": {
+        "no_signal": "No sound came through: check that the mic is connected and that Lunarca may use it in System Settings, then record again. This part isn't counted",
+        "noisy": "Too noisy: move somewhere quieter and record again",
+        "clipped": "Clipping: too loud or too close to the mic. Recording again is recommended",
+        "too_far": "Still quiet at full gain: you're too far from the mic. Move closer and record again"
+      },
+      "submit": {
+        "label_default": "My voice",
+        "button": "Submit",
+        "submitting": "Submitting…",
+        "blocked": {
+          "need_more_speech": "{{seconds}} more seconds of speech needed: record a few more parts.",
+          "need_continuous_speech": "At least one part needs {{seconds}} seconds without pauses: record one part again and read it straight through.",
+          "over_limit": "{{seconds}} seconds over the limit: discard a few parts before submitting.",
+          "recording": "Recording in progress: stop it before submitting.",
+          "submitting": "Submitting.",
+          "unknown": "The last submission's result isn't settled yet: click Check again first.",
+          "training_closed": "Recording a new voice is paused right now. Please check back later."
+        }
+      },
+      "confirm": {
+        "title": "Submit your recordings to make your voice?",
+        "title_replace": "Submit your recordings to replace your voice?",
+        "purpose": "Purpose: only to make your own voice, which then says the sentences you confirm.",
+        "recipient": {
+          "elevenlabs": "Recipient: ElevenLabs (processed in the US by default). Recordings pass through Lunarca Cloud in memory only, with no other third party.",
+          "cartesia": "Recipient: Cartesia (processed at the nearest location, which isn't fixed). Recordings pass through Lunarca Cloud in memory only, and the parts are joined into one.",
+          "deepinfra": "Recipient: DeepInfra (US). Recordings pass through Lunarca Cloud in memory only, and the parts are joined into one; how long recordings are kept follows its terms.",
+          "bailian": "Recipient: Alibaba Cloud Model Studio (international site, Singapore). Recordings pass through Lunarca Cloud in memory only, and the parts are joined into one; after you submit it reviews them, and if they're rejected they're deleted and you'll be asked to record again."
+        },
+        "retention": "Neither this device nor Lunarca Cloud keeps the recording files.",
+        "exception": "Retention exception: your voice and the recordings used to make it are kept by the recipient until you delete them. Training use and logs are turned off wherever that's possible; everything else follows the recipient's terms.",
+        "replace": "Once the new voice is ready, the old one is deleted automatically and can't be recovered. Until then, the old voice keeps working.",
+        "submit": "Submit"
+      },
+      "submission": {
+        "recheck": "Check again"
+      },
+      "notice": {
+        "mic_permission_denied": "Microphone access isn't allowed, so nothing can be recorded: open System Settings, let Lunarca use the microphone, then record.",
+        "open_settings": "Open System Settings",
+        "mic_busy": {
+          "voice_input": "Voice input is using the microphone: finish it first, then record.",
+          "recording": "A recording is using the microphone: stop it first, then record.",
+          "app_restart": "The app is about to restart, so recording isn't possible right now: record after it restarts."
+        },
+        "blocked": "Meeting Twin, a voice conversation or read-aloud is running: end it first, then record.",
+        "mic_unavailable": "The microphone couldn't be opened: check that it's connected, or switch to another input device and try again.",
+        "stopped_by_lock": "The screen locked or the Mac went to sleep, so this part stopped. Parts you already recorded are kept; just carry on.",
+        "submit_unknown": "The result of your submission isn't certain yet: the server keeps checking and these recordings are kept. Click Check again in a little while.",
+        "samples_kept": "These recordings are kept; once that's sorted out you can submit them again directly.",
+        "manage_voices": "Manage my voice in Account",
+        "rejected": {
+          "voice_limit_reached": "Your account already has a voice: record again in My voice, or delete the old one on the Account page first.",
+          "workspace_voice_limit_reached": "New voices can't be made right now until we add capacity. Your existing voice still works; please try again later.",
+          "provider_operations_exhausted": "Making new voices is paused for this month and resumes next month. Your existing voice still works.",
+          "capability_not_allowed": "Your plan doesn't include speaking in your voice: switch to a plan that does, then submit.",
+          "account_frozen": "Your account is frozen, so you can't submit right now: please contact support.",
+          "account_erasing": "Your account is being deleted, so you can't submit. This round's recordings are only in this device's memory and are cleared when you leave this page or quit the app.",
+          "idempotency_key_reused": "This submission didn't match an earlier one with the same ID, so it wasn't accepted: submit again; if that doesn't work, record again.",
+          "other": "These recordings weren't accepted ({{code}}): you can submit once more; if that doesn't work, contact support and include this code."
+        },
+        "remove_failed": {
+          "generic": "This record couldn't be removed. Please try again later.",
+          "voice_unavailable": "This record's result is still being checked, so it can't be removed yet. Please try again later.",
+          "other": "This record couldn't be removed ({{code}}): please try again later; if that doesn't work, contact support."
+        }
+      },
+      "leave": {
+        "title": "Leave recording?",
+        "description": "Recordings you haven't submitted will be discarded, and you'll have to start over next time.",
+        "confirm": "Discard and leave"
+      },
+      "card": {
+        "title": {
+          "submitting": "Submitting",
+          "processing": "Processing",
+          "ready": "Ready",
+          "pending_verification": "Verification needed",
+          "failed": "Couldn't be made",
+          "unknown": "Result pending",
+          "deleting": "Deleting",
+          "disabled": "Turned off",
+          "revoked": "No longer available"
+        },
+        "body": {
+          "submitting": "Uploading your recordings. Please keep the app open.",
+          "processing": "Making your voice from your recordings. This usually takes a few minutes.",
+          "ready": "Your voice is ready. Give it a listen.",
+          "pending_verification": "The recipient needs to confirm it's really you. The in-app verification step isn't ready yet, and until it's done this voice can't speak; if it isn't completed within 24 hours it's deleted automatically.",
+          "unknown": "We didn't get the result in time. The server checks again about 10 minutes after you submitted; meanwhile nothing is created or billed twice.",
+          "deleting": "Deleting this voice. The server keeps checking until it's confirmed.",
+          "disabled": "The service turned off this voice: please record again. The recordings used to make it are still with the recipient; you can delete them on the Account page.",
+          "revoked": "The recipient no longer has this voice, so it's no longer used: please record again."
+        },
+        "failed": {
+          "sample": "Something's wrong with these recordings (too short, damaged, or no speech heard): follow the quality hints, record again, then submit.",
+          "verification": "Identity verification didn't pass: you can submit again and follow the verification steps.",
+          "not_permitted": "The service can't make new voices right now. This isn't a problem with your recordings, so there's no need to record again: please submit later.",
+          "provider_voice_limit": "The service has run out of room for new voices. This isn't a problem with your recordings, so there's no need to record again: please submit later.",
+          "provider_busy": "The service was too busy to take this one: submit again in a few minutes; there's no need to record again.",
+          "operator": "Something's wrong with our service setup and we need to fix it. It's not your fault and there's no need to record again: you can submit later; if it still fails, contact support with code {{code}}.",
+          "generic": "This didn't work: you can submit the same recordings again; if it still fails, contact support.",
+          "generic_with_code": "This didn't work (code {{code}}): you can submit the same recordings again; if it still fails, contact support with this code."
+        },
+        "unknown": {
+          "sent": "Submitted: {{time}}",
+          "settle": "Expect a result around {{time}}",
+          "manual": "If it still can't be confirmed by {{time}}, we'll look into it manually",
+          "manual_unknown": "If it still can't be confirmed within 24 hours, we'll look into it manually"
+        },
+        "samples_kept": "These recordings are kept, so you can submit again without recording.",
+        "auto_refresh": "This page refreshes on its own while it's open, and you can check again any time."
+      },
+      "voices": {
+        "failed_summary": "Records that didn't work ({{count}})",
+        "failed_note": "Records that didn't work don't count against your limit. Removing one asks the server to delete it.",
+        "remove": "Remove",
+        "remove_title": "Remove this record?",
+        "remove_description": "This record didn't work and doesn't count against your limit. Removing it deletes it from your account for good; your current recordings aren't affected.",
+        "removing": "Removing…"
+      }
+    },
+    "voice": {
+      "title": "My voice",
+      "state_label": "Voice status",
+      "recorded_at": "Recorded {{time}}",
+      "replacing": "Your new voice is being made. Until it's ready, your current voice keeps working for previews and meetings.",
+      "rerecord": {
+        "action": "Record again",
+        "title": "Record again",
+        "body": "Record and submit the full script again. Once the new voice is ready, the old one is deleted automatically; if the new one doesn't work out, you keep the old one and we tell you why.",
+        "cancel": "Keep my current voice",
+        "one_at_a_time": "Only one new recording at a time: wait until the new voice is done."
+      },
+      "delete": {
+        "action": "Delete",
+        "title": "Delete my voice?",
+        "description": "The recipient deletes this voice, and it can't be recovered. You'll need to record again to use Meeting Twin.",
+        "confirm": "Delete",
+        "deleting": "Deleting…",
+        "error": {
+          "still_processing": "This voice's result is still being checked, so it can't be deleted yet: please try again later.",
+          "failed": "It couldn't be deleted: check your connection and try again; if that doesn't work, delete it on the Account page."
+        }
+      },
+      "destination": {
+        "title": "Where your data goes",
+        "recipient": {
+          "elevenlabs": "Recipient: ElevenLabs (processed in the US by default).",
+          "cartesia": "Recipient: Cartesia (processed at the nearest location, which isn't fixed).",
+          "deepinfra": "Recipient: DeepInfra (US).",
+          "bailian": "Recipient: Alibaba Cloud Model Studio (international site, Singapore).",
+          "other": "Recipient: {{name}}."
+        },
+        "sentences": "A sentence is sent to the recipient only after you click Say. Lunarca Cloud passes it on in memory and keeps neither the sentence nor the audio. What you've said is kept only on this device, in Said."
+      },
+      "status": {
+        "creating": {
+          "label": "Processing",
+          "next": "Making this voice."
+        },
+        "create_unknown": {
+          "label": "Result pending",
+          "next": "The server keeps checking and won't create it twice."
+        },
+        "pending_verification": {
+          "label": "Needs verification",
+          "next": "Identity verification isn't finished yet."
+        },
+        "processing": {
+          "label": "Processing",
+          "next": "The recordings are with the recipient; refresh in a little while."
+        },
+        "ready": {
+          "label": "Ready",
+          "next": "Preview and use it in Voice Clone."
+        },
+        "failed": {
+          "label": "Couldn't be made",
+          "next": "See the reason on Voice Clone's recording page."
+        },
+        "deleting": {
+          "label": "Deleting",
+          "next": "No longer used; the server is asking the recipient to delete it."
+        },
+        "delete_unknown": {
+          "label": "Result pending",
+          "next": "The server keeps checking until the deletion is confirmed."
+        },
+        "disabled": {
+          "label": "Turned off",
+          "next": "The recordings are still with the recipient; you can delete them here."
+        },
+        "revoked": {
+          "label": "No longer available",
+          "next": "The recipient no longer has this voice, so it's no longer used."
+        }
+      }
+    },
+    "preview": {
+      "title": "Preview",
+      "sentence": "Sentence to preview",
+      "sentence_note": "You can change the sentence; it isn't saved. If the same sentence at the same speed played all the way through last time, previewing it again plays that one from Said, offline and free.",
+      "play": "Preview",
+      "stop": "Stop",
+      "playing": "Speaking…",
+      "playing_saved": "Playing this sentence from Said…",
+      "speed": "Speed {{speed}}",
+      "problem": {
+        "no_audio": "No sound came back for this sentence: try again; if that doesn't work, check your connection.",
+        "timed_out": "No reply for too long, so this sentence wasn't said: check your connection and try again."
+      }
+    },
+    "speak": {
+      "output": {
+        "label": "Output device",
+        "follow_default": "Use system default"
+      },
+      "lane": {
+        "preparing": "Getting ready…",
+        "ready": "Ready",
+        "reconnecting": "Reconnecting…",
+        "capacity_full": "Service is busy, try again shortly",
+        "queued": "Waiting in line…"
+      },
+      "notice": {
+        "busy": "The service is busy, so this sentence wasn't said: try again shortly.",
+        "session_busy": "The speaking channel is busy, so this sentence wasn't said: try again shortly.",
+        "device_unavailable": "The chosen output device isn't there, so nothing played: pick another device or use the system default.",
+        "device_lost": "The output device disconnected, so speaking stopped: reconnect it or pick another device, then try again.",
+        "voice_unavailable": "Your voice can't be used right now: check its status in My voice.",
+        "text_empty": "Write a sentence to say first.",
+        "text_too_long": "This sentence is too long: shorten it to 600 characters or fewer.",
+        "blocked": "A voice recording is in progress, so nothing can be said right now: finish recording first.",
+        "not_ready": "Not ready yet: wait a moment and try again.",
+        "quota_exceeded": "You've used up this period's characters: check your plan and usage on the Account page.",
+        "spend_cap_reached": "You've reached this month's spending cap: raise the cap on the Account page, then try again.",
+        "speed_invalid": "This speed can't be used, so the sentence wasn't said: pick another speed and try again.",
+        "failed": "This sentence couldn't be said: try again; if that doesn't work, check your connection."
+      },
+      "recording": {
+        "acoustic": "Recording in progress: you're on speakers, so what's said is captured by the microphone in the recording rather than mixed in separately."
+      }
+    },
+    "history": {
+      "title": "Said",
+      "intro": "Everything actually played in previews and Meeting Twin is kept on this device, separately for each account, outside your vault. Replaying is offline and free.",
+      "keep": "Keep",
+      "keep_all": "Everything",
+      "keep_count": "Latest {{count}}",
+      "saved": "Saved to your vault: {{path}}",
+      "no_save_recording": "A recording is in progress and already has these sentences, so saving them as audio files isn't offered right now.",
+      "empty": "Nothing said yet. Sentences appear here after you preview or say one in Meeting Twin.",
+      "source": {
+        "preview": "Preview",
+        "assistant": "From an assistant",
+        "local": "Typed by you"
+      },
+      "speed": "{{speed}}×",
+      "incomplete": "Didn't finish: only the part played before it stopped is kept.",
+      "play": "Replay",
+      "stop": "Stop",
+      "save": "Save as audio file",
+      "delete": "Delete",
+      "delete_title": "Delete this sentence?",
+      "delete_description": "Its audio is deleted from this device and can't be recovered. Audio files you saved to your vault aren't affected."
+    },
+    "connect": {
+      "title": "Connect your assistant",
+      "intro": "Once connected, an assistant can send sentences to Meeting Twin, and you confirm before they're said in your voice. It can only send lines and read this meeting's status; it can't see your account or notes.",
+      "loading": "Loading connected assistants…",
+      "address": "Lunarca MCP address",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copy_address": "Copy MCP address",
+      "copy_command": "Copy the {{client}} command",
+      "ways": "Connect by assistant",
+      "client": {
+        "cursor": "Cursor",
+        "vscode": "VS Code",
+        "claude_code": "Claude Code",
+        "codex": "Codex"
+      },
+      "install": "Install in {{client}}",
+      "web": {
+        "chatgpt": "ChatGPT",
+        "claude": "Claude"
+      },
+      "steps": "See steps",
+      "custom": "Your own assistant",
+      "developer_guide": "Developer docs and examples",
+      "connected_title": "Connected assistants",
+      "empty": "No connected assistants yet. Connect one using the steps above and it will show up here.",
+      "origin": {
+        "key": "Access key {{prefix}}…",
+        "browser": "Browser sign-in",
+        "browser_unverified": "Browser sign-in (unverified app)"
+      },
+      "status": {
+        "never": "Never connected",
+        "connected": "Connected",
+        "idle": "No recent activity"
+      },
+      "last_draft": "Last line {{time}}",
+      "no_draft_yet": "No lines yet",
+      "manage": "Create an access key or disconnect",
+      "summary_one": "{{count}} assistant connected",
+      "summary": "{{count}} assistants connected",
+      "summary_none": "No assistant is connected: you can connect one from the home page after this meeting."
+    },
+    "phrases": {
+      "title": "Saved phrases",
+      "empty": "No saved phrases yet.",
+      "fill": "Use",
+      "edit": "Edit",
+      "save": "Save",
+      "delete": "Delete",
+      "add": "Add",
+      "up": "Up",
+      "down": "Down",
+      "move_up": "Move “{{text}}” up",
+      "move_down": "Move “{{text}}” down",
+      "edit_label": "Saved phrase",
+      "add_label": "New saved phrase",
+      "add_placeholder": "e.g. Sorry, could you repeat that?",
+      "fill_when_free": "Say or discard the current line before using a saved phrase.",
+      "delete_title": "Delete this saved phrase?",
+      "delete_description": "It can't be recovered, but you can add it again any time.",
+      "error": "The saved phrase couldn't be saved: it can't be empty or too long, and you can keep up to 30."
+    },
+    "twin": {
+      "title": "Meeting Twin",
+      "intro": "Once the meeting starts, sentences from your connected assistants show up here, and you can type your own. It's semi-auto by default: nothing is said until you click Say.",
+      "replacing": "Your new voice is being made; this meeting keeps using your current voice.",
+      "open": "Start meeting",
+      "opening": "Starting…",
+      "end": "End meeting",
+      "disconnected": "The connection to your assistants dropped and is reconnecting; new lines can't arrive until then.",
+      "speaking": "Saying this sentence.",
+      "last": "Last sentence: {{state}}",
+      "ignored_one": "Ignored {{count}} invalid line on this device (expired, duplicate or from another meeting).",
+      "ignored": "Ignored {{count}} invalid lines on this device (expired, duplicate or from another meeting).",
+      "history_note": "Sentences you've said are in Said, where you can replay them.",
+      "auto_note": "After switching to auto, only new lines that arrive later are said automatically; ones already listed can still be said by hand.",
+      "tts_paused": "Read-aloud is playing, so auto-play is paused until it stops.",
+      "problem": {
+        "no_voice": "You don't have a voice yet: record one first.",
+        "voice_unavailable": "Your voice can't speak right now: check its status in My voice, or record again.",
+        "session_active": "Your account already has a meeting open elsewhere (another device, or this one last time): take it over to continue on this device.",
+        "unavailable": "Meeting Twin isn't available right now: please try again later.",
+        "blocked": "A voice recording or voice conversation is in progress: end it first, then start.",
+        "failed": "The meeting couldn't start: check your connection and try again."
+      },
+      "takeover": {
+        "title": "Take over the open meeting?",
+        "description": "That meeting stops speaking and ends right away, then this device starts.",
+        "confirm": "Take over"
+      },
+      "mode": {
+        "semi_auto": "Semi-auto: says only when you click",
+        "arming": "Turning on auto-play…",
+        "auto": "Auto-playing"
+      },
+      "action": {
+        "say": "Say",
+        "discard": "Discard",
+        "stop": "Stop",
+        "pick": "Pick",
+        "next": "Next line",
+        "auto": "Switch to auto",
+        "semi": "Back to semi-auto",
+        "show_panel": "Show floating window",
+        "hide_panel": "Hide floating window",
+        "save_phrase": "Save as phrase"
+      },
+      "current": {
+        "label": "Current line",
+        "pick": "Pick one from New lines, or type one above.",
+        "placeholder": "Type something to say…"
+      },
+      "drafts": {
+        "title": "New lines ({{count}})",
+        "empty": "No new lines yet.",
+        "count_one": "{{count}} new line",
+        "count": "{{count}} new lines",
+        "pick_when_free": "Say or discard the current line before picking the next one."
+      },
+      "draft": {
+        "source": "{{label}} ({{date}})",
+        "expires_one": "Expires in {{count}} second",
+        "expires": "Expires in {{count}} seconds",
+        "queued": "Queued",
+        "from": "From {{sender}}",
+        "from_assistant": "From an assistant",
+        "local": "Typed by you"
+      },
+      "state": {
+        "received": "Not said",
+        "editing": "Editing",
+        "speaking": "Speaking",
+        "spoken": "Said",
+        "cancelled": "Stopped",
+        "failed": "Couldn't be said",
+        "expired": "Expired unsaid",
+        "discarded": "Discarded",
+        "skipped": "Skipped"
+      },
+      "notice": {
+        "late": "Couldn't be said in time (no sound within 2 seconds), so this sentence was cancelled: you can say it again.",
+        "locked": "The screen locked, so speaking stopped and switched back to semi-auto: say it again after unlocking.",
+        "network_lost": "The network dropped, so speaking stopped and switched back to semi-auto: say it again once you're back online.",
+        "lease_lost": "This device lost the right to speak, so it stopped and switched back to semi-auto: end the meeting and start again.",
+        "watermark_failed": "Auto-play couldn't be turned on: please switch again.",
+        "taken_over": "Another device took over this meeting: to continue here, start again and take over.",
+        "session_ended": "The meeting has ended: start again when you need it."
+      },
+      "disclosure": {
+        "body": "First meeting: you can start by telling everyone you're using a synthesized voice. Put this sentence in the current line, edit it if you like, then click Say. It's also in your saved phrases.",
+        "use": "Put in current line",
+        "skip": "Skip"
+      },
+      "float": {
+        "title": "Meeting Twin",
+        "ended": "The meeting has ended.",
+        "output": "Output: {{device}}"
+      }
     }
   }
 }

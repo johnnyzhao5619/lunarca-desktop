@@ -445,6 +445,56 @@ impl AppState {
         Ok(())
     }
 
+    /// 语音合成 Provider（`Capability::Speak` 唯一的宣告者，TDD-18 §6.3）：可用时按当前服务器注册，
+    /// 否则解除。可用性由 `voice_clone::refresh_speak_provider` 合成，这里只管装配。
+    pub(crate) fn assemble_speak_provider(
+        &self,
+        available: bool,
+        api_base: &str,
+        bearer: Arc<dyn luna_provider::asr_remote::BearerSource>,
+    ) {
+        let id = luna_core::ProviderId::from(luna_provider::speak_cloud::CLOUD_SPEAK_PROVIDER_ID);
+        let mut slot = self
+            .speak_provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if available {
+            // 同一台服务器上的重配（刷新权益、改设置……）沿用现有实例：会话登记在实例自己的表里，
+            // 编排层登记之后、Job 执行之前换了实例，执行时就找不到登记（TDD-18 §6.3）。换服务器才
+            // 换实例——旧会话本就作废；凭据来源按调用取当前账户，不随实例走。
+            let reusable = slot
+                .as_ref()
+                .filter(|existing| existing.api_base() == api_base)
+                .cloned();
+            let provider = reusable.unwrap_or_else(|| {
+                Arc::new(luna_provider::speak_cloud::CloudSpeakProvider::new(
+                    luna_provider::speak_cloud::CloudSpeakConfig {
+                        api_base: api_base.to_owned(),
+                        bearer,
+                        gate: self.outbound_gate(),
+                        utterance_timeout: luna_provider::speak_cloud::DEFAULT_UTTERANCE_TIMEOUT,
+                    },
+                ))
+            });
+            self.provider_registry
+                .register_or_replace(Arc::clone(&provider) as Arc<dyn luna_core::AIProvider>);
+            *slot = Some(provider);
+        } else {
+            self.provider_registry.remove(&id);
+            *slot = None;
+        }
+    }
+
+    /// 此刻注册着的语音合成 Provider（与注册表里同一个实例）。
+    pub(crate) fn speak_provider(
+        &self,
+    ) -> Option<Arc<luna_provider::speak_cloud::CloudSpeakProvider>> {
+        self.speak_provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// 外发闸句柄（注入给外发型 Provider；事实源是隐私档，写入点唯一）。
     pub(crate) fn outbound_gate(&self) -> Arc<dyn luna_core::OutboundGate> {
         Arc::clone(&self.outbound_gate) as Arc<dyn luna_core::OutboundGate>
@@ -859,6 +909,7 @@ pub fn build_state_with_settings_persistence(
         )),
         provider_registry: registry,
         asr_provider,
+        speak_provider: Arc::new(Mutex::new(None)),
         local_asr,
         outbound_gate,
         batch_asr,
@@ -922,6 +973,7 @@ pub fn build_state_with_settings_persistence(
         storage_relocation: Mutex::default(),
         pending_vault_link: Mutex::default(),
         pending_navigation: Default::default(),
+        pending_approval: Default::default(),
         vault_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         vault_switching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         vault_registry,
@@ -1003,6 +1055,25 @@ mod tests {
             state.set_cloud_server(crate::cloud::ServerRef::of(base_url));
         }
         state
+    }
+
+    /// 同一台服务器上重配不换语音合成实例（编排层登记在实例上的会话不能丢）；换服务器才换，
+    /// 不可用即解除。
+    #[tokio::test]
+    async fn reassembling_speak_on_the_same_server_keeps_the_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_for_endpoint(dir.path(), "");
+        state.assemble_speak_provider(true, "https://a.example", stub_bearer());
+        let first = state.speak_provider().expect("可用时装上");
+        state.assemble_speak_provider(true, "https://a.example", stub_bearer());
+        let second = state.speak_provider().unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "同一台服务器：沿用实例");
+        state.assemble_speak_provider(true, "https://b.example", stub_bearer());
+        let third = state.speak_provider().unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "换服务器：换实例");
+        assert_eq!(third.api_base(), "https://b.example");
+        state.assemble_speak_provider(false, "https://b.example", stub_bearer());
+        assert!(state.speak_provider().is_none());
     }
 
     /// 装配测试用的凭据桩。
@@ -1179,6 +1250,7 @@ mod tests {
                 billing_enabled: false,
                 setup_incomplete,
                 served: served.iter().map(|c| (*c).to_owned()).collect(),
+                twin_available: false,
             };
 
         // 两样都不知道：按服务端跑得了处理（真被拒时服务端回错，当场回落本机）。

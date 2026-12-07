@@ -101,6 +101,11 @@ describe("Vault 错误码 ↔ 中英文案（ADR-105）", () => {
           path.includes("account/ChangePassword") ||
           path.endsWith("account/WebAccessControl.tsx") ||
           path.endsWith("account/WebSessions.tsx") ||
+          // 账户页的声线管理（PRD-22-008）：`setError` 存的是结构化 `CloudError`，经 `errorText` 渲染；
+          // 本机命令的字符串错误另经 `vaultErrorText`。
+          path.endsWith("account/AccountVoices.tsx") ||
+          // 已连接的应用（PRD-23-002）：同上，结构化 `CloudError` 经 `errorText` 渲染。
+          path.endsWith("account/AccountConnectedApps.tsx") ||
           path.includes("account/ServerIdentity") ||
           path.includes("account/SyncSection") ||
           path.includes("account/SyncSetupDialog") ||

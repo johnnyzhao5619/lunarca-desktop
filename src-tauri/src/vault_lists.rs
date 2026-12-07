@@ -625,9 +625,10 @@ mod tests {
             .expect("install_recording_state_broadcast");
         assert!(squash(observer).contains("crate::vault_lists::retry_pending(&app);"));
         let recording = squash(&recording_source);
-        assert!(recording.contains(
-            "letticket=PostStopTicket::take(&app);tauri::async_runtime::spawn(asyncmove{let_ticket=ticket;"
-        ));
+        assert!(recording.contains("letticket=PostStopTicket::take(&app);"));
+        assert!(
+            recording.contains("tauri::async_runtime::spawn_blocking(move||{let_ticket=ticket;")
+        );
         assert!(recording.contains("crate::vault_lists::retry_pending(&self.0);"));
         let processing = squash(&crate::ipc::source_without_tests(include_str!(
             "ipc/processing.rs"

@@ -108,6 +108,12 @@ const FAILURE_GUIDANCE: Record<string, FailureGuidance> = {
     labelKey: "common:failure.action.open_account",
     route: "settings://account/billing",
   },
+  // 账户正在注销、声线还在清理（TDD-18 §4.4，服务端同样回 `account_frozen`，Rust 投影成本码）：
+  // 不是付款问题，门开在账户页的注销进度；**刻意不进收单替换表**。
+  ACCOUNT_ERASING: {
+    labelKey: "common:failure.action.open_deletion",
+    route: "settings://account/deletion",
+  },
   // 撞上自设的本月预付上限（纵切 3 C4）：下一步是调整上限，门开在账户页「订阅与用量」里的上限控件。
   // **刻意不进下方的收单替换表**：上限是用户自己写下的预算，给一颗「购买」等于劝他绕过它。
   SPEND_CAP_REACHED: {

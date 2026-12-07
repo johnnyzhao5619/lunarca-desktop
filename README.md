@@ -28,7 +28,9 @@ node scripts/dev.mjs       # 推荐：自动躲开被占用的端口
 npx tauri dev              # 使用仓库钉住的 CLI，直连固定 1420 端口
 
 # 测试
-cargo test --workspace                   # 全部 Rust 单测/集成测试
+cargo nextest run --workspace --profile ci  # CI 跑的 Rust 单测/集成测试（需安装 cargo-nextest）
+cargo test --workspace --doc                # CI 跑的 Rust 文档测试
+cargo test --workspace                      # 本地等价命令：不装 nextest 时一条跑全部 Rust 测试
 npm --prefix apps/desktop run test        # 前端 Vitest
 ```
 
@@ -83,6 +85,7 @@ Lunarca/
 │   ├── luna-content-schema/ # 主题包与模板包的公共契约
 │   ├── luna-content/    # 主题与模板的存储与安装
 │   ├── luna-cloud/      # 账户、凭据与云端接入
+│   ├── luna-access-schema/ # 外部接入的公共契约（作用域、接入凭据、MCP 工具）
 │   ├── luna-opaque/     # 口令登录（OPAQUE）的密码学与报文格式
 │   ├── luna-sync/       # 云端同步的客户端核心
 │   ├── luna-sync-core/  # 同步与合并共用的纯逻辑（桌面与网页同一份）

@@ -78,6 +78,7 @@ pub(crate) fn caption_start(
         finalize_fn: Box::new(|_, _, _| Ok(String::new())),
         // 字幕没有旁听者。
         partial_observer: None,
+        speak_mix: false,
     };
 
     let started = state.recording.start(

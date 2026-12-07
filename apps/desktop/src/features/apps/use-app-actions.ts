@@ -155,6 +155,7 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
         title: t(repair ? "apps.repair.title" : "apps.install.title", { name }),
         content: createElement(InstallConfirmContent, {
           permissions: repair ? [] : plan.data.permissions,
+          notes: repair ? [] : app.store_copy.install_notes,
           downloadSize: downloads.length > 0 ? formatBytes(bytes, i18n.language) : null,
           usesExisting: plan.data.present.length > 0,
         }),
@@ -225,7 +226,7 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
           void (async () => {
             const ok = await confirm({
               title: t("apps.disable.title", { name }),
-              description: t("apps.disable.description", { name }),
+              description: t(app.store_copy.disable_description ?? "apps.disable.description", { name }),
               confirmLabel: t("apps.disable.confirm"),
               destructive: false,
             });
@@ -243,7 +244,9 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
             const ok = await confirm({
               title: t("apps.uninstall.title", { name }),
               description:
-                app.size_bytes === null
+                app.store_copy.uninstall_description !== null
+                  ? t(app.store_copy.uninstall_description, { name })
+                  : app.size_bytes === null
                   ? t("apps.uninstall.description")
                   : t("apps.uninstall.descriptionWithComponents", {
                       size: formatBytes(app.size_bytes, i18n.language),

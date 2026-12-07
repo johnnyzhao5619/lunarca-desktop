@@ -13,6 +13,7 @@ function usageRecord(overrides: Partial<UsageRecordDto> = {}): UsageRecordDto {
     audio_seconds: null,
     tokens_in: 12,
     tokens_out: 8,
+    characters: null,
     est_cost_minor: null,
     terminal_status: "finished",
     output_truncated: null,

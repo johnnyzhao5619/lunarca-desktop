@@ -42,6 +42,7 @@ export const SURFACE_OF: Record<DestinationKey, WorkspaceMetricSurfaceDto> = {
   chat: "chat",
   creator: "creator",
   teleprompter: "teleprompter",
+  voice_clone: "voice_clone",
   apps: "apps",
   trash: "trash",
   settings: "settings",

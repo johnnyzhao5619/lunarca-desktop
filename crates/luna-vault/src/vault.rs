@@ -2892,6 +2892,7 @@ impl Vault {
         }
 
         // ⑤ 收尾：媒体、蒸馏指针、索引。
+        let mut outside_rewritten = Vec::new();
         if from_is_dir {
             self.index.remove_directory(&from_norm)?;
             for (old_rel, new_rel) in pairs.iter().filter(|(_, new)| new.ends_with(".md")) {
@@ -2905,6 +2906,7 @@ impl Vault {
                         .index_note(new_rel, &content, file_mtime_ms(&abs))?;
                 }
             }
+            outside_rewritten = self.follow_media_outside(&from_norm, &to_norm)?;
         } else if is_note {
             // 录音音频/边车作为附件随笔记物理搬迁（frontmatter `media[]`，PRD-04-030 收口）。
             self.relocate_note_media(&from_norm, &to_norm, false)?;
@@ -2921,6 +2923,11 @@ impl Vault {
         // 被搬动的是一份资产（非 md）：正文链接已在上面改好，frontmatter `media[]` 与转写边车
         // 在这里跟上（真机上表现过「给 wav 改个名，回放就打不开了」，2026-09-02）。
         let mut rewritten: Vec<String> = plan.iter().map(|edit| edit.new_rel.clone()).collect();
+        for rel in outside_rewritten {
+            if !rewritten.contains(&rel) {
+                rewritten.push(rel);
+            }
+        }
         if !from_is_dir && !is_note {
             for rel in self.relocate_asset_references(&from_norm, &to_norm)? {
                 if !rewritten.contains(&rel) {
@@ -3069,6 +3076,11 @@ impl Vault {
                         .index_note(old_rel, &content, file_mtime_ms(&abs))?;
                 }
             }
+            for rel in self.follow_media_outside(&undo.to, &undo.from)? {
+                if !restored.contains(&rel) {
+                    restored.push(rel);
+                }
+            }
         } else if is_note {
             self.relocate_note_media(&undo.to, &undo.from, false)?;
             self.relocate_distill_pointers(&undo.from, &|path: &str| path.to_owned())?;
@@ -3137,6 +3149,70 @@ impl Vault {
                 .iter()
                 .map(|(rel, content)| (*rel, content.as_str())),
         )
+    }
+
+    /// `skip` 之外各篇 frontmatter `media[]` 引用的音频。「创建副本」原样复制 `media[]`，
+    /// 副本与原笔记共用同一段录音，删除或搬走一篇时不能带走另一篇还在用的音频。
+    fn media_referenced_elsewhere(
+        &self,
+        skip: impl Fn(&str) -> bool,
+    ) -> Result<std::collections::HashSet<String>> {
+        Ok(self
+            .walk_markdown()?
+            .into_iter()
+            .filter(|rel| !skip(rel.as_str()))
+            .filter_map(|rel| std::fs::read_to_string(self.root.join(rel)).ok())
+            // 不带录音的笔记不解析 YAML：整库读一遍已经够贵了。
+            .filter(|content| content.contains("media:"))
+            .flat_map(|content| read_luna(&content).media)
+            .map(|media| normalize_rel(&media.path))
+            .collect())
+    }
+
+    /// 整个文件夹搬走后，文件夹外的笔记 `media[]` 仍指向旧前缀下（已随整树搬走）的音频：跟着改过去。
+    /// 返回被改写的笔记。
+    fn follow_media_outside(&self, from_dir: &str, to_dir: &str) -> Result<Vec<String>> {
+        let inside = format!("{to_dir}/");
+        let old_prefix = format!("{from_dir}/");
+        let mut rewritten = Vec::new();
+        for old in self.media_referenced_elsewhere(|rel| rel.starts_with(&inside))? {
+            if old.starts_with(&old_prefix) {
+                let new = remap_prefix(&old, from_dir, to_dir);
+                rewritten.extend(self.relocate_asset_references(&old, &new)?);
+            }
+        }
+        Ok(rewritten)
+    }
+
+    /// 删除整个文件夹前，把文件夹外的笔记 `media[]` 还在用的音频搬到引用它的那篇旁边并改写引用，
+    /// 否则整树删除会把它一起带走。
+    fn rescue_media_used_outside(&self, dir: &str) -> Result<()> {
+        let prefix = format!("{dir}/");
+        for note in self.walk_markdown()? {
+            if note.starts_with(&prefix) {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(self.root.join(&note)) else {
+                continue;
+            };
+            if !content.contains("media:") {
+                continue;
+            }
+            for media in read_luna(&content).media {
+                let old = normalize_rel(&media.path);
+                if !old.starts_with(&prefix) || !self.root.join(&old).is_file() {
+                    continue;
+                }
+                let name = old.rsplit('/').next().unwrap_or(&old);
+                let wanted = luna_sync_core::attachment::join_vault_rel(
+                    luna_sync_core::links::parent_dir(&note),
+                    name,
+                );
+                let new = self.move_asset_file(&old, &self.unique_vault_path(&wanted))?;
+                self.relocate_asset_references(&old, &new)?;
+            }
+        }
+        Ok(())
     }
 
     /// **除 `exclude_note` 外**所有笔记引用到的文件（判某附件是否被移动的笔记独占）。
@@ -3211,7 +3287,9 @@ impl Vault {
         let new_sidecar = if self.root.join(&old_sidecar).is_file() {
             Some(self.move_asset_file(&old_sidecar, &sidecar_path_for(to))?)
         } else {
-            None
+            // 整树移动时边车已由树内那篇重键过：沿用新落点。
+            let moved = normalize_rel(&sidecar_path_for(to));
+            self.root.join(&moved).is_file().then_some(moved)
         };
 
         let mut rewritten = Vec::new();
@@ -3386,11 +3464,17 @@ impl Vault {
         let doc = self.read(to)?;
         let mut meta = doc.meta.clone();
         let mut changed = false;
+        // 单篇移动才会搬音频；别的笔记（副本）还引用着的留在原处，库相对路径对两篇都有效。
+        let shared = if files_moved || meta.media.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            self.media_referenced_elsewhere(|rel| rel == to)?
+        };
 
         for media in &mut meta.media {
             let old_vrel = normalize_rel(&media.path);
             let in_subtree = from_dir.is_empty() || old_vrel.starts_with(&format!("{from_dir}/"));
-            if !in_subtree {
+            if !in_subtree || shared.contains(&old_vrel) {
                 continue; // 集中存放的附件不随笔记搬，库相对路径仍有效。
             }
             let suffix = old_vrel
@@ -3569,6 +3653,9 @@ impl Vault {
             return Err(VaultError::NotFound(rel.into()));
         }
         let is_dir = abs.is_dir() && !rel.ends_with(".md");
+        if is_dir {
+            self.rescue_media_used_outside(&normalize_rel(rel))?;
+        }
         // **先算清"这一篇带走什么"，再动手**：算的时候笔记还在，它的 frontmatter 与正文
         // 链接才读得到（PRD-06-012 生命周期）。删完再算就只剩一堆没人认领的文件——那正是
         // 用户看到的那一屏孤儿音频（2026-09-02 真机）。
@@ -3713,8 +3800,8 @@ impl Vault {
     /// 删除 `rel` 时**随它一起走**的本地资产（PRD-06-012 附件生命周期）。
     ///
     /// 两类，判据各自明确：
-    /// - **frontmatter `media[]` 的音频与它的边车**：录音/转写笔记本就拥有它们（那是这篇
-    ///   笔记的录音，不是共享素材），故无条件跟随；
+    /// - **frontmatter `media[]` 的音频与它的边车**：录音/转写笔记本就拥有它们，故跟随——
+    ///   除非还有别的笔记（多半是「创建副本」得来的）的 `media[]` 引用同一段音频；
     /// - **正文链接到的本地非 md 文件，且没有第二篇笔记引用它**（`collect_other_attachment_refs`
     ///   的同一判据）。共享的留下——把别人还在用的图片一并删掉，比留下一个孤儿糟得多。
     ///
@@ -3757,12 +3844,25 @@ impl Vault {
                 owned.push(path);
             }
         };
+        // 只在被删的笔记真带着录音时才读全库的 media（绝大多数删除是纯文字笔记）。
+        let mut shared_media: Option<std::collections::HashSet<String>> = None;
         for note in &notes {
             let Ok(doc) = self.read(note) else {
                 continue;
             };
             for media in &doc.meta.media {
                 let audio = normalize_rel(&media.path);
+                if shared_media.is_none() {
+                    shared_media = Some(
+                        self.media_referenced_elsewhere(|rel| deleted.contains(&rel.to_owned()))?,
+                    );
+                }
+                if shared_media
+                    .as_ref()
+                    .is_some_and(|shared| shared.contains(&audio))
+                {
+                    continue;
+                }
                 if let Some(sidecar) = media.segments.as_deref() {
                     push(normalize_rel(sidecar), &mut owned);
                 }
@@ -3799,7 +3899,11 @@ impl Vault {
             deleted_ms: now_ms(),
             owner: owner.map(ToOwned::to_owned),
         });
-        self.save_trash_index(&entries)?;
+        if let Err(err) = self.save_trash_index(&entries) {
+            // 索引里没有这一条就既不能还原也不会被清理：搬回原处，删除如实失败。
+            let _ = std::fs::rename(dir.join(&id), abs);
+            return Err(err);
+        }
         Ok(id)
     }
 
@@ -11221,6 +11325,19 @@ luna:
         assert_eq!(doc.meta.media.len(), 1);
     }
 
+    /// 回收站索引写不进去：笔记搬回原处、删除如实报错，而不是从库里消失又不在回收站里。
+    #[test]
+    fn vault_trash_keeps_the_note_when_the_trash_index_cannot_be_written() {
+        let (d, v) = open_vault();
+        v.write("a.md", "内容").unwrap();
+        std::fs::create_dir_all(v.vault_trash_dir().join(".index.json")).unwrap();
+        assert!(v.delete("a.md", DeleteMode::VaultTrash).is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("a.md")).unwrap(),
+            "内容"
+        );
+    }
+
     #[test]
     fn vault_trash_delete_restore_purge() {
         let (_d, v) = open_vault();
@@ -11511,6 +11628,117 @@ luna:
             read_sidecar_for_media(d.path(), &mr.path),
             SidecarLoad::Ok(_)
         ));
+    }
+
+    /// 副本与原笔记共用同一段录音：移动或删除原笔记都不能带走副本还在用的音频与边车。
+    #[test]
+    fn a_duplicate_keeps_the_shared_recording_when_the_original_moves_or_is_deleted() {
+        let (d, v) = open_vault();
+        v.create(
+            "录音/会议.md",
+            NoteType::Recording,
+            &TemplateVars {
+                body: "# 会议\n\n".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.path().join("录音/assets")).unwrap();
+        std::fs::write(d.path().join("录音/assets/会议.wav"), b"wav").unwrap();
+        let parts = vec![RecordingPart {
+            path: "录音/assets/会议.wav".into(),
+            start_ms: 0,
+            end_ms: 3000,
+            duration: Some(3.0),
+            model: None,
+            lang: None,
+            tracks: None,
+        }];
+        v.finalize_recording(
+            "录音/会议.md",
+            &parts,
+            &[seg(0, 1000, "你好")],
+            &[],
+            TranscriptAuthority::Preview,
+        )
+        .unwrap();
+        let copy = v.duplicate("录音/会议.md", "副本").unwrap();
+
+        v.move_("录音/会议.md", "会议归档/会议.md").unwrap();
+        assert!(
+            d.path().join("录音/assets/会议.wav").is_file(),
+            "副本还在用，不随原笔记搬走"
+        );
+        assert_eq!(
+            v.read("会议归档/会议.md").unwrap().meta.media[0].path,
+            "录音/assets/会议.wav"
+        );
+
+        v.delete("会议归档/会议.md", DeleteMode::Permanent).unwrap();
+        let media = &v.read(&copy).unwrap().meta.media[0];
+        assert!(
+            d.path().join(&media.path).is_file(),
+            "副本的音频不随原笔记删除"
+        );
+        assert!(matches!(
+            read_sidecar_for_media(d.path(), &media.path),
+            SidecarLoad::Ok(_)
+        ));
+    }
+
+    /// 副本在文件夹外、原笔记所在的整个文件夹被移动 / 撤销 / 删除：副本始终指向真实存在的音频与边车。
+    #[test]
+    fn a_duplicate_outside_the_folder_follows_folder_moves_and_survives_folder_deletion() {
+        let (d, v) = open_vault();
+        v.create(
+            "录音/会议.md",
+            NoteType::Recording,
+            &TemplateVars {
+                body: "# 会议\n\n".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.path().join("录音/assets")).unwrap();
+        std::fs::write(d.path().join("录音/assets/会议.wav"), b"wav").unwrap();
+        let parts = vec![RecordingPart {
+            path: "录音/assets/会议.wav".into(),
+            start_ms: 0,
+            end_ms: 3000,
+            duration: Some(3.0),
+            model: None,
+            lang: None,
+            tracks: None,
+        }];
+        v.finalize_recording(
+            "录音/会议.md",
+            &parts,
+            &[seg(0, 1000, "你好")],
+            &[],
+            TranscriptAuthority::Preview,
+        )
+        .unwrap();
+        let copy = v.duplicate("录音/会议.md", "副本").unwrap();
+        v.move_(&copy, "其他/会议 副本.md").unwrap();
+        let copy = "其他/会议 副本.md";
+        let copy_media_is_live = |expected: &str| {
+            let media = &v.read(copy).unwrap().meta.media[0];
+            assert_eq!(media.path, expected);
+            assert!(d.path().join(&media.path).is_file());
+            assert!(matches!(
+                read_sidecar_for_media(d.path(), &media.path),
+                SidecarLoad::Ok(_)
+            ));
+        };
+        copy_media_is_live("录音/assets/会议.wav");
+
+        let receipt = v.move_with_report("录音", "归档").unwrap();
+        copy_media_is_live("归档/assets/会议.wav");
+        v.undo_relocation(&receipt.undo).unwrap();
+        copy_media_is_live("录音/assets/会议.wav");
+
+        v.delete("录音", DeleteMode::Permanent).unwrap();
+        copy_media_is_live("其他/会议.wav");
     }
 
     /// 录音笔记随**目录移动**：整树 rename 已迁移音频/边车文件，仅 frontmatter 库相对

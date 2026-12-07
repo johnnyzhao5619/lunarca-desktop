@@ -31,7 +31,8 @@
   "embed": "嵌入",
   "diarize": "说话人区分",
   "ocr": "文字识别",
-  "custom": "自定义"
+  "custom": "自定义",
+  "speak": "语音合成"
  },
  "origin": {
   "popup_translate": "弹窗翻译",
@@ -49,7 +50,8 @@
   "ingest": "归入主题页",
   "embed": "语义索引",
   "checkup": "知识体检",
-  "self_check": "试跑自检"
+  "self_check": "试跑自检",
+  "voice_clone": "语音克隆"
  },
  "termstatus": {
   "finished": "已完成",

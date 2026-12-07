@@ -215,6 +215,7 @@ function entitlements(tier: string): EntitlementsDto {
     lease_expires_at: null,
     lease_error: null,
     capabilities: null,
+    speak: null,
     billing_standing: { state: "good" },
     free_quota: { state: "not_applicable" },
   };

@@ -103,14 +103,19 @@ fn read_entry_bytes(
     zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
 ) -> Result<Option<Vec<u8>>, DocImportError> {
-    let mut file = match zip.by_name(name) {
+    let file = match zip.by_name(name) {
         Ok(file) => file,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(DocImportError::Corrupt(e.to_string())),
     };
+    // 压缩比没有上限（2 MB 的 docx 能解出 2 GB）：解压只读到上限多一个字节，超了就拒。
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(crate::MAX_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| DocImportError::Corrupt(e.to_string()))?;
+    if bytes.len() as u64 > crate::MAX_DOCUMENT_BYTES {
+        return Err(DocImportError::TooLarge);
+    }
     Ok(Some(bytes))
 }
 
@@ -1106,6 +1111,21 @@ mod tests {
         assert!(matches!(
             convert(b"not a zip", &mut |_, _| unreachable!()),
             Err(DocImportError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn an_entry_that_inflates_past_the_cap_is_refused() {
+        // 上限多一个字节的样式表：压缩后只有几百 KB，解出来超了上限。
+        let huge = vec![b' '; crate::MAX_DOCUMENT_BYTES as usize + 1];
+        let bytes = docx(
+            &para(None, None, &run("正文", false, false)),
+            &[("word/styles.xml", &huge)],
+        );
+        assert!(bytes.len() < 1024 * 1024);
+        assert!(matches!(
+            convert(&bytes, &mut |_, _| unreachable!()),
+            Err(DocImportError::TooLarge)
         ));
     }
 }

@@ -43,6 +43,7 @@ function importErrorKey(message: string): string {
     case "TRUST_FILE_NOT_ORG_CONFIG":
     case "TRUST_FILE_UNSUPPORTED_VERSION":
     case "TRUST_FILE_BAD_SERVER_URL":
+    case "TRUST_FILE_OFFICIAL_SERVER":
     case "TRUST_FILE_BAD_PUBKEY":
     case "TRUST_CREDENTIAL_CLEAR_FAILED":
     case "TRUST_CLOUD_UNAVAILABLE":

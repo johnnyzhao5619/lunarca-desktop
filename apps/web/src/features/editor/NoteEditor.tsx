@@ -9,10 +9,12 @@
  */
 
 import { chooseFiles } from "../media/choose-files";
+import { UploadNotice } from "../media/UploadNotice";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { history } from "@codemirror/commands";
 import { Compartment, EditorState, Transaction, type Extension } from "@codemirror/state";
+import { NoteHeader } from "./NoteHeader";
 import { EditorView, placeholder } from "@codemirror/view";
 import { ReadingView } from "@lunarca/editor-core/ReadingView";
 import { DiffView, type LineDiff } from "@lunarca/editor-core/DiffView";
@@ -26,10 +28,10 @@ import { saveErrorText } from "../../lib/error-message";
 import type { FileSummary, WrittenFile } from "../../worker/protocol";
 import { WorkerError, type WorkerClient } from "../../worker/worker-client";
 import { webReadingVault } from "../reader/web-reading-vault";
-import { deleteAllowed, EDITOR_MODES, type EditorMode } from "./editor-mode";
+import { deleteAllowed, type EditorMode } from "./editor-mode";
 import type { NoteSession, SessionSnapshot } from "./note-session";
 import type { SessionRegistry } from "./session-registry";
-import { subscribeTabFocusMode, tabFocusModeEnabled } from "./tab-focus-mode";
+import { subscribeTabFocusMode, tabFocusModeEnabled } from "@lunarca/editor-core/tab-focus-mode";
 import type { WebEditorHost } from "./web-editor-host";
 import { webEditorUi } from "./web-editor-ui";
 
@@ -51,6 +53,10 @@ export interface NoteEditorProps {
   registry: SessionRegistry;
   file: FileSummary;
   mode: EditorMode;
+  compact: boolean;
+  jump?: { fileId: string; line: number } | null;
+  onJumpHandled?(): void;
+  onHistory(file: FileSummary): void;
   onModeChange(mode: EditorMode): void;
   /** 写入闸的原因码；`null` = 可写。 */
   readOnly: string | null;
@@ -125,11 +131,15 @@ export function NoteEditor(props: NoteEditorProps) {
         linkPlaceholder: t("editor-core:editor.linkPlaceholder"),
         copyText: (text) => navigator.clipboard.writeText(text),
         paste: async () => {},
-        pickAttachments: async () =>
-          host.uploadFiles(
-            { notePath: () => sessionRef.current?.path ?? null, readOnly: () => live.current.props.readOnly },
-            await chooseFiles(),
-          ),
+        pickAttachments: async () => {
+          const source = sessionRef.current;
+          const files = await chooseFiles();
+          if (!source || source !== sessionRef.current) return [];
+          return host.uploadFiles(
+            { notePath: () => sessionRef.current === source ? source.path : null, readOnly: () => live.current.props.readOnly },
+            files, source.fileId,
+          );
+        },
         pickTemplate: async () => null,
         convertTextToTable: async () => null,
       };
@@ -174,7 +184,7 @@ export function NoteEditor(props: NoteEditorProps) {
         afterCompletions: host.uploadExtension({
           notePath: () => sessionRef.current?.path ?? null,
           readOnly: () => live.current.props.readOnly,
-        }),
+        }, () => live.current.props.file.file_id),
         beforeBaseKeymap: [
           EditorView.domEventHandlers({
             blur: () => {
@@ -269,6 +279,16 @@ export function NoteEditor(props: NoteEditorProps) {
     if (mode === "reading") setDocVersion((n) => n + 1);
   }, [mode, readOnly, i18n.language, syncCompartments]);
 
+  useEffect(() => {
+    const target = props.jump;
+    const view = viewRef.current;
+    if (!target || !view || session !== sessionRef.current || session?.fileId !== target.fileId || file.file_id !== target.fileId) return;
+    const line = view.state.doc.line(Math.min(target.line, view.state.doc.lines));
+    view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+    view.focus();
+    live.current.props.onJumpHandled?.();
+  }, [props.jump, session, file.file_id]);
+
   const snapshot = useSyncExternalStore(session?.subscribe ?? NO_SUBSCRIPTION, session?.getSnapshot ?? (() => IDLE_SNAPSHOT));
 
   // 两边改了同一段：副本并排打开（PRD-21-031）。
@@ -332,43 +352,31 @@ export function NoteEditor(props: NoteEditorProps) {
 
   return (
     <section className="luna-web-note" data-testid="note-editor" data-note-path={session?.path ?? file.path}>
-      <header className="luna-web-note__head">
-        <h2 className="luna-web-note__title" title={session?.path ?? file.path}>
-          {file.name}
-        </h2>
-        <div className="luna-web-note__modes" role="group" aria-label={t("editor-core:editor.mode.label")}>
-          {EDITOR_MODES.map((option) => (
-            <button
-              key={option}
-              type="button"
-              className="luna-web-note__mode"
-              aria-pressed={mode === option}
-              onClick={() => props.onModeChange(option)}
-            >
-              {t(`editor-core:editor.mode.${option}`)}
-            </button>
-          ))}
-        </div>
-        <span className="luna-web-note__status" data-testid="save-status" data-status={status.kind} role="status" aria-live="polite">
-          {session ? statusText : ""}
-        </span>
-        <div className="luna-web-note__actions">
-          <button type="button" className="luna-web-button luna-web-button--quiet" disabled={readOnly !== null || !session} onClick={() => props.onRename(file)}>
-            {t("note.actions.rename")}
-          </button>
-          <button type="button" className="luna-web-button luna-web-button--quiet" disabled={readOnly !== null || !session} onClick={() => props.onMove(file)}>
-            {t("note.actions.move")}
-          </button>
-          {deleteAllowed(readOnly) ? (
-            <button type="button" className="luna-web-button luna-web-button--quiet" disabled={!session} onClick={() => props.onDelete(file, session)}>
-              {t("note.actions.delete")}
-            </button>
-          ) : null}
-        </div>
-      </header>
+      <NoteHeader
+        file={file}
+        path={session?.path ?? file.path}
+        status={status.kind}
+        statusText={session ? statusText : ""}
+        mode={mode}
+        compact={props.compact}
+        canRename={!!session && readOnly === null}
+        canDelete={!!session && deleteAllowed(readOnly)}
+        showDelete={deleteAllowed(readOnly)}
+        onModeChange={(next) => {
+          props.onModeChange(next);
+          if (props.compact && next !== "reading") {
+            window.requestAnimationFrame(() => viewRef.current?.focus());
+          }
+        }}
+        onHistory={() => props.onHistory(file)}
+        onRename={() => props.onRename(file)}
+        onMove={() => props.onMove(file)}
+        onDelete={() => props.onDelete(file, session)}
+      />
 
+      <UploadNotice uploads={host.uploads} file={file} />
       {mode !== "reading" && session && readOnly === null ? (
-        <FormatToolbar formatState={formatState} onAction={runAction} ui={webEditorUi} wide attachments />
+        <FormatToolbar formatState={formatState} onAction={runAction} ui={webEditorUi} wide={!props.compact} attachments />
       ) : null}
 
       {readOnly !== null ? (

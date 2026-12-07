@@ -9,6 +9,17 @@
 
 use super::*;
 
+/// 首次用批量转写要加载几百 MB 权重、可能还要探测后端：整段入队放进阻塞线程池，
+/// 既不占界面主线程（同步命令跑在主线程上），也不占 tokio 工作线程。
+pub(crate) async fn on_blocking_pool<T: Send + 'static>(
+    app: tauri::AppHandle,
+    work: impl FnOnce(&tauri::AppHandle, &AppState) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app, &app.state::<AppState>()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// 入队一件**二次转写**任务（PRD-04-030/055）：进入统一处理队列由单 worker 顺序处理
 /// （重跑批量档 whisper →（可选）逐句转译 → 权威写回）。前置校验批量档模型可用 + 笔记有音频；
 /// 同一笔记已在队列（排队/运行）则幂等不重复入队。进度/记录经 `processing://queue` 事件。
@@ -17,34 +28,36 @@ use super::*;
 /// 批量档 Provider 不可用、Vault 未打开、笔记无音频媒体时返回错误。
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn enqueue_retranscribe(
+pub(crate) async fn enqueue_retranscribe(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
     note_rel: String,
 ) -> Result<(), String> {
-    if state.processing.has_active(&note_rel, "retranscribe") {
-        return Ok(());
-    }
-    state.ensure_batch_asr_provider(&app)?;
-    {
-        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        if build_retranscribe_parts(vault, &note_rel)?.is_empty() {
-            return Err("该笔记没有已登记的音频媒体".into());
+    on_blocking_pool(app, move |app, state| {
+        if state.processing.has_active(&note_rel, "retranscribe") {
+            return Ok(());
         }
-    }
-    state.processing.enqueue(
-        crate::processing_queue::ProcTaskKind::Retranscribe {
-            note_rel: note_rel.clone(),
-            // 手动二次转写只重跑转写；要译文请点「翻译」——翻译是显式动作，
-            // 不由一个全局开关替用户决定（PRD-05-031 修订）。
-            translate_to: None,
-        },
-        note_task_label(&note_rel),
-    );
-    emit_processing_queue(&app);
-    start_processing_worker_if_idle(&app);
-    Ok(())
+        state.ensure_batch_asr_provider(app)?;
+        {
+            let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
+            let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+            if build_retranscribe_parts(vault, &note_rel)?.is_empty() {
+                return Err("该笔记没有已登记的音频媒体".into());
+            }
+        }
+        state.processing.enqueue(
+            crate::processing_queue::ProcTaskKind::Retranscribe {
+                note_rel: note_rel.clone(),
+                // 手动二次转写只重跑转写；要译文请点「翻译」——翻译是显式动作，
+                // 不由一个全局开关替用户决定（PRD-05-031 修订）。
+                translate_to: None,
+            },
+            note_task_label(&note_rel),
+        );
+        emit_processing_queue(app);
+        start_processing_worker_if_idle(app);
+        Ok(())
+    })
+    .await
 }
 
 /// 入队一件**二次翻译**任务（PRD-04-034/055）：与二次转写解耦，不重跑 whisper，只对既有
@@ -236,12 +249,14 @@ pub(crate) async fn pick_media_files(
 /// 批量档 Provider 不可用（模型缺失）时返回错误；无有效媒体返回 `Ok(0)`。
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn import_media_paths(
+pub(crate) async fn import_media_paths(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<u32, String> {
-    enqueue_media_imports(&app, &state, paths, None, None)
+    on_blocking_pool(app, move |app, state| {
+        enqueue_media_imports(app, state, paths, None, None)
+    })
+    .await
 }
 
 /// 筛出认识的媒体文件并逐个排进导入队列；`folder` 是转写笔记要建进的文件夹（`None` = 默认的

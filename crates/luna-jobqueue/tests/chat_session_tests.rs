@@ -162,6 +162,7 @@ fn queue_with(provider: Arc<dyn AIProvider>) -> JobQueue {
         AdmissionCapacity {
             compute: 1,
             session: 1,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
     )
 }

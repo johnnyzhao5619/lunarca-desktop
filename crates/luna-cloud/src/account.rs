@@ -359,6 +359,9 @@ pub enum AccountChange {
     /// [`crate::client::CloudClient::usage_alerts`]）：宿主据此按落盘标记发 80% / 95% / 用尽 / 上限通知，
     /// 不重装。
     UsageAlerts,
+    /// 「这个账户正在注销」变了（[`crate::erasure`]；新值读 [`crate::erasure::frozen_means_erasing`]）：
+    /// 宿主据此按账户落盘或清掉标记，跨重启仍认得出注销中的冻结。不重装。
+    Erasure,
 }
 
 #[cfg(test)]

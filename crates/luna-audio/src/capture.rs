@@ -108,6 +108,8 @@ pub struct CaptureConfig {
     pub tuning: CaptureTuning,
     /// VAD 实现（`None` = 能量 VAD）。
     pub vad: Option<VadFactory>,
+    /// 克隆声混入源（会议录音的麦克风轨，TDD-18 §6.5；`None` = 不混入）。
+    pub speak_mix: Option<crate::speak_mix::SpeakMixInlet>,
 }
 
 /// 采集调参：可由用户设置覆盖的运行参数（`recording.waveform_fps` /
@@ -161,6 +163,7 @@ impl Default for CaptureConfig {
             save: None,
             tuning: CaptureTuning::default(),
             vad: None,
+            speak_mix: None,
         }
     }
 }
@@ -194,6 +197,12 @@ impl CaptureHandle {
     /// 切换静音（录音中可调；静音期写零样本、时间轴照走，PRD-04-003）。
     pub fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::Release);
+    }
+
+    /// 采集时钟（录音本人轨混入据它把播放时刻换算成管线时间轴序号，TDD-18 §6.5）。
+    #[must_use]
+    pub fn clock(&self) -> Arc<CaptureClock> {
+        Arc::clone(&self.clock)
     }
 
     /// 读取采集时钟锚点快照（§3.1-I）。Both 混流收口据两轨快照的 `first_nanos` 差
@@ -474,6 +483,13 @@ fn start_session_core(
     if let Some(role) = aec {
         pipeline.attach_aec(role);
     }
+    if let Some(rx) = cfg
+        .speak_mix
+        .as_ref()
+        .and_then(crate::speak_mix::SpeakMixInlet::take)
+    {
+        pipeline.attach_speak_mix(crate::speak_mix::SpeakMixer::new(rx, 0));
+    }
 
     // 落盘分叉（TDD-02 §2/§5.3）：有 SaveSpec 即构造 AudioFileWriter（专用写线程），
     // 把归一化 16k mono 帧的第三路喂给它；磁盘水位诊断与强制停录信号经 channel 回流消费线程。
@@ -739,14 +755,8 @@ fn spawn_consumer(
                             silent_input_run = 0;
                             silent_input_reported = false;
                         }
-                        // 静音支路（PRD-04-003）：样本置静默但**数量不变**——时钟推进、
-                        // 落盘节奏、VAD 帧切分全部照旧；管线已在循环顶部被告知 muted，
-                        // 会以 Silence 推进端点/分段器 → 不产 ASR 窗。
-                        if is_muted {
-                            for sample in &mut buf {
-                                *sample = sample.silence();
-                            }
-                        }
+                        // 静音支路（PRD-04-003）：原始样本照常送进管线，置零在管线里回声消除之后做
+                        // （TDD-18 §6.5 的顺序）；样本数量不变，时钟、落盘节奏、VAD 帧切分照旧。
                         last_data_at = Instant::now();
                         no_data_reported = false;
                         if let Some(p) = pacer.as_mut() {

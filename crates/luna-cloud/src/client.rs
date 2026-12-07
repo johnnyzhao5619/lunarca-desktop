@@ -226,6 +226,8 @@ pub struct EntitlementsDto {
     pub billing_standing: BillingStandingDto,
     /// 免费额度处境（协议 v13 必填，纵切 3 C5）：账户页「订阅与用量」按它说明为什么领不到、该做什么。
     pub free_quota: FreeQuotaDto,
+    /// 语音合成权益（`inference.speak`，协议 v22）：缺席 = 账户未获授 Speak。
+    pub speak: Option<crate::voice::SpeakEntitlementDto>,
 }
 
 /// 权益键：账户可用的 AI 能力（与服务端 `cp_domain::entitlement::INFERENCE_CAPABILITIES` 一致）。
@@ -469,6 +471,8 @@ pub struct CloudClient {
     /// 回 403 `capability_not_allowed`，路由当场回落本机。只活在内存里：权益每次登录态变化
     /// 都会重取（装配层），落盘只会多一份会过时的副本。
     allowed_capabilities: Mutex<Option<Vec<String>>>,
+    /// 上一次取到的 `inference.speak`；与能力清单同进同退（退出、换服务器即忘）。
+    speak_entitlement: Mutex<Option<crate::voice::SpeakEntitlementDto>>,
     /// 同步的单文件上限（权益 `sync.max_file_bytes`，ADR-156 ④）。`None` = 还不知道或不限：
     /// 同步引擎此时不预检，超了的由服务端在提交时拒（`too_large`）。与能力清单同一生命周期。
     sync_max_file_bytes: Mutex<Option<u64>>,
@@ -490,6 +494,8 @@ pub struct CloudClient {
     /// 登录撞上设备上限之后、用户选好移除哪一台之前挂着的状态（[`crate::device_limit`]）。只在内存里；
     /// 选完、取消、过期或开始另一次登录即清。
     device_limit: Mutex<Option<DeviceLimitPending>>,
+    /// 写回一对轮换令牌（核对 + 写）与清会话互斥：刷新卡着时用户退出，回来的令牌不能把会话写回去。
+    session_write: Mutex<()>,
 }
 
 /// 把一次验过的轮换落地：写地址两钥 + 重钉 + 三重重置，原子做完。
@@ -502,7 +508,12 @@ pub type RotationApplier =
 impl CloudClient {
     pub fn new(store: Box<dyn CredentialStore>, probe: crate::StrictLocalProbe) -> Self {
         Self {
-            http: luna_model_fetch::pinned_tls::PinnedClient::default(),
+            // 不设总时限（刷新被掐断会被服务端当成令牌复用而登出）；只让死连接尽快报错。
+            http: luna_model_fetch::pinned_tls::PinnedClient::new(|builder| {
+                builder
+                    .connect_timeout(Duration::from_secs(10))
+                    .tcp_keepalive(Duration::from_secs(15))
+            }),
             cfg: RwLock::new(Arc::new(CloudConfig::derive(
                 crate::config::DEFAULT_API_BASE,
                 None,
@@ -525,12 +536,14 @@ impl CloudClient {
             tls_roots: Arc::new(TlsRootStore::new()),
             rotation_applier: Mutex::new(None),
             allowed_capabilities: Mutex::new(None),
+            speak_entitlement: Mutex::new(None),
             sync_max_file_bytes: Mutex::new(None),
             deployment: Mutex::new(None),
             billing_standing: Mutex::new(None),
             usage_alerts: Mutex::new(None),
             fingerprint: FingerprintProvider::platform(),
             device_limit: Mutex::new(None),
+            session_write: Mutex::new(()),
         }
     }
 
@@ -635,7 +648,28 @@ impl CloudClient {
 
     /// 记下 / 忘掉这个账户的权益派生值（能力清单与同步单文件上限同进同退：退出、换服务器时
     /// 一起清，取到权益时一起记）。
+    /// 当前账户的语音合成权益（`None` = 未获授或还不知道——两者都按不可用，TDD-18 §6.1）。零网络。
+    #[must_use]
+    pub fn speak_entitlement(&self) -> Option<crate::voice::SpeakEntitlementDto> {
+        self.speak_entitlement
+            .lock()
+            .expect("speak entitlement mutex poisoned")
+            .clone()
+    }
+
+    fn set_speak_entitlement(&self, value: Option<crate::voice::SpeakEntitlementDto>) {
+        *self
+            .speak_entitlement
+            .lock()
+            .expect("speak entitlement mutex poisoned") = value;
+    }
+
     fn set_allowed_capabilities(&self, value: Option<Vec<String>>) {
+        if value.is_none() {
+            self.set_speak_entitlement(None);
+            // 退出登录、换服务器：上一个账户的「正在注销」不适用于下一个（跨重启由宿主按账户灌回）。
+            crate::erasure::set_erasing(false);
+        }
         *self
             .allowed_capabilities
             .lock()
@@ -805,6 +839,10 @@ impl CloudClient {
 
     /// 清空**指定服务端**的会话条目（重钉一台未必是当前那台的服务端时用）。
     fn cred_clear_bucket(&self, bucket: &str) -> Result<(), CloudError> {
+        let _write = self
+            .session_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for key in [KEY_ACCESS, KEY_REFRESH, KEY_PROFILE] {
             self.store.delete(&format!("{bucket}/{key}"))?;
         }
@@ -1090,10 +1128,26 @@ impl CloudClient {
 
     /// 同批写入一次轮换返回的 access/refresh；部分写入时回滚为无会话。
     pub(crate) fn store_token_pair(&self, tokens: &TokenResponse) -> Result<(), CloudError> {
-        let result = (|| {
-            self.cred_set(KEY_ACCESS, &tokens.access_token)?;
-            self.cred_set(KEY_REFRESH, &tokens.refresh_token)
-        })();
+        self.store_tokens_replacing(tokens, None)
+    }
+
+    /// `replacing`：只在本地 refresh 仍是它时才写——刷新回来之前用户可能已经退出了。
+    fn store_tokens_replacing(
+        &self,
+        tokens: &TokenResponse,
+        replacing: Option<&str>,
+    ) -> Result<(), CloudError> {
+        let result = {
+            let _write = self
+                .session_write
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if replacing.is_some() && self.cred_get(KEY_REFRESH)?.as_deref() != replacing {
+                return Err(CloudError::NotLoggedIn);
+            }
+            self.cred_set(KEY_ACCESS, &tokens.access_token)
+                .and_then(|()| self.cred_set(KEY_REFRESH, &tokens.refresh_token))
+        };
         if result.is_err() {
             let _ = self.cred_clear_session();
         }
@@ -1361,7 +1415,7 @@ impl CloudClient {
             .json()
             .await
             .map_err(|err| CloudError::body(&err, &self.config().api_base))?;
-        self.store_token_pair(&tokens)
+        self.store_tokens_replacing(&tokens, Some(&refresh))
     }
 
     /// 某个 access 收到 401 后刷新；若等锁期间别的请求已经换好了 access，就直接复用。
@@ -1446,6 +1500,18 @@ impl CloudClient {
         path: &str,
         build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, CloudError> {
+        self.authed_passing(method, path, build, |_| false).await
+    }
+
+    /// 同 [`Self::authed_with`]，但 `pass` 认下的非 2xx（401 除外）原样交回、不转成错误——调用方要读
+    /// 它的体（如会议分身开场的 409 接管提示带着旧场标识）。
+    pub(crate) async fn authed_passing(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+        pass: impl Fn(reqwest::StatusCode) -> bool,
+    ) -> Result<reqwest::Response, CloudError> {
         self.require_session()?;
         // 无 access（如仅存 refresh 的降级态）→ 先补一次 refresh。
         self.ensure_access_token().await?;
@@ -1461,6 +1527,9 @@ impl CloudClient {
             .await
             .map_err(|err| CloudError::network(&err, &self.config().api_base))?;
             if response.status() != reqwest::StatusCode::UNAUTHORIZED {
+                if pass(response.status()) {
+                    return Ok(response);
+                }
                 return check_status(response).await;
             }
             if attempt == 0 {
@@ -1878,6 +1947,12 @@ impl CloudClient {
             .find(|e| e.key == ENTITLEMENT_INFERENCE_CAPABILITIES)
             .and_then(|e| serde_json::from_value::<Vec<String>>(e.value.clone()).ok());
         self.set_allowed_capabilities(capabilities.clone());
+        let speak = body
+            .entitlements
+            .iter()
+            .find(|e| e.key == crate::voice::ENTITLEMENT_INFERENCE_SPEAK)
+            .and_then(|e| crate::voice::SpeakEntitlementDto::from_entitlement(&e.value));
+        self.set_speak_entitlement(speak.clone());
         self.set_sync_max_file_bytes(
             body.entitlements
                 .iter()
@@ -1889,6 +1964,7 @@ impl CloudClient {
             billing_standing: body.billing_standing,
             free_quota: body.free_quota,
             capabilities,
+            speak,
             tier: body.tier,
             entitlements: body
                 .entitlements
@@ -2130,12 +2206,20 @@ impl CloudClient {
         let response = self
             .authed(reqwest::Method::DELETE, "/v1/account")
             .await
-            .map_err(crate::account_data::map_delete_error)?;
+            .map_err(crate::account_data::map_delete_error)
+            .inspect_err(|err| {
+                // 供应商侧声线还没清完：账户进入「正在注销」，此后的冻结都按它说。
+                if matches!(err, CloudError::VoiceCleanupPending { .. }) {
+                    crate::erasure::set_erasing(true);
+                }
+            })?;
         let wire: crate::account_data::DeleteWire = response
             .json()
             .await
             .map_err(|err| CloudError::body(&err, &self.config().api_base))?;
         let dto = wire.into_dto(&self.server_bucket())?;
+        // 注销完成：不再「正在注销」（清会话时一并清，这里先清，免得清会话失败时留着）。
+        crate::erasure::set_erasing(false);
         self.cred_clear_session()?;
         Ok(dto)
     }
@@ -2153,7 +2237,12 @@ impl CloudClient {
             .json()
             .await
             .map_err(|err| CloudError::body(&err, &self.config().api_base))?;
-        Ok(wire.into_dto())
+        let dto = wire.into_dto();
+        // 预览说声线清理进行中：这台设备之前（或另一台设备）已经发起过注销。
+        if dto.voice_cleanup.state == "in_progress" {
+            crate::erasure::set_erasing(true);
+        }
+        Ok(dto)
     }
 
     /// 把账户数据导出（`GET /v1/account/export`，协议 v14）**流式**写进 `target`：边收边写到同目录
@@ -3107,15 +3196,31 @@ pub(crate) async fn check_status(
             .and_then(|v| v.parse::<u32>().ok());
         return Err(CloudError::RateLimited { retry_after_secs });
     }
-    let error_code = response
-        .json::<OAuthErrorResponse>()
+    let body = response
+        .json::<serde_json::Value>()
         .await
-        .map(|body| body.error)
-        .unwrap_or_else(|_| "unknown".to_owned());
+        .unwrap_or(serde_json::Value::Null);
+    let error_code = body
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    // 注销时供应商侧声线清理未全部确认（TDD-18 §4.4）：503 带逐项进度。读不懂进度就照通用 503 报。
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        && error_code == VOICE_PROVIDER_UNAVAILABLE
+    {
+        if let Ok(pending) = serde_json::from_value::<VoiceCleanupPendingWire>(body.clone()) {
+            return Err(CloudError::VoiceCleanupPending {
+                voice_cleanup: pending.voice_cleanup,
+                subscription_terminated: pending.subscription_terminated,
+            });
+        }
+    }
     // 账户被冻结（纵切 3 C3）：推理之外的云请求（同步写入、结账）都从这里出。它不是通用服务端
     // 错误——那一档说的是「服务端出了问题」，而这里服务端好好的，是账户被冻结、该联系支持。
+    // 注销进入声线清理后服务端同样回这个码（TDD-18 §4.4）：经唯一的投影说成「正在注销」。
     if status == reqwest::StatusCode::FORBIDDEN && error_code == ACCOUNT_FROZEN {
-        return Err(CloudError::AccountFrozen);
+        return Err(crate::erasure::project(CloudError::AccountFrozen));
     }
     // 撞上用户自设的本月预付上限（纵切 3 C4）：402 有两种，单纯额度用尽照旧是通用服务端错误。
     if status == reqwest::StatusCode::PAYMENT_REQUIRED && error_code == SPEND_CAP_REACHED {
@@ -3146,6 +3251,16 @@ pub const SPEND_CAP_REACHED: &str = "spend_cap_reached";
 /// 服务端 402 稳定码：这个账户此刻领不到免费额度（与 `luna_provider::cloud_llm::FREE_QUOTA_WITHHELD`
 /// 逐字一致；理由同 [`ACCOUNT_FROZEN`]）。
 pub const FREE_QUOTA_WITHHELD: &str = "free_quota_withheld";
+
+/// 服务端 503 稳定码：注销时供应商侧的声线清理还没全部确认（TDD-18 §4.4）。
+pub const VOICE_PROVIDER_UNAVAILABLE: &str = "voice_provider_unavailable";
+
+/// 503 `voice_provider_unavailable` 的正文：错误码之外带同形的清理进度与订阅是否已终止。
+#[derive(Deserialize)]
+struct VoiceCleanupPendingWire {
+    voice_cleanup: crate::voice::VoiceCleanupDto,
+    subscription_terminated: bool,
+}
 
 /// 服务端 400 稳定码：注册用的邮箱域名不被接受（一次性邮箱，PRD-13-018 L0）。
 pub const EMAIL_DOMAIN_NOT_ALLOWED: &str = "email_domain_not_allowed";
@@ -3580,7 +3695,7 @@ mod session_scope_tests {
 
     fn capabilities_with_billing(protocol: u32, billing: bool) -> String {
         format!(
-            r#"{{"protocol":{protocol},"min_client_protocol":9,"status":"ready","capabilities":["chat","embed","transcribe"],"deployment":{{"id":"dep-1","display_name":"Corp"}},"auth":{{"login":{{"password":true,"browser":false,"providers":[{{"id":"00000000-0000-0000-0000-0000000000a1","name":"Okta","kind":"org"}}],"admission":"invite","password_reset":true}}}},"billing":{{"enabled":{billing}}}}}"#
+            r#"{{"protocol":{protocol},"min_client_protocol":9,"status":"ready","capabilities":["chat","embed","transcribe"],"deployment":{{"id":"dep-1","display_name":"Corp"}},"auth":{{"login":{{"password":true,"browser":false,"providers":[{{"id":"00000000-0000-0000-0000-0000000000a1","name":"Okta","kind":"org"}}],"admission":"invite","password_reset":true}}}},"billing":{{"enabled":{billing}}},"twin":{{"available":false}}}}"#
         )
     }
 
@@ -3711,6 +3826,7 @@ mod session_scope_tests {
             lease_expires_at: None,
             lease_error: None,
             capabilities: None,
+            speak: None,
             billing_standing,
             free_quota: FreeQuotaDto::NotApplicable,
         }
@@ -4081,6 +4197,205 @@ mod session_scope_tests {
         );
     }
 
+    /// 语音合成权益：只有显式的 `inference.speak` 才算可用，缺席即不可用（与其余能力
+    /// 「不知道 = 提供」相反），退出即忘。
+    #[tokio::test]
+    async fn the_speak_entitlement_is_explicit_and_forgotten_on_logout() {
+        let with_speak = serde_json::json!({
+            "tier": "pro",
+            "entitlements": [
+                { "key": "inference.capabilities", "value": ["chat", "speak"] },
+                { "key": "inference.speak", "value": { "training": { "provider": "elevenlabs" } } },
+            ],
+            "lease": "",
+            "billing_standing": { "state": "good" },
+            "free_quota": { "state": "not_applicable" },
+        })
+        .to_string();
+        let base = serve_paths(vec![
+            ("/v1/entitlements", with_speak),
+            ("/v1/auth/logout", "{}".to_owned()),
+        ]);
+        let client = signed_in_client(&base);
+        assert_eq!(client.speak_entitlement(), None, "没取过 = 不可用");
+        let dto = client.entitlements().await.expect("取权益");
+        let speak = dto.speak.expect("获授 Speak");
+        assert_eq!(speak.training_provider(), Some("elevenlabs"));
+        assert_eq!(client.speak_entitlement(), Some(speak));
+        client.logout().await.expect("登出");
+        assert_eq!(
+            client.speak_entitlement(),
+            None,
+            "退出后不带着上一个账户的权益"
+        );
+
+        let without = serde_json::json!({
+            "tier": "free",
+            "entitlements": [{ "key": "inference.capabilities", "value": ["chat"] }],
+            "lease": "",
+            "billing_standing": { "state": "good" },
+            "free_quota": { "state": "not_applicable" },
+        })
+        .to_string();
+        let base = serve_paths(vec![("/v1/entitlements", without)]);
+        let client = signed_in_client(&base);
+        assert_eq!(client.entitlements().await.unwrap().speak, None);
+        assert_eq!(client.speak_entitlement(), None);
+    }
+
+    /// 本地起一个只答一次的 HTTP 服务端，把收到的完整请求（头 + 按 Content-Length 读满的正文）交回。
+    fn serve_capturing_once(
+        status: u16,
+        body: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 8192];
+            let header_end = loop {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break None;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(at + 4);
+                }
+            };
+            if let Some(header_end) = header_end {
+                let head = String::from_utf8_lossy(&request[..header_end]).to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while request.len() < header_end + length {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                }
+            }
+            let _ = tx.send(request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        (format!("http://{address}"), rx)
+    }
+
+    #[tokio::test]
+    async fn listing_voices_asks_for_own_only_and_reads_every_state() {
+        let (base, seen) = serve_capturing_once(
+            200,
+            r#"{"voices":[{"id":"v1","provider":"elevenlabs","label":"Me","state":"ready",
+                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,
+                "created_at":"2026-11-30T00:00:00Z"},
+               {"id":"v2","provider":"cartesia","label":"Me","state":"processing",
+                "failure_code":null,"replaces":"v1","supports_speed":true,"needs_rerecord":false,
+                "created_at":"2026-12-01T00:00:00Z"}]}"#,
+        );
+        let client = signed_in_client(&base);
+        let voices = client.voices(true).await.expect("列声线");
+        assert_eq!(voices.len(), 2);
+        assert_eq!(voices[1].replaces.as_deref(), Some("v1"));
+        let request = String::from_utf8(seen.recv().unwrap()).unwrap();
+        assert!(request.starts_with("GET /inference/v1/voices?own_only=true "));
+    }
+
+    /// 训练提交：操作 ID 即 `Idempotency-Key`，正文是 multipart，样本按顺序，回声线条目（201 新建、
+    /// 200 同体重放都算成功）；409 名额已满与 422 异体重放以稳定码返回。
+    #[tokio::test]
+    async fn creating_a_voice_sends_the_operation_id_as_idempotency_key() {
+        let (base, seen) = serve_capturing_once(
+            201,
+            r#"{"id":"v1","provider":"elevenlabs","label":"Me","state":"pending_verification",
+                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,"created_at":"2026-11-30T00:00:00Z"}"#,
+        );
+        let client = signed_in_client(&base);
+        let samples = [crate::voice::VoiceSample {
+            wav: b"RIFFxxxxWAVE".to_vec(),
+        }];
+        let voice = client
+            .create_voice("op-1", "elevenlabs", "Me", None, &samples)
+            .await
+            .expect("提交");
+        assert_eq!(voice.id, "v1");
+        assert_eq!(voice.state, crate::voice::VoiceState::PendingVerification);
+        let request = seen.recv().unwrap();
+        let text = String::from_utf8_lossy(&request);
+        let head = text.to_lowercase();
+        assert!(text.starts_with("POST /inference/v1/voices "));
+        assert!(head.contains("idempotency-key: op-1"));
+        assert!(head.contains("content-type: multipart/form-data; boundary="));
+        assert!(text.contains("RIFFxxxxWAVE"));
+
+        let (base, _seen) = serve_capturing_once(409, r#"{"error":"voice_limit_reached"}"#);
+        let client = signed_in_client(&base);
+        let err = client
+            .create_voice("op-2", "elevenlabs", "Me", None, &samples)
+            .await
+            .expect_err("名额已满");
+        assert!(
+            matches!(&err, CloudError::Server { status: 409, error_code } if error_code == "voice_limit_reached"),
+            "{err:?}"
+        );
+
+        // 同一操作 ID 同体重放：200 + 原条目，同样算成功。
+        let (base, _seen) = serve_capturing_once(
+            200,
+            r#"{"id":"v1","provider":"elevenlabs","label":"Me","state":"ready",
+                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,"created_at":"2026-11-30T00:00:00Z"}"#,
+        );
+        let client = signed_in_client(&base);
+        let replayed = client
+            .create_voice("op-1", "elevenlabs", "Me", None, &samples)
+            .await
+            .expect("200 重放算成功");
+        assert_eq!(replayed.state, crate::voice::VoiceState::Ready);
+
+        // 异体重放：422，不重试。
+        let (base, _seen) = serve_capturing_once(422, r#"{"error":"idempotency_key_reused"}"#);
+        let client = signed_in_client(&base);
+        let err = client
+            .create_voice("op-1", "elevenlabs", "Me", None, &samples)
+            .await
+            .expect_err("异体重放");
+        assert!(
+            matches!(&err, CloudError::Server { status: 422, error_code } if error_code == "idempotency_key_reused"),
+            "{err:?}"
+        );
+    }
+
+    /// 操作查询回的就是声线条目；不存在（含他人的）是 400 `invalid_input`。
+    #[tokio::test]
+    async fn an_operation_query_returns_the_voice_and_400_means_not_found() {
+        let (base, seen) = serve_capturing_once(
+            200,
+            r#"{"id":"v9","provider":"cartesia","label":"Me","state":"processing",
+                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,"created_at":"2026-11-30T00:00:00Z"}"#,
+        );
+        let client = signed_in_client(&base);
+        let voice = client.voice_operation("op-7").await.expect("查询");
+        assert_eq!(voice.id, "v9");
+        let request = String::from_utf8(seen.recv().unwrap()).unwrap();
+        assert!(request.starts_with("GET /inference/v1/voices/operations/op-7 "));
+
+        let (base, _seen) = serve_capturing_once(400, r#"{"error":"invalid_input"}"#);
+        let client = signed_in_client(&base);
+        let err = client.voice_operation("op-x").await.expect_err("不存在");
+        assert!(crate::voice::is_not_found(&err));
+    }
+
     /// 可用的 AI 能力（R4b）：取权益时记下，退出即忘——下一个账户的组织策略可能不同。
     #[tokio::test]
     async fn allowed_capabilities_follow_entitlements_and_are_forgotten_on_logout() {
@@ -4203,6 +4518,7 @@ mod session_scope_tests {
             "auth": { "login": { "password": true, "browser": false, "providers": [],
                                   "admission": "invite", "password_reset": false } },
             "billing": { "enabled": false },
+            "twin": { "available": false },
         })
         .to_string();
         let base = serve_paths(vec![
@@ -4237,6 +4553,24 @@ mod session_scope_tests {
             .await
             .unwrap();
         assert_eq!(sessions(&seen.lock().unwrap()), 1, "事实没变不再重装");
+    }
+
+    /// 刷新卡着时用户退出：刷新回来的令牌不能把会话写回去。
+    #[test]
+    fn tokens_from_a_refresh_that_outlived_sign_out_are_dropped() {
+        let client = client_for("https://example.test", Box::new(MemoryStore::new()));
+        client.cred_set(KEY_REFRESH, "old").unwrap();
+        client.cred_clear_session().unwrap();
+        let tokens = TokenResponse {
+            access_token: "new-access".to_owned(),
+            refresh_token: "new-refresh".to_owned(),
+        };
+        assert!(matches!(
+            client.store_tokens_replacing(&tokens, Some("old")),
+            Err(CloudError::NotLoggedIn)
+        ));
+        assert!(!client.logged_in());
+        assert_eq!(client.cred_get(KEY_ACCESS).unwrap(), None);
     }
 
     /// **服务端卡住时登出不能跟着卡住**：吊销有时限，过时即按「未吊销」处理并清本地。
@@ -4925,3 +5259,7 @@ mod account_data_tests;
 #[cfg(test)]
 #[path = "client_opaque_tests.rs"]
 mod opaque_tests;
+
+#[cfg(test)]
+#[path = "client_oauth_approval_tests.rs"]
+mod oauth_approval_tests;

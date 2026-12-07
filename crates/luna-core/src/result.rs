@@ -125,6 +125,8 @@ pub struct Usage {
     pub tokens_in: Option<u32>,
     /// 输出 token。
     pub tokens_out: Option<u32>,
+    /// 合成的字符数（语音合成按字符计量，TDD-18 §6.3：会话结束后 Job 只交用量）。
+    pub characters: Option<u32>,
     /// 估算费用（本地模型为 0/None；估算非计费）。
     pub est_cost: Option<Money>,
 }

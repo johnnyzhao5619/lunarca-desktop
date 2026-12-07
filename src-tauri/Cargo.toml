@@ -54,6 +54,7 @@ luna-export = { path = "../crates/luna-export" }
 luna-docimport = { path = "../crates/luna-docimport" }
 luna-metrics = { path = "../crates/luna-metrics" }
 luna-cloud = { path = "../crates/luna-cloud" }
+luna-access-schema = { path = "../crates/luna-access-schema", features = ["specta"] }
 # 官方同步核心（ADR-148）：远端与钥匙串的适配在 cloud_sync.rs，S4 接线前不进命令面。
 luna-sync = { path = "../crates/luna-sync" }
 luna-sync-core = { path = "../crates/luna-sync-core" }
@@ -170,7 +171,8 @@ foreign-types = "0.5"
 objc2 = "0.6"
 block2 = "0.6"
 # NSSpellChecker：西文拼写建议与「学习拼写」（W6a，`platform/macos/spelling.rs`），同一 crate 的 feature，零新增依赖。
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSResponder", "NSView", "NSPasteboard", "NSSpellChecker"] }
+# NSWorkspace：语音克隆训练录音在休眠前停下当前段（`platform/macos/screen_lock.rs`，TDD-18 §6.6），同 crate feature。
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSResponder", "NSView", "NSPasteboard", "NSSpellChecker", "NSWorkspace"] }
 # S15 桌面翻译镜：窗口枚举、显示器排除过滤器与只计数不读像素的 `SCStreamOutput`。
 # 关闭默认 feature，避免把录制、Picker、AVFoundation 等与本次验证无关的绑定引入依赖图。
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-graphics", "objc2-core-media", "SCShareableContent", "SCStream", "SCScreenshotManager"] }
@@ -183,7 +185,9 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["C
 # 处理 NSString/NSData/NSArray（objc2-app-kit 已依赖它，显式列出零新增传递依赖）。
 # NSDictionary/NSError/NSURL：截屏翻译 Vision OCR（platform/macos/ocr.rs，PRD-01-007）构造
 # VNImageRequestHandler 所需（同 crate 内 feature 扩展，零新增依赖）。
-objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray", "NSDictionary", "NSError", "NSURL"] }
+# NSDistributedNotificationCenter/NSNotification/NSOperation/block2：锁屏通知（`platform/macos/screen_lock.rs`，
+# TDD-18 §6.4 ② / §6.6），同 crate feature，零新增依赖。
+objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray", "NSDictionary", "NSError", "NSURL", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "block2"] }
 
 [dev-dependencies]
 tempfile = "3"

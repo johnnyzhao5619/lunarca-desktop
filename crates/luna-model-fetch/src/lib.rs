@@ -189,6 +189,30 @@ pub async fn download_one(
     expected_sha256: &str,
     on_progress: &Progress<'_>,
 ) -> Result<(), FetchError> {
+    let install = |e: std::io::Error| FetchError::Install {
+        detail: e.to_string(),
+    };
+    // 上次已经下全（停在校验或解压时）：再发 `Range: bytes=<全长>-` 只会得到 416。就地验这一份，
+    // 对得上就算下完，对不上就从头下。
+    if expected_size > 0
+        && tokio::fs::metadata(dest)
+            .await
+            .is_ok_and(|meta| meta.len() >= expected_size)
+    {
+        let mut hasher = Sha256::new();
+        hash_prefix(dest, expected_size, &mut hasher).await?;
+        if format!("{:x}", hasher.finalize()) == expected_sha256 {
+            let file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(dest)
+                .await
+                .map_err(install)?;
+            file.set_len(expected_size).await.map_err(install)?;
+            on_progress(expected_size);
+            return Ok(());
+        }
+        tokio::fs::remove_file(dest).await.map_err(install)?;
+    }
     let mut throttled = 0;
     let response = loop {
         let existing = tokio::fs::metadata(dest)
@@ -223,26 +247,11 @@ pub async fn download_one(
     let (mut response, existing) = response;
 
     let resumed = existing > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    let install = |e: std::io::Error| FetchError::Install {
-        detail: e.to_string(),
-    };
     let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
     if resumed {
         // 续传：先把已有前缀喂给摘要，之后边写边算——全程不把文件整个读进内存。
-        let mut prefix = tokio::fs::File::open(dest)
-            .await
-            .map_err(install)?
-            .take(existing);
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let n = prefix.read(&mut buf).await.map_err(install)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            downloaded += n as u64;
-        }
+        downloaded = hash_prefix(dest, existing, &mut hasher).await?;
     }
     let mut options = tokio::fs::OpenOptions::new();
     options.create(true).write(true);
@@ -291,6 +300,27 @@ pub async fn download_one(
         return Err(FetchError::ChecksumMismatch);
     }
     Ok(())
+}
+
+/// 把文件前 `len` 字节流式喂给摘要，返回实际读到的字节数。
+async fn hash_prefix(dest: &Path, len: u64, hasher: &mut Sha256) -> Result<u64, FetchError> {
+    let install = |e: std::io::Error| FetchError::Install {
+        detail: e.to_string(),
+    };
+    let mut prefix = tokio::fs::File::open(dest)
+        .await
+        .map_err(install)?
+        .take(len);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut read = 0u64;
+    loop {
+        let n = prefix.read(&mut buf).await.map_err(install)?;
+        if n == 0 {
+            return Ok(read);
+        }
+        hasher.update(&buf[..n]);
+        read += n as u64;
+    }
 }
 
 /// reqwest 的顶层文本常常只是「跟随跳转出错」，真正的原因（我们自己的拦截理由、TLS、DNS）

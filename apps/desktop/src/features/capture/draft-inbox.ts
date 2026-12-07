@@ -11,11 +11,9 @@
  * `now` 由调用方注入，故本模块可无头测试（`Date.now` 不入实现，同 `format-relative-time`）。
  */
 
-/** 桶标识；也是 i18n 键的末段（`drafts.bucket.<id>`）。 */
-import { bucketByTime, bucketOf, type TimeBucket, type TimeBucketId } from "../../lib/time-buckets";
+import { bucketByTime, bucketOf, type TimeBucket } from "../../lib/time-buckets";
 
 /** 速记流的桶就是共享的时间桶（PRD-06-058 A）；这里只保留原名，判定归 `lib/time-buckets.ts`。 */
-export type DraftBucketId = TimeBucketId;
 export type DraftBucket<T> = TimeBucket<T>;
 export { bucketOf };
 

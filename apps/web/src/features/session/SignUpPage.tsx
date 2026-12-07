@@ -1,5 +1,5 @@
 /**
- * 注册页（PRD-21-054、ADR-178 ⑤）：邮箱 → 验证码 → 设口令并勾选条款。口令和验证码都只在 Worker 里进
+ * 注册页（PRD-21-054、ADR-178 ⑤）：邮箱 → 验证码 → 设口令并创建账户。口令和验证码都只在 Worker 里进
  * OPAQUE，完成后直接进入（第一次进入会建默认库，PRD-21-003）。
  */
 
@@ -53,7 +53,7 @@ export function SignUpPage({ onBack, onStart, onVerify, onComplete }: SignUpPage
         <h1 id="web-signup-title" className="luna-web-auth__title">
           {t("signup.title")}
         </h1>
-        <p className="luna-web-auth__subtitle">{t("signup.subtitle")}</p>
+        {step === "email" ? <p className="luna-web-auth__subtitle">{t("signup.subtitle")}</p> : null}
         <form className="luna-web-auth__form" onSubmit={submit}>
           {step === "email" ? (
             <label className="luna-web-field">

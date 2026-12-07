@@ -353,12 +353,7 @@ impl LocalVault for VaultLocal {
             let _ = std::fs::remove_file(&path);
             return Err(err);
         }
-        let content_hash: String = writer
-            .hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let content_hash = format!("{:x}", writer.hasher.finalize());
         Ok(Staged {
             token,
             content_hash,
@@ -706,6 +701,9 @@ pub struct SyncOverviewDto {
     /// 账户因付款争议被冻结，上一轮的上传被服务端拒绝（纵切 3 C3）：上传暂停、下载照常，本地
     /// 改动留着等解冻。判据是服务端这一轮的真实答复（任一选中的库报了冻结），不是缓存的权益。
     pub account_frozen: bool,
+    /// 上一轮上传被拒是因为账户正在注销（服务端同样回 `account_frozen`，TDD-18 §4.4）：与
+    /// `account_frozen` 互斥，界面说「正在注销」并引向注销进度，而不是付款争议。
+    pub account_erasing: bool,
     pub vaults: Vec<VaultSyncDto>,
 }
 
@@ -750,6 +748,7 @@ impl SyncOverviewDto {
             read_only: None,
             large_paused: None,
             account_frozen: false,
+            account_erasing: false,
             vaults: Vec::new(),
         }
     }
@@ -2266,6 +2265,11 @@ fn build_overview(
             }
         })
         .collect();
+    let frozen = sessions.values().any(|s| {
+        s.phase != SyncPhase::Off && s.last_report.as_ref().is_some_and(|r| r.account_frozen)
+    });
+    // 冻结是哪一种只问唯一判定处（注销进行中 → 正在注销，TDD-18 §4.4）。
+    let erasing = luna_cloud::erasure::frozen_means_erasing();
     SyncOverviewDto {
         gate,
         paused: pause.map(|p| GlobalPauseDto {
@@ -2277,9 +2281,8 @@ fn build_overview(
             purge_after_ms: purge_after as f64,
         }),
         large_paused: None,
-        account_frozen: sessions.values().any(|s| {
-            s.phase != SyncPhase::Off && s.last_report.as_ref().is_some_and(|r| r.account_frozen)
-        }),
+        account_frozen: frozen && !erasing,
+        account_erasing: frozen && erasing,
         vaults,
     }
 }

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::absence::{classify_absence, Absence};
 use crate::error::{Result, VaultError};
+use crate::file_import::is_markdown;
 use crate::vault::{file_mtime_ms, normalize_rel, DeleteMode, Vault};
 use luna_sync_core::hashing::ContentHash;
 
@@ -28,12 +29,6 @@ pub struct SyncFile {
 /// 同步范围里 `.luna/` 下要带上的东西（TDD-12 §10.2 数据范围）：库级设置与随库边车。
 const LUNA_SYNCED_FILE: &str = ".luna/settings.toml";
 const LUNA_SYNCED_DIR: &str = ".luna/sidecars";
-
-fn is_markdown(rel: &str) -> bool {
-    rel.rsplit('.')
-        .next()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-}
 
 /// 同步只碰同步范围内的路径：点开头的路径段一律不碰（`.trash/`、`.obsidian/`、临时文件），
 /// `.luna/` 下只许库级设置与边车。

@@ -5,7 +5,6 @@ import type {
   VoiceInputState,
   VoiceInputStatus,
 } from "../../ipc/bindings";
-import type { TaskStatusKind } from "../../components/TaskStatus";
 
 export type VoicePrimaryAction =
   | { kind: "start"; labelKey: "action.start"; disabled: false }
@@ -98,26 +97,6 @@ export function voiceStatusTone(status: VoiceInputStatus): VoiceStatusTone {
     case "idle":
     default:
       return "ready";
-  }
-}
-
-export function voiceTaskStatusKind(status: VoiceInputStatus): TaskStatusKind {
-  switch (status) {
-    case "recording":
-    case "recognizing":
-    case "landing":
-      return "processing";
-    case "mic_busy":
-      return "needs_action";
-    case "copied_fallback":
-      return "completed";
-    case "error":
-      return "failed";
-    case "cancelled":
-      return "cancelled";
-    case "idle":
-    default:
-      return "idle";
   }
 }
 

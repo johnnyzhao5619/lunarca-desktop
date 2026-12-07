@@ -149,6 +149,7 @@ function overview(vaults: VaultSyncDto[]): SyncOverviewDto {
     read_only: null,
     large_paused: null,
     account_frozen: false,
+    account_erasing: false,
     vaults,
   };
 }

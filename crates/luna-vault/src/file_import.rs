@@ -37,7 +37,7 @@ pub struct ImportReport {
     pub skipped: Vec<(String, ImportSkip)>,
 }
 
-fn is_markdown(name: &str) -> bool {
+pub(crate) fn is_markdown(name: &str) -> bool {
     name.to_lowercase().ends_with(".md")
 }
 

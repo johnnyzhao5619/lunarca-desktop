@@ -526,6 +526,7 @@ fn convert_for_prompter(app: &tauri::AppHandle, path: &Path) -> Result<String, S
                 E::Empty => ("DOC_EMPTY", "doc-import-empty"),
                 E::Encrypted => ("DOC_ENCRYPTED", "doc-import-encrypted"),
                 E::NoTextLayer => ("DOC_NO_TEXT_LAYER", "doc-import-no-text-layer"),
+                E::TooLarge => ("DOC_TOO_LARGE", "doc-import-too-large"),
                 E::Corrupt(_) | E::NeedsSystemHtml => ("DOC_CORRUPT", "doc-import-corrupt"),
             };
             coded_error(app, code, key)
@@ -759,6 +760,7 @@ pub(crate) fn teleprompter_follow_start(
         // 跟读不归档：收尾走不归档分支，不调用此闭包。
         finalize_fn: Box::new(|_, _, _| Ok(String::new())),
         partial_observer: Some(observer),
+        speak_mix: false,
     };
     let started = state.recording.start(
         state.queue_handle(),

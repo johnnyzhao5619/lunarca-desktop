@@ -524,10 +524,10 @@ pub(crate) async fn export_local_knowledge_metrics(
                 },
             )
             .map_err(|status| format!("METRICS_EXPORT_UNAVAILABLE: {status:?}"))?;
-        // **原子提交**（同 `write_atomically` 的抬头）：`fs::write` 先截断再写，中途失败
+        // **原子提交**：`fs::write` 先截断再写，中途失败
         // 留下的是一个长度对不上、格式打不开的文件，而用户手里那份"导出"看上去是存在的。
         // 临时文件与目标同目录——跨卷 rename 直接 `EXDEV` 失败，而导出目录可能在外置卷上。
-        write_atomically(&destination, serialized.as_bytes())
+        luna_vault::atomic::write_atomic(&destination, serialized.as_bytes())
             .map_err(|error| format!("METRICS_EXPORT_FAILED: {error}"))?;
         Ok(KnowledgeMetricsExportOutcomeDto::Exported)
     })
@@ -583,6 +583,7 @@ pub enum WorkspaceMetricSurfaceDto {
     Chat,
     Creator,
     Teleprompter,
+    VoiceClone,
     Apps,
     Trash,
     Settings,
@@ -1350,40 +1351,6 @@ fn enum_wire<T: Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
-/// 临时文件 + rename 的原子提交。
-///
-/// **临时文件必须与目标同目录**：跨卷 `rename` 在 POSIX 上直接 `EXDEV` 失败，而用户
-/// 选的导出目录完全可能在外置卷或网络卷上——把临时文件放系统临时目录的写法在开发机上
-/// 永远测不出来，只在别人的 U 盘上炸。
-///
-/// **写失败不留半截文件**：中途失败就把临时文件删掉，目标位置要么是完整的旧内容、
-/// 要么是完整的新内容。`fs::write` 做不到这一点：它先截断再写，中途失败留下的是一个
-/// 长度对不上、格式打不开的文件，而用户手里那份"导出"看上去是存在的。
-fn write_atomically(destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let dir = destination.parent().unwrap_or_else(|| Path::new("."));
-    let stem = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("export");
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let temporary = dir.join(format!(".{stem}.{}.{unique}.part", std::process::id()));
-    let result = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, destination)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
-
 /// 导出同口径聚合（用户手势打开原生保存对话框）。
 #[tauri::command]
 #[specta::specta]
@@ -1430,7 +1397,7 @@ pub(crate) async fn export_local_workspace_metrics(
         };
         // **原子提交成功之后才返回 exported**：先报成功再写盘，用户会在磁盘上找不到
         // 那个文件；写到一半失败也不能算数——那份文件打不开。
-        write_atomically(&destination, serialized.as_bytes())
+        luna_vault::atomic::write_atomic(&destination, serialized.as_bytes())
             .map_err(|error| format!("WORKSPACE_METRICS_EXPORT_FAILED: {error}"))?;
         Ok(WorkspaceMetricsExportOutcomeDto::Exported {
             row_count: u32::try_from(summary.rows.len()).unwrap_or(u32::MAX),
@@ -1493,6 +1460,7 @@ fn workspace_surface(
         WorkspaceMetricSurfaceDto::Chat => S::Chat,
         WorkspaceMetricSurfaceDto::Creator => S::Creator,
         WorkspaceMetricSurfaceDto::Teleprompter => S::Teleprompter,
+        WorkspaceMetricSurfaceDto::VoiceClone => S::VoiceClone,
         WorkspaceMetricSurfaceDto::Apps => S::Apps,
         WorkspaceMetricSurfaceDto::Trash => S::Trash,
         WorkspaceMetricSurfaceDto::Settings => S::Settings,
@@ -1515,6 +1483,7 @@ fn workspace_surface_dto(
         S::Chat => WorkspaceMetricSurfaceDto::Chat,
         S::Creator => WorkspaceMetricSurfaceDto::Creator,
         S::Teleprompter => WorkspaceMetricSurfaceDto::Teleprompter,
+        S::VoiceClone => WorkspaceMetricSurfaceDto::VoiceClone,
         S::Apps => WorkspaceMetricSurfaceDto::Apps,
         S::Trash => WorkspaceMetricSurfaceDto::Trash,
         S::Settings => WorkspaceMetricSurfaceDto::Settings,
@@ -1786,7 +1755,7 @@ mod workspace_metrics_ipc_tests {
         let empty = body
             .find("WorkspaceMetricsExportOutcomeDto::Empty")
             .expect("空数据要有出口");
-        let write = body.find("write_atomically(").expect("写盘必须是原子提交");
+        let write = body.find("write_atomic(").expect("写盘必须是原子提交");
         let exported = body
             .find("WorkspaceMetricsExportOutcomeDto::Exported")
             .expect("成功要有出口");
@@ -1827,7 +1796,7 @@ mod workspace_metrics_ipc_tests {
             .find("pick_export_destination")
             .expect("导出必须经用户手势打开保存对话框");
         let snapshot = body.find(".export(").expect("找不到取快照那一步");
-        let write = body.find("write_atomically(").expect("写盘必须是原子提交");
+        let write = body.find("write_atomic(").expect("写盘必须是原子提交");
         let exported = body
             .find("KnowledgeMetricsExportOutcomeDto::Exported")
             .expect("成功要有出口");
@@ -1841,48 +1810,18 @@ mod workspace_metrics_ipc_tests {
         assert!(!body.contains("std::fs::write("), "非原子写会留下半截文件");
     }
 
-    /// 全文件不得再出现裸的 `std::fs::write` 导出：解药已经在场，留一处不用就是
-    /// 亲手制造"同一件事两种写法"。
+    /// 全文件不得再出现裸的 `std::fs::write` 导出，也不得另写一份原子提交。
     #[test]
     fn no_export_in_this_file_writes_without_an_atomic_commit() {
         let source = crate::ipc::source_without_tests(include_str!("metrics.rs"));
         assert!(
             !source.contains("std::fs::write("),
-            "度量导出必须一律走 write_atomically"
+            "度量导出必须一律走 luna_vault::atomic::write_atomic"
         );
-        assert_eq!(
-            source.matches("fn write_atomically(").count(),
-            1,
-            "原子提交只能有一份实现"
+        assert!(
+            !source.contains("fn write_atomic"),
+            "原子提交只用 luna_vault 那一份"
         );
-    }
-
-    /// 原子提交：目标位置要么是完整的旧内容、要么是完整的新内容，中途失败不留半截。
-    #[test]
-    fn an_atomic_write_replaces_the_target_or_leaves_it_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let destination = dir.path().join("export.json");
-        std::fs::write(&destination, b"old contents").unwrap();
-
-        super::write_atomically(&destination, b"new contents").unwrap();
-        assert_eq!(std::fs::read(&destination).unwrap(), b"new contents");
-        // 临时文件不留在用户选的目录里。
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name != "export.json")
-            .collect();
-        assert!(leftovers.is_empty(), "导出目录里留下了残渣：{leftovers:?}");
-    }
-
-    #[test]
-    fn a_write_that_cannot_be_created_leaves_nothing_behind() {
-        // 目录不存在 ⇒ 临时文件建不出来 ⇒ 如实报错，且不在任何地方留下半截文件。
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("nope").join("export.json");
-        assert!(super::write_atomically(&missing, b"payload").is_err());
-        assert!(!missing.exists());
-        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
     /// CSV 的固定列逐字对上 §2.1，且**取值走 serde 的 wire 值而不是 `Debug`**。

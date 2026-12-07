@@ -35,11 +35,11 @@
     "use_sample": "Use the sample",
     "placeholder": "Open and edit your note after transcription.",
     "processing": "Transcribing on this device…",
-    "saved": "Your note is ready to edit.",
+    "saved": "Your first note is saved",
     "save_to": "Save to {{path}}",
     "change_folder": "Change location",
     "transcribe": "Transcribe on this device",
-    "continue": "Continue in workspace",
+    "continue": "Open workspace",
     "vault_changed": "The vault changed. Open the original vault to view the task.",
     "open_vault": "Open an existing vault",
     "other_tasks": "Other tasks",
@@ -48,7 +48,11 @@
     "prepare_recording_hint": "Check your microphone and computer audio before your first meeting.",
     "one_file": "Drop one audio file at a time.",
     "action_error": "Could not complete this action. Try again.",
-    "import_error": "Transcription did not finish. Check the audio or try again."
+    "import_error": "Transcription did not finish. Check the audio or try again.",
+    "welcome_hint": "Jump into your workspace or try transcribing a recording.",
+    "save_blocked": "Your edits haven’t been saved. Check the editor before leaving this page.",
+    "open_result_hint": "Open your workspace to keep editing this note.",
+    "recording_details": "Source audio and file options"
   },
   "title": "Welcome to Lunarca",
   "action": {

@@ -16,9 +16,9 @@ import type { Extension } from "@codemirror/state";
 import type { EditorHost, PropertyResult, PropertyRules, PropertySkip } from "@lunarca/editor-core/editor-host";
 import { webMarkdownHost } from "../../lib/markdown-host";
 import { WorkerError, type WorkerClient } from "../../worker/worker-client";
-import { UploadReporter, uploadExtension, uploadPicked, type UploadTarget } from "../media/upload-extension";
+import { UploadReporter, uploadExtension, uploadPicked, type UploadDeps, type UploadTarget } from "../media/upload-extension";
 import { webReadingVault } from "../reader/web-reading-vault";
-import { toggleTabFocusMode } from "./tab-focus-mode";
+import { toggleTabFocusMode } from "@lunarca/editor-core/tab-focus-mode";
 import { webEditorUi } from "./web-editor-ui";
 
 export interface WebEditorHost extends EditorHost {
@@ -27,9 +27,9 @@ export interface WebEditorHost extends EditorHost {
   /** 拖入与粘贴上传的进展（工作区据此写明正在上传、为什么没传上）。 */
   uploads: UploadReporter;
   /** 编辑器的拖入与粘贴上传（放进 `afterCompletions` 插槽）。 */
-  uploadExtension(target: UploadTarget): Extension;
+  uploadExtension(target: UploadTarget, fileId: () => string): Extension;
   /** 「插入附件」选中的文件：上传后返回链接（与拖入同一条路）。 */
-  uploadFiles(target: UploadTarget, files: readonly File[]): Promise<string[]>;
+  uploadFiles(target: UploadTarget, files: readonly File[], fileId: string): Promise<string[]>;
 }
 
 /** 属性面板能如实说明的原因码（Rust `EditSkip` 的稳定码）。 */
@@ -69,6 +69,9 @@ export function webEditorHost(client: WorkerClient): WebEditorHost {
   const listeners = new Set<() => void>();
   let generation = 0;
   const uploads = new UploadReporter();
+  function uploadDeps(fileId: string): UploadDeps {
+    return { call: (cmd, args) => client.call(cmd, args), report: (status) => uploads.report(fileId, status) };
+  }
   return {
     markdown: webMarkdownHost,
     vault: {
@@ -111,7 +114,7 @@ export function webEditorHost(client: WorkerClient): WebEditorHost {
       for (const listener of listeners) listener();
     },
     uploads,
-    uploadExtension: (target) => uploadExtension({ call: (cmd, args) => client.call(cmd, args), report: uploads.report }, target),
-    uploadFiles: (target, files) => uploadPicked({ call: (cmd, args) => client.call(cmd, args), report: uploads.report }, target, files),
+    uploadExtension: (target, fileId) => uploadExtension(() => uploadDeps(fileId()), target),
+    uploadFiles: (target, files, fileId) => uploadPicked(uploadDeps(fileId), target, files),
   };
 }

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { commandMock, emitEvent, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { registerEditorSave } from "../editor/editor-save-guard";
 import { FirstTaskScreen } from "./FirstTaskScreen";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
@@ -85,4 +86,40 @@ it("allows reminders for the active task with the bound vault and task ID", asyn
   fireEvent.click(toggle);
   await waitFor(() => expect(commandMock("onboardingSetTaskNotification")).toHaveBeenCalledWith("12", root, true));
   expect(commandMock("openPermissionSettings")).not.toHaveBeenCalled();
+});
+
+it("enters directly without transcribing or requesting permissions", async () => {
+  const enter = setup();
+  const button = screen.getByRole("button", { name: t("onboarding:first_screen.continue") });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(enter).toHaveBeenCalledTimes(1));
+  expect(commandMock("onboardingTranscribeFirst")).not.toHaveBeenCalled();
+  expect(commandMock("requestPermission")).not.toHaveBeenCalled();
+});
+
+it("allows entering the workspace after the task has been queued", async () => {
+  const enter = setup();
+  const transcribe = screen.getByRole<HTMLButtonElement>("button", { name: t("onboarding:first_screen.transcribe") });
+  await waitFor(() => expect(transcribe.disabled).toBe(false));
+  fireEvent.click(transcribe);
+  await waitFor(() => expect(commandMock("onboardingTranscribeFirst")).toHaveBeenCalledOnce());
+  act(() => emitEvent("processingQueue", { items: [{ id: "12", status: { state: "queued" } }] }));
+  const open = screen.getByRole<HTMLButtonElement>("button", { name: t("onboarding:first_screen.continue") });
+  await waitFor(() => expect(open.disabled).toBe(false));
+  fireEvent.click(open);
+  await waitFor(() => expect(enter).toHaveBeenCalledWith(undefined));
+  expect(commandMock("onboardingTranscribeFirst")).toHaveBeenCalledOnce();
+});
+
+it("stays on the page and explains a blocked editor save", async () => {
+  const enter = setup();
+  const unregister = registerEditorSave(async () => false);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: t("onboarding:first_screen.continue") }));
+    expect((await screen.findByRole("alert")).textContent).toBe(t("onboarding:first_screen.save_blocked"));
+    expect(enter).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
 });

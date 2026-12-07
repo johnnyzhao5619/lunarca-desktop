@@ -96,6 +96,19 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
     expect(zhFailure.ACCOUNT_FROZEN).not.toBe(zhFailure.QUOTA_EXHAUSTED);
   });
 
+  it("账户正在注销（TDD-18 §4.4）去注销进度，不说付款、不给升级或购买", () => {
+    const erasing = failureGuidance("ACCOUNT_ERASING");
+    expect(erasing?.route).toBe("settings://account/deletion");
+    expect(erasing?.labelKey).toBe("common:failure.action.open_deletion");
+    expect(billingGuidance("ACCOUNT_ERASING")).toBeNull();
+    const zhFailure = zh.failure as Record<string, unknown>;
+    const enFailure = en.failure as Record<string, unknown>;
+    expect(zhFailure.ACCOUNT_ERASING).toMatch(/正在注销/);
+    expect(String(zhFailure.ACCOUNT_ERASING)).not.toMatch(/拒付|付款争议|联系支持/);
+    expect(String(enFailure.ACCOUNT_ERASING)).not.toMatch(/dispute|contact support/i);
+    expect(zhFailure.ACCOUNT_ERASING).not.toBe(zhFailure.ACCOUNT_FROZEN);
+  });
+
   it("撞上自设的本月预付上限（纵切 3 C4）去调整上限，且没有「升级」——那是用户自己写下的预算", () => {
     const capped = failureGuidance("SPEND_CAP_REACHED");
     expect(capped?.route).toBe("settings://account/spend_cap");

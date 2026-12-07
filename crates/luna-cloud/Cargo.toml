@@ -52,6 +52,8 @@ chrono = { workspace = true }
 # 能力提示词集合与注册表（目录验签后装进进程级注册表，ADR-050）。凭据不在本 crate 落盘：
 # 存储由宿主注入（`CredentialStoreFactory`，本机保险箱，TDD-12 §2），本 crate 不碰系统钥匙串。
 luna-core = { path = "../luna-core" }
+# 接入层的线上形状（ADR-181）：「已连接的应用」与会议分身的类型只取这一份；`specta` 让它们原样进前端绑定。
+luna-access-schema = { path = "../luna-access-schema", features = ["specta"] }
 
 tauri = { workspace = true }
 tauri-specta = { workspace = true }

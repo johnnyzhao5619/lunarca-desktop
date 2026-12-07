@@ -211,6 +211,19 @@ export const WORKSPACE_IA = [
     anchor: false,
   },
   {
+    // 语音克隆空间（PRD-22-001）：训练与测试两个页签（阶段一）；没有侧栏。归一方应用「语音克隆」，
+    // 安装后才出现。
+    space: "voice_clone",
+    surface: "canvas",
+    labelKey: "nav.voiceClone",
+    slot: "primary",
+    sections: [],
+    defaultSection: null,
+    hasSidebar: false,
+    hiddenByDefault: true,
+    anchor: false,
+  },
+  {
     // 「应用」（ADR-165 ⑤）：一方应用的列表与详情、启用与停用。贴底在回收站之上。
     space: "apps",
     surface: "canvas",

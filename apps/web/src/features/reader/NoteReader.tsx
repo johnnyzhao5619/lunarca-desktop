@@ -36,7 +36,7 @@ export function NoteReader({ client, file, revision }: NoteReaderProps) {
   if (assetKind === "image") {
     return (
       <section className="luna-web-reader__image">
-        <ImageFile key={revision} client={client} file={file} />
+        <ImageFile key={JSON.stringify([file.file_id, file.path, revision])} client={client} file={file} />
         <DownloadButton client={client} file={file} />
       </section>
     );
@@ -95,7 +95,10 @@ function DownloadButton({ client, file }: { client: WorkerClient; file: FileSumm
 
 /** 直接打开的一张图（不是笔记里的图）：以它自己为锚、按文件名解析回它本身。 */
 function ImageFile({ client, file }: { client: WorkerClient; file: FileSummary }) {
+  const { t } = useTranslation("web");
+  const [attempt, setAttempt] = useState(0);
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
     let created: string | null = null;
@@ -108,12 +111,26 @@ function ImageFile({ client, file }: { client: WorkerClient; file: FileSummary }
           void client.call("release_asset", { url: next }).catch(() => {});
         }
       },
-      () => {},
+      () => { if (active) setFailed(true); },
     );
     return () => {
       active = false;
       if (created) void client.call("release_asset", { url: created }).catch(() => {});
     };
-  }, [client, file.path, file.name]);
-  return url ? <img className="luna-web-reader__picture" src={url} alt={file.name} /> : null;
+  }, [client, file.path, file.name, attempt]);
+  if (failed) {
+    return (
+      <>
+        <p className="luna-web-error" role="alert">{t("reader.imageFailed", { name: file.name })}</p>
+        <button className="luna-web-button" type="button" onClick={() => {
+          setFailed(false);
+          setUrl(null);
+          setAttempt((n) => n + 1);
+        }}>{t("common.retry")}</button>
+      </>
+    );
+  }
+  return url
+    ? <img className="luna-web-reader__picture" src={url} alt={file.name} onError={() => setFailed(true)} />
+    : <p role="status">{t("reader.loading")}</p>;
 }

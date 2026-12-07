@@ -55,11 +55,13 @@
       "switch_local": "Switch to an on-device model",
       "upgrade": "Upgrade or buy credits",
       "open_spend_cap": "Adjust spending cap",
-      "open_free_quota": "See free quota details"
+      "open_free_quota": "See free quota details",
+      "open_deletion": "View deletion progress"
     },
     "QUOTA_EXHAUSTED": "Not enough server quota, so this request never started — nothing was consumed and nothing half-finished was left behind. Check remaining amounts and reset time under Account › Subscription & usage, then retry once you have more, or switch to an on-device model.",
     "CAPABILITY_NOT_ALLOWED": "Your organization has not enabled this capability on the server — retrying will not help. Switch to an on-device model, or ask your administrator if you need the server.",
     "ACCOUNT_FROZEN": "Your account is read-only because of a payment dispute, so the server has paused chat, translation and transcription — retrying or upgrading will not help. Your data is not affected; contact support to resolve it, and use on-device models in the meantime.",
+    "ACCOUNT_ERASING": "Your account is being deleted: we're asking the voice providers to delete your voices, and chat, translation and transcription are paused until that finishes. This isn't a payment issue — you can follow the deletion progress in your account settings, and use on-device models in the meantime.",
     "SPEND_CAP_REACHED": "You've reached the monthly prepaid spending cap you set, so this request didn't start and nothing was consumed. Subscription-included quota isn't affected by the cap. Adjust the cap under Account › Subscription & usage, or switch to an on-device model in the meantime.",
     "ALREADY_PROCESSED": "The server already accepted this request (still running, or finished with a result that cannot be replayed). This attempt’s output is gone; send a new request instead.",
     "RATE_LIMITED": "The service is temporarily rate-limiting requests. Wait for the indicated window and retry.",

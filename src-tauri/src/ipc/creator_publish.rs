@@ -186,28 +186,29 @@ pub(crate) fn creator_publish_sources(
 /// `home` 不是视频项目主页、批量转写不可用时返回错误。
 #[tauri::command]
 #[specta::specta]
-#[allow(clippy::needless_pass_by_value)]
-pub(crate) fn creator_import_final_cut(
+pub(crate) async fn creator_import_final_cut(
     app: tauri::AppHandle,
     window: tauri::Window,
-    state: tauri::State<'_, AppState>,
     home: String,
     paths: Vec<String>,
 ) -> Result<u32, String> {
-    let folder = project_folder(&home).to_owned();
-    let is_project = state.with_vault(window.label(), |vault| {
-        Ok(vault
-            .read(&home)
-            .is_ok_and(|doc| doc.meta.note_type == NoteType::VideoProject))
-    })?;
-    if folder.is_empty() || !is_project {
-        return Err(coded_error(
-            &app,
-            "CREATOR_NOT_A_PROJECT",
-            "creator-not-a-project",
-        ));
-    }
-    super::transcribe::enqueue_media_imports(&app, &state, paths, Some(folder), None)
+    super::transcribe::on_blocking_pool(app, move |app, state| {
+        let folder = project_folder(&home).to_owned();
+        let is_project = state.with_vault(window.label(), |vault| {
+            Ok(vault
+                .read(&home)
+                .is_ok_and(|doc| doc.meta.note_type == NoteType::VideoProject))
+        })?;
+        if folder.is_empty() || !is_project {
+            return Err(coded_error(
+                app,
+                "CREATOR_NOT_A_PROJECT",
+                "creator-not-a-project",
+            ));
+        }
+        super::transcribe::enqueue_media_imports(app, state, paths, Some(folder), None)
+    })
+    .await
 }
 
 /// 发布包字幕一次出齐（PRD-19-018~020）：原文、译文、双语三份（没有译文就只有原文），可选每份

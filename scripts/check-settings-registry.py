@@ -2,8 +2,7 @@
 """设置注册表一致性校验（注册表 ↔ 双语文案 ↔ 前端信息架构）。
 
 事实源是代码侧 settings registry（crates/luna-config）。本脚本由 CI 调用，漂移即红。
-曾经还拿注册表去对产品规格里的设置总表（原第 1、5 项）；规格不随本仓分发后，
-那两项随之移除——剩下的都是代码与代码之间的一致性，不依赖任何文档。
+校验的都是代码与代码之间的一致性，不依赖任何文档。
 
 用法：
     python3 scripts/check-settings-registry.py <settings-registry.json> [<locales 目录>]
@@ -32,7 +31,7 @@
      全部用例都不会红
      （条目形如 `<组>: { … <XxxPanel …> }`），否则等于声明了一个永远空白的分组。
  10) 同义词（`<i18n_key>_aliases` 与 `group_aliases.<页>`）中英**成对**在场：只译一半时
-     搜索会在一种语言下悄悄失灵，而两边的 key 集合此前没有任何一处比对过。
+     搜索会在一种语言下悄悄失灵。
  11) **分段控件的选项标签在中英两份真实文案下都排得下**：控件列定宽（16rem），四个标签
      里只要有一个是短语就会换行成两排，而这只有真机截图看得见——中文排得下、英文裂开
      是常态（"Extra large"）。判据认**标签总长**，不认选项个数。
@@ -41,8 +40,7 @@
      正是简易层刻意藏起来的概念（VAD 判据、文件名模板、签名公钥），压短等于把话说不清。
  13) `ordered_multi_select` 必须导出**非空** `options`，且 `min`/`max` 在场且成立
      （`1 <= min <= max`）。第 7b 条的选项 i18n 校验是**遍历 `options`** 的：导出为空数组
-     时它对该项一条都不检查，静静地全绿——`export_settings_registry.rs` 的 `options`
-     此前只 match 了 `Select`，五个创建动作 id 的标签因此从未被校验过。这条把"空跑"
+     时它对该项一条都不检查，静静地全绿（导出侧漏 match 一种控件就会这样）。这条把"空跑"
      本身变成失败。
 """
 
@@ -128,8 +126,8 @@ def validate_ordered_multi_select(settings: list[dict]) -> list[str]:
     """校验项 10：有序多选必须真的导出选项与上下限。
 
     这一条守的是**另一条校验会不会空跑**。第 7b 条按 `options` 遍历检查选项 i18n；导出
-    侧漏掉一种控件时，`options` 是空数组，7b 对它一条都不检查而全绿——五个创建动作 id
-    的中英标签因此从未被校验过，少一条的表现是设置页下拉里蹦出裸取值 `text_quick_note`。
+    侧漏掉一种控件时，`options` 是空数组，7b 对它一条都不检查而全绿——少一条标签的表现
+    是设置页下拉里蹦出裸取值（如 `text_quick_note`）。
 
     `min`/`max` 同理：控件按它们决定"还能不能加/还能不能删"（TDD-05 §7.5a）。导出面上
     没有它们，前端就只能在自己那边写一份 2/4——而那份必然先陈旧。
@@ -287,9 +285,8 @@ def validate_segmented_labels(
 ) -> list[str]:
     """分段控件的选项标签在**每一种语言**下都要排得下（PRD-09-070 ⑤b）。
 
-    `SelectStyle` 的判据是「≤ 4 个**短**标签」，而"短"此前没有任何一处量过：
-    「配色主题」的选项名里塞了「（暖调 + 月光金）」、英文字幕字号是 "Extra large"，
-    两者都把控件挤成两排——headless 全绿，只有真机截图看得见。
+    `SelectStyle` 的判据是「≤ 4 个**短**标签」，"短"必须被量：选项名里带括注、或英文
+    标签是 "Extra large" 这类短语时，控件会挤成两排——headless 全绿，只有真机截图看得见。
     **判据认标签总宽，不认选项个数**：四个短标签排得下，三个里有一个是短语就排不下。
     """
     segmented = set()
@@ -366,7 +363,7 @@ DESC_PRESENTATIONS = ("inline", "disclosure", "label_only")
 
 
 def validate_desc_presentation(settings: list[dict]) -> list[str]:
-    """设置说明的呈现方式由注册表逐键声明（PRD-09-084 / TDD-07 §4.1b，2026-10-08 D1）。
+    """设置说明的呈现方式由注册表逐键声明（PRD-09-084 / TDD-07 §4.1b）。
 
     每个渲染为设置行的键都必须带一个合法取值——缺失时前端只能自己猜（按长度、按前缀），
     那正是这条契约要杜绝的事。说明文案本身是否双语在场仍由 §7a 管：不常显的说明照样是
@@ -864,8 +861,7 @@ def run_self_test() -> int:
             False,
         ),
         (
-            # 注释里提到那个控件是**解释**，不是违规。这条判据的第一版正是栽在这里：
-            # 承载该键的文件在头注里写着它此前为什么错，于是门禁把自己判红了。
+            # 注释里提到那个控件是**解释**，不是违规：判据只读代码，不读注释。
             "a comment explaining the old defect is not a defect",
             [panel_row],
             {
@@ -1036,8 +1032,7 @@ def stale_snapshot_reason(registry_path: str) -> str | None:
         cargo run -p luna-app --bin export-settings-registry > target/settings-registry.json
         python3 scripts/check-settings-registry.py target/settings-registry.json …
     漏掉第一行时第二行**照样通过**——它验的是上一次留下的快照，而那份快照可能已经与
-    注册表差了好几批改动。这不是假想：2026-08-08 就发生过一次，连续几批的「校验通过」
-    验的都是陈旧数据，而没有任何东西会因此变红。
+    注册表差了好几批改动——「校验通过」验的是陈旧数据，而没有任何东西会因此变红。
 
     故这里自己比一次时间戳。不在脚本里直接跑 cargo——那会让一个纯文本校验脚本变成
     需要完整 Rust 工具链才能运行的东西。
@@ -1079,9 +1074,8 @@ NATIVE_CONTROL_MARKERS = ('type="checkbox"',)
 def strip_ts_comments(source: str) -> str:
     """剥掉 TS/TSX 的注释，保留字符串字面量。
 
-    判据必须读**代码**而不是全文：这条门禁的第一版栽在自己身上——`TranscriptionConsentRow`
-    的头注里写着 `type="checkbox"`（在解释它此前为什么错），于是基线当场红。同一类问题
-    在本仓出现过（守护读全文会被注释里的类名喂饱）。
+    判据必须读**代码**而不是全文：注释里解释某个控件时会写出 `type="checkbox"`，
+    读全文的守护会被注释喂饱而误报。
 
     走一遍字符状态机而不是正则：`settings://provider_model/...` 这种 URL 里有 `//`，
     正则版会把那一行的后半截当注释吃掉，而那半截里正好有 key。

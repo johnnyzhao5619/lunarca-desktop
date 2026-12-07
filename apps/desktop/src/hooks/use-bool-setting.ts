@@ -37,10 +37,6 @@ export function useBoolSetting(key: string, fallback: boolean): boolean {
   return useSettingValue(key, fallback, (current) => (current.kind === "bool" ? current.value : undefined));
 }
 
-export function useStringListSetting(key: string, fallback: readonly string[]): readonly string[] {
-  return useSettingValue(key, fallback, (current) => (current.kind === "string_list" ? current.value : undefined));
-}
-
 export function useStringSetting(key: string, fallback: string): string {
   return useSettingValue(key, fallback, (current) => (current.kind === "str" ? current.value : undefined));
 }

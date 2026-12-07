@@ -184,6 +184,10 @@ use creator_swipe::*;
 use doc_import::*;
 use web_clip::*;
 mod teleprompter;
+mod voice_clone;
+mod voice_clone_phrases;
+mod voice_clone_preview;
+mod voice_clone_twin;
 use creator::*;
 use creator_channel::*;
 use creator_distribute::*;
@@ -193,6 +197,12 @@ use creator_sources::*;
 pub(crate) use popup::read_clipboard_text;
 use teleprompter::*;
 pub(crate) use teleprompter::{mark_from_hotkey, send_text_to_teleprompter, TELEPROMPTER_LABEL};
+pub(crate) use voice_clone::training_snapshot as voice_clone_training_snapshot;
+pub(crate) use voice_clone::voice_clone_external_activity;
+use voice_clone::*;
+use voice_clone_phrases::*;
+use voice_clone_preview::*;
+use voice_clone_twin::*;
 mod glossary;
 use glossary::*;
 /// 信任锚：导入组织配置文件 / 确认一次变更（ADR-060、ADR-071）。
@@ -224,6 +234,7 @@ mod interop;
 mod recipes;
 mod template_insert;
 use recipes::*;
+pub(crate) mod oauth_approval;
 pub(crate) mod template_library;
 pub(crate) mod template_market;
 mod vault_links;
@@ -234,6 +245,7 @@ use duplicate::*;
 use exclusions::*;
 use file_import::*;
 use interop::*;
+use oauth_approval::*;
 use template_insert::*;
 use template_library::*;
 use template_market::*;
@@ -1374,6 +1386,8 @@ pub struct UsageRecordDto {
     pub audio_seconds: Option<f32>,
     pub tokens_in: Option<u32>,
     pub tokens_out: Option<u32>,
+    /// 语音合成的字符数；其余能力与这一列出现之前的历史行为 `null`。
+    pub characters: Option<u32>,
     pub est_cost_minor: Option<String>,
     pub terminal_status: String,
     /// 触顶收尾时是哪一道闸（`caller` / `upstream` / `absolute`）；`null` = 自然写完。
@@ -1415,6 +1429,7 @@ impl From<luna_core::UsageRecord> for UsageRecordDto {
             audio_seconds: record.usage.audio_seconds,
             tokens_in: record.usage.tokens_in,
             tokens_out: record.usage.tokens_out,
+            characters: record.usage.characters,
             est_cost_minor: record
                 .usage
                 .est_cost
@@ -1922,6 +1937,9 @@ pub enum JobErrorCodeDto {
     /// 账户因付款争议被冻结为只读（服务端 403 `account_frozen`，纵切 3 C3）。不可重试；
     /// 下一步是联系支持，不给「升级」。
     AccountFrozen,
+    /// 账户正在注销、供应商侧声线还没清完（服务端同样回 403 `account_frozen`，TDD-18 §4.4）。
+    /// 不可重试；不是付款问题，下一步是看注销进度。只由 `luna_cloud::erasure` 从冻结投影而来。
+    AccountErasing,
     /// 撞上用户自设的本月预付上限（服务端 402 `spend_cap_reached`，纵切 3 C4）。不可重试；
     /// 下一步是调整上限，不给「购买」。
     SpendCapReached,
@@ -1970,6 +1988,10 @@ impl From<&luna_core::JobError> for JobErrorCodeDto {
             JobError::ResourceExhausted { .. } => Self::ResourceExhausted,
             JobError::QuotaExhausted { .. } => Self::QuotaExhausted,
             JobError::CapabilityNotAllowed { .. } => Self::CapabilityNotAllowed,
+            // 冻结在用户眼里是哪一种只问唯一判定处（注销进行中 → 正在注销）。
+            JobError::AccountFrozen { .. } if luna_cloud::erasure::frozen_means_erasing() => {
+                Self::AccountErasing
+            }
             JobError::AccountFrozen { .. } => Self::AccountFrozen,
             JobError::SpendCapReached { .. } => Self::SpendCapReached,
             JobError::FreeQuotaWithheld { .. } => Self::FreeQuotaWithheld,
@@ -2587,6 +2609,9 @@ pub struct AppState {
     /// 背后是本机 whisper、服务端实时通道还是两者的降级组合（ADR-038）。
     /// `None` = 既没有本地模型也没有服务端通道（录音降级为纯录音）。
     asr_provider: StreamAsrCache,
+    /// 语音合成 Provider（与 `provider_registry` 内同一 `Arc`）：测试模式经 `register_speech` 拿会话
+    /// 句柄再提交 Speak Job，登记与执行必须落在同一个实例上（TDD-18 §6.3）。`None` = 此刻不可用。
+    speak_provider: Arc<Mutex<Option<Arc<luna_provider::speak_cloud::CloudSpeakProvider>>>>,
     /// 本机实时档 whisper（可能同时是降级组合的兜底腿）。按权重路径缓存。
     local_asr: LocalAsrCache,
     /// 外发闸：严格本地时**当场**掐断正在进行的云端会话（装配时不构造只管新会话）。
@@ -2775,6 +2800,9 @@ pub struct AppState {
     /// 待主窗工作区落地的导航（[`workspace::request_workspace_navigation`] 存、
     /// [`workspace::take_pending_navigation`] 取即清）。
     pending_navigation: workspace::PendingNavigation,
+    /// 待处理的「在 Lunarca 中批准」请求（TDD-19 §6，[`oauth_approval`]）：界面关掉或浏览器已打开
+    /// 完成页时清掉。
+    pending_approval: oauth_approval::PendingApproval,
     /// 工件下载接缝（TDD-14 §3.2 ②）：模型安装的「取字节到本地文件」层。装配点在
     /// `ipc/providers.rs`（默认直连实现）；官方构建装配期可替换为制品面实现。
     artifact_fetcher: Arc<dyn crate::artifact_fetcher::ArtifactFetcher>,
@@ -2971,6 +2999,13 @@ impl AppState {
         } else {
             ServerOffer::NotAllowed
         }
+    }
+
+    /// `/capabilities` **显式**宣告了这项能力吗（不知道 = 没有）。与 [`Self::server_serves`] 的
+    /// 「不知道 = 肯」相反：语音合成只有显式宣告才算（TDD-18 §6.2）。
+    pub(crate) fn server_declares(&self, capability: &str) -> bool {
+        self.cloud_deployment()
+            .is_some_and(|facts| facts.serves(capability))
     }
 
     /// 服务器肯为这个账户跑这项能力吗（见 [`Self::server_offer`]）。
@@ -3269,6 +3304,12 @@ impl AppState {
     #[must_use]
     pub fn popup_blur(&self) -> &Mutex<PopupBlurState> {
         &self.popup_blur
+    }
+
+    /// 系统朗读控制器（语音克隆的发声仲裁要先停它，TDD-18 §6.4 ⑤）。
+    #[must_use]
+    pub(crate) fn tts_controller(&self) -> &crate::tts::TtsController {
+        &self.tts
     }
 
     #[must_use]
@@ -4334,6 +4375,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             render_template_for_insert,
             vault_link_pending,
             vault_link_done,
+            oauth_approval_pending,
+            oauth_approval_decide,
+            oauth_approval_reopen,
+            oauth_approval_dismiss,
             vault_note_link,
             external_rename_prompt,
             repair_external_renames,
@@ -4351,6 +4396,49 @@ pub fn builder() -> Builder<tauri::Wry> {
             app_update,
             app_release_check,
             app_release_install,
+            voice_clone_state,
+            voice_clone_setup_complete,
+            voice_clone_training_state,
+            voice_clone_training_record_start,
+            voice_clone_training_record_stop,
+            voice_clone_training_discard,
+            voice_clone_training_keep_clipped,
+            voice_clone_training_preview,
+            voice_clone_training_preview_stop,
+            voice_clone_training_submit,
+            voice_clone_training_refresh,
+            voice_clone_training_watch,
+            voice_clone_training_remove_failed,
+            voice_clone_voice_delete,
+            voice_clone_training_clear,
+            voice_clone_training_unsubmitted,
+            voice_clone_preview_enter,
+            voice_clone_preview_leave,
+            voice_clone_preview_state,
+            voice_clone_preview_say,
+            voice_clone_preview_stop,
+            voice_clone_history_play,
+            voice_clone_history_delete,
+            voice_clone_history_save,
+            voice_clone_phrases_list,
+            voice_clone_phrases_add,
+            voice_clone_phrases_update,
+            voice_clone_phrases_remove,
+            voice_clone_phrases_move,
+            voice_clone_phrases_fill,
+            voice_clone_twin_state,
+            voice_clone_twin_open,
+            voice_clone_twin_end,
+            voice_clone_twin_select,
+            voice_clone_twin_edit,
+            voice_clone_twin_speak,
+            voice_clone_twin_discard,
+            voice_clone_twin_stop,
+            voice_clone_twin_set_auto,
+            voice_clone_twin_panel,
+            voice_clone_twin_disclosure,
+            voice_clone_twin_connect_watch,
+            voice_clone_open_install_link,
             app_release_startup_check_prompt,
             app_release_answer_startup_check,
             workspace_rail_layout,
@@ -4657,6 +4745,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             ModelDownloadProgress,
             StorageRelocationProgress,
             VaultLinkReceived,
+            OAuthApprovalReceived,
             AccountChanged,
             KnowledgeMetricsAvailabilityChanged,
             WorkspaceMetricsAvailabilityChanged,
@@ -4669,7 +4758,11 @@ pub fn builder() -> Builder<tauri::Wry> {
             VoiceInputHudOpened,
             crate::resource_monitor::ResourceUsage,
             crate::processing_queue::ProcessingQueueEvent,
-            crate::tts::TtsStateChanged
+            crate::tts::TtsStateChanged,
+            crate::voice_clone::VoiceCloneStateChanged,
+            crate::voice_clone::training::TrainingSnapshot,
+            crate::voice_clone::preview_runtime::PreviewSnapshot,
+            crate::voice_clone::twin_runtime::TwinSnapshot
         ])
 }
 
@@ -5428,6 +5521,35 @@ mod tests {
     /// 会话被拒的投影与 `JobError::code()` 逐字一致（TDD-01 §2.4）：前端按 DTO 选修复深链，
     /// 用量账本按 `code()` 记 `error_code`——两处各说各的，账本里就会出现一个界面上从未
     /// 显示过的码。
+    /// 推理失败码出口（TDD-18 §4.4）：注销进行中的冻结投影成 `ACCOUNT_ERASING`，其余时候照旧。
+    #[test]
+    fn a_frozen_job_failure_reads_as_erasing_while_the_account_is_being_deleted() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                luna_cloud::erasure::set_erasing(false);
+            }
+        }
+        let _reset = Reset;
+        let error = luna_core::JobError::AccountFrozen {
+            provider: luna_core::ProviderId::from("lunarca-cloud"),
+        };
+        luna_cloud::erasure::set_erasing(false);
+        assert_eq!(
+            JobErrorCodeDto::from(&error),
+            JobErrorCodeDto::AccountFrozen
+        );
+        luna_cloud::erasure::set_erasing(true);
+        assert_eq!(
+            JobErrorCodeDto::from(&error),
+            JobErrorCodeDto::AccountErasing
+        );
+        assert_eq!(
+            serde_json::to_string(&JobErrorCodeDto::AccountErasing).unwrap(),
+            "\"ACCOUNT_ERASING\""
+        );
+    }
+
     #[test]
     fn session_rejection_projects_to_the_same_code_as_the_ledger() {
         let error = luna_core::JobError::Unauthorized {

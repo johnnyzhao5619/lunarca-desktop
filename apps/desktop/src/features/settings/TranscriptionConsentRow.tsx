@@ -29,14 +29,6 @@ export const BLOCKER_COPY: Record<TranscriptionServerBlocker, string> = {
   server_not_configured: "compute_card.reason.server_not_configured",
 };
 
-/**
- * 转写此刻是不是在服务端跑——从 Rust 下发的 `routes` 里取而不是另存一个布尔：
- * 位置与理由必须来自同一条记录，否则开关与它旁边那句「为什么」会各说各的。
- */
-export function transcriptionOnServer(status: ComputeStatusDto): boolean {
-  return status.routes.find((route) => route.capability === "transcription")?.location === "server";
-}
-
 export function TranscriptionConsentRow({
   status,
   spec,

@@ -16,6 +16,7 @@
     "transcripts": "转写",
     "creator": "创作",
     "teleprompter": "提词器",
+    "voiceClone": "语音克隆",
     "apps": "应用",
     "sectionNav": "二级分区",
     "section": {
@@ -513,6 +514,7 @@
       "locked": "同步：取不到密钥",
       "readOnly": "同步：只读",
       "accountFrozen": "同步：上传已暂停",
+      "accountErasing": "同步：账户正在注销",
       "offline": "同步：离线",
       "error": "同步出错",
       "paused": "同步已暂停",
@@ -2209,7 +2211,8 @@
       "microphone": "在你点了之后使用麦克风",
       "network": "在你操作时联网（严格本地模式下不联网）",
       "ai": "调用 AI（按你的算力设置，本机优先）",
-      "external_programs": "在本机运行开源下载工具"
+      "external_programs": "在本机运行开源下载工具",
+      "voice_clone": "用你本人的录音做出「我的声音」，并用它说出你确认的句子"
     },
     "progress": {
       "installing": "正在安装…",
@@ -2320,6 +2323,52 @@
           "title": "直接进创作项目",
           "body": "装了「创作」后，视频链接可以作为项目的来源。"
         }
+      }
+    },
+    "voice_clone": {
+      "name": "语音克隆",
+      "summary": "录一段自己的声音，做出「我的声音」，会议上用它说出你确认的句子。",
+      "description": "按段朗读应用给出的英文稿，做出你自己的声音；试听满意后，开始本场，你连接的助手（ChatGPT、Claude、Cursor 等）写好的句子到达即显示，看一眼、改两个词、点「说出」就用你的声音在本机说出来，也可以自己打一句或用常用句，或切到自动播放。只由 Lunarca 云提供，需要登录并开通这一项。",
+      "contribution": {
+        "space": "活动栏上的「语音克隆」：没有声音时是设置向导，有了就是会议分身首页，另有「我的声音」与「说过的话」；命令面板里的「前往：语音克隆」",
+        "windows": "会议分身浮窗：本场进行中显示当前稿（没有时是空白输入框）、常用句与「说出」「停止」，点按钮不抢会议软件的焦点",
+        "settings": "设置「笔记库」里的语音克隆目录，「快捷键」里的「停止说话」"
+      },
+      "permission": {
+        "microphone": "麦克风：只在你录制声音时使用；录音只在内存里，提交后即清空",
+        "network": "联网：录音与你确认说出的句子经 Lunarca 云送到接收方；会议分身经 Lunarca 云接收助手送来的句子；严格本地模式下不联网",
+        "ai": "AI：用 Lunarca 云把你确认的句子用你的声音说出来，按字数计量",
+        "voice_clone": "我的声音：用你本人的录音做出一个声音，登记在你的账户里",
+        "external_drafts": "外部草稿：接收你连接的助手送来的句子；已开始说出的句子，其最终文字与播放时刻会回传给它",
+        "vault_folder": "文件：说过的话存在这台设备的应用数据里，可以直接重播，保留条数在「说过的话」里设；只在你点「保存为音频文件」时才把某一条存进库里的语音克隆目录"
+      },
+      "highlight": {
+        "record": {
+          "title": "录几段就能用",
+          "body": "按段朗读英文稿，实时提示环境太吵、削波或离麦太远。"
+        },
+        "preview": {
+          "title": "一句话马上听到",
+          "body": "试听一句，听听你的声音；同一句再听直接重播，不联网。"
+        },
+        "twin": {
+          "title": "会上用你的声音说",
+          "body": "助手写好的句子送到眼前，改两个词点一下就说；也可以自己打一句，或切到自动播放。"
+        },
+        "yours": {
+          "title": "你的声音归你管",
+          "body": "「我的声音」登记在你的账户里，随时可以删除；已连接的助手随时可以断开。"
+        }
+      },
+      "store": {
+        "privacy_lead": "会外发数据：你的录音与你确认说出的句子经 Lunarca 云送到 ElevenLabs、Cartesia、DeepInfra 或阿里云百炼（由 Lunarca 云当前的配置定其一）；Lunarca 记录声音登记与字数用量，不保存录音文件。接收方会保存你的声音及做它用的录音，直到你删除——这是 Lunarca 云零留存的例外。会议分身里已开始说出的句子，其最终文字与播放时刻会提供给你连接的助手。",
+        "install": {
+          "data": "外发与保存的数据：录音、你确认说出的句子、声音登记与字数用量；会议分身的句子经 Lunarca 云在内存中中转，已开始说出的句子的最终文字与播放时刻会回传给你连接的助手。",
+          "recipients": "可能的接收方：ElevenLabs（默认在美国处理）、Cartesia（就近处理，地点不固定）、DeepInfra（美国；录音的保存期限以其条款为准）与阿里云百炼（国际站，新加坡），由 Lunarca 云当前的配置定其一，提交前会告诉你是哪一家。",
+          "retention": "留存例外：你的声音和做它用的录音由接收方保存，直到你删除；能关闭的训练使用与日志一律关闭，其余以接收方的条款为准。"
+        },
+        "disable": "「{{name}}」的入口会收起，正在进行的录制或说话会立即停止。「我的声音」与已连接的助手仍在账户里，可以在账户页删除或断开；重新启用时从空闲开始。库里的文件一字不动。",
+        "uninstall": "「{{name}}」的入口会全部收起，正在进行的录制或说话会立即停止。「我的声音」与已连接的助手仍在账户里，可以在账户页删除或断开；库里的文件一字不动。"
       }
     },
     "components": {
@@ -2554,6 +2603,532 @@
       "gone": "这个工作流已经不能运行了（模板包被卸载或停用）。",
       "export": "这一步的导出格式用不了：字幕格式只能在还没被翻译或改写的转写稿上导出。",
       "failed": "工作流没跑完。已经新建的笔记会留着，可以直接删。"
+    }
+  },
+  "voiceClone": {
+    "title": "语音克隆",
+    "loading": "正在加载…",
+    "reason": {
+      "app_disabled": {
+        "title": "「语音克隆」没有启用",
+        "body": "在「应用」里启用后才能使用。",
+        "action": "前往应用"
+      },
+      "account_erasing": {
+        "title": "账户正在删除",
+        "body": "正在删除你账户里的声音，完成之前暂停使用。可以在账户页查看删除进度。",
+        "action": "查看删除进度"
+      },
+      "signed_out": {
+        "title": "需要登录 Lunarca 云",
+        "body": "这个应用只由 Lunarca 云提供，登录后才能录制和说话。",
+        "action": "前往账户"
+      },
+      "no_entitlement": {
+        "title": "你的档位不含「用我的声音说话」",
+        "body": "换一个包含这一项的档位即可使用。已有的声音仍可在账户页管理。",
+        "action": "查看档位"
+      },
+      "organization_server": {
+        "title": "组织服务器不提供这个应用",
+        "body": "这个应用只由 Lunarca 云提供，不会自动改连。要使用它，请在账户页切换到 Lunarca 云。",
+        "action": "前往账户"
+      },
+      "service_not_ready": {
+        "title": "暂时用不了",
+        "body": "Lunarca 云此刻没有开放这项服务，请稍后再来。"
+      },
+      "strict_local": {
+        "title": "严格本地模式下不可用",
+        "body": "这个应用需要联网，严格本地模式会在发出任何请求之前拦下。要使用它，先在隐私设置里关闭严格本地模式。",
+        "action": "前往隐私设置"
+      }
+    },
+    "setup": {
+      "steps": "设置步骤",
+      "step_label": "{{number}}. {{name}}",
+      "step": {
+        "record": "录制我的声音",
+        "waiting": "等待处理",
+        "preview": "试听",
+        "connect": "连接你的助手"
+      },
+      "record": {
+        "title": "录制我的声音",
+        "body": "按段朗读下面的英文稿，录够时长后提交，我们会用这些录音做出你的声音。可以随时离开，回来接着做。"
+      },
+      "waiting": {
+        "title": "等待处理",
+        "body": "录音已提交，正在做出你的声音。可以离开这一页，回来会接着显示进度。"
+      },
+      "preview": {
+        "title": "试听",
+        "body": "用你的声音说一句听听。满意就进入下一步；不满意可以之后在「我的声音」里重新录制。",
+        "next": "下一步"
+      },
+      "connect": {
+        "title": "连接你的助手",
+        "body": "接上一个助手，它就能把要说的句子送到会议分身，由你确认后说出。也可以先跳过，之后在首页随时连接。",
+        "done": "完成",
+        "skip": "先跳过"
+      },
+      "reason": {
+        "needs_rerecord": "你的声音现在不能说话了：服务方不再提供做它用的方式，需要重新录制一次。",
+        "disabled": "你的声音被服务方停用了：请重新录制。旧的录音资料可以在账户页删除。",
+        "failed": "上一次没有做成你的声音。"
+      }
+    },
+    "record": {
+      "consent": "只可录你本人的声音。录音只用来做出你的声音，提交前会说明交给谁、保存多久。",
+      "paused": "此刻暂停录制新的声音，请稍后再来。已有的声音照常可用。",
+      "requirement": {
+        "elevenlabs": "有效录音 60 到 180 秒，每段至少 5 秒。",
+        "cartesia": "有效录音 10 到 60 秒。",
+        "deepinfra": "有效录音 10 到 30 秒。",
+        "bailian": "有效录音 10 到 20 秒，其中至少一段连续说满 5 秒；提交后要经过审核，通过才能用。"
+      },
+      "progress": "已录 {{recorded}} 秒 / 至少 {{min}} 秒",
+      "over_limit": "已超过 {{max}} 秒上限：丢弃几段再提交。",
+      "line": {
+        "name": "第 {{number}} 段",
+        "record": "录这一段",
+        "stop": "停止",
+        "rerecord": "重录",
+        "preview": "回放",
+        "preview_stop": "停止回放",
+        "discard": "丢弃",
+        "recording": "正在录…",
+        "level": "输入电平",
+        "level_zone": "音量由应用自动调节：说话时条大多落在标出的区间里就好。调到最大仍低于区间会提示离麦太远，碰到最右端会削波。",
+        "recorded": "已录 {{seconds}} 秒（有效语音 {{voiced}} 秒）",
+        "gain": "已自动放大 {{db}} dB",
+        "too_short": "短于 5 秒，不计入",
+        "keep_clipped": "仍然保留",
+        "undo_keep": "改为建议重录"
+      },
+      "hint": {
+        "no_signal": "没收到声音：确认麦克风已接好、系统设置里允许 Lunarca 使用麦克风，然后重录。这一段不计入",
+        "noisy": "环境太吵：换个安静的地方重录",
+        "clipped": "削波：声音太大或离麦太近，建议重录",
+        "too_far": "调到最大仍偏轻：离麦太远，靠近一些重录"
+      },
+      "submit": {
+        "label_default": "我的声音",
+        "button": "提交",
+        "submitting": "正在提交…",
+        "blocked": {
+          "need_more_speech": "还差 {{seconds}} 秒有效语音：再录几段。",
+          "need_continuous_speech": "至少要有一段连续说满 {{seconds}} 秒：重录其中一段，连贯读完、中间不要停顿。",
+          "over_limit": "超过上限 {{seconds}} 秒：丢弃几段再提交。",
+          "recording": "正在录音：停止后才能提交。",
+          "submitting": "正在提交。",
+          "unknown": "上一次提交的结果还没确定：先点「重新查询」。",
+          "training_closed": "此刻暂停录制新的声音，请稍后再来。"
+        }
+      },
+      "confirm": {
+        "title": "提交录音，做出我的声音？",
+        "title_replace": "提交录音，换成新的声音？",
+        "purpose": "用途：只用来做出你本人的声音，之后用它说出你确认过的句子。",
+        "recipient": {
+          "elevenlabs": "接收方：ElevenLabs（默认在美国处理）。录音经 Lunarca 云在内存中转交，不经其他第三方。",
+          "cartesia": "接收方：Cartesia（就近处理，地点不固定）。录音经 Lunarca 云在内存中转交，各段会拼成一段。",
+          "deepinfra": "接收方：DeepInfra（美国）。录音经 Lunarca 云在内存中转交，各段会拼成一段；录音的保存期限以它的条款为准。",
+          "bailian": "接收方：阿里云百炼（国际站，新加坡）。录音经 Lunarca 云在内存中转交，各段会拼成一段；提交后要经过它的审核，没通过会删除并提示重录。"
+        },
+        "retention": "这台设备和 Lunarca 云都不保存录音文件。",
+        "exception": "留存例外：你的声音和做它用的录音由接收方保存，直到你删除；能关闭的训练使用与日志一律关闭，其余以接收方的条款为准。",
+        "replace": "新声音可用后，旧声音会自动删除，不可恢复；在那之前旧声音照常可用。",
+        "submit": "提交"
+      },
+      "submission": {
+        "recheck": "重新查询"
+      },
+      "notice": {
+        "mic_permission_denied": "麦克风没有授权，录不了音：打开系统设置，允许 Lunarca 使用麦克风后再录。",
+        "open_settings": "打开系统设置",
+        "mic_busy": {
+          "voice_input": "语音输入正在用麦克风：先结束它再录。",
+          "recording": "录音正在用麦克风：先结束录音再录。",
+          "app_restart": "应用马上要重启，暂时不能录音：重启后再录。"
+        },
+        "blocked": "会议分身、语音对话或系统朗读正在进行：先结束它们再录。",
+        "mic_unavailable": "打不开麦克风：检查麦克风是否接好，或换一个输入设备后重试。",
+        "stopped_by_lock": "屏幕锁定或休眠，这一段已停止；已录的段都还在，接着录即可。",
+        "submit_unknown": "提交的结果暂时不确定：服务端会继续核对，这批录音先保留，稍后点「重新查询」。",
+        "samples_kept": "这批录音已保留，处理好后可以直接再提交。",
+        "manage_voices": "前往账户管理我的声音",
+        "rejected": {
+          "voice_limit_reached": "账户里已经有一个声音：在「我的声音」里重新录制，或先在账户页删除旧的。",
+          "workspace_voice_limit_reached": "暂时不能做新的声音，要等我们扩容：已有的声音照常可用，请稍后再试。",
+          "provider_operations_exhausted": "本月暂停做新的声音，下月恢复；已有的声音照常可用。",
+          "capability_not_allowed": "你的档位不含「用我的声音说话」：换一个包含这一项的档位后再提交。",
+          "account_frozen": "账户已冻结，暂时不能提交：请联系支持。",
+          "account_erasing": "账户正在删除，不能再提交；这一轮的录音只在本机内存里，离开这一页或退出应用即清空。",
+          "idempotency_key_reused": "这次提交与先前同一次提交的内容不一致，没有被接受：请重新提交；仍然不行就重新录制。",
+          "other": "这批录音没有被接受（{{code}}）：可以再提交一次；仍然不行请联系支持，并附上这个代码。"
+        },
+        "remove_failed": {
+          "generic": "没能移除这条记录，请稍后再试。",
+          "voice_unavailable": "这条记录的结果还在核对，暂时不能移除，请稍后再试。",
+          "other": "没能移除这条记录（{{code}}）：请稍后再试；仍然不行请联系支持。"
+        }
+      },
+      "leave": {
+        "title": "离开录制？",
+        "description": "还没提交的录音会被丢弃，下次要从头录。",
+        "confirm": "丢弃并离开"
+      },
+      "card": {
+        "title": {
+          "submitting": "正在提交",
+          "processing": "正在处理",
+          "ready": "可以用了",
+          "pending_verification": "需要本人验证",
+          "failed": "没有做成",
+          "unknown": "结果待确认",
+          "deleting": "正在删除",
+          "disabled": "被停用",
+          "revoked": "已失效"
+        },
+        "body": {
+          "submitting": "录音正在上传，请不要关闭应用。",
+          "processing": "正在用你的录音做出你的声音，通常几分钟内完成。",
+          "ready": "你的声音可以用了，去试听一下。",
+          "pending_verification": "接收方要求先确认是你本人。应用内的验证步骤还在准备中，完成之前这个声音不能说话；24 小时内没有完成会自动删除。",
+          "unknown": "没能及时拿到结果。服务端会在提交约 10 分钟后自动核对；期间不会重复创建，也不会重复计费。",
+          "deleting": "正在删除这个声音，服务端会继续核对删除结果。",
+          "disabled": "服务方停用了这个声音：请重新录制。做它用的录音仍在接收方处，可以在账户页删除。",
+          "revoked": "接收方那边已没有这个声音，已停止使用：请重新录制。"
+        },
+        "failed": {
+          "sample": "这批录音有问题（太短、损坏或听不到人声等）：按质量提示重录后再提交。",
+          "verification": "本人验证没有通过：可以重新提交，再按提示完成验证。",
+          "not_permitted": "服务方暂时不能做新的声音，这不是你录音的问题，不必重录：请稍后再提交。",
+          "provider_voice_limit": "服务方那边的名额已满，这不是你录音的问题，不必重录：请稍后再提交。",
+          "provider_busy": "服务方此刻太忙，这次没有受理：过几分钟再提交即可，不必重录。",
+          "operator": "服务配置出了问题，需要我们处理，不是你的问题，不必重录：可以稍后再提交；仍然不行请联系支持，并附上代码 {{code}}。",
+          "generic": "这次没有做成：可以原样再提交；仍然不行请联系支持。",
+          "generic_with_code": "这次没有做成（代码 {{code}}）：可以原样再提交；仍然不行请联系支持，并附上这个代码。"
+        },
+        "unknown": {
+          "sent": "提交时间：{{time}}",
+          "settle": "预计 {{time}} 前后有结论",
+          "manual": "到 {{time}} 仍核对不了，会转人工处理",
+          "manual_unknown": "24 小时内仍核对不了，会转人工处理"
+        },
+        "samples_kept": "这批录音已保留，可以直接再提交，不必重录。",
+        "auto_refresh": "这一页开着时会自动刷新，也可以随时重新查询。"
+      },
+      "voices": {
+        "failed_summary": "没有做成的记录（{{count}}）",
+        "failed_note": "没有做成的记录不占名额。移除会请服务端删除这条记录。",
+        "remove": "移除",
+        "remove_title": "移除这条记录？",
+        "remove_description": "这条记录没有做成，不占名额。移除后从账户里删除，不可恢复；不影响这批录音。",
+        "removing": "正在移除…"
+      }
+    },
+    "voice": {
+      "title": "我的声音",
+      "state_label": "声音状态",
+      "recorded_at": "录制于 {{time}}",
+      "replacing": "新声音处理中：在它可用之前，旧声音照常试听和使用。",
+      "rerecord": {
+        "action": "重新录制",
+        "title": "重新录制",
+        "body": "完整录一遍并提交。新声音可用后旧声音自动删除；新声音没做成就保留旧声音，并说明原因。",
+        "cancel": "不重录了，保留现在的声音",
+        "one_at_a_time": "同一时刻只能有一次重新录制：等新声音处理完再来。"
+      },
+      "delete": {
+        "action": "删除",
+        "title": "删除我的声音？",
+        "description": "接收方会删除这个声音，不可恢复。删除后要重新录制才能使用会议分身。",
+        "confirm": "删除",
+        "deleting": "正在删除…",
+        "error": {
+          "still_processing": "这个声音的结果还在核对，暂时不能删除：请稍后再试。",
+          "failed": "没能删除：检查网络后重试；仍然不行可以在账户页删除。"
+        }
+      },
+      "destination": {
+        "title": "数据去向",
+        "recipient": {
+          "elevenlabs": "接收方：ElevenLabs（默认在美国处理）。",
+          "cartesia": "接收方：Cartesia（就近处理，地点不固定）。",
+          "deepinfra": "接收方：DeepInfra（美国）。",
+          "bailian": "接收方：阿里云百炼（国际站，新加坡）。",
+          "other": "接收方：{{name}}。"
+        },
+        "sentences": "要说的句子只在你点「说出」后发给接收方；Lunarca 云只在内存中转交，不保存句子和说出的声音。说出的声音只存在这台设备的「说过的话」里。"
+      },
+      "status": {
+        "creating": {
+          "label": "处理中",
+          "next": "正在做出这个声音。"
+        },
+        "create_unknown": {
+          "label": "结果待确认",
+          "next": "服务端会继续核对，不会重复创建。"
+        },
+        "pending_verification": {
+          "label": "待验证",
+          "next": "本人验证还没完成。"
+        },
+        "processing": {
+          "label": "处理中",
+          "next": "录音已交给接收方，稍后刷新即可。"
+        },
+        "ready": {
+          "label": "可用",
+          "next": "可以在「语音克隆」里试听和使用。"
+        },
+        "failed": {
+          "label": "没有做成",
+          "next": "原因见「语音克隆」的录制页。"
+        },
+        "deleting": {
+          "label": "删除中",
+          "next": "已停止使用，服务端正在请接收方删除。"
+        },
+        "delete_unknown": {
+          "label": "结果待确认",
+          "next": "服务端会继续核对删除结果。"
+        },
+        "disabled": {
+          "label": "被停用",
+          "next": "录音仍在接收方处，可以在这里删除。"
+        },
+        "revoked": {
+          "label": "已失效",
+          "next": "接收方那边已没有这个声音，已停止使用。"
+        }
+      }
+    },
+    "preview": {
+      "title": "试听",
+      "sentence": "试听的句子",
+      "sentence_note": "句子可以改，不会保存。同一句、同一语速、上一次完整播完的，再试听直接播「说过的话」里的那一条，不联网、不计费。",
+      "play": "试听",
+      "stop": "停止",
+      "playing": "正在说…",
+      "playing_saved": "正在播放「说过的话」里的这一句…",
+      "speed": "语速 {{speed}}",
+      "problem": {
+        "no_audio": "这一句没有收到声音：再试一次；仍然不行请检查网络。",
+        "timed_out": "等了太久没有回音，这一句没有说出：检查网络后再试。"
+      }
+    },
+    "speak": {
+      "output": {
+        "label": "输出设备",
+        "follow_default": "跟随系统默认"
+      },
+      "lane": {
+        "preparing": "正在准备…",
+        "ready": "已就绪",
+        "reconnecting": "正在重新连接…",
+        "capacity_full": "服务繁忙，稍后再试",
+        "queued": "正在排队…"
+      },
+      "notice": {
+        "busy": "服务繁忙，这一句没有说出：稍后再试。",
+        "session_busy": "说话的通道正忙，这一句没有说出：稍后再试。",
+        "device_unavailable": "选的输出设备不在，没有播放：换一个设备，或改为跟随系统默认。",
+        "device_lost": "输出设备断开了，已停止：重新接好或换一个设备后再说。",
+        "voice_unavailable": "你的声音现在不能用：去「我的声音」看看状态。",
+        "text_empty": "先写一句要说的话。",
+        "text_too_long": "这句太长了：缩短到 600 字以内再说。",
+        "blocked": "正在录制声音，暂时不能说话：录完再说。",
+        "not_ready": "还没准备好：稍等片刻再试。",
+        "quota_exceeded": "本期可说的字数用完了：在账户页查看档位与用量。",
+        "spend_cap_reached": "已到本月支出上限：在账户页调整上限后再试。",
+        "speed_invalid": "这个语速用不了，这一句没有说出：换一个语速再试。",
+        "failed": "没能说出这一句：再试一次；仍然不行请检查网络。"
+      },
+      "recording": {
+        "acoustic": "录音进行中：现在是外放，说出的句子由麦克风录进录音，不另外混入。"
+      }
+    },
+    "history": {
+      "title": "说过的话",
+      "intro": "试听和会议分身里实际播出的句子都存在这台设备上，按账户分开，不进笔记库。重播不联网、不计费。",
+      "keep": "保留",
+      "keep_all": "全部保留",
+      "keep_count": "最近 {{count}} 条",
+      "saved": "已保存到笔记库：{{path}}",
+      "no_save_recording": "录音进行中，这些句子已在录音里，暂不提供保存为音频文件。",
+      "empty": "还没有说过的话。试听或在会议分身里说出一句后会出现在这里。",
+      "source": {
+        "preview": "试听",
+        "assistant": "助手送来",
+        "local": "自己输入"
+      },
+      "speed": "{{speed}}×",
+      "incomplete": "没有播完：只存了停下前播出的部分。",
+      "play": "重播",
+      "stop": "停止",
+      "save": "保存为音频文件",
+      "delete": "删除",
+      "delete_title": "删除这一条？",
+      "delete_description": "这一条的声音会从这台设备上删除，不可恢复。已保存到笔记库的音频文件不受影响。"
+    },
+    "connect": {
+      "title": "连接你的助手",
+      "intro": "接上之后，助手可以把要说的句子送到会议分身，由你确认后用你的声音说出。它只能送稿和读取本场状态，读不到你的账户与笔记。",
+      "loading": "正在取已连接的助手…",
+      "address": "Lunarca 的 MCP 地址",
+      "copy": "复制",
+      "copied": "已复制",
+      "copy_address": "复制 MCP 地址",
+      "copy_command": "复制 {{client}} 的命令",
+      "ways": "按助手接入",
+      "client": {
+        "cursor": "Cursor",
+        "vscode": "VS Code",
+        "claude_code": "Claude Code",
+        "codex": "Codex"
+      },
+      "install": "在 {{client}} 中安装",
+      "web": {
+        "chatgpt": "ChatGPT",
+        "claude": "Claude"
+      },
+      "steps": "查看步骤",
+      "custom": "自建助手",
+      "developer_guide": "开发者文档与示例",
+      "connected_title": "已连接的助手",
+      "empty": "还没有已连接的助手。按上面的方法接一个，它就会出现在这里。",
+      "origin": {
+        "key": "访问密钥 {{prefix}}…",
+        "browser": "浏览器授权",
+        "browser_unverified": "浏览器授权（未核实的客户端）"
+      },
+      "status": {
+        "never": "从未连接",
+        "connected": "已连接",
+        "idle": "最近没有活动"
+      },
+      "last_draft": "最近送稿 {{time}}",
+      "no_draft_yet": "还没送过稿",
+      "manage": "新建访问密钥或断开",
+      "summary": "{{count}} 个助手已连接",
+      "summary_none": "还没有助手连着：结束本场后可以在首页连接。"
+    },
+    "phrases": {
+      "title": "常用句",
+      "empty": "还没有常用句。",
+      "fill": "填入",
+      "edit": "改",
+      "save": "保存",
+      "delete": "删除",
+      "add": "添加",
+      "up": "上移",
+      "down": "下移",
+      "move_up": "上移「{{text}}」",
+      "move_down": "下移「{{text}}」",
+      "edit_label": "常用句",
+      "add_label": "新的常用句",
+      "add_placeholder": "例如 Sorry, could you repeat that?",
+      "fill_when_free": "说出或舍弃当前稿后才能填入常用句。",
+      "delete_title": "删除这条常用句？",
+      "delete_description": "删除后不可恢复，可以随时再添加。",
+      "error": "没能保存常用句：正文不能为空、不能太长，最多保留 30 条。"
+    },
+    "twin": {
+      "title": "会议分身",
+      "intro": "开始本场后，你连接的助手送来的句子会出现在这里，你也可以自己打一句。默认半自动：你不点「说出」，什么都不会出声。",
+      "replacing": "新声音处理中，本场照常用现在的声音。",
+      "open": "开始本场",
+      "opening": "正在开场…",
+      "end": "结束本场",
+      "disconnected": "和助手的连接断了，正在重连；期间收不到新稿。",
+      "speaking": "正在说这一句。",
+      "last": "上一句：{{state}}",
+      "ignored": "本机忽略了 {{count}} 条无效的稿（过期、重复或不属于本场）。",
+      "history_note": "说过的句子在「说过的话」里，可以重播。",
+      "auto_note": "切到自动后，只自动说之后到达的新稿；已经在列表里的仍可手动说。",
+      "tts_paused": "系统朗读在播，自动播放暂停，朗读停下后继续。",
+      "problem": {
+        "no_voice": "还没有你的声音：先录制。",
+        "voice_unavailable": "你的声音现在不能说话：去「我的声音」看看状态，或重新录制。",
+        "session_active": "你的账户已经在另一处开着一场（另一台设备，或这台设备上次没有结束）：接管后由这台设备继续。",
+        "unavailable": "此刻不提供会议分身：请稍后再试。",
+        "blocked": "正在录制声音或进行语音对话：先结束它再开场。",
+        "failed": "没能开场：检查网络后重试。"
+      },
+      "takeover": {
+        "title": "接管进行中的本场？",
+        "description": "那一场会立即停止播放并结束，之后由这台设备开场。",
+        "confirm": "接管"
+      },
+      "mode": {
+        "semi_auto": "半自动：点了才说",
+        "arming": "正在开启自动播放…",
+        "auto": "自动播放中"
+      },
+      "action": {
+        "say": "说出",
+        "discard": "舍弃",
+        "stop": "停止",
+        "pick": "选这条",
+        "next": "取下一条",
+        "auto": "切到自动",
+        "semi": "切回半自动",
+        "show_panel": "显示浮窗",
+        "hide_panel": "收起浮窗",
+        "save_phrase": "存为常用句"
+      },
+      "current": {
+        "label": "当前稿",
+        "pick": "从新稿里选一条，或直接在上面打一句。",
+        "placeholder": "打一句要说的话…"
+      },
+      "drafts": {
+        "title": "新稿（{{count}}）",
+        "empty": "还没有新稿。",
+        "count": "新稿 {{count}} 条",
+        "pick_when_free": "说出或舍弃当前稿后才能选下一条。"
+      },
+      "draft": {
+        "source": "{{label}}（{{date}}）",
+        "expires": "{{count}} 秒后到期",
+        "queued": "排队中",
+        "from": "来自 {{sender}}",
+        "from_assistant": "来自助手",
+        "local": "自己输入"
+      },
+      "state": {
+        "received": "未说",
+        "editing": "编辑中",
+        "speaking": "正在说",
+        "spoken": "已说完",
+        "cancelled": "已停下",
+        "failed": "没能说出",
+        "expired": "到期未说",
+        "discarded": "已舍弃",
+        "skipped": "已跳过"
+      },
+      "notice": {
+        "late": "没能及时说出（2 秒内没有出声），这一句已取消：可以再说一次。",
+        "locked": "屏幕已锁，已停止并退回半自动：解锁后手动说出。",
+        "network_lost": "网络断开，已停止并退回半自动：网络恢复后手动说出。",
+        "lease_lost": "播放权失效，已停止并退回半自动：结束本场后重新开场。",
+        "watermark_failed": "没能开启自动播放：请再切一次。",
+        "taken_over": "另一台设备接管了本场：要在这台设备继续，就重新开场并接管。",
+        "session_ended": "本场已结束：需要时重新开场。"
+      },
+      "disclosure": {
+        "body": "第一次开场：可以先说一句，告诉大家你在用合成的声音。填进当前稿后可以改，改好再点「说出」。这句也在常用句里。",
+        "use": "填入当前稿",
+        "skip": "跳过"
+      },
+      "float": {
+        "title": "会议分身",
+        "ended": "本场已结束。",
+        "output": "输出：{{device}}"
+      }
     }
   }
 }

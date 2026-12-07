@@ -475,6 +475,65 @@ pub async fn account_revoke_all_web_sessions(
     state.0.revoke_web_sessions(None).await
 }
 
+/// 列出本人的声线（账户管理，PRD-22-008）：不依赖语音克隆应用是否安装；降档、冻结后照样可用
+/// （服务端这一项不经能力闸）。只列本人的，不列预置声线。
+#[tauri::command]
+#[specta::specta]
+pub async fn account_voices(
+    state: State<'_, CloudState>,
+) -> Result<Vec<crate::voice::VoiceDto>, CloudError> {
+    state
+        .0
+        .voices(true)
+        .await
+        .map(crate::voice::without_revoked)
+}
+
+/// 请供应商删除一条本人声线（不可恢复）：回 202 与当前处境，未确认的由服务端后台续办，
+/// 客户端只刷新、不重发。
+#[tauri::command]
+#[specta::specta]
+pub async fn account_delete_voice(
+    state: State<'_, CloudState>,
+    id: String,
+) -> Result<crate::voice::VoiceDto, CloudError> {
+    state.0.delete_voice(&id).await
+}
+
+/// 「已连接的应用」（TDD-19 §6，PRD-23-002）：本账户的有效接入凭据、可签发的作用域与接法。不依赖
+/// 任何应用是否安装。
+#[tauri::command]
+#[specta::specta]
+pub async fn account_connected_apps(
+    state: State<'_, CloudState>,
+) -> Result<crate::connected_apps::ConnectedAppsDto, CloudError> {
+    state.0.connected_apps().await
+}
+
+/// 新建访问密钥。明文与带密钥的接法只在这次返回里，界面显示一次供复制，Rust 不留副本。
+#[tauri::command]
+#[specta::specta]
+pub async fn account_issue_access_key(
+    state: State<'_, CloudState>,
+    name: String,
+    scopes: Vec<luna_access_schema::AccessScope>,
+) -> Result<crate::connected_apps::IssuedAccessKeyDto, CloudError> {
+    state
+        .0
+        .issue_access_key(&name, scopes.into_iter().collect())
+        .await
+}
+
+/// 断开一个已连接的应用（幂等；降档、冻结或卸载相应应用后照样能断开），回断开后的列表。
+#[tauri::command]
+#[specta::specta]
+pub async fn account_disconnect_app(
+    state: State<'_, CloudState>,
+    id: String,
+) -> Result<crate::connected_apps::ConnectedAppsDto, CloudError> {
+    state.0.disconnect_app(&id).await
+}
+
 /// 更新网页访问开关。关闭会吊销该账户的全部网页会话。
 #[tauri::command]
 #[specta::specta]
@@ -491,8 +550,14 @@ pub async fn account_set_web_access(
 #[specta::specta]
 pub async fn account_deletion_preview(
     state: State<'_, CloudState>,
+    observer: State<'_, AccountObserverState>,
 ) -> Result<AccountDeletionPreviewDto, CloudError> {
-    state.0.deletion_preview().await
+    let before = crate::erasure::frozen_means_erasing();
+    let result = state.0.deletion_preview().await;
+    if crate::erasure::frozen_means_erasing() != before {
+        observer.notify(AccountChange::Erasure);
+    }
+    result
 }
 
 /// GDPR 注销（两步确认在前端；本地数据不受影响）。
@@ -502,7 +567,11 @@ pub async fn account_delete(
     state: State<'_, CloudState>,
     observer: State<'_, AccountObserverState>,
 ) -> Result<AccountDeleteDto, CloudError> {
+    let before = crate::erasure::frozen_means_erasing();
     let result = state.0.delete_account().await;
+    if crate::erasure::frozen_means_erasing() != before {
+        observer.notify(AccountChange::Erasure);
+    }
     // 注销成功即无会话可言；失败时会话还在，但本地凭据是否已被清空由 client 决定——
     // 无条件通知即可，重算一次落点是幂等的，而漏通知会留下一个说谎的界面。
     observer.notify(AccountChange::Session);
@@ -768,6 +837,13 @@ mod surface_tests {
         ("account_web_sessions", Reach::RequiresSession),
         ("account_revoke_web_session", Reach::RequiresSession),
         ("account_revoke_all_web_sessions", Reach::RequiresSession),
+        // 声线管理（PRD-22-008）：都经 `authed`，未登录零网络。
+        ("account_voices", Reach::RequiresSession),
+        ("account_delete_voice", Reach::RequiresSession),
+        // 已连接的应用（PRD-23-002）：都经 `authed`，未登录零网络。
+        ("account_connected_apps", Reach::RequiresSession),
+        ("account_issue_access_key", Reach::RequiresSession),
+        ("account_disconnect_app", Reach::RequiresSession),
         ("account_set_web_access", Reach::RequiresSession),
         ("account_deletion_preview", Reach::RequiresSession),
         ("account_delete", Reach::RequiresSession),

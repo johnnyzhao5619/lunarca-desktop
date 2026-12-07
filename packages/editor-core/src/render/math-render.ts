@@ -23,11 +23,6 @@ export function loadKatex(): Promise<Katex> {
   return loading;
 }
 
-/** 已加载就同步给出（静态导出用）；没加载返回 null。 */
-export function katexIfLoaded(): Katex | null {
-  return loaded;
-}
-
 const OPTIONS = { throwOnError: false, strict: "ignore", trust: false } as const;
 
 /** KaTeX 的输出形态：`html` = HTML 排版 + 无障碍用的 MathML；`mathml` = 只出 MathML（见 `MarkdownHost.mathMarkup`）。 */

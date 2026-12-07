@@ -191,6 +191,8 @@ pub fn job_kind_contains_private_input(kind: &JobKind) -> bool {
         JobKind::Custom { vars, .. } => vars.values().any(|value| !value.is_empty()),
         // 嵌入的输入就是笔记正文分片——与 Translate/Summarize 同档。
         JobKind::Embed { texts, .. } => texts.iter().any(|text| !text.is_empty()),
+        // Speak 的 Job 只带声线与模型标识；要说的正文经会话命令逐句发送，不进 Job。
+        JobKind::Speak { .. } => false,
     }
 }
 

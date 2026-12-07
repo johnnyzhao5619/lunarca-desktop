@@ -46,7 +46,7 @@ pub enum AecRole {
 mod imp {
     use super::{AEC_BLOCK_16K, AEC_PROCESS_RATE};
     use rubato::{FftFixedInOut, Resampler};
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use webrtc_audio_processing::config::{Config, EchoCanceller as EcConfig};
     use webrtc_audio_processing::Processor;
 
@@ -142,6 +142,20 @@ mod imp {
             out16
         }
 
+        /// 回声消除引入的内容延迟（16k 样本数）：输出序号 `k` 的内容对应输入 `k − delay`。
+        /// 软静音的翻转点据此后移（TDD-18 §6.5）。
+        ///
+        /// 16k↔32k 往返的两只重采样器能自报延迟，AEC3 内部按 64 样本分块与分频还有一段
+        /// 报不出来的延迟（实测约 4 ms），所以整段在进程内实测一次：用一对一次性的处理器
+        /// 过一个脉冲、取峰值位移（无远端参考时近似直通）。实测失败退回重采样器自报值。
+        #[must_use]
+        pub fn delay_samples(&self) -> u64 {
+            static MEASURED: OnceLock<Option<u64>> = OnceLock::new();
+            MEASURED
+                .get_or_init(measure_delay)
+                .unwrap_or((self.chunker.up.output_delay() / 2 + self.down.output_delay()) as u64)
+        }
+
         /// 会话收尾：把不足一块的余量补零处理后返回（截到真实余量长度，样本账目守恒）。
         pub fn flush(&mut self) -> Vec<f32> {
             let pending = self.chunker.pending();
@@ -163,6 +177,22 @@ mod imp {
             out16.truncate(pending);
             out16
         }
+    }
+
+    /// 一次性实测回声消除端的脉冲位移（见 [`EchoCanceller::delay_samples`]）。
+    fn measure_delay() -> Option<u64> {
+        let (mut canceller, _feeder) = create_echo_cancel_pair()?;
+        let at = 1_605usize;
+        let mut input = vec![0.0f32; 4_800];
+        input[at] = 0.5;
+        let mut out = canceller.process(&input);
+        out.extend(canceller.flush());
+        let peak = out
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i)?;
+        peak.checked_sub(at).map(|d| d as u64)
     }
 
     /// 构造一对共享 AEC3 处理器的（消回声端，参考灌入端）；构造失败诚实返回 `None`
@@ -221,6 +251,12 @@ mod imp {
         pub fn flush(&mut self) -> Vec<f32> {
             match self.0 {}
         }
+
+        /// 内容延迟（不可达）。
+        #[must_use]
+        pub fn delay_samples(&self) -> u64 {
+            match self.0 {}
+        }
     }
 
     /// 非 macOS：AEC 依赖（bundled meson 构建链）未验证，诚实无此能力（批次 6 评估）。
@@ -250,6 +286,29 @@ mod tests {
 
     fn energy(s: &[f32]) -> f64 {
         s.iter().map(|&x| (x as f64) * (x as f64)).sum()
+    }
+
+    /// 自报的内容延迟与实测一致：远端无参考时 AEC 近似直通，脉冲峰值后移恰为 `delay_samples`。
+    #[test]
+    fn reported_delay_matches_the_impulse_shift() {
+        let (mut canceller, _feeder) = create_echo_cancel_pair().expect("macOS 应可构造");
+        let at = 2_417usize; // 与实测用的位置不同、块内偏移也不同
+        let mut input = vec![0.0f32; 6_400];
+        input[at] = 0.5;
+        let mut out = canceller.process(&input);
+        out.extend(canceller.flush());
+        let peak = out
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i)
+            .unwrap();
+        let delay = canceller.delay_samples() as usize;
+        assert!(delay > 0);
+        assert!(
+            (peak as i64 - (at + delay) as i64).abs() <= 1,
+            "脉冲峰值 {peak} 应在 {at} + {delay}"
+        );
     }
 
     /// 合成「远端信号 + 衰减延迟副本」→ AEC 后残余能量显著低于直通（批次任务 2 验收）。

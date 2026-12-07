@@ -4,7 +4,7 @@
  * 新建文件夹」落在当前文件夹——最近点开的那个文件夹，或正在看的那一篇所在的文件夹，都没有就是库的根。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { sortTreeChildren } from "@lunarca/editor-core/tree-sort";
 import type { FileSummary, TreeNode, WrittenFile } from "../../worker/protocol";
@@ -22,7 +22,7 @@ export interface SidebarProps {
   selectedId: string | null;
   /** 打开的那一篇的路径：换篇时把它所在的文件夹一路展开（链接、搜索、最近打开的都看得到）。 */
   selectedPath: string | null;
-  onSelect(file: FileSummary): void;
+  onSelect(file: FileSummary, line?: number): void;
   /** 写入闸关着（只读）时不能新建。 */
   canCreate: boolean;
   onNewNote(dir: string): void;
@@ -38,6 +38,31 @@ function summaryOf(node: TreeNode): FileSummary | null {
   return node.file_id === null
     ? null
     : { file_id: node.file_id, path: node.path, name: node.name, size: node.size ?? 0, mtime_ms: node.mtime_ms };
+}
+
+/** 保留原生按钮的 Tab / Enter / 空格；方向键只移动焦点，打开笔记由用户确认。 */
+function navigateFolders(event: KeyboardEvent<HTMLDivElement>) {
+  const button = event.target;
+  if (!(button instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+  const index = buttons.indexOf(button);
+  const expanded = button.getAttribute("aria-expanded");
+  switch (event.key) {
+    case "ArrowDown": buttons[index + 1]?.focus(); break;
+    case "ArrowUp": buttons[index - 1]?.focus(); break;
+    case "Home": buttons[0]?.focus(); break;
+    case "End": buttons.at(-1)?.focus(); break;
+    case "ArrowRight":
+      if (expanded === "false") button.click();
+      else if (expanded === "true") button.nextElementSibling?.querySelector("button")?.focus();
+      break;
+    case "ArrowLeft":
+      if (expanded === "true") button.click();
+      else button.closest("ul")?.parentElement?.closest("li")?.querySelector("button")?.focus();
+      break;
+    default: return;
+  }
+  event.preventDefault();
 }
 
 function TreeLevel({
@@ -59,16 +84,17 @@ function TreeLevel({
   onSelect(file: FileSummary, dir: string): void;
 }) {
   return (
-    <ul className="luna-web-tree__level" role={depth === 0 ? "tree" : "group"}>
+    <ul className="luna-web-tree__level">
       {sortTreeChildren(nodes, "name").map((node) => {
         if (node.is_dir) {
           const open = expanded.has(node.path);
           return (
-            <li key={node.path} role="treeitem" aria-expanded={open} aria-selected={false}>
+            <li key={node.path}>
               <button
                 type="button"
                 className="luna-web-tree__row luna-web-tree__row--dir"
                 data-depth={Math.min(depth, 8)}
+                aria-expanded={open}
                 onClick={() => onToggle(node.path)}
               >
                 {node.name}
@@ -89,7 +115,7 @@ function TreeLevel({
         }
         const file = summaryOf(node);
         return (
-          <li key={node.path} role="treeitem" aria-selected={file?.file_id === selectedId}>
+          <li key={node.path}>
             <button
               type="button"
               className="luna-web-tree__row"
@@ -139,18 +165,23 @@ function FileList({
 export function Sidebar({ client, tree, recent, selectedId, selectedPath, onSelect, canCreate, onNewNote, onNewFolder, onRestored }: SidebarProps) {
   const { t } = useTranslation("web");
   const [tab, setTab] = useState<Tab>("tree");
+  const [focusTab, setFocusTab] = useState<Tab>("tree");
+  const tabGroup = useId();
   const [fulltextMode, setFulltextMode] = useState(false);
   const fulltext = useFulltext(client);
   const indexReady = fulltext.state.state === "ready";
   const [folder, setFolder] = useState("");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<FileSummary[] | null>(null);
+  const [titlesFailed, setTitlesFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
     let active = true;
+    setResults(null);
+    setTitlesFailed(false);
     if (!query.trim() || fulltextMode) {
-      setResults(null);
       return;
     }
     void client.call("search_titles", { query }).then(
@@ -158,13 +189,13 @@ export function Sidebar({ client, tree, recent, selectedId, selectedPath, onSele
         if (active) setResults(hits);
       },
       () => {
-        if (active) setResults([]);
+        if (active) setTitlesFailed(true);
       },
     );
     return () => {
       active = false;
     };
-  }, [client, query, tree, fulltextMode]);
+  }, [client, query, tree, fulltextMode, retry]);
 
   useEffect(() => {
     if (!selectedPath) return;
@@ -228,58 +259,92 @@ export function Sidebar({ client, tree, recent, selectedId, selectedPath, onSele
         ) : (
           <FulltextGate fulltext={fulltext} />
         )
-      ) : results !== null ? (
-        results.length > 0 ? (
+      ) : query.trim() && !fulltextMode ? (
+        titlesFailed ? (
+          <div>
+            <p className="luna-web-error" role="alert">{t("search.failed")}</p>
+            <button type="button" className="luna-web-button" onClick={() => setRetry((n) => n + 1)}>{t("common.retry")}</button>
+          </div>
+        ) : results === null ? (
+          <p className="luna-web-hint" role="status">{t("reader.loading")}</p>
+        ) : results.length > 0 ? (
           <FileList files={results} selectedId={selectedId} onSelect={onSelect} testId="search-results" />
         ) : (
           <p className="luna-web-hint">{t("search.empty")}</p>
         )
       ) : (
         <>
-          <div className="luna-web-tabs" role="tablist">
+          <div className="luna-web-tabs" role="tablist" aria-label={t("nav.label")}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setFocusTab(tab);
+            }}
+            onKeyDown={(event) => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+              const index = buttons.indexOf(event.target as HTMLButtonElement);
+              let next: number;
+              switch (event.key) {
+                case "Home": next = 0; break;
+                case "End": next = buttons.length - 1; break;
+                case "ArrowRight": next = (index + 1) % buttons.length; break;
+                case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+                default: return;
+              }
+              event.preventDefault();
+              buttons[next]?.focus();
+            }}>
             {TABS.map((option) => (
               <button
                 key={option}
                 type="button"
                 role="tab"
+                id={`${tabGroup}-tab-${option}`}
+                aria-controls={`${tabGroup}-panel-${option}`}
+                tabIndex={focusTab === option ? 0 : -1}
+                onFocus={() => setFocusTab(option)}
                 className="luna-web-tabs__tab"
                 aria-selected={tab === option}
-                onClick={() => setTab(option)}
+                onClick={() => { setTab(option); setFocusTab(option); }}
               >
                 {t(`nav.${option}`)}
               </button>
             ))}
           </div>
-          {tab === "tags" ? (
-            indexReady ? (
-              <TagPanel client={client} selectedId={selectedId} onSelect={onSelect} />
-            ) : (
-              <FulltextGate fulltext={fulltext} />
-            )
-          ) : tab === "trash" ? (
-            <RecentlyDeleted client={client} canRestore={canCreate} onRestored={onRestored} />
-          ) : tab === "tree" ? (
-            tree.length > 0 ? (
-              <div className="luna-web-tree" data-testid="note-tree">
-                <TreeLevel
-                  nodes={tree}
-                  dir=""
-                  depth={0}
-                  expanded={expanded}
-                  onToggle={toggle}
-                  selectedId={selectedId}
-                  onSelect={(file, dir) => {
-                    setFolder(dir);
-                    onSelect(file);
-                  }}
-                />
-              </div>
-            ) : (
-              <p className="luna-web-hint">{t("tree.empty")}</p>
-            )
-          ) : (
-            <FileList files={recent} selectedId={selectedId} onSelect={onSelect} testId="recent-list" />
-          )}
+          {TABS.map((option) => (
+            <div key={option} role="tabpanel" hidden={tab !== option} tabIndex={0}
+              id={`${tabGroup}-panel-${option}`} aria-labelledby={`${tabGroup}-tab-${option}`}>
+              {tab !== option ? null : tab === "tags" ? (
+                indexReady ? (
+                  <TagPanel client={client} selectedId={selectedId} onSelect={onSelect} />
+                ) : (
+                  <FulltextGate fulltext={fulltext} />
+                )
+              ) : tab === "trash" ? (
+                <RecentlyDeleted client={client} canRestore={canCreate} onRestored={onRestored} />
+              ) : tab === "tree" ? (
+                tree.length > 0 ? (
+                  <div className="luna-web-tree" data-testid="note-tree" onKeyDown={navigateFolders}>
+                    <TreeLevel
+                      nodes={tree}
+                      dir=""
+                      depth={0}
+                      expanded={expanded}
+                      onToggle={toggle}
+                      selectedId={selectedId}
+                      onSelect={(file, dir) => {
+                        setFolder(dir);
+                        onSelect(file);
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <p className="luna-web-hint">{t("tree.empty")}</p>
+                )
+              ) : (
+                <FileList files={recent} selectedId={selectedId} onSelect={onSelect} testId="recent-list" />
+              )}
+            </div>
+          ))}
         </>
       )}
     </nav>

@@ -210,31 +210,32 @@ pub(crate) fn creator_project_quotes(
 /// `home` 不是视频项目主页、选了音视频而批量转写不可用时返回错误（文档已照常入队）。
 #[tauri::command]
 #[specta::specta]
-#[allow(clippy::needless_pass_by_value)]
-pub(crate) fn creator_import_material(
+pub(crate) async fn creator_import_material(
     app: tauri::AppHandle,
     window: tauri::Window,
-    state: tauri::State<'_, AppState>,
     home: String,
     paths: Vec<String>,
 ) -> Result<u32, String> {
-    let (folder, research) = material_target(&app, &window, &state, &home)?;
-    let (documents, media) = super::doc_import::split_documents(paths);
-    let documents = super::doc_import::enqueue_document_imports(
-        &app,
-        &state,
-        documents,
-        Some(folder.clone()),
-        Some(research.clone()),
-    );
-    let media = super::transcribe::enqueue_media_imports(
-        &app,
-        &state,
-        media,
-        Some(folder),
-        Some(research),
-    )?;
-    Ok(documents + media)
+    super::transcribe::on_blocking_pool(app, move |app, state| {
+        let (folder, research) = material_target(app, &window, state, &home)?;
+        let (documents, media) = super::doc_import::split_documents(paths);
+        let documents = super::doc_import::enqueue_document_imports(
+            app,
+            state,
+            documents,
+            Some(folder.clone()),
+            Some(research.clone()),
+        );
+        let media = super::transcribe::enqueue_media_imports(
+            app,
+            state,
+            media,
+            Some(folder),
+            Some(research),
+        )?;
+        Ok(documents + media)
+    })
+    .await
 }
 
 /// 项目的「素材」文件夹与研究笔记（库相对路径），都从项目主页推出；`home` 不是视频项目主页时

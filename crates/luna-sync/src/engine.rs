@@ -25,7 +25,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::core::{
-    decide, deletions_need_confirmation, Action, FileView, LocalFile, LocalSide, Note, RemoteSide,
+    decide, deletions_need_confirmation, is_markdown, Action, FileView, LocalFile, LocalSide, Note,
+    RemoteSide,
 };
 use crate::ports::{
     Expect, LocalError, LocalVault, Remote, RemoteEntry, RemoteError, Staged, WriteOutcome,
@@ -350,12 +351,6 @@ impl Body {
     }
 }
 
-fn is_markdown(path: &str) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-}
-
 /// 一轮同步。
 pub struct Engine<'a> {
     pub remote: &'a dyn Remote,
@@ -497,6 +492,7 @@ impl Engine<'_> {
         // 自愈，不等客户端重取权益）。游标不前进：合并后待推的那几份引用着这一段云端改动，
         // 下一轮要重拉同一段才认得出它们（已落地的那些重拉是无害的）。
         let mut quota_exceeded = false;
+        let executed = ledger.changes.len();
         match self.push_all(vault, &mut ledger).await {
             Ok(()) => {}
             Err(SyncAbort::Remote(RemoteError::AccountFrozen)) => {
@@ -507,7 +503,12 @@ impl Engine<'_> {
                 quota_exceeded = true;
                 ledger.remote_incomplete = true;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                // 推送中途失败：服务端已落账的那几份照记，否则下一轮把新文件再推一份；本轮其余动作
+                // 不记、下一轮重算（它们有的要靠没推出去的那次推送才成立）。记不进去就同以前整轮不记。
+                let _ = state.commit_round(&ledger.changes[executed..], None);
+                return Err(err);
+            }
         }
 
         let cursor = (!ledger.remote_incomplete).then_some(pulled.cursor);
@@ -1389,47 +1390,79 @@ impl Engine<'_> {
         let Body::Bytes(theirs) = theirs else {
             return self.conflict_copy(view, theirs, &entry.chunks, ledger, taken);
         };
+        // 本地那份超大（录音）不整份读进内存：照旧冲突副本（推送走流式）。
+        if file.size > WHOLE_FILE_MAX as u64 {
+            return self.conflict_copy(view, Body::Bytes(theirs), &entry.chunks, ledger, taken);
+        }
         let Some(ours) = self.read_unchanged(file)? else {
             self.defer(view, ledger);
             return Ok(());
         };
-        let base = view
-            .base
-            .as_ref()
-            .and_then(|b| b.pin.as_deref())
-            .and_then(|pin| self.local.read_pinned(pin).ok());
-        let merged = match (
-            base.as_deref().map(std::str::from_utf8),
-            std::str::from_utf8(&ours),
-            std::str::from_utf8(&theirs),
-        ) {
-            (Some(Ok(base)), Ok(ours), Ok(theirs)) => {
-                match luna_sync_core::merge3::merge3(base, ours, theirs) {
-                    luna_sync_core::merge3::MergeOutcome::Merged(text) => Some(text),
-                    _ => None,
+        let base_file = view.base.as_ref();
+        let base_hash = base_file.map(|b| b.content_hash.as_str());
+        // 一边内容没动（只改了路径）就取另一边；两边都改了内容才做三路合并。
+        let merged = if base_hash == Some(entry.content_hash.as_str()) {
+            Some(ours.clone())
+        } else if base_hash == Some(file.content_hash.as_str()) {
+            Some(theirs.clone())
+        } else {
+            let base = base_file
+                .and_then(|b| b.pin.as_deref())
+                .and_then(|pin| self.local.read_pinned(pin).ok());
+            match (
+                base.as_deref().map(std::str::from_utf8),
+                std::str::from_utf8(&ours),
+                std::str::from_utf8(&theirs),
+            ) {
+                (Some(Ok(base)), Ok(ours), Ok(theirs)) => {
+                    match luna_sync_core::merge3::merge3(base, ours, theirs) {
+                        luna_sync_core::merge3::MergeOutcome::Merged(text) => {
+                            Some(text.into_bytes())
+                        }
+                        _ => None,
+                    }
                 }
+                _ => None,
             }
-            _ => None,
         };
-        let Some(text) = merged else {
+        let Some(bytes) = merged else {
             return self.conflict_copy(view, Body::Bytes(theirs), &entry.chunks, ledger, taken);
+        };
+        // 路径同样三路取：本地改过名就用本地的，否则跟云端（云端改名不被本地的内容编辑撤销）。
+        let mut path = if base_file.is_some_and(|b| b.path != file.path) {
+            file.path.clone()
+        } else {
+            entry.path.clone()
         };
         // 合并结果覆盖本地之前，给本地那份（还没提交的编辑）留个版本：合并可撤回。
         self.local.keep_version(&file.path, &ours)?;
-        match self.local.write_if(
-            &file.path,
-            text.as_bytes(),
-            &Expect::Hash(file.content_hash.clone()),
-        )? {
+        if path != file.path
+            && (taken.held_by_other(&path, view.file_id)
+                || self
+                    .local
+                    .rename_if(&file.path, &path, &file.content_hash)?
+                    == WriteOutcome::Changed)
+        {
+            // 云端改名的目标被别的文件占着：留在原位，内容照常合并。
+            path = file.path.clone();
+        }
+        match self
+            .local
+            .write_if(&path, &bytes, &Expect::Hash(file.content_hash.clone()))?
+        {
             WriteOutcome::Done => {
+                if path != file.path {
+                    taken.release(&file.path, view.file_id);
+                    taken.claim(&path, view.file_id);
+                }
                 ledger.report.merged += 1;
                 ledger.activity.push(("merged", Some(view.file_id)));
                 ledger.pushes.push(PendingPush {
                     file_id: view.file_id,
                     base_rev: view.remote.as_ref().and_then(|r| r.rev),
                     kind: PushKind::Put {
-                        path: file.path.clone(),
-                        body: Body::Bytes(text.into_bytes()),
+                        path,
+                        body: Body::Bytes(bytes),
                         mtime_ms: file.mtime_ms,
                     },
                     old_pin: view.base.as_ref().and_then(|b| b.pin.clone()),

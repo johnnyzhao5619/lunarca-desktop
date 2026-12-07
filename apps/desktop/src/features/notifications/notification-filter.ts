@@ -13,8 +13,6 @@ export const NOTIFICATION_CLASSES = [
   "info",
 ] as const;
 
-export type NotificationClassId = (typeof NOTIFICATION_CLASSES)[number];
-
 /** 当前的筛选条件。`classes` 为空 = 不按类别筛（**不是**"一个都不要"）。 */
 export interface NotificationFilter {
   unreadOnly: boolean;

@@ -9,7 +9,7 @@
 import type { ComponentType, ReactNode } from "react";
 
 import { FIRST_PARTY_APP_IDS, type AppId } from "../../ipc/bindings";
-import { FilmIcon, LinkIcon, ScrollTextIcon } from "@lunarca/editor-core/Icon";
+import { FilmIcon, LinkIcon, ScrollTextIcon, SpeakingIcon } from "@lunarca/editor-core/Icon";
 import { CreatorSetup } from "../creator/CreatorSetup";
 import { LinkImportComponents } from "./LinkImportComponents";
 
@@ -36,6 +36,11 @@ export const APP_UI: Record<AppId, AppUi> = {
   link_import: {
     icon: (size) => <LinkIcon size={size} />,
     Components: LinkImportComponents,
+    Setup: null,
+  },
+  voice_clone: {
+    icon: (size) => <SpeakingIcon size={size} />,
+    Components: null,
     Setup: null,
   },
 };

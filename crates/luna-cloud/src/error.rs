@@ -137,6 +137,21 @@ pub enum CloudError {
     /// 本地数据不受影响。
     #[error("account is frozen")]
     AccountFrozen,
+    /// 账户正在注销、供应商侧声线还没全部清完（服务端同样回 403 `account_frozen`，TDD-18 §4.4）：
+    /// 推理、同步写入与再订阅暂停，登录、注销预览与重复注销照常。不是付款问题；下一步是看注销进度。
+    /// 只由 [`crate::erasure::project`] 从 [`Self::AccountFrozen`] 投影而来。
+    #[error("account deletion in progress")]
+    AccountErasing,
+    /// 注销时供应商侧的声线清理还没全部确认（服务端 503 `voice_provider_unavailable`，TDD-18 §4.4）：
+    /// 已删项不可恢复，账户其余数据照常清除，只保留声线清理记录与登录续办；重复注销请求即接续同一操作，
+    /// 只重试尚未确认的项。带回同形的逐项进度与订阅是否已终止。
+    #[error("voice cleanup with the providers is not finished")]
+    VoiceCleanupPending {
+        /// 逐项进度。
+        voice_cleanup: crate::voice::VoiceCleanupDto,
+        /// 收单侧订阅是否已经终止。
+        subscription_terminated: bool,
+    },
     /// 网页访问只在启用网页版的官方云上提供（ADR-177 ①）。
     #[error("web access unavailable")]
     WebAccessUnavailable,

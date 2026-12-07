@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use luna_core::cancel::TaskCancel;
 use luna_vault::{NoteType, OriginalFile, WebClip};
-use sha2::{Digest as _, Sha256};
 use tauri::Manager as _;
 
 use super::backend_copy::{backend_copy_arc, coded_error, coded_error_args};
@@ -114,20 +113,23 @@ pub(crate) async fn process_web_clip(
     // 入队之后才打开严格本地 / 关掉剪藏的，这里也要拦。
     network_guard(app, &app.state::<AppState>())?;
     progress(ProcPhase::Fetching, 0, 0);
-    let client = reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
-        .build()
-        .map_err(|e| format!("WEB_CLIP_FETCH_FAILED: {e}"))?;
+    let public_only = targets_public(&url).await;
+    let client = clip_client(public_only).map_err(|e| format!("WEB_CLIP_FETCH_FAILED: {e}"))?;
     let (page_bytes, final_url) = fetch_page(app, &client, &url, cancel).await?;
     cancel.bail_if_cancelled()?;
     let html = decode_page(&page_bytes.1, &page_bytes.0);
     let extract_url = final_url.clone();
-    let article =
+    let mut article =
         tokio::task::spawn_blocking(move || luna_docimport::extract_article(&html, &extract_url))
             .await
             .map_err(|e| format!("WEB_CLIP_TASK_PANIC: {e}"))?
             .map_err(|_| coded_error(app, "WEB_CLIP_NO_ARTICLE", "web-clip-no-article"))?;
+    if public_only {
+        // 直接写成 IP 的图片地址不经过解析器，在这里拦。
+        article.images.retain(|image| {
+            reqwest::Url::parse(image).is_ok_and(|parsed| literal_host_is_public(&parsed))
+        });
+    }
 
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
@@ -201,6 +203,107 @@ pub(crate) async fn process_web_clip(
     }
 }
 
+/// 用户给的地址是不是公网的。是的话，这一次剪藏不许被页面（图片地址、重定向）带进本机或局域网：
+/// 否则剪藏一个恶意页面就能让应用去请求路由器、本机服务，内网图片还会进库、跟着同步上云。
+/// 用户亲手给的就是内网地址（剪公司内网的页面）时照常放行。解析失败按公网算（照样要过滤）。
+async fn targets_public(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return true;
+    };
+    if literal_ip(&parsed).is_some() {
+        return literal_host_is_public(&parsed);
+    }
+    let Some(domain) = parsed.host_str() else {
+        return true;
+    };
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    match tokio::net::lookup_host((domain.to_owned(), port)).await {
+        Ok(addrs) => addrs.into_iter().all(|addr| is_public(addr.ip())),
+        Err(_) => true,
+    }
+}
+
+fn literal_ip(url: &reqwest::Url) -> Option<std::net::IpAddr> {
+    url.host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+}
+
+/// 主机是 IP 字面量时它是不是公网地址；主机名交给 [`PublicOnly`] 解析时判。
+fn literal_host_is_public(url: &reqwest::Url) -> bool {
+    match literal_ip(url) {
+        Some(ip) => is_public(ip),
+        None => url.host_str().is_some(),
+    }
+}
+
+/// 回环、私网、链路本地、运营商级 NAT、未指定地址都不算公网。
+fn is_public(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b)))
+        }
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_public(v4.into()),
+            None => {
+                let first = v6.segments()[0];
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || first & 0xfe00 == 0xfc00
+                    || first & 0xffc0 == 0xfe80)
+            }
+        },
+    }
+}
+
+/// 只交出公网地址的解析器：主机名解析到内网一律当解析失败。
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|addr| is_public(addr.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err("web clip refuses a non-public address".into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn clip_client(public_only: bool) -> reqwest::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder().user_agent(USER_AGENT);
+    if !public_only {
+        return builder
+            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+            .build();
+    }
+    builder
+        .dns_resolver(std::sync::Arc::new(PublicOnly))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if !literal_host_is_public(attempt.url()) {
+                attempt.error("redirect into a non-public address")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+}
+
 /// 抓页面：返回（字节, Content-Type）与跟完重定向后的地址。
 async fn fetch_page(
     app: &tauri::AppHandle,
@@ -258,14 +361,14 @@ fn fetch_error(app: &tauri::AppHandle, url: &str, error: &reqwest::Error) -> Str
     }
 }
 
-enum ReadError {
+pub(super) enum ReadError {
     TooLarge,
     Cancelled,
     Network(reqwest::Error),
 }
 
 /// 流式读正文，超过上限立即停（不信 Content-Length，边读边数）。
-async fn read_limited(
+pub(super) async fn read_limited(
     mut response: reqwest::Response,
     limit: usize,
     cancel: &TaskCancel,
@@ -410,10 +513,7 @@ async fn fill_clip_note(
     });
     meta.original = Some(OriginalFile {
         path: snapshot_rel,
-        sha256: Sha256::digest(page)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
+        sha256: luna_content_schema::sha256_hex(page),
         format: "html".to_owned(),
     });
     let content = luna_vault::update_luna(&body, &meta).map_err(vault_err)?;
@@ -481,6 +581,51 @@ mod tests {
         let gbk = [0xCD, 0xF8, 0xD2, 0xB3];
         assert_eq!(decode_page("text/html; charset=gbk", &gbk), "网页");
         assert_eq!(decode_page("text/html", "网页正文".as_bytes()), "网页正文");
+    }
+
+    #[test]
+    fn only_public_addresses_count_as_public() {
+        for private in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(!is_public(private.parse().unwrap()), "{private}");
+        }
+        for public in ["93.184.216.34", "2606:2800:220:1::248"] {
+            assert!(is_public(public.parse().unwrap()), "{public}");
+        }
+    }
+
+    /// 公网页面的客户端连不上本机：主机名在解析时被拒，IP 字面量的重定向被拒。
+    #[tokio::test]
+    async fn a_public_clip_cannot_reach_the_local_machine() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let client = clip_client(true).unwrap();
+        assert!(client
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .is_err());
+        assert!(
+            listener.accept().is_err(),
+            "本机端口收到了连接：过滤解析器没起作用"
+        );
+        assert!(!literal_host_is_public(
+            &reqwest::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
+        ));
+        assert!(!targets_public(&format!("http://localhost:{port}/")).await);
+        assert!(targets_public("http://93.184.216.34/").await);
     }
 
     #[test]

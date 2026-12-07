@@ -640,10 +640,14 @@ pub(crate) fn spawn_graph_tag_refresh(app: &tauri::AppHandle, note_rel: &str) {
         .ok()
         .and_then(|guard| {
             let vault = guard.as_ref()?;
-            let meta = vault.read(note_rel).map(|doc| doc.meta).unwrap_or_default();
+            let doc = vault.read(note_rel).ok()?;
+            // frontmatter 坏了写回会被拒：别先花一次模型调用再白白失败。
+            let unwritable = luna_vault::frontmatter::read_luna_checked(&doc.content).is_err();
+            let meta = doc.meta;
             // 知识地图豁免与重扫盘点同一条（理由见 `generate_and_apply_once` 的看门）。
-            let ineligible =
-                meta.knowledge_map || !meta.stage().allows_auto_ai_tags(meta.note_type);
+            let ineligible = unwritable
+                || meta.knowledge_map
+                || !meta.stage().allows_auto_ai_tags(meta.note_type);
             let folders = vault.graph_tag_exclusions().ok()?;
             Some(ineligible || luna_vault::is_tag_excluded(note_rel, &folders))
         })

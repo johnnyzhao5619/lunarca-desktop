@@ -174,7 +174,7 @@ async fn deletion_preview_is_converted_to_credits() {
     let (base, _) = serve(json_reply(
         200,
         r#"{"deletion":{"state":"allowed"},"subscription":{"state":"active","tier":"max"},
-            "prepaid_micro_credits":600000000,"billing_retention_years":7}"#,
+            "prepaid_micro_credits":600000000,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
     ));
     let preview = signed_in(&base).deletion_preview().await.unwrap();
     assert_eq!(preview.deletion, AccountDeletionDto::Allowed);
@@ -194,7 +194,7 @@ async fn deletion_preview_says_when_deletion_is_blocked() {
     let (base, _) = serve(json_reply(
         200,
         r#"{"deletion":{"state":"blocked","reason":"last_org_owner"},"subscription":{"state":"none"},
-            "prepaid_micro_credits":0,"billing_retention_years":7}"#,
+            "prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
     ));
     let preview = signed_in(&base).deletion_preview().await.unwrap();
     assert_eq!(
@@ -247,6 +247,39 @@ async fn billing_unavailable_deletes_nothing_and_keeps_the_session() {
     assert!(client.logged_in(), "什么都没删，会话不该被清掉");
 
     let (base, _) = serve(json_reply(503, r#"{"error":"maintenance"}"#));
+    let err = signed_in(&base).delete_account().await.unwrap_err();
+    assert!(
+        matches!(err, CloudError::Server { status: 503, .. }),
+        "{err:?}"
+    );
+}
+
+/// 供应商侧声线清理未全部确认（503 `voice_provider_unavailable`，TDD-18 §4.4）：带回逐项进度与订阅是否已终止，
+/// 会话保留（登录续办，重复注销接续同一操作）；读不懂进度的同码 503 照旧是通用服务端错误。
+#[tokio::test]
+async fn voice_cleanup_pending_carries_the_progress_and_keeps_the_session() {
+    let (base, _) = serve(json_reply(
+        503,
+        r#"{"error":"voice_provider_unavailable","subscription_terminated":true,
+            "voice_cleanup":{"state":"in_progress","provider_residuals":"",
+              "items":[{"voice_id":"v1","label":"Me","state":"deleted"},
+                       {"voice_id":"v2","label":"Me too","state":"unconfirmed"}]}}"#,
+    ));
+    let client = signed_in(&base);
+    let err = client.delete_account().await.unwrap_err();
+    let CloudError::VoiceCleanupPending {
+        voice_cleanup,
+        subscription_terminated,
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert!(subscription_terminated);
+    assert_eq!(voice_cleanup.items.len(), 2);
+    assert_eq!(voice_cleanup.items[1].state, "unconfirmed");
+    assert!(client.logged_in(), "清理没完：保留登录续办");
+
+    let (base, _) = serve(json_reply(503, r#"{"error":"voice_provider_unavailable"}"#));
     let err = signed_in(&base).delete_account().await.unwrap_err();
     assert!(
         matches!(err, CloudError::Server { status: 503, .. }),
@@ -420,4 +453,97 @@ async fn a_chosen_destination_is_written_and_reported() {
         r#"{"account":{"tier":"pro"}}"#
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+/// 注销进入声线清理（TDD-18 §4.4）：503 即记下「正在注销」，此后服务端的 403 `account_frozen` 经唯一投影
+/// 说成 `AccountErasing`；注销预览报 `in_progress` 同样记下；退出登录即清。
+#[tokio::test]
+async fn erasure_in_progress_turns_frozen_into_erasing_until_sign_out() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            crate::erasure::set_erasing(false);
+        }
+    }
+    let _reset = Reset;
+    crate::erasure::set_erasing(false);
+
+    let (base, _) = serve(json_reply(
+        503,
+        r#"{"error":"voice_provider_unavailable","subscription_terminated":true,
+            "voice_cleanup":{"state":"in_progress","provider_residuals":"","items":[]}}"#,
+    ));
+    let client = signed_in(&base);
+    assert!(client.delete_account().await.is_err());
+    assert!(
+        crate::erasure::frozen_means_erasing(),
+        "503 声线清理未完 = 正在注销"
+    );
+
+    // 换一台服务器即清（上一个账户的注销状态不适用于新服务器）。
+    let (base, _) = serve(json_reply(403, r#"{"error":"account_frozen"}"#));
+    let other = signed_in(&base);
+    assert!(!crate::erasure::frozen_means_erasing(), "换服务器即清");
+
+    // 云请求出口：正在注销时服务端回冻结，客户端说成正在注销。
+    crate::erasure::set_erasing(true);
+    let err = other.deletion_preview().await.unwrap_err();
+    assert!(matches!(err, CloudError::AccountErasing), "{err:?}");
+
+    crate::erasure::set_erasing(false);
+    let (base, _) = serve(json_reply(403, r#"{"error":"account_frozen"}"#));
+    let err = signed_in(&base).deletion_preview().await.unwrap_err();
+    assert!(
+        matches!(err, CloudError::AccountFrozen),
+        "没在注销：照旧是冻结"
+    );
+
+    // 预览报清理进行中（另一台设备发起的注销，或重启后）：同样记下。
+    let (base, _) = serve(json_reply(
+        200,
+        r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,
+            "billing_retention_years":7,
+            "voice_cleanup":{"state":"in_progress","items":[],"provider_residuals":""}}"#,
+    ));
+    let client = signed_in(&base);
+    client.deletion_preview().await.unwrap();
+    assert!(crate::erasure::frozen_means_erasing());
+    client.cred_clear_session().unwrap();
+    assert!(!crate::erasure::frozen_means_erasing(), "退出登录即清");
+}
+
+/// 会议分身开场（TDD-18 §5.2）：409 `twin_session_active` 读出旧场与持租设备，供用户确认接管；
+/// 其余 409 照常是错误码；201 是租约。
+#[tokio::test]
+async fn twin_open_reads_the_takeover_hint_from_the_conflict() {
+    use crate::twin::TwinOpening;
+
+    let (base, _) = serve(json_reply(
+        409,
+        r#"{"error":"twin_session_active","session_id":"s-old","owner_device_id":"dev-2"}"#,
+    ));
+    assert_eq!(
+        signed_in(&base).twin_open("v1", None).await.unwrap(),
+        TwinOpening::Active {
+            session_id: "s-old".into(),
+            owner_device_id: "dev-2".into(),
+        }
+    );
+
+    let (base, _) = serve(json_reply(409, r#"{"error":"voice_unavailable"}"#));
+    let err = signed_in(&base).twin_open("v1", None).await.unwrap_err();
+    assert!(
+        matches!(&err, CloudError::Server { status: 409, error_code } if error_code == "voice_unavailable"),
+        "{err:?}"
+    );
+
+    let (base, _) = serve(json_reply(
+        201,
+        r#"{"session_id":"s1","started_at":"2026-12-03T08:00:00Z","owner_device_id":"dev-1","epoch":3,"lease_ms":15000}"#,
+    ));
+    let Ok(TwinOpening::Granted(grant)) = signed_in(&base).twin_open("v1", Some("s-old")).await
+    else {
+        panic!("应获授");
+    };
+    assert_eq!((grant.epoch, grant.lease_ms), (3, 15000));
 }

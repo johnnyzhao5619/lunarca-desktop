@@ -3,6 +3,7 @@
 //! 物理布局：本 crate 承担标准 `src-tauri` 角色（TDD-00 §3）。Phase 0 仅打通一条
 //! tauri-specta 往返；业务逻辑全在 Rust（ADR-003），前端零业务。
 
+mod account_erasure;
 mod account_scope;
 pub mod arbiter;
 /// 工件下载：模型安装「取字节到本地文件」层的 trait 与直连默认实现。
@@ -59,6 +60,7 @@ pub mod tts;
 pub mod usage;
 mod vault_lists;
 mod vault_location;
+pub mod voice_clone;
 pub mod voice_input;
 pub mod whisper_backend;
 mod workspace_metrics;
@@ -171,6 +173,11 @@ pub(crate) fn retitle_hud_windows(app: &tauri::AppHandle) {
             "Lunarca 提词器",
         ),
         (
+            voice_clone::TWIN_PANEL_LABEL,
+            "window-title-voice-clone-twin",
+            "Lunarca 会议分身",
+        ),
+        (
             DESKTOP_LENS_WINDOW,
             "window-title-desktop-lens",
             "Lunarca 译境",
@@ -243,6 +250,15 @@ const TELEPROMPTER_GEOMETRY: HudWindowGeometry = HudWindowGeometry {
     min_height: 260.0,
 };
 
+/// 会议分身浮窗（PRD-22-032）：当前稿、编辑框、「说出」「停止」、新稿计数与自动状态；会中放在屏幕
+/// 一角，不挡会议画面。
+const VOICE_CLONE_TWIN_GEOMETRY: HudWindowGeometry = HudWindowGeometry {
+    initial_width: 420.0,
+    initial_height: 300.0,
+    min_width: 360.0,
+    min_height: 220.0,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GlobalShortcutAction {
     VoiceInput,
@@ -261,6 +277,8 @@ enum GlobalShortcutAction {
     TeleprompterSend,
     /// 提词器浮窗上的一个按键（ADR-176 ⑥）：只在浮窗显示时注册。
     TeleprompterPanel(TeleprompterKey),
+    /// 「停止说话」（PRD-22-037）：只在可发声的模式里注册，停的是此刻正在发声的克隆声。
+    VoiceCloneStop,
 }
 
 /// 提词器浮窗的按键动作（ADR-176 ⑥，PRD-20-011 / 012）。Rust 只负责注册与转交，动作本身是浮窗
@@ -330,6 +348,13 @@ fn teleprompter_keys_active(app: &tauri::AppHandle) -> bool {
     TELEPROMPTER_VISIBLE.load(std::sync::atomic::Ordering::SeqCst) && teleprompter_extended(app)
 }
 
+/// 语音克隆此刻在不在可发声的模式里（试听开着或本场进行中）。
+fn voice_clone_stop_active(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager as _;
+    app.try_state::<voice_clone::VoiceCloneRuntime>()
+        .is_some_and(|runtime| runtime.can_voice())
+}
+
 /// 浮窗开合或遥控模式改了：重注册全局键（录快捷键期间不动）。
 pub(crate) fn refresh_teleprompter_shortcuts(app: &tauri::AppHandle) {
     if !GLOBAL_SHORTCUTS_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -382,6 +407,10 @@ const GLOBAL_SHORTCUT_SETTINGS: &[(&str, GlobalShortcutAction)] = &[
     (
         "shortcuts.teleprompter_send",
         GlobalShortcutAction::TeleprompterSend,
+    ),
+    (
+        "shortcuts.voice_clone_stop",
+        GlobalShortcutAction::VoiceCloneStop,
     ),
     (
         "shortcuts.teleprompter_play",
@@ -583,6 +612,10 @@ fn register_global_shortcuts(app: &tauri::AppHandle) {
         }
         // 浮窗按键只在浮窗显示着时占（ADR-176 ⑥）：收起即还给别的应用。
         if matches!(action, GlobalShortcutAction::TeleprompterPanel(_)) && !panel_keys {
+            continue;
+        }
+        // 「停止说话」只在可发声的模式里占（PRD-22-037）：其余时候不注册。
+        if action == GlobalShortcutAction::VoiceCloneStop && !voice_clone_stop_active(app) {
             continue;
         }
         // 设置快照已含注册表默认（未改键即默认 TDD-05 §3）；空串视为未绑定，跳过。
@@ -854,6 +887,11 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
                 }
             });
         }
+        GlobalShortcutAction::VoiceCloneStop => {
+            if let Some(runtime) = app.try_state::<voice_clone::VoiceCloneRuntime>() {
+                runtime.stop_voicing();
+            }
+        }
         GlobalShortcutAction::TeleprompterSend => {
             // 读选区走辅助功能接口（可能慢），不卡快捷键回调；建稿与开窗回主线程。
             let app = app.clone();
@@ -1026,6 +1064,16 @@ pub fn default_assembly() -> AppAssembly {
         // 用量预警轮次变了（纵切 3 C4）：只按落盘标记发阈值通知，不重装、不广播。
         if change == luna_cloud::account::AccountChange::UsageAlerts {
             cloud::notice_usage_alerts(app);
+            return;
+        }
+        // 「正在注销」变了（TDD-18 §4.4）：按账户落盘或清掉标记，再广播让界面重读。
+        if change == luna_cloud::account::AccountChange::Erasure {
+            account_erasure::on_changed(app);
+            // 语音克隆的可用性也认它（注销中 → 引向注销进度）。
+            if let Some(state) = app.try_state::<ipc::AppState>() {
+                voice_clone::refresh_after_app_change(app, &state);
+            }
+            ipc::account::emit_account_changed(app);
             return;
         }
         let Some(state) = app.try_state::<ipc::AppState>() else {
@@ -1325,6 +1373,10 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             // 命令 + 事件集合挂载到本 app 实例。
             builder.mount_events(app);
             app.manage(notifications::NotificationCenter::new());
+            // 语音克隆的单一所有者（准入、发声仲裁、收尾钩子）：先于云栈装配托管——启动那次
+            // `reconfigure_cloud_stack` 就要把当前账户记进去。
+            app.manage(voice_clone::VoiceCloneRuntime::new());
+            // 「正在注销」的跨重启记忆（TDD-18 §4.4）：同样先于云栈装配托管。
             // 刚完成标识迁移：系统权限（麦克风、辅助功能、屏幕与系统声音）按应用标识记，换标识后要重新授权
             // ——预告这是升级的一次性代价，不让用户以为应用坏了（TDD-13 §5 ③）。只提示一次。
             if app
@@ -1420,6 +1472,63 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                     ipc::emit_local_knowledge_metrics_availability_changed(&app_for_metrics_status);
                 }),
             ));
+            // 语音克隆训练（TDD-18 §6.6）：与麦克风仲裁共用同一把；登记成收尾监听，停用、卸载、
+            // 换账户、严格本地与撤权都收回它。锁屏或休眠即停当前段。
+            let training = std::sync::Arc::new(voice_clone::training::TrainingController::new(
+                state.mic_handle(),
+            ));
+            app.manage(std::sync::Arc::clone(&training));
+            // 试听与「说过的话」（TDD-18 §6.3–6.7）：编排线程第一次用到时才起；收尾同样经监听收回。
+            app.manage(voice_clone::preview_runtime::PreviewController::new());
+            // 会议分身（TDD-18 §6.8）：同样第一次用到时才起编排线程，收尾经监听收回。
+            app.manage(voice_clone::twin_runtime::TwinController::new());
+            if let Some(runtime) = app.try_state::<voice_clone::VoiceCloneRuntime>() {
+                let on_teardown = std::sync::Arc::clone(&training);
+                runtime
+                    .add_teardown_listener(Box::new(move |reason| on_teardown.on_teardown(reason)));
+                let handle = app.handle().clone();
+                runtime.add_teardown_listener(Box::new(move |_| {
+                    if let Some(preview) =
+                        handle.try_state::<voice_clone::preview_runtime::PreviewController>()
+                    {
+                        preview.on_teardown();
+                    }
+                    if let Some(twin) =
+                        handle.try_state::<voice_clone::twin_runtime::TwinController>()
+                    {
+                        twin.on_teardown();
+                    }
+                }));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                platform::macos::screen_lock::observe(move || {
+                    // 锁屏或休眠：试听与本场正在播的一句即停，本场退回半自动（TDD-18 §6.4 ②）。
+                    if let Some(preview) =
+                        handle.try_state::<voice_clone::preview_runtime::PreviewController>()
+                    {
+                        preview.on_locked();
+                    }
+                    if let Some(twin) =
+                        handle.try_state::<voice_clone::twin_runtime::TwinController>()
+                    {
+                        twin.on_locked();
+                    }
+                    if let Some(training) = handle
+                        .try_state::<std::sync::Arc<voice_clone::training::TrainingController>>()
+                    {
+                        if training.on_screen_locked() {
+                            if let Some(runtime) =
+                                handle.try_state::<voice_clone::VoiceCloneRuntime>()
+                            {
+                                runtime.set_training(false);
+                            }
+                            let _ = ipc::voice_clone_training_snapshot(&handle);
+                        }
+                    }
+                });
+            }
             app.manage(state);
             // 库还在 iCloud 上、这次启动没开：后台等它取回后自动打开（同样须在 `manage` 之后）。
             ipc::open_startup_vault_when_local(app.handle());
@@ -1585,6 +1694,7 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             #[cfg(target_os = "macos")]
             setup_live_caption_panel(app)?;
             setup_teleprompter_panel(app)?;
+            setup_voice_clone_twin_panel(app)?;
             // 全局快捷键：**设置驱动**注册（语音输入 / 快捷对话 / 录音切换 / 弹窗备用键），
             // 键位事实源 = `luna-config` 注册表/用户设置（默认 TDD-05 §3）；改键即经
             // `set_setting`→`reregister_global_shortcuts` 重注册（PRD-09-001），不再硬编码。
@@ -1660,6 +1770,10 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             }
             // 字幕窗的位置与尺寸平时在收起时记下；直接退出不经过收起，这里补记一次。
             if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                if hold_exit_for_recording(app, code) {
+                    api.prevent_exit();
+                    return;
+                }
                 editor_exit::request(app, code, &api);
                 remember_open_caption_windows(app);
                 if let Some(win) = app.get_webview_window(ipc::TELEPROMPTER_LABEL) {
@@ -3272,6 +3386,93 @@ fn position_teleprompter_window(win: &tauri::WebviewWindow) {
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
+/// 会议分身浮窗（PRD-22-032）：预热即转换、只隐藏不关闭。可输入的非激活面板——点「说出」「停止」
+/// 不抢会议软件的焦点；点进编辑框才成为 key window（`enable_input_mode_focus`），编辑期让输入法
+/// 候选窗（前端经 `panel_text_editing` 上报）。
+fn setup_voice_clone_twin_panel(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let panel = WebviewWindowBuilder::new(
+        app,
+        voice_clone::TWIN_PANEL_LABEL,
+        WebviewUrl::App("index.html".into()),
+    )
+    .title(hud_window_title(
+        &*app,
+        "window-title-voice-clone-twin",
+        "Lunarca 会议分身",
+    ))
+    .inner_size(
+        VOICE_CLONE_TWIN_GEOMETRY.initial_width,
+        VOICE_CLONE_TWIN_GEOMETRY.initial_height,
+    )
+    .min_inner_size(
+        VOICE_CLONE_TWIN_GEOMETRY.min_width,
+        VOICE_CLONE_TWIN_GEOMETRY.min_height,
+    )
+    .resizable(true)
+    .hud_chrome()
+    .non_activating()
+    .visible(false)
+    .build()?;
+
+    #[cfg(target_os = "windows")]
+    install_windows_panel(&panel);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = panel;
+    #[cfg(target_os = "macos")]
+    match panel.ns_window() {
+        Ok(ns_window) => unsafe {
+            platform::macos::convert_to_nonactivating_panel(ns_window);
+            platform::macos::enable_input_mode_focus(ns_window);
+        },
+        Err(e) => eprintln!("[voice-clone] 取会议分身浮窗 ns_window 失败：{e}（无法转面板）"),
+    }
+    Ok(())
+}
+
+/// 会议分身浮窗本次运行里摆过位置没有：第一次显示放到屏幕右上角，之后留在用户拖到的地方。
+static VOICE_CLONE_TWIN_PLACED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 显示会议分身浮窗（不夺焦）。
+pub(crate) fn show_voice_clone_twin_panel(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager as _;
+    let Some(win) = app.get_webview_window(voice_clone::TWIN_PANEL_LABEL) else {
+        return false;
+    };
+    if !VOICE_CLONE_TWIN_PLACED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        position_voice_clone_twin_panel(&win);
+    }
+    win.show().is_ok()
+}
+
+/// 收起会议分身浮窗（面板绝不 close，见 `desktop_note.rs`）。
+pub(crate) fn hide_voice_clone_twin_panel(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    if let Some(win) = app.get_webview_window(voice_clone::TWIN_PANEL_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+/// 屏幕右上角，留出菜单栏下方与右边一段距离。
+fn position_voice_clone_twin_panel(win: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else {
+        return;
+    };
+    let Ok(size) = win.outer_size() else {
+        return;
+    };
+    let (m_pos, m_size) = (monitor.position(), monitor.size());
+    let width = i32::try_from(m_size.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(m_size.height).unwrap_or(i32::MAX);
+    let own_width = i32::try_from(size.width).unwrap_or(0);
+    let margin = width / 40;
+    let x = m_pos.x + (width - own_width - margin).max(0);
+    let y = m_pos.y + height / 10;
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
 /// 收起提词器：先记下位置与尺寸，再走 Rust 侧 hide（面板绝不 close，见 `desktop_note.rs`）。
 pub(crate) fn hide_teleprompter(app: &tauri::AppHandle) {
     use tauri::Manager as _;
@@ -3597,6 +3798,51 @@ pub(crate) fn remember_caption_window(app: &tauri::AppHandle, win: &tauri::Webvi
     if let Err(e) = ipc::remember_caption_window_geometry(&state, win.label(), geometry) {
         eprintln!("[caption] 记下 {} 的位置失败：{e}", win.label());
     }
+}
+
+/// 录音中（含暂停与收尾）退出：先停录、等会话回到空闲再按原退出码退出。不等的话 WAV 来不及
+/// 收尾，音频也没登记进笔记 `media[]`，整段录音在应用里找不回来。最多等 30 秒，到点照常退出
+/// （编码器定期回写文件头，最多丢最后几秒）。返回 `true` = 这一次退出已被接管。
+fn hold_exit_for_recording(app: &tauri::AppHandle, code: Option<i32>) -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use tauri::Manager as _;
+    const IDLE: u8 = 0;
+    const WAITING: u8 = 1;
+    const DONE: u8 = 2;
+    // 等待中再按退出：继续拦，不另起等待；等完之后那次（及以后）退出直接放行，超时卡住也只等一次。
+    static PHASE: AtomicU8 = AtomicU8::new(IDLE);
+    if code == Some(tauri::RESTART_EXIT_CODE) {
+        return false;
+    }
+    match PHASE.load(Ordering::SeqCst) {
+        WAITING => return true,
+        DONE => return false,
+        _ => {}
+    }
+    let recording = app.state::<ipc::AppState>().recording().clone();
+    let busy = move || {
+        matches!(
+            recording.state().status,
+            recording::RecordingStatus::Recording
+                | recording::RecordingStatus::Paused
+                | recording::RecordingStatus::Stopping
+        )
+    };
+    if !busy() {
+        return false;
+    }
+    PHASE.store(WAITING, Ordering::SeqCst);
+    let _ = app.state::<ipc::AppState>().recording().stop(None);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while busy() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        PHASE.store(DONE, Ordering::SeqCst);
+        app.exit(code.unwrap_or(0));
+    });
+    true
 }
 
 /// 应用退出时记下仍开着的字幕窗：退出不经过收起，不在这里记，用户摆好的位置就丢了。

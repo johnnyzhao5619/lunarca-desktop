@@ -18,8 +18,22 @@ import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { NAVIGATE_EVENT } from "../../lib/navigate";
 import { AppsView } from "./AppsView";
 
+/** 通用商店文案（没有外发例外的应用；与 Rust `StoreCopy::GENERIC` 同一份键）。 */
+const GENERIC_STORE_COPY: AppDto["store_copy"] = {
+  privacy_lead: "apps.privacy.noCollection",
+  install_notes: [],
+  disable_description: null,
+  uninstall_description: null,
+};
+
 /** 一方应用的公共字段（状态与主按钮由各用例按 Rust 的判定给出）。 */
-const STORE_FACTS = { limited_by: [], version: "1.1.0", developer: "Lunarca", license: "AGPL-3.0-only" };
+const STORE_FACTS = {
+  limited_by: [],
+  version: "1.1.0",
+  developer: "Lunarca",
+  license: "AGPL-3.0-only",
+  store_copy: GENERIC_STORE_COPY,
+};
 
 /** 组件的展示事实（许可证、来源、版本、路径）。 */
 function component(
@@ -55,6 +69,35 @@ function creator(enabled: boolean): AppDto {
     contributions: ["space", "editor_actions", "templates", "windows", "settings"],
     components: [],
     highlights: ["pipeline", "teleprompter", "publish"],
+  };
+}
+
+/** 语音克隆：有外发例外，商店文案由 Rust 清单覆盖（TDD-18 §6.1）。 */
+function voiceClone(enabled: boolean): AppDto {
+  return {
+    ...STORE_FACTS,
+    id: "voice_clone",
+    enabled,
+    installed: enabled,
+    state: enabled ? "installed" : "not_installed",
+    action: enabled ? "open" : "install",
+    size_bytes: null,
+    space: "voice_clone",
+    note_types: [],
+    permissions: ["microphone", "network", "ai", "voice_clone", "vault_folder"],
+    contributions: ["space", "settings"],
+    components: [],
+    highlights: ["train", "test", "yours"],
+    store_copy: {
+      privacy_lead: "apps.voice_clone.store.privacy_lead",
+      install_notes: [
+        "apps.voice_clone.store.install.data",
+        "apps.voice_clone.store.install.recipients",
+        "apps.voice_clone.store.install.retention",
+      ],
+      disable_description: "apps.voice_clone.store.disable",
+      uninstall_description: "apps.voice_clone.store.uninstall",
+    },
   };
 }
 
@@ -292,6 +335,44 @@ describe("「应用」目的地", () => {
     fireEvent.click(await screen.findByRole("button", { name: t("workspace:apps.action.enable") }));
     await waitFor(() => expect(commandMock("appSetEnabled")).toHaveBeenCalledWith("creator", true));
     expect(commandMock("appInstall")).not.toHaveBeenCalled();
+  });
+
+  it("有外发例外的应用按清单换掉隐私首条，安装确认另列数据、接收方与留存例外，不出现「不收集数据」", async () => {
+    setCommandReply("appsList", [voiceClone(false)]);
+    setCommandReply("appInstallPlan", {
+      status: "ok",
+      data: { ...plan([]), id: "voice_clone", permissions: voiceClone(false).permissions },
+    });
+    show("voice_clone");
+    await screen.findByRole("heading", { name: t("workspace:apps.voice_clone.name") });
+    expect(screen.getByText(t("workspace:apps.voice_clone.store.privacy_lead"))).toBeTruthy();
+    expect(screen.queryByText(t("workspace:apps.privacy.noCollection"))).toBeNull();
+    for (const kind of voiceClone(false).permissions) {
+      expect(screen.getByText(t(`workspace:apps.voice_clone.permission.${kind}`))).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("button", { name: t("workspace:apps.action.install") }));
+    const dialog = within(await screen.findByRole("alertdialog"));
+    for (const note of voiceClone(false).store_copy.install_notes) {
+      expect(dialog.getByText(t(`workspace:${note}`))).toBeTruthy();
+    }
+    expect(dialog.getByText(t("workspace:apps.can.voice_clone"))).toBeTruthy();
+    await confirmWith(t("workspace:apps.action.install"));
+    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("voice_clone", []));
+  });
+
+  it("有外发例外的应用，停用与卸载确认写明声线仍在账户里", async () => {
+    setCommandReply("appsList", [voiceClone(true)]);
+    show("voice_clone");
+    const name = t("workspace:apps.voice_clone.name");
+    await pickFromMore(t("workspace:apps.disable.action"));
+    expect(await screen.findByText(t("workspace:apps.voice_clone.store.disable", { name }))).toBeTruthy();
+    expect(screen.queryByText(t("workspace:apps.disable.description", { name }))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("common:action.cancel") }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await pickFromMore(t("workspace:apps.uninstall.action"));
+    expect(await screen.findByText(t("workspace:apps.voice_clone.store.uninstall", { name }))).toBeTruthy();
+    await confirmWith(t("workspace:apps.uninstall.confirm"));
+    await waitFor(() => expect(commandMock("appUninstall")).toHaveBeenCalledWith("voice_clone"));
   });
 
   it("卸载先确认，确认框写明内容不动；确认才卸载", async () => {

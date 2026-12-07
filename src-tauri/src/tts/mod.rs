@@ -3,9 +3,9 @@
 //! 定位（ADR-022）：朗读是**确定性系统播放服务**（macOS `AVSpeechSynthesizer`），产出的是实时
 //! 播放而非可归档的结构化 `JobResult`——故与 `MediaServer`（回放）、`luna-audio`（采集）同属 AI
 //! 主干之外的引擎/播放层，**不套用 `AIProvider + JobQueue + ResultSchema`**（`ResultPayload` 无
-//! Audio 变体，硬塞会污染「result 只面向 Segments/Text/Chat 供导出」的 DRY 契约）。未来的「声音
-//! 复刻 + 神经 TTS 生成音频文件」（PRD-10-060，规划、暂不实施）才是产出音频工件的 AI 动作，届时
-//! 作为 `Capability::Speak` provider 走 JobQueue，本控制器负责其播放——此刻不加任何死代码。
+//! Audio 变体，硬塞会污染「result 只面向 Segments/Text/Chat 供导出」的 DRY 契约）。语音克隆的
+//! 神经合成是另一回事：它作为 `Capability::Speak` 走 JobQueue，音频由 `luna_audio::playback` 播放
+//! （ADR-180、TDD-18 §6.3），与本控制器只在发声仲裁上相遇（TDD-18 §6.4 ⑤）。
 //!
 //! 结构照抄 [`crate::recording::RecordingController`]：`Mutex<Inner>` 持会话状态 + 单一发声者
 //! （跨 HUD/编辑器多窗口共享，天然抢占——新朗读停旧朗读）。合成器**主线程亲和、非 `Send`**，本
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager as _};
 use tauri_specta::Event;
 
 pub use plan::{detect_sample, plan_speech, SpeechSegment};
@@ -184,6 +184,10 @@ impl TtsController {
         if segments.is_empty() {
             return self.state();
         }
+        // 发声仲裁（TDD-18 §6.4 ⑤）：训练录音期间不朗读；克隆声在播则先由仲裁者静音它。
+        if !admit_system_tts(app) {
+            return self.state();
+        }
         let rate = map_rate(rate_pct);
         let id = self.shared.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let first = segments[0].text.clone();
@@ -237,6 +241,18 @@ impl TtsController {
     /// 两条恢复路径：**队列仍有暂停中的句** → `continueSpeaking` 续播；**暂停期间当前句已读完**
     /// （`resume_needs_speak`）→ 队列已空，必须重新 `speak` 下一句，否则续播无事可做、永久卡死。
     pub fn resume(&self, app: &AppHandle) -> TtsStateChanged {
+        let paused = self
+            .shared
+            .inner
+            .lock()
+            .expect("tts lock")
+            .session
+            .as_ref()
+            .is_some_and(|session| session.paused);
+        // 继续朗读同样要过发声仲裁（暂停不算在播，继续才算）。
+        if paused && !admit_system_tts(app) {
+            return self.state();
+        }
         let (snapshot, action) = {
             let mut inner = self.shared.inner.lock().expect("tts lock");
             match inner.session.as_mut() {
@@ -342,6 +358,9 @@ fn on_utterance_finished(shared: &Arc<TtsShared>, app: &AppHandle) {
             (None, TtsStateChanged::idle())
         }
     };
+    if snapshot.status == TtsStatus::Idle {
+        confirm_tts_silent(app);
+    }
     if let Some((text, lang, rate)) = next {
         // 经主线程派发而非直接调用：`AVSpeechSynthesizerDelegate` 的回调线程未由 Apple 文档
         // 保证，而平台层合成器是主线程 `thread_local`——若回调不在主线程，直接调用会静默 no-op
@@ -381,6 +400,22 @@ fn map_rate(pct: i64) -> f32 {
 /// 广播状态事件（失败不致命——UI 下次事件自愈）。
 fn emit(app: &AppHandle, snapshot: &TtsStateChanged) {
     let _ = snapshot.clone().emit(app);
+}
+
+/// 向发声仲裁者确认「朗读已经不出声了」（TDD-18 §6.4 ⑤：停系统朗读须等确认才开克隆声）。
+///
+/// 只在合成器真的停下之后调用：暂停 / 停止在主线程执行完平台调用之后，读完在最后一句的
+/// 完成回调里——绝不在派发之前，否则克隆声会和朗读的尾音叠在一起。
+fn confirm_tts_silent(app: &AppHandle) {
+    if let Some(runtime) = app.try_state::<crate::voice_clone::VoiceCloneRuntime>() {
+        runtime.system_tts_stopped();
+    }
+}
+
+/// 系统朗读开始 / 继续之前问发声仲裁者；`false` = 此刻不许朗读（训练录音进行中）。
+fn admit_system_tts(app: &AppHandle) -> bool {
+    app.try_state::<crate::voice_clone::VoiceCloneRuntime>()
+        .is_none_or(|runtime| runtime.begin_system_tts().is_ok())
 }
 
 // —— 平台驱动（主线程编排；非 macOS 为诚实空实现，配合 `available()==false`）——
@@ -438,7 +473,11 @@ fn drive_speak(app: &AppHandle, text: String, lang: Option<String>, rate: f32) {
 
 #[cfg(target_os = "macos")]
 fn drive_pause(app: &AppHandle) {
-    dispatch_main(app, "pause", crate::platform::macos::tts::pause);
+    let confirm = app.clone();
+    dispatch_main(app, "pause", move || {
+        crate::platform::macos::tts::pause();
+        confirm_tts_silent(&confirm);
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -448,7 +487,11 @@ fn drive_resume(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn drive_stop(app: &AppHandle) {
-    dispatch_main(app, "stop", crate::platform::macos::tts::stop);
+    let confirm = app.clone();
+    dispatch_main(app, "stop", move || {
+        crate::platform::macos::tts::stop();
+        confirm_tts_silent(&confirm);
+    });
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -466,13 +509,17 @@ fn drive_start(
 fn drive_speak(_app: &AppHandle, _text: String, _lang: Option<String>, _rate: f32) {}
 
 #[cfg(not(target_os = "macos"))]
-fn drive_pause(_app: &AppHandle) {}
+fn drive_pause(app: &AppHandle) {
+    confirm_tts_silent(app);
+}
 
 #[cfg(not(target_os = "macos"))]
 fn drive_resume(_app: &AppHandle) {}
 
 #[cfg(not(target_os = "macos"))]
-fn drive_stop(_app: &AppHandle) {}
+fn drive_stop(app: &AppHandle) {
+    confirm_tts_silent(app);
+}
 
 /// 把语言代码规整为 `AVSpeechSynthesisVoice.voiceWithLanguage:` 可用的 BCP-47（区域化）。
 ///

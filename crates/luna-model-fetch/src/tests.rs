@@ -93,6 +93,36 @@ async fn resume_hashes_the_existing_prefix_and_appends() {
 }
 
 #[tokio::test]
+async fn a_complete_part_is_verified_in_place_without_asking_the_server() {
+    // 没起服务端：发出任何请求都会连不上而失败。
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("w.part");
+    std::fs::write(&dest, PAYLOAD).unwrap();
+    let seen = Seen::default();
+    run(&["http://127.0.0.1:9/w".to_owned()], &dest, &seen)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), PAYLOAD);
+    assert_eq!(seen.0.lock().unwrap().last(), Some(&(PAYLOAD.len() as u64)));
+}
+
+#[tokio::test]
+async fn a_complete_part_with_wrong_bytes_is_downloaded_again_from_zero() {
+    let (base, server) = serve(vec![Box::new(|req: &str| {
+        assert!(!req.to_lowercase().contains("range:"), "{req}");
+        response("200 OK", "", PAYLOAD)
+    })]);
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("w.part");
+    std::fs::write(&dest, vec![b'x'; PAYLOAD.len()]).unwrap();
+    run(&[format!("{base}/w")], &dest, &Seen::default())
+        .await
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), PAYLOAD);
+}
+
+#[tokio::test]
 async fn a_server_ignoring_range_is_rewritten_from_zero() {
     let (base, server) = serve(vec![Box::new(|_: &str| response("200 OK", "", PAYLOAD))]);
     let temp = tempfile::tempdir().unwrap();

@@ -86,6 +86,7 @@ const HOME: Record<JobErrorCodeDto, readonly ChannelName[]> = {
   // 账户被冻结（纵切 3 C3）：对话、两条转写腿与实时转译共用同一个账户；结构性，故登记
   // `recording-translate`；实时转写不回落本机（同额度用尽），故登记 `recording`。
   ACCOUNT_FROZEN: ["llm", "recording", "recording-translate"],
+  ACCOUNT_ERASING: ["llm", "recording", "recording-translate"],
   // 撞上自设的本月预付上限（纵切 3 C4）：同账户、同处置——结构性，故登记 `recording-translate`；
   // 实时转写在下一个计量窗口撞上它时停云腿、不回落本机（同额度用尽），故登记 `recording`。
   SPEND_CAP_REACHED: ["llm", "recording", "recording-translate"],

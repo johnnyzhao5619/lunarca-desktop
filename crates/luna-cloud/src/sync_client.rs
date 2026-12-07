@@ -109,71 +109,30 @@ struct VaultDeletedEventBody {
     purge_after: String,
 }
 
-/// SSE 字节流 → 帧（纯解析，不碰网络）。按空行切帧，`event:` / `data:` 逐行收；以 `:` 开头的
-/// 注释行（保活）忽略。认不出的事件名跳过；认得的事件带着读不懂的 `data`，同样跳过——提示流
-/// 只是提示，读不懂的一帧不该让整条流失败。
+/// 同步提示流的帧解码：认不出的事件名跳过；认得的事件带着读不懂的 `data`，同样跳过——提示流只是
+/// 提示，读不懂的一帧不该让整条流失败。切帧见 [`crate::sse`]。
 #[derive(Debug, Default)]
 pub struct SseFrames {
-    buffer: Vec<u8>,
+    buffer: crate::sse::SseBuffer,
 }
 
 impl SseFrames {
-    /// 收下一段字节，返回这段字节补齐的全部帧（按到达顺序）。
+    /// 收下一段字节，返回这段字节补齐的全部事件（按到达顺序）。
     pub fn push(&mut self, bytes: &[u8]) -> Vec<SyncEventDto> {
-        self.buffer.extend_from_slice(bytes);
-        let mut out = Vec::new();
-        while let Some((end, sep)) = frame_end(&self.buffer) {
-            let frame: Vec<u8> = self.buffer.drain(..end + sep).take(end).collect();
-            if let Some(event) = parse_frame(&String::from_utf8_lossy(&frame)) {
-                out.push(event);
-            }
-        }
-        out
+        self.buffer
+            .push(bytes)
+            .into_iter()
+            .filter_map(|frame| decode(&frame))
+            .collect()
     }
 }
 
-/// 第一处空行（`\n\n` 或 `\r\n\r\n`）：（帧尾，分隔符长度）。
-fn frame_end(buffer: &[u8]) -> Option<(usize, usize)> {
-    let lf = buffer
-        .windows(2)
-        .position(|w| w == b"\n\n")
-        .map(|at| (at, 2));
-    let crlf = buffer
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|at| (at, 4));
-    match (lf, crlf) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-        (a, b) => a.or(b),
-    }
-}
-
-fn parse_frame(frame: &str) -> Option<SyncEventDto> {
-    let mut name = "message";
-    let mut data = String::new();
-    for line in frame.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.starts_with(':') {
-            continue;
-        }
-        let (field, value) = line.split_once(':').unwrap_or((line, ""));
-        let value = value.strip_prefix(' ').unwrap_or(value);
-        match field {
-            "event" => name = value,
-            "data" => {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data.push_str(value);
-            }
-            _ => {}
-        }
-    }
-    match name {
-        "head" => serde_json::from_str::<HeadEventBody>(&data)
+fn decode(frame: &crate::sse::SseFrame) -> Option<SyncEventDto> {
+    match frame.event.as_str() {
+        "head" => serde_json::from_str::<HeadEventBody>(&frame.data)
             .ok()
             .map(|b| SyncEventDto::Head { seq: b.seq }),
-        VAULT_DELETED => serde_json::from_str::<VaultDeletedEventBody>(&data)
+        VAULT_DELETED => serde_json::from_str::<VaultDeletedEventBody>(&frame.data)
             .ok()
             .map(|b| SyncEventDto::VaultDeleted {
                 deleted_at: b.deleted_at,

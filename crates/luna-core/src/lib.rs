@@ -30,6 +30,7 @@ pub mod prompter_align;
 pub mod provider;
 pub mod result;
 pub mod segment;
+pub mod speech;
 mod text_norm;
 pub mod time;
 pub mod translate;
@@ -87,6 +88,10 @@ pub use result::{
 pub use segment::{
     assign_speaker, delete_segment, join_transcript_text, merge_with_previous, next_speaker_id,
     speaker_roster, split_segment, AssignScope, SegmentEditError, SpeakerStat,
+};
+pub use speech::{
+    SpeakErrorCode, SpeakPurpose, SpeakSessionState, SpeakSpeed, SpeechCommand, SpeechEvent,
+    SpeechRegistration, StreamingSpeech,
 };
 pub use time::Timestamp;
 pub use translate::{

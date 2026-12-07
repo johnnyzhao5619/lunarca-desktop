@@ -7,8 +7,7 @@
 use std::io::Read as _;
 use std::path::Path;
 
-use luna_content_schema::{ContentId, PackVersion, RelPath};
-use sha2::{Digest as _, Sha256};
+use luna_content_schema::{sha256_hex, ContentId, PackVersion, RelPath};
 use thiserror::Error;
 
 use crate::{ContentDomain, ContentError, ContentStore, InstalledItem};
@@ -66,7 +65,7 @@ pub fn install<P, E: std::error::Error + 'static>(
             if bytes.len() as u64 > max_bytes {
                 return Err(InstallError::TooLarge { max: max_bytes });
             }
-            if hex(&Sha256::digest(&bytes)) != sha256 {
+            if sha256_hex(&bytes) != sha256 {
                 return Err(InstallError::Checksum);
             }
             bytes
@@ -98,16 +97,6 @@ fn read_capped<E: std::error::Error + 'static>(
         return Err(InstallError::TooLarge { max });
     }
     Ok(bytes)
-}
-
-fn hex(digest: &[u8]) -> String {
-    use std::fmt::Write as _;
-    digest
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
 }
 
 #[cfg(test)]
@@ -197,7 +186,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let store = ContentStore::new(root.path().join("content"));
         let bytes = b"2.0.0".to_vec();
-        let sha = hex(&Sha256::digest(&bytes));
+        let sha = sha256_hex(&bytes);
         let (item, _) = install(
             &store,
             ContentDomain::Themes,

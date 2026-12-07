@@ -107,6 +107,22 @@ pub struct AudioNormalizer {
     dc_blocker: DcBlocker,
     // 累计 16k mono 输出样本数（时钟漂移闭环的控制观测量，TDD-02 §3.1-I）。
     total_output_samples: u64,
+    // 当前软静音状态（随输入样本登记，见 [`Self::set_muted`]）。
+    muted: bool,
+    // 尚在 `in_buf` 里的静音翻转点：（相对 `in_buf` 开头的输入样本偏移, 翻转后的状态）。
+    in_edges: Vec<(usize, bool)>,
+    // 已换算到输出样本序号的静音翻转点，待 [`Self::take_mute_edges`] 取走。
+    out_edges: Vec<MuteEdge>,
+}
+
+/// 软静音翻转点：从输出样本序号 `at`（与 [`AudioNormalizer::total_output_samples`] 同一计数）
+/// 起，内容对应的输入处于 `muted` 状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MuteEdge {
+    /// 输出样本序号（会话累计，含重采样器的内容延迟）。
+    pub at: u64,
+    /// 翻转后的状态。
+    pub muted: bool,
 }
 
 impl AudioNormalizer {
@@ -136,7 +152,47 @@ impl AudioNormalizer {
             in_buf: Vec::new(),
             dc_blocker: DcBlocker::new(HIGH_PASS_CUTOFF_HZ, TARGET_SAMPLE_RATE),
             total_output_samples: 0,
+            muted: false,
+            in_edges: Vec::new(),
+            out_edges: Vec::new(),
         })
+    }
+
+    /// 登记软静音状态：作用于**此后**送进来的输入样本（TDD-18 §6.5）。
+    ///
+    /// 静音的置零点在回声消除之后，而重采样要攒满一块才出样、sinc 核还让内容整体后移——
+    /// 「输出这一批时的静音状态」与「这批样本采集时的静音状态」差出几十毫秒：解除静音后
+    /// 会漏出静音期间的声音，按下静音时会抹掉之前的话。所以翻转点跟着输入样本走，换算成
+    /// 输出样本序号交给下游（[`Self::take_mute_edges`]）。
+    pub fn set_muted(&mut self, muted: bool) {
+        if muted == self.muted {
+            return;
+        }
+        self.muted = muted;
+        if self.resampler.is_some() {
+            self.in_edges.push((self.in_buf.len(), muted));
+        } else {
+            // 直通：输出序号就是输入序号，没有缓冲。
+            self.out_edges.push(MuteEdge {
+                at: self.total_output_samples,
+                muted,
+            });
+        }
+    }
+
+    /// 取走已换算到输出样本序号的静音翻转点（按序号递增）。
+    pub fn take_mute_edges(&mut self) -> Vec<MuteEdge> {
+        std::mem::take(&mut self.out_edges)
+    }
+
+    /// 重采样器 sinc 核的半宽（输出样本数）：翻转点两侧这么宽的输出里混着另一侧的输入。
+    /// 直通为 0。（重采样器少吐开头这么多样本，所以按输出序号算内容并不后移；
+    /// 翻转点换算里加上它，正是为了抵掉这段少吐的计数。）
+    #[must_use]
+    pub fn delay_samples(&self) -> u64 {
+        self.resampler
+            .as_ref()
+            .map_or(0, |r| r.output_delay() as u64)
     }
 
     /// 会话累计 16k mono 输出样本数（时钟漂移闭环的控制观测量，§3.1-I）。
@@ -198,6 +254,15 @@ impl AudioNormalizer {
             .process(&[std::mem::take(&mut self.in_buf)], None)
             .map_err(|e| NormalizeError::Resample(e.to_string()))?;
         let mut tail = out.into_iter().next().unwrap_or_default();
+        let delay = resampler.output_delay() as u64;
+        let edges = std::mem::take(&mut self.in_edges);
+        Self::map_edges(
+            &mut self.out_edges,
+            edges,
+            self.total_output_samples,
+            tail.len(),
+            delay,
+        );
         // 收尾残余同样过高通，保持滤波连续。
         self.dc_blocker.process(&mut tail);
         self.total_output_samples += tail.len() as u64;
@@ -210,16 +275,44 @@ impl AudioNormalizer {
         };
         self.in_buf.extend_from_slice(mono);
         let mut out = Vec::new();
+        let delay = resampler.output_delay() as u64;
         while self.in_buf.len() >= RESAMPLE_CHUNK {
             let chunk: Vec<f32> = self.in_buf.drain(..RESAMPLE_CHUNK).collect();
             let resampled = resampler
                 .process(&[chunk], None)
                 .map_err(|e| NormalizeError::Resample(e.to_string()))?;
-            if let Some(ch0) = resampled.into_iter().next() {
-                out.extend(ch0);
+            let ch0 = resampled.into_iter().next().unwrap_or_default();
+            // 本块里的翻转点按本块实际出样数换算（漂移校正会微调比例，不用标称比例累计）。
+            let split = self
+                .in_edges
+                .partition_point(|&(at, _)| at < RESAMPLE_CHUNK);
+            let edges: Vec<(usize, bool)> = self.in_edges.drain(..split).collect();
+            for edge in &mut self.in_edges {
+                edge.0 -= RESAMPLE_CHUNK;
             }
+            let base = self.total_output_samples + out.len() as u64;
+            Self::map_edges(&mut self.out_edges, edges, base, ch0.len(), delay);
+            out.extend(ch0);
         }
         Ok(out)
+    }
+
+    /// 把一块输入里的翻转点（块内偏移）换算成输出样本序号。
+    fn map_edges(
+        out_edges: &mut Vec<MuteEdge>,
+        edges: Vec<(usize, bool)>,
+        base: u64,
+        out_len: usize,
+        delay: u64,
+    ) {
+        for (offset, muted) in edges {
+            let scaled = (offset as u64 * out_len as u64 + RESAMPLE_CHUNK as u64 / 2)
+                / RESAMPLE_CHUNK as u64;
+            out_edges.push(MuteEdge {
+                at: base + scaled + delay,
+                muted,
+            });
+        }
     }
 }
 
@@ -251,6 +344,74 @@ mod tests {
         let inter = [1.0, 0.0, 1.0, 0.0];
         let mono = downmix_to_mono(&inter, 2);
         assert_eq!(mono, vec![0.5, 0.5]);
+    }
+
+    /// 翻转点的换算要与重采样器真实的内容延迟一致：在输入第 N 个样本处放一个脉冲、同时在
+    /// N 处翻转静音，输出的脉冲峰值就该落在翻转点换算出的输出序号上（±1 个样本的取整）。
+    /// 之前「按输出这批时的状态」置零，偏差是攒块（1024 @48k ≈ 341 个输出样本）加 sinc 延迟。
+    #[test]
+    fn mute_edge_lands_on_the_output_sample_that_carries_that_input() {
+        let mut n = AudioNormalizer::new(48_000).unwrap();
+        let first = 3_000usize; // 不落在块边界上，并跨两次调用
+        let mut input = vec![0.0f32; 9_000];
+        input[first] = 1.0;
+        let mut out = Vec::new();
+        let feed = |n: &mut AudioNormalizer, s: &[f32], out: &mut Vec<f32>| {
+            let raw = RawFrame {
+                sample_rate: 48_000,
+                channels: 1,
+                samples: RawSamples::F32(s.to_vec()),
+            };
+            out.extend(n.process(&raw).unwrap().samples);
+        };
+        feed(&mut n, &input[..first], &mut out);
+        n.set_muted(true);
+        feed(&mut n, &input[first..], &mut out);
+        out.extend(n.flush().unwrap());
+        let edges = n.take_mute_edges();
+        assert_eq!(edges.len(), 1);
+        assert!(edges[0].muted);
+        let peak = out
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i as u64)
+            .unwrap();
+        assert!(
+            edges[0].at.abs_diff(peak) <= 1,
+            "翻转点 {} 应落在脉冲峰值 {peak} 上",
+            edges[0].at
+        );
+        assert!(n.delay_samples() > 0);
+    }
+
+    #[test]
+    fn passthrough_mute_edge_is_the_input_index() {
+        let mut n = AudioNormalizer::new(16_000).unwrap();
+        let raw = RawFrame {
+            sample_rate: 16_000,
+            channels: 1,
+            samples: RawSamples::F32(vec![0.1; 800]),
+        };
+        n.process(&raw).unwrap();
+        n.set_muted(true);
+        n.set_muted(true); // 重复登记不产翻转点
+        n.process(&raw).unwrap();
+        n.set_muted(false);
+        assert_eq!(
+            n.take_mute_edges(),
+            vec![
+                MuteEdge {
+                    at: 800,
+                    muted: true
+                },
+                MuteEdge {
+                    at: 1_600,
+                    muted: false
+                }
+            ]
+        );
+        assert_eq!(n.delay_samples(), 0);
     }
 
     #[test]

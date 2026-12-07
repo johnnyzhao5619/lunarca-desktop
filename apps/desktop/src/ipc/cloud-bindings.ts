@@ -62,6 +62,25 @@ export const commands = {
 	/**  让所有浏览器退出 Lunarca。 */
 	accountRevokeAllWebSessions: () => typedError<null, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|account_revoke_all_web_sessions")),
 	/**
+	 *  列出本人的声线（账户管理，PRD-22-008）：不依赖语音克隆应用是否安装；降档、冻结后照样可用
+	 *  （服务端这一项不经能力闸）。只列本人的，不列预置声线。
+	 */
+	accountVoices: () => typedError<VoiceDto[], CloudError>(__TAURI_INVOKE("plugin:luna-cloud|account_voices")),
+	/**
+	 *  请供应商删除一条本人声线（不可恢复）：回 202 与当前处境，未确认的由服务端后台续办，
+	 *  客户端只刷新、不重发。
+	 */
+	accountDeleteVoice: (id: string) => typedError<VoiceDto, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|account_delete_voice", { id })),
+	/**
+	 *  「已连接的应用」（TDD-19 §6，PRD-23-002）：本账户的有效接入凭据、可签发的作用域与接法。不依赖
+	 *  任何应用是否安装。
+	 */
+	accountConnectedApps: () => typedError<ConnectedAppsDto_Serialize, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|account_connected_apps")),
+	/**  新建访问密钥。明文与带密钥的接法只在这次返回里，界面显示一次供复制，Rust 不留副本。 */
+	accountIssueAccessKey: (name: string, scopes: AccessScope[]) => typedError<IssuedAccessKeyDto_Serialize, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|account_issue_access_key", { name, scopes })),
+	/**  断开一个已连接的应用（幂等；降档、冻结或卸载相应应用后照样能断开），回断开后的列表。 */
+	accountDisconnectApp: (id: string) => typedError<ConnectedAppsDto_Serialize, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|account_disconnect_app", { id })),
+	/**
 	 *  注销前的后果预览（在扣费的订阅、会作废的预付余额、计费记录保留几年）。只读；取不到时界面照常
 	 *  允许注销，只说明细节没取到。
 	 */
@@ -133,6 +152,13 @@ export const commands = {
 };
 
 /* Types */
+/**  一项对外能力。 */
+export type AccessScope =
+/**  推理：`/inference/v1/*` 中的推理端点与 `/openai/v1/*`，按账户额度计量。 */
+"inference" |
+/**  会议分身：送稿、本场状态与回执，含对应 MCP 工具（TDD-18 §5）。 */
+"twin_drafts";
+
 /**
  *  注销回执：服务端**留下了什么**。删掉的东西（同步密文、密钥信封、账户元数据）不必回传——那是注销
  *  本身的定义；要明示的是保留范围（PRD-13 §1.6）。
@@ -156,6 +182,8 @@ export type AccountDeletionPreviewDto = {
 	prepaid_credits: number | null,
 	/**  计费与用量记录按法定义务保留几年（不带邮箱）。 */
 	billing_retention_years: number,
+	/**  声线清理的逐项处境与供应商残留说明（协议 v22，TDD-18 §4.4）。 */
+	voice_cleanup: VoiceCleanupDto,
 };
 
 /**  导出的结果。 */
@@ -412,6 +440,22 @@ export type CloudError =
  *  本地数据不受影响。
  */
 { code: "account_frozen" } |
+/**
+ *  账户正在注销、供应商侧声线还没全部清完（服务端同样回 403 `account_frozen`，TDD-18 §4.4）：
+ *  推理、同步写入与再订阅暂停，登录、注销预览与重复注销照常。不是付款问题；下一步是看注销进度。
+ *  只由 [`crate::erasure::project`] 从 [`Self::AccountFrozen`] 投影而来。
+ */
+{ code: "account_erasing" } |
+/**
+ *  注销时供应商侧的声线清理还没全部确认（服务端 503 `voice_provider_unavailable`，TDD-18 §4.4）：
+ *  已删项不可恢复，账户其余数据照常清除，只保留声线清理记录与登录续办；重复注销请求即接续同一操作，
+ *  只重试尚未确认的项。带回同形的逐项进度与订阅是否已终止。
+ */
+{ code: "voice_cleanup_pending";
+/**  逐项进度。 */
+voice_cleanup: VoiceCleanupDto;
+/**  收单侧订阅是否已经终止。 */
+subscription_terminated: boolean } |
 /**  网页访问只在启用网页版的官方云上提供（ADR-177 ①）。 */
 { code: "web_access_unavailable" } |
 /**
@@ -476,6 +520,73 @@ export type ConnectLinkRejection =
 { reason: "missing"; name: string } |
 /**  `server` 不是合法 origin。 */
 { reason: "bad_server" };
+
+/**  「已连接的应用」的快照：凭据列表、可签发的作用域与接法（随列表、签发、断开一起下发）。 */
+export type ConnectedAppsDto = ConnectedAppsDto_Serialize | ConnectedAppsDto_Deserialize;
+
+/**  「已连接的应用」的快照：凭据列表、可签发的作用域与接法（随列表、签发、断开一起下发）。 */
+export type ConnectedAppsDto_Deserialize = {
+	credentials: CredentialView_Deserialize[],
+	/**  新建访问密钥对话框可勾的作用域（账户此刻可授的，按线上写法排序）；为空即不提供新建。 */
+	available_scopes: AccessScope[],
+	/**  对话框默认勾的那一项。 */
+	default_scope: AccessScope | null,
+	/**  达到上限（[`MAX_ACTIVE_CREDENTIALS`]）：新建不可用，先断开一个。 */
+	full: boolean,
+	/**  MCP 地址与各客户端的接法（不带密钥，走浏览器授权）。 */
+	hookup: Hookup,
+};
+
+/**  「已连接的应用」的快照：凭据列表、可签发的作用域与接法（随列表、签发、断开一起下发）。 */
+export type ConnectedAppsDto_Serialize = {
+	credentials: CredentialView_Serialize[],
+	/**  新建访问密钥对话框可勾的作用域（账户此刻可授的，按线上写法排序）；为空即不提供新建。 */
+	available_scopes: AccessScope[],
+	/**  对话框默认勾的那一项。 */
+	default_scope: AccessScope | null,
+	/**  达到上限（[`MAX_ACTIVE_CREDENTIALS`]）：新建不可用，先断开一个。 */
+	full: boolean,
+	/**  MCP 地址与各客户端的接法（不带密钥，走浏览器授权）。 */
+	hookup: Hookup,
+};
+
+/**  这行凭据是怎么接入的。 */
+export type CredentialOrigin =
+/**  访问密钥：列表里只显示展示前缀。 */
+{ kind: "key"; prefix: string } |
+/**  浏览器授权：名字取客户端登记的名字；未经预登记或可信列表核实的客户端 `verified = false`。 */
+{ kind: "oauth"; verified: boolean };
+
+/**  「已连接的应用」里的一行（`GET /v1/account/credentials`）。 */
+export type CredentialView = CredentialView_Serialize | CredentialView_Deserialize;
+
+/**  「已连接的应用」里的一行（`GET /v1/account/credentials`）。 */
+export type CredentialView_Deserialize = {
+	id: string,
+	name: string,
+	/**  非空，闭集的子集。 */
+	scopes: AccessScope[],
+	issued_by: IssuedBy,
+	created_at: string,
+	/**  最近一次成功鉴权（每行每分钟至多更新一次）。 */
+	last_used_at: string | null,
+	/**  会议分身的活动列；只在带 [`AccessScope::TwinDrafts`] 的行上出现。 */
+	twin?: TwinActivity | null,
+} & CredentialOrigin;
+
+/**  「已连接的应用」里的一行（`GET /v1/account/credentials`）。 */
+export type CredentialView_Serialize = {
+	id: string,
+	name: string,
+	/**  非空，闭集的子集。 */
+	scopes: AccessScope[],
+	issued_by: IssuedBy,
+	created_at: string,
+	/**  最近一次成功鉴权（每行每分钟至多更新一次）。 */
+	last_used_at: string | null,
+	/**  会议分身的活动列；只在带 [`AccessScope::TwinDrafts`] 的行上出现。 */
+	twin?: TwinActivity | null,
+} & CredentialOrigin;
 
 /**  不能注销的成因（协议 v17；认不出的成因是读不懂，不猜一个）。 */
 export type DeletionBlockedReasonDto =
@@ -556,6 +667,8 @@ export type EntitlementsDto = {
 	billing_standing: BillingStandingDto,
 	/**  免费额度处境（协议 v13 必填，纵切 3 C5）：账户页「订阅与用量」按它说明为什么领不到、该做什么。 */
 	free_quota: FreeQuotaDto,
+	/**  语音合成权益（`inference.speak`，协议 v22）：缺席 = 账户未获授 Speak。 */
+	speak: SpeakEntitlementDto | null,
 };
 
 /**
@@ -583,6 +696,20 @@ export type FreeQuotaWithheldReasonDto =
 /**  风险信号触发了一次零扣费的付款方式验证（L2）。下一步：验证付款方式（不扣费）。 */
 "verification_required";
 
+/**  一组接法。带密钥的一组只在签发结果里。 */
+export type Hookup = {
+	mcp_url: string,
+	cursor_link: string,
+	vscode_link: string,
+	claude_code_command: string,
+	codex_command: string,
+	/**  Codex 要先把密钥放进这个环境变量；不带密钥时为 `None`（走浏览器授权）。 */
+	codex_key_env_var: string | null,
+	web_guides: WebGuide[],
+	/**  自建助手的开发者文档与示例程序。 */
+	developer_guide: string,
+};
+
 export type IncludedDimensionDto = {
 	dimension: string,
 	/**  `None` = 不限（同 [`crate::client::UsageDimensionDto::limit`] 的 f64 理由）。 */
@@ -602,6 +729,47 @@ export type IncomingLinkDto = {
 	display_name: string | null,
 	has_invite: boolean,
 };
+
+/**  签发结果：明文 `key` 只此一次。 */
+export type IssuedAccessKey = IssuedAccessKey_Serialize | IssuedAccessKey_Deserialize;
+
+/**  签发结果：明文与带密钥的接法只此一次，界面显示后即丢。 */
+export type IssuedAccessKeyDto = IssuedAccessKeyDto_Serialize | IssuedAccessKeyDto_Deserialize;
+
+/**  签发结果：明文与带密钥的接法只此一次，界面显示后即丢。 */
+export type IssuedAccessKeyDto_Deserialize = {
+	issued: IssuedAccessKey_Deserialize,
+	/**  带这把密钥的接法（复制即用）。 */
+	hookup: Hookup,
+	/**  签发后的列表。 */
+	apps: ConnectedAppsDto_Deserialize,
+};
+
+/**  签发结果：明文与带密钥的接法只此一次，界面显示后即丢。 */
+export type IssuedAccessKeyDto_Serialize = {
+	issued: IssuedAccessKey_Serialize,
+	/**  带这把密钥的接法（复制即用）。 */
+	hookup: Hookup,
+	/**  签发后的列表。 */
+	apps: ConnectedAppsDto_Serialize,
+};
+
+/**  签发结果：明文 `key` 只此一次。 */
+export type IssuedAccessKey_Deserialize = {
+	key: string,
+} & CredentialView_Deserialize;
+
+/**  签发结果：明文 `key` 只此一次。 */
+export type IssuedAccessKey_Serialize = {
+	key: string,
+} & CredentialView_Serialize;
+
+/**  谁签发的。 */
+export type IssuedBy =
+/**  账户本人（「已连接的应用」或同意页）。 */
+"account" |
+/**  运营在控制台代签发（复核与审计同 PRD-17-016）。 */
+"operator";
 
 /**  占着名额的一台设备（界面渲染名称、平台、最近使用）。 */
 export type LimitedDeviceDto = {
@@ -783,6 +951,18 @@ export type SignInTarget =
 /**  经 URL scheme 送达、此刻挂着的那条链接。 */
 { kind: "incoming_link"; email: string };
 
+/**  权益 `inference.speak`。 */
+export type SpeakEntitlementDto = {
+	/**  新录制的去向；暂停录制时为 `None`。 */
+	training: SpeakTrainingDto | null,
+};
+
+/**  新录制的去向（客户端据此显示接收方、时长要求与验证步骤）。 */
+export type SpeakTrainingDto = {
+	/**  `elevenlabs` / `cartesia` / `deepinfra` / `bailian`。 */
+	provider: string,
+};
+
 /**
  *  本月预付上限（PRD-13-040 ④）。金额都已换算成 credit；周期截止是 RFC 3339（UTC 自然月末），
  *  本地化在界面层。
@@ -879,6 +1059,14 @@ export type TrustStatusDto = {
 	last_error: string | null,
 };
 
+/**  凭据行上会议分身的活动列（「已连接的应用」与连接卡片，TDD-18 §5.1）。 */
+export type TwinActivity = {
+	/**  最近一次送稿收下的时刻。 */
+	last_draft_at: string | null,
+	/**  此刻是否开着回执订阅（SSE）。 */
+	receipts_open: boolean,
+};
+
 /**
  *  用量档位（协议 v12 线上原样：`none` / `p80` / `p95` / `exhausted`；阈值是 `PRD-13-040` ③ 的
  *  80% / 95%，**只在服务端**）。顺序即严重程度（派生 `Ord`）：同一轮预警只在「升到更高一档」时提醒，
@@ -953,6 +1141,86 @@ export type UsageLedgerDto = {
 	 */
 	period: string,
 	dimensions: UsageDimensionDto[],
+};
+
+/**  注销预览的 `voice_cleanup`（v22 必填；没有声线也没开始时 `items` 为空）。 */
+export type VoiceCleanupDto = {
+	/**  `not_started` / `in_progress` / `done`。 */
+	state: string,
+	/**  逐项进度。 */
+	items: VoiceCleanupItemDto[],
+	/**  供应商侧删除不覆盖的残留说明（运营按目标套餐核实后的文本）。 */
+	provider_residuals: string,
+};
+
+/**  注销预览里一条声线的清理处境。 */
+export type VoiceCleanupItemDto = {
+	/**  Lunarca 声线 ID。 */
+	voice_id: string,
+	/**  显示名。 */
+	label: string,
+	/**  `pending` / `unconfirmed` / `deleted`。 */
+	state: string,
+};
+
+/**  一条本人声线。管理 DTO 只有 Lunarca 声线 ID，没有供应商声线 ID。 */
+export type VoiceDto = {
+	/**  Lunarca 声线 ID。 */
+	id: string,
+	/**  供应商。 */
+	provider: string,
+	/**  显示名。 */
+	label: string,
+	/**  状态。 */
+	state: VoiceState,
+	/**
+	 *  失败码（只在 `failed` 时有值；TDD-18 §4.1）：`sample_rejected`（样本本身有问题）、
+	 *  `verification_failed`、`clone_not_permitted`（服务方套餐或密钥权限不含即时克隆）、
+	 *  `provider_voice_limit`（供应商侧声线名额已满）、`request_rejected`（供应商拒绝请求本身，服务端或
+	 *  配置问题）、`provider_unauthorized`（服务方的供应商密钥失效）、`provider_busy`（供应商限流）、
+	 *  `provider_rejected`（通用「没建成」）。wire 是字符串：不认识的码按 `provider_rejected` 兜底。
+	 */
+	failure_code: string | null,
+	/**  重新录制中：被替换的本人旧声线（新声线可用时旧的自动删除，这一项随之清空）。 */
+	replaces: string | null,
+	/**  这家的选定合成模型认不认语速（不认的照常合成、按默认语速）。 */
+	supports_speed: boolean,
+	/**  这家此刻没有可路由的合成模型：声音不能说话，要重新录制（去当前的录制去向）。 */
+	needs_rerecord: boolean,
+	/**  创建时刻（RFC 3339；训练页据它写「何时送出」与「约何时有结论」）。 */
+	created_at?: string | null,
+};
+
+/**  声线状态（TDD-18 §4.1，线上字段名 `state`；`none` = 未设置不在线上出现）。 */
+export type VoiceState =
+/**  已写前记录、正向供应商创建。 */
+"creating" |
+/**  不知道供应商是否已建，后台对账中。 */
+"create_unknown" |
+/**  供应商要求的本人验证尚未通过。 */
+"pending_verification" |
+/**  样本已交、供应商在建。 */
+"processing" |
+/**  能说话。 */
+"ready" |
+/**  失败（带 [`VoiceDto::failure_code`]）。 */
+"failed" |
+/**  已禁止新合成，后台删除中。 */
+"deleting" |
+/**  删除结果未确认，后台续办中。 */
+"delete_unknown" |
+/**  供应商停用了这条声线（样本仍在供应商处）。 */
+"disabled" |
+/**  确认供应商侧已无此声线。 */
+"revoked";
+
+/**  只能在网页里接的助手。 */
+export type WebAssistant = "chatgpt" | "claude";
+
+/**  一个网页助手的分步说明入口。 */
+export type WebGuide = {
+	assistant: WebAssistant,
+	url: string,
 };
 
 /**  一个在用的网页会话（PRD-21-005、TDD-16 §9）。 */

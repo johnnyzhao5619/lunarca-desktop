@@ -42,7 +42,12 @@ pub const DEFAULT_MAX_VERSIONS: usize = 50;
 pub struct SnapshotStore {
     root: PathBuf,
     max_versions: usize,
+    /// 上一次裁剪后回收的时刻（毫秒，0 = 还没回收过）；各克隆共用。
+    last_trim_gc_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
+
+/// 裁剪后回收的最短间隔：回收要读遍整个快照库，攒满上限后每次保存都回收会让打字卡顿。
+const TRIM_GC_INTERVAL_MS: u64 = 60 * 60 * 1000;
 
 impl SnapshotStore {
     /// 以根目录建库（用默认保留上限）。
@@ -51,6 +56,7 @@ impl SnapshotStore {
         Self {
             root: root.into(),
             max_versions: DEFAULT_MAX_VERSIONS,
+            last_trim_gc_ms: std::sync::Arc::default(),
         }
     }
 
@@ -161,10 +167,16 @@ impl SnapshotStore {
             trimmed = true;
         }
         self.save_chain(rel_path, &chain)?;
-        // 只有版本链真删了旧条目，才可能留下没人引用的 blob。每次都全量回收要读遍所有版本链
-        // 与 blob 目录——改名一篇被 500 篇引用的笔记时那是 500 次全库读，实测 1000 篇的库要
-        // 16 秒（笔记库对标轮 V1 基准）。
-        if trimmed {
+        // 只有版本链真删了旧条目，才可能留下没人引用的 blob。回收要读遍所有版本链与 blob 目录
+        // （1000 篇的库改名一篇被 500 篇引用的笔记要 16 秒，笔记库对标轮 V1 基准），故至多每小时
+        // 一次；仍在调用方持有的库锁里跑，不与保存交错（放到后台或打开时跑会删掉刚被引用的 blob）。
+        let now = now_ms();
+        let last = self
+            .last_trim_gc_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if trimmed && (last == 0 || now.saturating_sub(last) >= TRIM_GC_INTERVAL_MS) {
+            self.last_trim_gc_ms
+                .store(now, std::sync::atomic::Ordering::Relaxed);
             self.gc_blobs()?;
         }
         Ok(meta)
@@ -458,9 +470,11 @@ mod tests {
         }
         let chain = store.list("a.md");
         assert_eq!(chain.len(), 3, "保留上限应裁到 3 条");
-        // 最旧的 v0/v1/v2 被裁，剩 v3/v4/v5；其 blob 也被 GC。
-        let blob_count = fs::read_dir(dir.path().join("blobs")).unwrap().count();
-        assert_eq!(blob_count, 3, "无引用 blob 应被 GC");
+        let blob_count = || fs::read_dir(dir.path().join("blobs")).unwrap().count();
+        // 第一次裁剪（v0）当场回收；之后一小时内的裁剪（v1、v2）不再每次读遍整个库。
+        assert_eq!(blob_count(), 5, "裁剪后的回收一小时至多一次");
+        store.collect_garbage().unwrap();
+        assert_eq!(blob_count(), 3, "无引用 blob 应被 GC");
     }
 
     #[test]

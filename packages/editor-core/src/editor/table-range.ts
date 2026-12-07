@@ -5,7 +5,6 @@
 // 正文里紧贴表格下方按退格（`table`，再按一次删除整表——Obsidian 1.5 口径）。
 
 import type { ChangeSpec, EditorState } from "@codemirror/state";
-import { inlineToPlainText, parseInlineMarkdown } from "../markdown/markdown";
 import { delimiterCell } from "./table-edit";
 import type { TableModel } from "./table-model";
 import { deleteColumnsEdit, deleteRowsEdit, deleteTableEdit, type TableEdit } from "./table-structure";
@@ -119,11 +118,6 @@ function rangeTexts(model: TableModel, range: TableRange): string[][] {
     out.push(row);
   }
   return out;
-}
-
-/** 选区的纯文本矩阵：去掉 Markdown 标记，`<br>` 记为换行（粘进表格软件的是字，不是记号）。 */
-export function rangePlainCells(model: TableModel, range: TableRange): string[][] {
-  return rangeTexts(model, range).map((row) => row.map((text) => inlineToPlainText(parseInlineMarkdown(text)).trim()));
 }
 
 /** 选区写成一张独立的 GFM 表（首行作表头，沿用各列原有对齐）——带格式复制就渲染它。 */

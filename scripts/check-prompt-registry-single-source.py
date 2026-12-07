@@ -39,7 +39,7 @@ ALLOWED_PREFIXES = ("crates/luna-core/prompts/", "evals/", "scripts/check-prompt
 # 被扫描的源码面。
 SCAN_GLOBS = ("crates/**/*.rs", "src-tauri/src/**/*.rs", "apps/desktop/src/**/*.ts", "apps/desktop/src/**/*.tsx")
 
-# 每一句都曾经是代码里的字面量（本批之前）。删一条之前先回答：
+# 每一句都是归 bundled.json 管的模板正文，不得以字面量出现在源码里。删一条之前先回答：
 # 「它现在从哪里来？」——答案只能是 bundled.json。
 FINGERPRINTS = (
     "You are a professional translation engine.",
@@ -59,15 +59,12 @@ FINGERPRINTS = (
     "You are a professional translator.",
     "You are a senior software engineer.",
     "You distill text into faithful, compact summaries",
-    # ADR-083 ⑦：实时/批量共用的那句上下文指令，本批拆成 translate.live_context /
-    # translate.document_context 两条模板。它此前硬编码在
-    # crates/luna-jobqueue/src/realtime_translate.rs::context_instruction 里，
-    # 于是运营改不了、发布下发不了、评测也覆盖不到——而批量补译正是拿它译的。
+    # ADR-083 ⑦：实时/批量共用的上下文指令，即 translate.live_context /
+    # translate.document_context 两条模板。写死在代码里就运营改不了、发布下发不了、
+    # 评测也覆盖不到——而批量补译正是拿它译的。
     "The text is one sentence from a live speech transcript",
     "Preceding sentences (source => translation)",
-    # ADR-050 修订 2026-09-05：七个任务域 + 术语约束句 + 弹窗同语润色，此前全是 Rust 里的
-    # format! 字面量（src-tauri/src/ipc/{translate,graph,ingest,checkup,quick_note_refine,
-    # knowledge}.rs、crates/luna-core/src/{translate,distill_template,glossary}.rs）。
+    # ADR-050：七个任务域 + 术语约束句 + 弹窗同语润色。
     "Use exactly these terms (do not paraphrase them)",
     "Rewrite the text in {lang} to be more natural and idiomatic",
     "Rewrite the text to be clearer and more natural without changing its meaning",
@@ -78,7 +75,7 @@ FINGERPRINTS = (
     "here is the text surrounding the passage",
     "Write the summary as concise bullet points",
     "Write the summary as one flowing paragraph",
-    # 对标方案 T6（2026-10-03）：表格 AI 动作的三条模板。
+    # 表格 AI 动作的三条模板。
     "Rearrange the text into one Markdown (GFM) table",
     "The text is a Markdown table. Explain what it shows",
     "You fill in one cell of a table.",
@@ -115,7 +112,7 @@ REQUIRED_BLOCK = re.compile(
     r"pub const REQUIRED_TEMPLATES:.*?=\s*&\[(?P<body>.*?)\n\];", re.S
 )
 SCOPE_ENTRY = re.compile(r"PromptScope::(?P<scope>\w+)\s*,\s*&\[(?P<keys>[^\]]*)\]", re.S)
-# 一条必备模板：`("name", since)`（ADR-050 修订 2026-09-04：清单带版本）。
+# 一条必备模板：`("name", since)`（ADR-050：清单带版本）。
 KEY_ENTRY = re.compile(r'\(\s*"(?P<name>[^"]+)"\s*,\s*(?P<since>\d+)\s*\)')
 MANIFEST_VERSION = re.compile(r"pub const PROMPT_MANIFEST_VERSION:\s*u32\s*=\s*(?P<v>\d+)\s*;")
 # 一方应用自带的模板（ADR-166 ⑤）：`("app", PromptScope::X, &["name", ...])`。
@@ -213,7 +210,7 @@ RAW_ESCAPE = "Instruction::raw"
 
 
 def check_raw_instruction(root: Path) -> list[str]:
-    """`Instruction::raw` 只准出现在测试里（ADR-050 修订 2026-09-05 ②：类型即约束）。
+    """`Instruction::raw` 只准出现在测试里（ADR-050：类型即约束）。
 
     `JobKind` 的指令字段只收 `Instruction`，而它在注册表之外唯一的构造口就是 `raw`——它是
     给测试夹具与 wire 反序列化留的。生产代码调用它，等于把编译期约束重新变回散文纪律。

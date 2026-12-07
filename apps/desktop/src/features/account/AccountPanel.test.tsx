@@ -190,7 +190,7 @@ describe("账户 · 失败呈现", () => {
       })),
       lease_verified: true,
       lease_expires_at: null,
-      lease_error: null, capabilities: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
+      lease_error: null, capabilities: null, speak: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
     };
   }
 
@@ -831,7 +831,7 @@ describe("账户 · 失败呈现", () => {
       entitlements: [],
       lease_verified: false,
       lease_expires_at: null,
-      lease_error: "no_pubkey", capabilities: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
+      lease_error: "no_pubkey", capabilities: null, speak: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
     });
     expect(withReason).toContain(translateForTest("cloud:session.lease_reason.no_pubkey"));
     expect(withReason, "内部码漏进了界面").not.toContain("no_pubkey");
@@ -841,7 +841,7 @@ describe("账户 · 失败呈现", () => {
       entitlements: [],
       lease_verified: false,
       lease_expires_at: null,
-      lease_error: "something_new", capabilities: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
+      lease_error: "something_new", capabilities: null, speak: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
     });
     expect(unknown).toContain(translateForTest("cloud:session.lease_unverified_plain"));
     expect(unknown).not.toContain("something_new");

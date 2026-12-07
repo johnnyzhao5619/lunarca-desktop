@@ -181,6 +181,14 @@ test.describe("网页编辑与写回", () => {
     await openWritingNote(page, "离线");
     await editOffline(context, page, () => typeAtEnd(page, mainPane(page), "\n断网时写的"));
     const written = await editorText(mainPane(page));
+    await page.getByRole("button", { name: zh.header.account }).click();
+    const accountPage = page.getByTestId("account-page");
+    await accountPage.getByRole("button", { name: zh.account.signOut, exact: true }).click();
+    const warning = page.getByRole("alertdialog", { name: zh.note.signOutUnsaved.title });
+    await expect(warning).toContainText("写作/离线.md");
+    await warning.getByRole("button", { name: zh.common.cancel }).click();
+    await accountPage.getByRole("button", { name: zh.account.back }).click();
+    await expect(mainPane(page).locator(".cm-content")).toContainText("断网时写的");
 
     // 有没存上的改动：关页面会被 beforeunload 拦下。
     let prompted = false;
@@ -307,6 +315,7 @@ test.describe("网页编辑与写回", () => {
     await expect(notice).toBeVisible({ timeout: 30_000 });
     await expect(notice).toContainText("写作/吊销.md");
     await notice.getByRole("button", { name: zh.unsaved.continue }).click();
+    await victim.page.getByRole("alertdialog").getByRole("button", { name: zh.unsaved.discard }).click();
     await expect(victim.page.getByTestId("signin-notice")).toHaveText(zh.ended.web_session_revoked);
 
     expect(await cspViolations(victim.page)).toEqual([]);
@@ -337,9 +346,31 @@ test.describe("网页编辑与写回", () => {
     await expect(mainPane(page).getByRole("button", { name: zh.note.actions.rename, exact: true })).toBeDisabled();
     expect(desktopPull(1, "写作/保存.md").rev).toBe(SEEDED_REV);
 
+    // 当前会话的三种远端操作都要在发请求前保护草稿。
+    await page.getByRole("button", { name: zh.header.account }).click();
+    const accountPage = page.getByTestId("account-page");
+    const current = accountPage.getByTestId("session-list").locator('[data-current="true"]');
+    const cancelLoss = async () => {
+      const warning = page.getByRole("alertdialog", { name: zh.note.signOutUnsaved.title });
+      await expect(warning).toContainText("写作/保存.md");
+      await warning.getByRole("button", { name: zh.common.cancel }).click();
+    };
+    await current.getByRole("button", { name: zh.account.revoke }).click();
+    await cancelLoss();
+    await accountPage.getByRole("button", { name: zh.account.revokeAll }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: zh.account.revokeAll }).click();
+    await cancelLoss();
+    await accountPage.getByTestId("web-access-toggle").click();
+    await page.getByRole("alertdialog").getByRole("button", { name: zh.account.webAccessConfirmAction }).click();
+    await cancelLoss();
+    await expect(accountPage.getByTestId("web-access-toggle")).toBeChecked();
+    await accountPage.getByRole("button", { name: zh.account.back }).click();
+    await expect(mainPane(page).locator(".cm-content")).toContainText("写不进去的一句");
+
     // 删除照常：容量已满时只含删除的提交放行，删掉能腾出空间。
     const deletedId = seededFileId(1, "写作/删除.md");
-    await openWritingNote(page, "删除");
+    await treeItem(page, "删除.md").click();
+    await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", "写作/删除.md");
     await mainPane(page).getByRole("button", { name: zh.note.actions.delete, exact: true }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: zh.note.delete.confirm }).click();
     await expect(treeItem(page, "删除.md")).toHaveCount(0);

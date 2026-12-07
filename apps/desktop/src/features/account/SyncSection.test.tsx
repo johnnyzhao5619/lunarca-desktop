@@ -15,6 +15,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { NAVIGATE_EVENT } from "../../lib/navigate";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
@@ -70,6 +71,7 @@ function overview(vaults: VaultSyncDto[], overrides: Partial<SyncOverviewDto> = 
     read_only: null,
     large_paused: null,
     account_frozen: false,
+    account_erasing: false,
     vaults,
     ...overrides,
   };
@@ -474,6 +476,28 @@ describe("云同步一节", () => {
     expect(view.getByText(t("cloud:sync.account_frozen"))).toBeTruthy();
     act(() => emitEvent("syncStatus", overview([vault(), SYNCED])));
     expect(view.queryByText(t("cloud:sync.account_frozen"))).toBeNull();
+  });
+
+  it("账户正在注销（TDD-18 §4.4）：说正在注销、不说付款，并能跳到注销进度", async () => {
+    const view = mount();
+    await waitFor(() => expect(switchOf(view, "读书")).toBeTruthy());
+    act(() => emitEvent("syncStatus", overview([vault(), SYNCED], { account_erasing: true })));
+    const notice = view.getByText(t("cloud:sync.account_erasing"));
+    expect(notice).toBeTruthy();
+    expect(view.queryByText(t("cloud:sync.account_frozen"))).toBeNull();
+    expect(notice.textContent ?? "").not.toMatch(/付款|拒付/);
+    const routes: string[] = [];
+    const listener = (event: Event) => {
+      routes.push((event as CustomEvent<string>).detail);
+      event.preventDefault();
+    };
+    window.addEventListener(NAVIGATE_EVENT, listener);
+    try {
+      fireEvent.click(view.getByRole("button", { name: t("cloud:sync.account_erasing_progress") }));
+    } finally {
+      window.removeEventListener(NAVIGATE_EVENT, listener);
+    }
+    expect(routes).toEqual(["settings://account/deletion"]);
   });
 
   it("太大没同步的文件如实列出，其余照常同步", async () => {

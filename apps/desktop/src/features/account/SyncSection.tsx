@@ -16,6 +16,8 @@ import { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { boundAccountParams } from "../../lib/bound-account";
+import { goTo } from "../../lib/navigate";
+import { DELETION_ROUTE } from "./AccountData";
 
 import { useConfirm } from "../../components/ConfirmHost";
 import {
@@ -294,6 +296,20 @@ export function SyncSection() {
         <p className="cloud-sync__notice" data-tone="error" role="status">
           {t("sync.account_frozen")}
         </p>
+      ) : null}
+
+      {/* 账户正在注销（TDD-18 §4.4）：同样是上传被拒，但去处是注销进度，不是付款。 */}
+      {ready && overview.account_erasing ? (
+        <div className="cloud-account__standing" data-tone="warning" role="status">
+          <p className="cloud-account__standing-text">{t("sync.account_erasing")}</p>
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={() => goTo(DELETION_ROUTE)}
+          >
+            {t("sync.account_erasing_progress")}
+          </button>
+        </div>
       ) : null}
 
       {ready ? overview.storage ? <StorageSummary storage={overview.storage} /> : (

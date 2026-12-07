@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use luna_core::cancel::TaskCancel;
 use luna_docimport::{DocFormat, DocWarning};
 use luna_vault::{NoteType, OriginalFile};
-use sha2::{Digest as _, Sha256};
 use tauri::Manager as _;
 
 use super::backend_copy::{backend_copy_arc, backend_text_with, coded_error};
@@ -79,16 +78,17 @@ pub(crate) async fn pick_material_files(app: tauri::AppHandle) -> Result<Vec<Str
 /// 选了音视频而批量转写不可用时返回错误（文档已照常入队）。
 #[tauri::command]
 #[specta::specta]
-#[allow(clippy::needless_pass_by_value)]
-pub(crate) fn import_material_paths(
+pub(crate) async fn import_material_paths(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<u32, String> {
-    let (documents, media) = split_documents(paths);
-    let documents = enqueue_document_imports(&app, &state, documents, None, None);
-    let media = super::transcribe::enqueue_media_imports(&app, &state, media, None, None)?;
-    Ok(documents + media)
+    super::transcribe::on_blocking_pool(app, move |app, state| {
+        let (documents, media) = split_documents(paths);
+        let documents = enqueue_document_imports(app, state, documents, None, None);
+        let media = super::transcribe::enqueue_media_imports(app, state, media, None, None)?;
+        Ok(documents + media)
+    })
+    .await
 }
 
 /// 把文档逐个排进处理队列；`folder` = 笔记建在哪（`None` = 文档文件夹），`link_from` = 成功后
@@ -165,10 +165,7 @@ pub(crate) async fn process_document_import(
         .map_err(|e| format!("DOC_TASK_PANIC: {e}"))?
         .map_err(|e| read_error(app, &e))?;
     cancel.bail_if_cancelled()?;
-    let sha256 = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let sha256 = luna_content_schema::sha256_hex(&bytes);
 
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
@@ -294,6 +291,7 @@ async fn fill_document_note(
                     luna_docimport::DocImportError::Empty => "DOC_EMPTY",
                     luna_docimport::DocImportError::Encrypted => "DOC_ENCRYPTED",
                     luna_docimport::DocImportError::NoTextLayer => "DOC_NO_TEXT_LAYER",
+                    luna_docimport::DocImportError::TooLarge => "DOC_TOO_LARGE",
                     luna_docimport::DocImportError::Corrupt(_)
                     | luna_docimport::DocImportError::NeedsSystemHtml => "DOC_CORRUPT",
                 });
@@ -311,6 +309,7 @@ async fn fill_document_note(
             "DOC_CONVERT_TIMEOUT" => "doc-import-timeout",
             "DOC_ENCRYPTED" => "doc-import-encrypted",
             "DOC_NO_TEXT_LAYER" => "doc-import-no-text-layer",
+            "DOC_TOO_LARGE" => "doc-import-too-large",
             luna_core::CANCELLED_CODE => return code.to_owned(),
             _ => "doc-import-corrupt",
         };

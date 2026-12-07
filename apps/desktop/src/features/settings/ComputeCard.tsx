@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import { ChevronDownIcon } from "@lunarca/editor-core/Icon";
 import { goTo } from "../../lib/navigate";
 import { useAccount } from "../../hooks/use-account";
+import { serverName } from "../../lib/server-name";
 import { refreshComputeStatus, useComputeStatus } from "../../hooks/use-compute-status";
 import { PanelSettingRow } from "./PanelSettingRow";
 import { ComputeSelfCheck } from "./ComputeSelfCheck";
@@ -430,6 +431,7 @@ export function ComputeCard(props: ComputeCardProps & { showingAdvanced?: boolea
   const status = useComputeStatus();
   const account = useAccount();
   const server = account?.server ?? null;
+  const { t } = useTranslation("cloud");
 
   const resolveHandover = useCallback(async (handOver: boolean) => {
     await commands.computeResolveHandover(handOver);
@@ -442,7 +444,7 @@ export function ComputeCard(props: ComputeCardProps & { showingAdvanced?: boolea
       {...props}
       status={status}
       resolveHandover={resolveHandover}
-      serverName={server ? (server.display_name ?? server.origin) : null}
+      serverName={server ? serverName(server, t) : null}
     />
   );
 }

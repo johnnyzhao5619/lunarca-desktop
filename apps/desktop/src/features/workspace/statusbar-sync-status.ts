@@ -19,6 +19,7 @@ export type StatusBarSyncKind =
   | "unavailable"
   | "read_only"
   | "account_frozen"
+  | "account_erasing"
   | "offline"
   | "error"
   | "paused"
@@ -50,6 +51,8 @@ export function projectStatusBarSync(overview: SyncOverviewDto | null): StatusBa
   if (selected.some(syncIsReadOnly)) return of("read_only");
   // 账户被冻结（纵切 3 C3）：上传被拒、下载照常——Rust 按服务端这一轮的答复判定。
   if (overview.account_frozen) return of("account_frozen");
+  // 账户正在注销（TDD-18 §4.4）：同样是上传被拒，但不是付款问题——Rust 已分好是哪一种。
+  if (overview.account_erasing) return of("account_erasing");
   const errors = selected.filter((v) => v.phase === "error").map((v) => v.last_error ?? "");
   if (errors.some((code) => code === "network")) return of("offline");
   if (errors.length > 0) return of("error");

@@ -1,11 +1,18 @@
 /* 工作区：页头里的库名、侧栏（搜索 / 页签 / 树 / 列表）、阅读区与页脚；小屏单栏。 */
 
+.luna-web-header:has(> .luna-web-header__vault) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(50%);
+}
+
 .luna-web-header > .luna-web-header__vault {
-  flex-shrink: 1;
+  justify-self: start;
+  max-inline-size: var(--size-full);
   min-inline-size: 0;
   overflow: hidden;
   font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .luna-web-body {
@@ -111,6 +118,7 @@
 }
 
 .luna-web-tree__row--dir {
+  align-items: center;
   color: var(--color-text-secondary);
   font-weight: var(--font-weight-medium);
 }
@@ -227,7 +235,16 @@
 
 /* 小屏单栏（PRD-21-051 的最低限度）：打开一篇时侧栏让位，「返回笔记列表」回去。媒体查询里写不了 Token。 */
 @media (max-width: 48rem) {
-  /* 小屏页头只留品牌、库名与两个按钮：邮箱在「账户与会话」页里。 */
+  /* 小屏页头保留品牌、库名和账户入口，邮箱与退出在账户页。 */
+  .luna-web-shell .luna-web-header {
+    gap: var(--space-2);
+    padding-inline: var(--space-2);
+  }
+
+  .luna-web-header__end {
+    flex-shrink: 0;
+  }
+
   .luna-web-header__account {
     display: none;
   }
@@ -253,4 +270,18 @@
   .luna-web-reader__back {
     display: inline-flex;
   }
+}
+
+.luna-web-tree__row--dir::before {
+  content: "";
+  inline-size: var(--space-1-5);
+  block-size: var(--space-1-5);
+  margin-inline: var(--space-1);
+  border-block-start: var(--border-width-thin) solid currentColor;
+  border-inline-end: var(--border-width-thin) solid currentColor;
+  transform: rotate(45deg);
+}
+
+.luna-web-tree__row--dir[aria-expanded="true"]::before {
+  transform: rotate(135deg);
 }

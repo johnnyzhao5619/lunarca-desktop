@@ -29,6 +29,12 @@ import {
 } from "../features/workspace/recording-indicator";
 import { formatClock } from "../lib/format-duration";
 import { goTo } from "../lib/navigate";
+import { DELETION_ROUTE } from "../features/account/AccountData";
+
+/** 有专属去处的同步状态（其余去账户页「云同步」一节）：正在注销去注销进度（TDD-18 §4.4）。 */
+const SYNC_ROUTE: Partial<Record<StatusBarSyncKind, string>> = {
+  account_erasing: DELETION_ROUTE,
+};
 
 /** 底栏同步指示里要用户动手的那几种（加警示色）；其余是安静的状态。 */
 const SYNC_ATTENTION: ReadonlySet<StatusBarSyncKind> = new Set([
@@ -238,6 +244,8 @@ export function StatusBarSync() {
         return t("statusbar.sync.readOnly");
       case "account_frozen":
         return t("statusbar.sync.accountFrozen");
+      case "account_erasing":
+        return t("statusbar.sync.accountErasing");
       case "offline":
         return t("statusbar.sync.offline");
       case "error":
@@ -263,7 +271,7 @@ export function StatusBarSync() {
       data-attention={SYNC_ATTENTION.has(sync.kind) || undefined}
       title={t("statusbar.sync.title")}
       onClick={() => {
-        goTo("settings://account");
+        goTo(SYNC_ROUTE[sync.kind] ?? "settings://account");
       }}
     >
       {label}

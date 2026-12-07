@@ -21,6 +21,7 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   /** 破坏性动作（默认是）：确认按钮按危险样式画。 */
   destructive?: boolean;
+  content?: ReactNode;
 }
 
 export interface PromptOptions {
@@ -33,6 +34,8 @@ export interface PromptOptions {
   confirmLabel?: string;
   /** 给了就是下拉框（「移到…」选文件夹），值是各项的 `value`。 */
   choices?: ReadonlyArray<{ value: string; label: string }>;
+  /** 返回字段旁的错误文案；成功返回 null 并关闭卡片。 */
+  onSubmit?(value: string): Promise<string | null>;
 }
 
 export interface Dialogs {
@@ -61,15 +64,22 @@ function cancelOf(pending: Pending): void {
 export function DialogHost({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const pendingRef = useRef<Pending | null>(null);
+  const sequence = useRef(0);
+
+  useEffect(() => () => {
+    if (pendingRef.current) cancelOf(pendingRef.current);
+  }, []);
 
   const show = useCallback((next: Pending) => {
     if (pendingRef.current) cancelOf(pendingRef.current);
+    sequence.current += 1;
     pendingRef.current = next;
     setPending(next);
   }, []);
 
-  const settle = useCallback((run: (current: Pending) => void) => {
+  const settle = useCallback((expected: Pending, run: (current: Pending) => void) => {
     const current = pendingRef.current;
+    if (current !== expected) return;
     pendingRef.current = null;
     setPending(null);
     if (current) run(current);
@@ -83,15 +93,18 @@ export function DialogHost({ children }: { children: ReactNode }) {
   return (
     <DialogContext.Provider value={dialogs}>
       {children}
-      {pending ? <DialogCard key={pending.kind + pending.options.title} pending={pending} settle={settle} /> : null}
+      {pending ? <DialogCard key={sequence.current} pending={pending} settle={settle} /> : null}
     </DialogContext.Provider>
   );
 }
 
-function DialogCard({ pending, settle }: { pending: Pending; settle(run: (current: Pending) => void): void }) {
+function DialogCard({ pending, settle }: { pending: Pending; settle(expected: Pending, run: (current: Pending) => void): void }) {
   const { t } = useTranslation("web");
   const ref = useRef<HTMLDialogElement>(null);
   const [value, setValue] = useState(pending.kind === "prompt" ? pending.options.value : "");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const options = pending.options;
   const destructive = pending.kind === "confirm" && (pending.options.destructive ?? true);
 
@@ -107,14 +120,41 @@ function DialogCard({ pending, settle }: { pending: Pending; settle(run: (curren
     };
   }, []);
 
-  const cancel = () => settle(cancelOf);
-  const submit = (event: FormEvent) => {
+  useEffect(() => {
+    if (error) ref.current?.querySelector<HTMLElement>("input, select")?.focus();
+  }, [error]);
+
+  const cancel = () => { if (!submitting.current) settle(pending, cancelOf); };
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
-    settle((current) => {
+    if (submitting.current) return;
+    if (pending.kind === "prompt" && pending.options.onSubmit) {
+      submitting.current = true;
+      setBusy(true);
+      setError(null);
+      try {
+        const problem = await pending.options.onSubmit(pending.options.choices ? value : value.trim());
+        if (problem) {
+          setError(problem);
+          return;
+        }
+      } catch {
+        setError(t("error.generic", { code: "internal" }));
+        return;
+      } finally {
+        submitting.current = false;
+        setBusy(false);
+      }
+    }
+    settle(pending, (current) => {
       if (current.kind === "confirm") current.resolve(true);
       else if (current.options.choices) current.resolve(value);
       else current.resolve(value.trim() ? value.trim() : null);
     });
+  };
+  const editValue = (next: string) => {
+    setValue(next);
+    setError(null);
   };
   const guardIme = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter" && isImeCompositionKey(event.nativeEvent)) event.preventDefault();
@@ -135,7 +175,7 @@ function DialogCard({ pending, settle }: { pending: Pending; settle(run: (curren
         if (event.target === event.currentTarget) cancel();
       }}
     >
-      <form className="luna-web-dialog__card" onSubmit={submit}>
+      <form className="luna-web-dialog__card" aria-busy={busy} onSubmit={submit}>
         <h2 id="web-dialog-title" className="luna-web-dialog__title">
           {options.title}
         </h2>
@@ -144,11 +184,14 @@ function DialogCard({ pending, settle }: { pending: Pending; settle(run: (curren
             {options.description}
           </p>
         ) : null}
+        {pending.kind === "confirm" ? pending.options.content : null}
         {pending.kind === "prompt" ? (
           <label className="luna-web-field">
             <span className="luna-web-field__label">{pending.options.label}</span>
             {pending.options.choices ? (
-              <select className="luna-web-input" value={value} autoFocus onChange={(event) => setValue(event.target.value)}>
+              <select className="luna-web-input" value={value} autoFocus disabled={busy}
+                aria-invalid={!!error} aria-describedby={error ? "web-field-error" : undefined}
+                onChange={(event) => editValue(event.target.value)}>
                 {pending.options.choices.map((choice) => (
                   <option key={choice.value} value={choice.value}>
                     {choice.label}
@@ -161,17 +204,21 @@ function DialogCard({ pending, settle }: { pending: Pending; settle(run: (curren
                 type="text"
                 value={value}
                 autoFocus
-                onChange={(event) => setValue(event.target.value)}
+                disabled={busy}
+                aria-invalid={!!error}
+                aria-describedby={error ? "web-field-error" : undefined}
+                onChange={(event) => editValue(event.target.value)}
                 onKeyDown={guardIme}
               />
             )}
           </label>
         ) : null}
+        {error && <p id="web-field-error" className="luna-web-error" role="alert">{error}</p>}
         <div className="luna-web-dialog__actions">
-          <button type="button" className="luna-web-button" autoFocus={pending.kind === "confirm"} onClick={cancel}>
+          <button type="button" className="luna-web-button" disabled={busy} autoFocus={pending.kind === "confirm"} onClick={cancel}>
             {t("common.cancel")}
           </button>
-          <button type="submit" className={`luna-web-button ${destructive ? "luna-web-button--danger" : "luna-web-button--primary"}`}>
+          <button type="submit" disabled={busy} className={`luna-web-button ${destructive ? "luna-web-button--danger" : "luna-web-button--primary"}`}>
             {options.confirmLabel ?? t("common.confirm")}
           </button>
         </div>

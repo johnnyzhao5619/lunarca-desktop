@@ -425,7 +425,7 @@ function AppDetail({ app }: { app: AppDto }) {
             <section className="luna-apps__section" aria-labelledby="luna-apps-privacy">
               <h2 id="luna-apps-privacy">{t("apps.privacy.title")}</h2>
               <ul className="luna-apps__facts">
-                <li>{t("apps.privacy.noCollection")}</li>
+                <li>{t(app.store_copy.privacy_lead)}</li>
                 {app.permissions.map((kind) => (
                   <li key={kind}>{t(`apps.${app.id}.permission.${kind}`)}</li>
                 ))}

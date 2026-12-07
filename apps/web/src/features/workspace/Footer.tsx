@@ -1,3 +1,4 @@
+import { PolicyLinks } from "../session/PolicyLinks";
 import { useTranslation } from "react-i18next";
 
 /** 构建时注入的服务端版本（ADR-177 ⑨：网页与服务端锁步发布，对外显示服务端版本）。 */
@@ -12,12 +13,7 @@ export function Footer() {
       <a href={t("footer.sourceUrl")} target="_blank" rel="noopener noreferrer">
         {t("footer.source")}
       </a>
-      <a href={t("footer.termsUrl")} target="_blank" rel="noopener noreferrer">
-        {t("footer.terms")}
-      </a>
-      <a href={t("footer.privacyUrl")} target="_blank" rel="noopener noreferrer">
-        {t("footer.privacy")}
-      </a>
+      <PolicyLinks />
     </footer>
   );
 }

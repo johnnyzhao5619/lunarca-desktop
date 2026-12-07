@@ -18,6 +18,7 @@ export type CommandSpace =
   | "chat"
   | "creator"
   | "teleprompter"
+  | "voice_clone"
   | "apps"
   | "trash"
   | "settings";
@@ -139,6 +140,7 @@ export const COMMAND_SPACES: readonly CommandSpace[] = [
   "chat",
   "creator",
   "teleprompter",
+  "voice_clone",
   "apps",
   "trash",
   "settings",

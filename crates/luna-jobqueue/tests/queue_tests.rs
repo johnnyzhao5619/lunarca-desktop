@@ -49,6 +49,7 @@ fn queue_with(providers: Vec<Arc<dyn AIProvider>>, concurrency: usize) -> JobQue
         AdmissionCapacity {
             compute: concurrency,
             session: concurrency,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
     )
 }
@@ -96,6 +97,7 @@ async fn terminal_jobs_emit_usage_records_to_injected_sink() {
         AdmissionCapacity {
             compute: 2,
             session: 2,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
         sink.clone(),
     );
@@ -146,6 +148,7 @@ async fn a_failed_job_records_the_last_usage_snapshot() {
         AdmissionCapacity {
             compute: 2,
             session: 2,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
         sink.clone(),
     );
@@ -188,6 +191,7 @@ async fn a_failed_job_records_which_leg_which_lane_and_which_code() {
         AdmissionCapacity {
             compute: 2,
             session: 2,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
         sink.clone(),
     );
@@ -222,6 +226,7 @@ async fn a_job_that_never_routed_records_unresolved_but_still_records_the_code()
         AdmissionCapacity {
             compute: 2,
             session: 2,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
         sink.clone(),
     );

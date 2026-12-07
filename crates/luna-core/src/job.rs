@@ -8,6 +8,7 @@ use crate::ids::UploadId;
 use crate::ids::{JobId, PresetId, ProviderId, StreamId};
 use crate::lang::Lang;
 use crate::prompt::Instruction;
+use crate::speech::SpeakPurpose;
 use crate::time::Timestamp;
 use crate::Capability;
 use serde::{Deserialize, Serialize};
@@ -270,6 +271,18 @@ pub enum JobKind {
         /// 归 [`crate::JobError::InputTooLong`]，绝不截断后照常给出一个只代表前半段的向量）。
         texts: Vec<String>,
     },
+    /// 语音克隆的一条 Speak 会话（TDD-18 §6.3）：会话期间逐句经 [`crate::StreamingSpeech`]
+    /// 登记的句柄发送与取消，合成音频直达 Rust 输出流；Job 本身只交用量。
+    Speak {
+        /// 采集侧先登记、再提交的会话标识（同流式 ASR 的「先拿句柄再 submit」）。
+        stream: StreamId,
+        /// Lunarca 声线 ID（不是供应商声线 ID）；合成模型由服务端按声线所属供应商定。
+        voice: String,
+        /// 握手的 `purpose`（取当前模式）。
+        purpose: SpeakPurpose,
+        /// 语速（会话内固定；改了要重新握手）。
+        speed: crate::SpeakSpeed,
+    },
     /// 模板驱动的任意文本任务。
     Custom {
         /// 模板/预设。
@@ -307,6 +320,7 @@ impl JobKind {
             Self::Diarize { .. } => Capability::Diarize,
             Self::Embed { .. } => Capability::Embed,
             Self::Custom { .. } => Capability::Custom,
+            Self::Speak { .. } => Capability::Speak,
         }
     }
 }
@@ -383,11 +397,14 @@ pub enum JobOrigin {
     /// 复用既有 `Summarize` 主干（与归入两个小调用同一裁决）。独立 origin 只为回答
     /// 「体检花了多少 token」——它是用户显式发起的批量任务，值得单独一行。
     Checkup,
+    /// 语音克隆（训练之外的发声：测试、会议分身，TDD-18 §6）。独立 origin 让用量视图能回答
+    /// 「克隆声说了多少字」。
+    VoiceClone,
 }
 
 impl JobOrigin {
     /// 全部取值（供遍历与守护测试；新增变体必须同步这里，否则守护会漏掉它）。
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::PopupTranslate,
         Self::VoiceInput,
         Self::Recording,
@@ -404,6 +421,7 @@ impl JobOrigin {
         Self::Embed,
         Self::Checkup,
         Self::SelfCheck,
+        Self::VoiceClone,
     ];
 
     /// serde 的 snake_case 串（= 用量记录里落盘的那个键，也是前端 i18n 的查表键）。
@@ -426,6 +444,7 @@ impl JobOrigin {
             Self::Ingest => "ingest",
             Self::Embed => "embed",
             Self::Checkup => "checkup",
+            Self::VoiceClone => "voice_clone",
         }
     }
 }
@@ -658,6 +677,9 @@ impl Job {
             JobKind::Translate { .. } if matches!(self.origin, JobOrigin::Recording) => {
                 AdmissionLane::Session
             }
+            // Speak 是一条随模式存续的会话（预热、逐句发声），同会话池；它的子上限在调度器里
+            // 单独一个信号量，采集与转译的预留不会被预热占用（TDD-01 §5.1.2）。
+            JobKind::Speak { .. } => AdmissionLane::Session,
             _ => AdmissionLane::Compute,
         }
     }
@@ -686,6 +708,8 @@ impl Job {
                 JobOrigin::PopupTranslate | JobOrigin::Screenshot => ServiceClass::Realtime,
                 // 一句译文晚到就随字幕滚走了（同 ADR-078 ①）。
                 JobOrigin::Recording => ServiceClass::Realtime,
+                // 点了「说出」2 秒内不出声即作废（TDD-18 §6.4 ④）。
+                JobOrigin::VoiceClone => ServiceClass::Realtime,
                 // 结果要立刻注入光标处，用户手停在那里。
                 JobOrigin::VoiceInput => ServiceClass::Realtime,
                 // 同弹窗：选中一段、就地出结果。
@@ -721,7 +745,8 @@ impl Job {
     /// 而分叉的表现是「设置页里的实时档在连上服务端之后悄悄失效」。
     ///
     /// `None` = 这个能力没有槽位（`Ocr` / `Custom` 无分配面；`Diarize` 刻意没有槽位，
-    /// 那是设计不是遗漏——见 TDD-04 §2.4 与 ADR-059 ③）。
+    /// 那是设计不是遗漏——见 TDD-04 §2.4 与 ADR-059 ③；`Speak` 只有云端落点、按声线记住
+    /// 模型，没有本机槽位，TDD-18 §6.3）。
     #[must_use]
     pub fn model_slot(&self) -> Option<ModelSlot> {
         match (self.kind.capability(), self.service_class()) {
@@ -737,8 +762,16 @@ impl Job {
                 Some(ModelSlot::DefaultLlm)
             }
             (Capability::Embed, _) => Some(ModelSlot::DefaultEmbed),
-            (Capability::Ocr | Capability::Diarize | Capability::Custom, _) => None,
+            (Capability::Ocr | Capability::Diarize | Capability::Custom | Capability::Speak, _) => {
+                None
+            }
         }
+    }
+
+    /// 是否为 Speak 会话：调度器给它单独一个子上限（TDD-01 §5.1.2）。
+    #[must_use]
+    pub fn is_speak(&self) -> bool {
+        matches!(&self.kind, JobKind::Speak { .. })
     }
 
     /// 是否为**批式 ASR**：音频已经全量在手（文件 / PCM / 已上传），没有截止期。
@@ -1000,7 +1033,8 @@ mod tests {
                 | JobKind::Ocr { .. }
                 | JobKind::Diarize { .. }
                 | JobKind::ExtractTags { .. }
-                | JobKind::Embed { .. } => false,
+                | JobKind::Embed { .. }
+                | JobKind::Speak { .. } => false,
             };
             assert_eq!(
                 kind.capability() == Capability::Custom,
@@ -1107,6 +1141,29 @@ mod tests {
         assert_eq!(popup.admission_lane(), AdmissionLane::Compute);
     }
 
+    /// Speak 会话走会话池、交互优先级之外不占任何本机槽位（TDD-18 §6.3）。
+    #[test]
+    fn speak_sessions_live_in_the_session_lane_without_a_model_slot() {
+        use super::{AdmissionLane, Job, JobKind, JobOrigin, ServiceClass};
+        use crate::{Capability, SpeakPurpose, StreamId};
+        let speak = Job::new(
+            JobKind::Speak {
+                stream: StreamId::new(),
+                voice: "v".into(),
+                purpose: SpeakPurpose::Preview,
+                speed: crate::SpeakSpeed::DEFAULT,
+            },
+            JobOrigin::VoiceClone,
+        );
+        assert_eq!(speak.kind.capability(), Capability::Speak);
+        assert_eq!(speak.admission_lane(), AdmissionLane::Session);
+        assert!(speak.is_speak());
+        assert!(!speak.is_batch_asr());
+        assert_eq!(speak.service_class(), ServiceClass::Realtime);
+        assert_eq!(speak.model_slot(), None);
+        assert!(!crate::usage::job_kind_contains_private_input(&speak.kind));
+    }
+
     // ── 服务档 `ServiceClass`（ADR-083 ②③④，逐 origin 的表在 TDD-01 §2.1b）────────
 
     #[test]
@@ -1168,6 +1225,8 @@ mod tests {
             // 「试跑一次」：用户点完正盯着结果，而它验的也正是交互档那条链——拿批量档去
             // 验，通过了也不能说明弹窗翻译跑得通（两档在服务端是两条独立的链，ADR-083 ②）。
             (JobOrigin::SelfCheck, ServiceClass::Realtime),
+            // 点了「说出」2 秒内不出声即作废。
+            (JobOrigin::VoiceClone, ServiceClass::Realtime),
         ];
 
         for origin in JobOrigin::ALL {

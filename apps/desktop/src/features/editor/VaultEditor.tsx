@@ -64,7 +64,7 @@ import type { TablePastePreview } from "@lunarca/editor-core/table-edit";
 import { pasteTableCell } from "./table-paste";
 import { editorDocumentText, rebaseCreatedDraft, serializedSave } from "@lunarca/editor-core/save-session";
 import { ChangeSet } from "@codemirror/state";
-import { subscribeTabFocusMode, tabFocusModeEnabled, toggleTabFocusMode } from "../../lib/tab-focus-mode";
+import { subscribeTabFocusMode, tabFocusModeEnabled, toggleTabFocusMode } from "@lunarca/editor-core/tab-focus-mode";
 import { formatStateAt, type FormatState } from "@lunarca/editor-core/format-commands";
 import { typewriterScrolling } from "@lunarca/editor-core/writing-modes";
 import { recheckSpelling, spellcheckExtension, spellingTargetAt } from "./spellcheck";
@@ -1563,7 +1563,7 @@ export function VaultEditor({
 
     viewRef.current = view;
 
-    // 「Tab 键移动焦点」会话级一份（`lib/tab-focus-mode.ts`）：本编辑器跟着它走。只在变化时
+    // 「Tab 键移动焦点」会话级一份（`@lunarca/editor-core/tab-focus-mode`）：本编辑器跟着它走。只在变化时
     // 设置——默认关时不碰，CM 自带的「Esc 后 2 秒内 Tab」临时出路照常可用。
     if (tabFocusModeEnabled()) view.setTabFocusMode(true);
     const offTabFocus = subscribeTabFocusMode(() => view.setTabFocusMode(tabFocusModeEnabled()));

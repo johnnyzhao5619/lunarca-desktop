@@ -6,7 +6,7 @@
 //! | 本地 \ 云端 | 未变 | 改了 | 删了 |
 //! |---|---|---|---|
 //! | 未变 | 无 | 应用云端 | 本地删除（进回收站） |
-//! | 改了 | 推送 | `.md` 三路合并 / 其余冲突副本 | 修改优先：作为新版本推回 |
+//! | 改了 | 推送 | 一边只改名或 `.md` 三路合并 / 其余冲突副本 | 修改优先：作为新版本推回 |
 //! | 删了 | 推送删除 | 修改优先：把云端写回 | 只推进基线 |
 //! | 说不准 | 无 | 等下一轮 | 等下一轮 |
 //!
@@ -163,7 +163,7 @@ fn push_base(view: &FileView) -> Option<i64> {
     }
 }
 
-fn is_markdown(path: &str) -> bool {
+pub(crate) fn is_markdown(path: &str) -> bool {
     path.rsplit('.')
         .next()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -203,11 +203,18 @@ pub fn decide(view: &FileView) -> (Action, Note) {
                 .as_ref()
                 .and_then(|r| r.entry.as_ref())
                 .expect("a modified remote side carries its entry");
+            // 一边只改了路径（内容仍是基线）：不是内容冲突，合并取另一边的内容、保住改名。
+            let one_side_only_moved = view.base.as_ref().is_some_and(|b| {
+                !b.deleted
+                    && (b.content_hash == remote.content_hash
+                        || b.content_hash == local.content_hash)
+            });
             if remote.content_hash == local.content_hash && remote.path == local.path {
                 (Action::AdvanceBase, Note::None)
-            } else if is_markdown(&local.path)
-                && is_markdown(&remote.path)
-                && view.base.as_ref().is_some_and(|b| b.pin.is_some())
+            } else if one_side_only_moved
+                || (is_markdown(&local.path)
+                    && is_markdown(&remote.path)
+                    && view.base.as_ref().is_some_and(|b| b.pin.is_some()))
             {
                 (Action::Merge, Note::None)
             } else {

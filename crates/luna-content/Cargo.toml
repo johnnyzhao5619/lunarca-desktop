@@ -9,7 +9,6 @@ rust-version.workspace = true
 
 [dependencies]
 luna-content-schema = { path = "../luna-content-schema" }
-sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -212,6 +212,7 @@ fn rejection_code(rejection: &OrgConfigRejection) -> String {
             format!("TRUST_FILE_UNSUPPORTED_VERSION: {found} (supported {supported})")
         }
         OrgConfigRejection::BadServerUrl => "TRUST_FILE_BAD_SERVER_URL".to_owned(),
+        OrgConfigRejection::OfficialServer => "TRUST_FILE_OFFICIAL_SERVER".to_owned(),
         OrgConfigRejection::BadPubkey { field } => format!("TRUST_FILE_BAD_PUBKEY: {field}"),
     }
 }
@@ -253,6 +254,7 @@ mod tests {
                 supported: 1,
             }),
             rejection_code(&OrgConfigRejection::BadServerUrl),
+            rejection_code(&OrgConfigRejection::OfficialServer),
             rejection_code(&OrgConfigRejection::BadPubkey {
                 field: "lease".to_owned(),
             }),

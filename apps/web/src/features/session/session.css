@@ -79,9 +79,14 @@
 
 .luna-web-unsaved__item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.luna-web-unsaved__item .luna-web-error {
+  flex-basis: 100%;
 }
 
 .luna-web-unsaved__path {
@@ -101,4 +106,12 @@
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.luna-web-auth__policies {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
 }

@@ -12,11 +12,12 @@ use crate::aec::AecRole;
 use crate::capture::CaptureTuning;
 use crate::endpointer::{EndpointConfig, EndpointEvent, Endpointer, FinalizeReason};
 use crate::level::{encode_levels, WaveformMeter};
-use crate::normalizer::{AudioNormalizer, NormalizeError};
+use crate::normalizer::{AudioNormalizer, MuteEdge, NormalizeError};
 use crate::segmenter::{SegmenterConfig, StreamSegmenter};
 use crate::types::{CaptureDiagnostic, RawFrame, SpeechEvent};
 use crate::vad::{dbfs, EnergyVad, Vad, VadDecision, VadLabel, VadSensitivity, VAD_FRAME_SAMPLES};
 use crate::TARGET_SAMPLE_RATE;
+use std::collections::VecDeque;
 
 /// 连续静音超此阈值产 `SuspectedSilence` 诊断（§3.1-G，默认 3s 可配）。
 const SILENCE_DIAG_SAMPLES: usize = 3 * TARGET_SAMPLE_RATE as usize;
@@ -153,11 +154,24 @@ pub struct ConsumerPipeline {
     aec: Option<AecRole>,
     meter: WaveformMeter,
     emit_level: bool,
-    /// 软静音（PRD-04-003）：由采集层每批显式同步（[`Self::set_muted`]），**不是**从
-    /// 样本形态反推出来的。语义见 [`Self::set_muted`]。
-    muted: bool,
+    /// 软静音（PRD-04-003）由采集层每批显式同步（[`Self::set_muted`]），**不是**从样本形态
+    /// 反推出来的；登记在归一化器里随输入样本走。待生效的静音翻转点（回声消除之后的输出样本序号，已按滤波核半宽外扩，见
+    /// [`Self::queue_mute_edges`]）。
+    mute_edges: VecDeque<MuteEdge>,
+    /// 回声消除之后、下一个待置零样本所处的静音状态。
+    out_muted: bool,
+    /// 回声消除之后已经下行的样本数（与 `mute_edges` 同一计数）。
+    forwarded: u64,
+    /// 下行样本的测试抄本（只在用例里看置零落在哪里）。
+    #[cfg(test)]
+    forwarded_tap: Vec<f32>,
+    /// 克隆声混入（TDD-18 §6.5，会议录音本人轨；`None` = 不混入）。
+    speak_mix: Option<crate::speak_mix::SpeakMixer>,
     // VAD 定长重切缓冲（消费线程变长帧 → 320 定长，§3.2 同位置）。
     vad_buf: Vec<f32>,
+    /// 与 `vad_buf` 逐样本对齐的静音标记与混入标记（混入器的延迟让二者不再等于当前状态）。
+    vad_muted: Vec<bool>,
+    vad_mixed: Vec<bool>,
     // 连续静音样本计数（用于 SuspectedSilence 诊断）。
     silence_run: usize,
     silence_diag_emitted: bool,
@@ -197,8 +211,15 @@ impl ConsumerPipeline {
             aec: None,
             meter: WaveformMeter::new(TARGET_SAMPLE_RATE, cfg.waveform_fps),
             emit_level: cfg.emit_level,
-            muted: false,
+            mute_edges: VecDeque::new(),
+            out_muted: false,
+            forwarded: 0,
+            #[cfg(test)]
+            forwarded_tap: Vec::new(),
+            speak_mix: None,
             vad_buf: Vec::new(),
+            vad_muted: Vec::new(),
+            vad_mixed: Vec::new(),
             silence_run: 0,
             silence_diag_emitted: false,
             silence_peak: 0.0,
@@ -228,8 +249,55 @@ impl ConsumerPipeline {
     /// - **不调 `Vad::score`**，直接以 [`VadLabel::Silence`] 推进端点器/分段器：VAD 内部
     ///   状态（噪声底、子窗计数）整体冻结，解除静音即从冻结点续上；
     /// - **不产 `SuspectedSilence` / `InputLevels`**（见 [`Self::run_vad_endpoint`] 的裁决注释）。
+    ///
+    /// # 状态作用于此后送进来的样本，而不是此后吐出来的样本
+    ///
+    /// 置零点在回声消除之后（TDD-18 §6.5），而重采样攒块、sinc 核、回声消除的 16k↔32k 往返
+    /// 都让输出比输入晚：若按「吐出这批时的状态」置零，解除静音后会漏出静音期间的几十毫秒
+    /// （写盘并送转写），按下静音时会抹掉之前的话。翻转点由归一化器跟着输入样本登记、换算
+    /// 成输出序号（[`AudioNormalizer::set_muted`]），这里再加上回声消除的延迟。
     pub fn set_muted(&mut self, muted: bool) {
-        self.muted = muted;
+        self.normalizer.set_muted(muted);
+    }
+
+    /// 回声消除带来的内容延迟（16k 样本数；参考端与直通为 0）。
+    fn aec_delay(&self) -> u64 {
+        match &self.aec {
+            Some(AecRole::Capture(canceller)) => canceller.delay_samples(),
+            _ => 0,
+        }
+    }
+
+    /// 把归一化器换算好的翻转点挪到回声消除之后的序号上，并按滤波核半宽向**静音一侧**外扩：
+    /// 翻转点两侧这么宽的输出里混着另一侧的输入，宁可多抹几毫秒，也不漏出静音期间的声音。
+    fn queue_mute_edges(&mut self) {
+        let edges = self.normalizer.take_mute_edges();
+        if edges.is_empty() {
+            return;
+        }
+        let shift = self.aec_delay();
+        let guard = self.normalizer.delay_samples() + shift;
+        for edge in edges {
+            let at = edge.at + shift;
+            let at = if edge.muted {
+                at.saturating_sub(guard).max(self.forwarded)
+            } else {
+                at + guard
+            };
+            if edge.muted {
+                // 外扩后的静音起点压过了尚未生效的解除点：两段静音连成一段。
+                while matches!(self.mute_edges.back(), Some(e) if !e.muted && e.at >= at) {
+                    self.mute_edges.pop_back();
+                }
+            }
+            let tail_state = self.mute_edges.back().map_or(self.out_muted, |e| e.muted);
+            if tail_state != edge.muted {
+                self.mute_edges.push_back(MuteEdge {
+                    at,
+                    muted: edge.muted,
+                });
+            }
+        }
     }
 
     /// 最近一帧的 VAD 判定依据（**测试专用**：噪声底/门限没有产品侧读者，现场看的是
@@ -243,6 +311,12 @@ impl ConsumerPipeline {
     /// 注入落盘编码器（边录边落盘）。归一化 16k mono 帧将被喂给它（TDD-02 §2 第三路分叉）。
     pub fn attach_writer(&mut self, writer: crate::writer::AudioFileWriter) {
         self.writer = Some(writer);
+    }
+
+    /// 挂接克隆声混入源（录音的每个段建立时挂接，TDD-18 §6.5）。挂接后输出整体延后一个对齐
+    /// 窗口（[`crate::speak_mix::ALIGN_WINDOW_MS`]），收尾时全部交出。
+    pub fn attach_speak_mix(&mut self, mixer: crate::speak_mix::SpeakMixer) {
+        self.speak_mix = Some(mixer);
     }
 
     /// 注入 AEC 接线角色（TDD-02 §3.1-I 层③，Both 编排层构造；随会话 part 重建）。
@@ -302,11 +376,54 @@ impl ConsumerPipeline {
             }
             None => mono.samples,
         };
+        self.queue_mute_edges();
         let mut events = Vec::new();
-        self.feed_writer(&samples);
-        self.emit_waveform(&samples, &mut events);
-        self.run_vad_endpoint(&samples, &mut events);
+        self.forward(samples, &mut events);
         Ok(events)
+    }
+
+    /// 回声消除之后的唯一下行点：静音置零 → 克隆声混入 → 写盘 / 波形 / VAD（TDD-18 §6.5 的顺序）。
+    fn forward(&mut self, mut samples: Vec<f32>, events: &mut Vec<CaptureEvent>) {
+        // 置零点在回声消除之后：回声消除器照常看到真实麦克风信号（参考与近端不脱节），而写盘、
+        // 转写拿到的是精确零——连去直流高通的衰减拖尾也一并清掉。静音状态逐样本按翻转点取。
+        let mut muted = Vec::with_capacity(samples.len());
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let index = self.forwarded + i as u64;
+            while let Some(edge) = self.mute_edges.front() {
+                if edge.at > index {
+                    break;
+                }
+                self.out_muted = edge.muted;
+                self.mute_edges.pop_front();
+            }
+            if self.out_muted {
+                *sample = 0.0;
+            }
+            muted.push(self.out_muted);
+        }
+        self.forwarded += samples.len() as u64;
+        #[cfg(test)]
+        self.forwarded_tap.extend_from_slice(&samples);
+        let batch = match self.speak_mix.as_mut() {
+            Some(mixer) => mixer.process(&samples, &muted),
+            None => crate::speak_mix::MixedBatch {
+                muted,
+                mixed: vec![false; samples.len()],
+                samples,
+            },
+        };
+        self.emit_batch(batch, events);
+    }
+
+    fn emit_batch(&mut self, batch: crate::speak_mix::MixedBatch, events: &mut Vec<CaptureEvent>) {
+        if batch.samples.is_empty() {
+            return;
+        }
+        self.feed_writer(&batch.samples);
+        self.emit_waveform(&batch.samples, events);
+        self.vad_muted.extend_from_slice(&batch.muted);
+        self.vad_mixed.extend_from_slice(&batch.mixed);
+        self.run_vad_endpoint(&batch.samples, events);
     }
 
     /// 会话结束（手动停/松开）：冲出重采样残余 + 端点 flush + 波形 flush。
@@ -326,19 +443,27 @@ impl ConsumerPipeline {
             Some(AecRole::Render(feeder)) => feeder.push(&tail),
             None => {}
         }
+        self.queue_mute_edges();
         if !tail.is_empty() {
-            self.feed_writer(&tail);
-            self.emit_waveform(&tail, &mut events);
-            self.run_vad_endpoint(&tail, &mut events);
+            self.forward(tail, &mut events);
+        }
+        if let Some(mut mixer) = self.speak_mix.take() {
+            let rest = mixer.drain();
+            self.emit_batch(rest, &mut events);
         }
         // VAD 缓冲残余补足一帧（不足 320 的尾巴）。
         if !self.vad_buf.is_empty() {
             let frame = std::mem::take(&mut self.vad_buf);
-            // 与 `run_vad_endpoint` 同一条 mute 语义：静音中收尾不评分，尾帧照常推进下游。
-            let label = if self.muted {
-                VadLabel::Silence
-            } else {
-                self.vad.score(&frame)
+            let muted = std::mem::take(&mut self.vad_muted);
+            let mixed = std::mem::take(&mut self.vad_mixed);
+            // 与 `run_vad_endpoint` 同一条 mute 语义：静音中收尾只对混入段评分，尾帧照常推进下游。
+            let label = match (
+                muted.first().copied().unwrap_or(self.out_muted),
+                mixed.contains(&true),
+            ) {
+                (true, true) => self.vad.score_frozen(&frame),
+                (true, false) => VadLabel::Silence,
+                (false, _) => self.vad.score(&frame),
             };
             match self.mode {
                 PipelineMode::VoiceInput => {
@@ -391,7 +516,17 @@ impl ConsumerPipeline {
         self.vad_buf.extend_from_slice(samples);
         while self.vad_buf.len() >= VAD_FRAME_SAMPLES {
             let frame: Vec<f32> = self.vad_buf.drain(..VAD_FRAME_SAMPLES).collect();
-            let label = if self.muted {
+            let frame_muted = self
+                .vad_muted
+                .drain(..VAD_FRAME_SAMPLES)
+                .next()
+                .unwrap_or(self.out_muted);
+            let frame_mixed = self.vad_mixed.drain(..VAD_FRAME_SAMPLES).any(|m| m);
+            let label = if frame_muted && frame_mixed {
+                // 静音期间混入了克隆声（会议录音本人轨，TDD-18 §6.5）：只对混入段评分并照常推进
+                // 端点 / 分段，噪声底与游程计数照旧冻结、照旧不产诊断（理由同下一支）。
+                self.vad.score_frozen(&frame)
+            } else if frame_muted {
                 // **裁决：muted 期间不产 `SuspectedSilence` / `InputLevels`。**
                 //
                 // 两条诊断的存在理由都是"回答一个我们不知道答案的问题"，而 mute 把答案
@@ -803,6 +938,191 @@ mod tests {
         assert!(p90 > -15.0, "p90 应落在语音上：{p90}");
         assert!(p90 - p10 > 30.0, "可用 SNR 应显著为正：{}", p90 - p10);
         assert!(min.is_finite(), "min 必须封底，绝不为 -inf");
+    }
+
+    /// 会议录音本人轨的克隆声混入（TDD-18 §6.5、TDD-02 §3.2 新语义）：麦克风静音期间，
+    /// 只有混入了克隆声的帧被评分并推进分段（于是克隆声照样被转写为「我」），噪声底逐比特冻结；
+    /// 没有混入的静音段照旧以静音推进、不产窗。真实麦克风信号在静音期间被置零——写进去的
+    /// 只有克隆声。
+    #[test]
+    fn while_muted_only_the_mixed_speak_segment_is_scored_and_the_floor_stays_frozen() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
+        p.attach_speak_mix(crate::speak_mix::SpeakMixer::new(rx, 0));
+        // 先 1 秒 −60 底噪把底建起来。
+        let mut rng = Rng::new(0x5EA7);
+        for _ in 0..10 {
+            p.process(&raw_16k(noise(&mut rng, -60.0, CHUNK))).unwrap();
+        }
+        // 管线输出延后对齐窗口；先把窗口里的底噪冲出去，底才真正建好。
+        for _ in 0..2 {
+            p.process(&raw_16k(noise(&mut rng, -60.0, CHUNK))).unwrap();
+        }
+        let floor_before = floor_of(&p);
+
+        // 静音 4 秒：麦克风里是很响的说话声（应被置零），中间 2 秒混入 −20 dBFS 的克隆声。
+        p.set_muted(true);
+        let base = 12 * CHUNK as u64;
+        tx.send(crate::speak_mix::MixSegment {
+            start: base + 10 * CHUNK as u64,
+            samples: tone(-20.0, 20 * CHUNK, 0),
+        })
+        .unwrap();
+        let mut windows = 0;
+        for k in 0..40 {
+            for event in p.process(&raw_16k(tone(-10.0, CHUNK, k * CHUNK))).unwrap() {
+                if matches!(event, CaptureEvent::Window(_)) {
+                    windows += 1;
+                }
+            }
+        }
+        for event in p.finish().unwrap() {
+            if matches!(event, CaptureEvent::Window(_)) {
+                windows += 1;
+            }
+        }
+        assert!(windows > 0, "静音期间混入的克隆声应被评分并产出转写窗");
+        assert_eq!(
+            floor_before.to_bits(),
+            floor_of(&p).to_bits(),
+            "静音期间只对混入段评分，不更新噪声底"
+        );
+    }
+
+    /// 48 kHz 设备的 300 Hz 正弦（−13 dBFS 量级），从第 `start` 个样本接续。
+    fn sine_48k(start: usize, n: usize) -> RawFrame {
+        RawFrame {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: RawSamples::F32(
+                (start..start + n)
+                    .map(|i| (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 48_000.0).sin() * 0.3)
+                    .collect(),
+            ),
+        }
+    }
+
+    /// 翻转点换算的取整误差（重采样每块出 341 / 342 个样本交替，块内按比例换算）。
+    const EDGE_SLACK: usize = 3;
+
+    fn rms(s: &[f32]) -> f32 {
+        (s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt()
+    }
+
+    /// 按 `(帧数, 是否静音)` 逐段喂 10 ms @48k 的正弦并收尾，返回回声消除之后的全部下行样本
+    /// 与归一化器的滤波核半宽。
+    fn run_mute_script(script: &[(usize, usize, bool)]) -> (Vec<f32>, usize) {
+        run_mute_script_on(pipeline(PipelineMode::Recording, 48_000), script)
+    }
+
+    fn run_mute_script_on(
+        mut p: ConsumerPipeline,
+        script: &[(usize, usize, bool)],
+    ) -> (Vec<f32>, usize) {
+        let mut at = 0;
+        for &(frames, frame_len, muted) in script {
+            p.set_muted(muted);
+            for _ in 0..frames {
+                p.process(&sine_48k(at, frame_len)).unwrap();
+                at += frame_len;
+            }
+        }
+        p.finish().unwrap();
+        let guard = p.normalizer.delay_samples() as usize;
+        (std::mem::take(&mut p.forwarded_tap), guard)
+    }
+
+    /// 静音的置零区间跟着**采集时刻**走（TDD-18 §6.5）：0.5 s 处按下、0.8 s 处解除，输出里
+    /// 精确为零的恰是 [0.5 s, 0.8 s)，两侧各按滤波核半宽外扩。旧做法按「吐出这批
+    /// 时的状态」置零，区间整体前移一个重采样块（≈21 ms）：按下时抹掉之前的话，解除后漏出
+    /// 静音期间的声音——这条用例对它是红的。
+    #[test]
+    fn mute_boundaries_follow_the_samples_through_resampling() {
+        let (out, guard) = run_mute_script(&[(50, 480, false), (30, 480, true), (50, 480, false)]);
+        assert!(guard > 0);
+        let start = 8_000 - guard;
+        let end = 12_800 + guard;
+        assert!(
+            out[start + EDGE_SLACK..end - EDGE_SLACK]
+                .iter()
+                .all(|&s| s == 0.0),
+            "静音区间内必须精确为零"
+        );
+        assert!(
+            rms(&out[start - 160 - EDGE_SLACK..start - EDGE_SLACK]) > 0.1,
+            "按下静音之前的话不能被抹掉"
+        );
+        assert!(
+            rms(&out[end + EDGE_SLACK..end + 160 + EDGE_SLACK]) > 0.1,
+            "解除之后照常有声"
+        );
+        let zeros = out.iter().filter(|&&s| s == 0.0).count();
+        assert!(
+            zeros <= end - start + 2 * EDGE_SLACK,
+            "静音区间之外不该有被置零的样本：{zeros}"
+        );
+    }
+
+    /// 双轨回声消除在场：置零区间再随回声消除的延迟整体后移，两侧外扩随之加宽。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mute_boundaries_also_follow_the_echo_canceller_delay() {
+        let (canceller, _feeder) = crate::aec::create_echo_cancel_pair().expect("macOS 应可构造");
+        let shift = canceller.delay_samples() as usize;
+        let mut p = pipeline(PipelineMode::Recording, 48_000);
+        p.attach_aec(AecRole::Capture(Box::new(canceller)));
+        let (out, guard) =
+            run_mute_script_on(p, &[(50, 480, false), (30, 480, true), (50, 480, false)]);
+        let start = 8_000 + shift - (guard + shift);
+        let end = 12_800 + shift + guard + shift;
+        assert!(out[start + EDGE_SLACK..end - EDGE_SLACK]
+            .iter()
+            .all(|&s| s == 0.0));
+        assert!(rms(&out[start - 160 - EDGE_SLACK..start - EDGE_SLACK]) > 0.1);
+        assert!(rms(&out[end + EDGE_SLACK..end + 160 + EDGE_SLACK]) > 0.1);
+    }
+
+    /// 两段静音之间的空隙比滤波核还窄：外扩后两段连成一段，空隙里混着静音期间的输入，不放出来。
+    #[test]
+    fn a_gap_narrower_than_the_filter_stays_muted() {
+        let (out, guard) = run_mute_script(&[
+            (50, 480, false),
+            (1, 480, true),
+            (1, 48, false),
+            (1, 480, true),
+            (50, 480, false),
+        ]);
+        let start = 8_000 - guard;
+        let end = 8_000 + (480 + 48 + 480) / 3 + guard;
+        assert!(
+            out[start + EDGE_SLACK..end - EDGE_SLACK]
+                .iter()
+                .all(|&s| s == 0.0),
+            "窄空隙不得漏出声音"
+        );
+        assert!(rms(&out[end + EDGE_SLACK..end + 160 + EDGE_SLACK]) > 0.1);
+    }
+
+    #[test]
+    fn while_muted_without_a_mix_nothing_is_scored_and_the_microphone_is_zeroed() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
+        p.attach_speak_mix(crate::speak_mix::SpeakMixer::new(rx, 0));
+        p.set_muted(true);
+        let mut windows = 0;
+        for k in 0..40 {
+            for event in p.process(&raw_16k(tone(-10.0, CHUNK, k * CHUNK))).unwrap() {
+                if matches!(event, CaptureEvent::Window(_)) {
+                    windows += 1;
+                }
+            }
+        }
+        for event in p.finish().unwrap() {
+            if matches!(event, CaptureEvent::Window(_)) {
+                windows += 1;
+            }
+        }
+        assert_eq!(windows, 0, "静音且没有克隆声：不产任何转写窗");
     }
 
     /// 软静音期间 VAD **整体冻结**：解除静音后，同一段信号必须给出与静音之前**逐帧相同**

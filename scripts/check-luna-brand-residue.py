@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """品牌残留门禁（TDD-13 §2）：旧品牌名不得留在历史记录之外的任何地方。
 
-ADR-030 定名 Lunarca 之后，旧名只允许存在于**不随公开仓分发**的历史过程文档里；
-运行时源码、生成 bindings、配置、当前 PRD/TDD/README 与脚本一律零残留，且不得以
-兼容别名豁免当前契约。ADR-030 的 identifier 迁移（2026-10-28，首个公开安装包之前）之后，
-旧应用标识同样零残留：只有迁移代码经拼接常量引用它（`luna_config::identity::LEGACY_IDENTIFIER`），
-历史变更记录 CHANGELOG.md 豁免。本脚本自 2026-08-08 起由 `.github/workflows/ci.yml` 执行，
+ADR-030 定名 Lunarca；旧名只允许存在于**不随公开仓分发**的历史过程文档里。运行时源码、
+生成 bindings、配置、当前文档与脚本一律零残留，且不得以兼容别名豁免当前契约。旧应用标识
+同样零残留：只有迁移代码经拼接常量引用它（`luna_config::identity::LEGACY_IDENTIFIER`），
+历史变更记录 CHANGELOG.md 豁免。本脚本由 `.github/workflows/ci.yml` 执行，
 接线由 `check-ci-gate-coverage.py` 守。
 
 **本文件自己也在扫描范围内**：禁用词一旦以字面量出现在这里，门禁就会判自己红。
@@ -27,14 +26,14 @@ from pathlib import Path
 # 判据是「旧名作为一个**标识符片段**出现」，不是 `\b` 词边界。
 #
 # 下面用 `«旧»` 代指旧品牌名——**这个文件自己也在扫描范围内**，把它写成字面量会让本门禁
-# 判自己红（2026-08-08 验收时就这么栽过一次，正是本文件 docstring 里已经写着的那条）。
+# 判自己红。
 #
-# 第一版写的是 `\b«旧»\b|«旧»-`，照散文与 kebab-case 裁的，于是漏掉**代码里最常见的两种
-# 形态**（同日实测）：Rust 的 `«旧»_core::Provider`（`_` 是词字符，`\b` 根本不触发）与
-# TS/生成 bindings 的 `«旧»Desktop`（驼峰没有任何边界）。而 TDD-13 §2 说本门禁管的正是
-# 「运行时源码、生成 bindings、配置」——漏的恰好是它主要该管的地方。
+# 不用 `\b«旧»\b|«旧»-` 这类按散文与 kebab-case 裁的判据：它漏掉**代码里最常见的两种
+# 形态**——Rust 的 `«旧»_core::Provider`（`_` 是词字符，`\b` 根本不触发）与
+# TS/生成 bindings 的 `«旧»Desktop`（驼峰没有任何边界），而 TDD-13 §2 说本门禁管的正是
+# 「运行时源码、生成 bindings、配置」。
 #
-# 现在的判据：前面不接字母数字，后面不接**小写**字母。于是 `«旧»_x` / `«旧»X` / `«旧»-x` /
+# 判据：前面不接字母数字，后面不接**小写**字母。于是 `«旧»_x` / `«旧»X` / `«旧»-x` /
 # 独立成词的 `«旧»` 全部命中，而「碰巧含这个子串的正常英文词」（`«旧»l`、`«旧»te`）不命中。
 # 诚实边界：全大写形态后接大写字母时会误报（如 `«旧»L`）——在本仓不可能出现，
 # 不值得为它把判据搞复杂。
@@ -47,10 +46,8 @@ LEGACY_IDENTIFIER = re.compile(re.escape("com" + "." + "luna" + "." + "app"))
 # 历史变更记录照原样留着当时的标识，不改写历史。
 IDENTIFIER_EXEMPT = {Path("CHANGELOG.md")}
 
-# 此前这里维护过一份「历史记录目录」白名单（早期 plan/spec 里逐字留有旧品牌名）。
-# 那些过程文档已随公开仓库准备移出版本控制并进 `.gitignore`，而下面的清单直接问 git 要，
-# 天然尊重 `.gitignore`——白名单于是成了不会被求值的死码，删。若将来又要豁免某个目录，
-# 请在此重新登记，而不是把它悄悄排除在 `repo_files()` 之外。
+# 不维护目录白名单：文件清单直接问 git 要（`repo_files()`），天然尊重 `.gitignore`。
+# 要豁免某个目录时在此登记，而不是把它悄悄排除在 `repo_files()` 之外。
 
 
 def repo_files(root: Path) -> list[Path]:
@@ -59,9 +56,8 @@ def repo_files(root: Path) -> list[Path]:
     **不走 `os.walk`**：工作树里会躺着大量与仓库无关的东西——`target/`、
     `node_modules/`、以及 agent 留下的**临时 git worktree**（`.claude/worktrees/<id>/`
     是整个仓库在某个旧 commit 上的副本）。按目录名维护一份排除清单必然滞后于现实：
-    这份清单里写着 `.worktrees`，而实际路径是 `.claude/worktrees`，于是本门禁长期被
-    一份旧副本里的历史文件判红，红得毫无意义——**一个总在无意义地红的门禁，与没有门禁
-    是一回事**（2026-07-30 文档同步轮发现）。问 git 要清单则结构上不可能被污染：
+    路径一变，门禁就会被旧副本里的历史文件判红，红得毫无意义——**一个总在无意义地红的
+    门禁，与没有门禁是一回事**。问 git 要清单则结构上不可能被污染：
     它天然尊重 `.gitignore`，且**覆盖尚未 `git add` 的新文件**（`--others`），
     所以"新写的文件先绕过门禁"这条路也堵死了。
     """
@@ -97,7 +93,7 @@ def self_test() -> int:
         ("行文中的旧名应报错", f"{legacy} 曾是本产品的名字。", 1),
         ("大小写变体同样应报错", f"{legacy.capitalize()} Desktop", 1),
         ("旧 crate 前缀应报错", f"{legacy}-core = {{ path = 'crates' }}", 1),
-        # 下面两条是 2026-08-08 验收实测出来的漏网形态，正是代码里最常见的两种。
+        # 下面两条是 `\b` 词边界会漏掉的形态，正是代码里最常见的两种。
         ("Rust 的下划线 crate 路径应报错", f"use {legacy}_core::Provider;", 1),
         ("生成 bindings 里的驼峰应报错", f"export const {legacy}Desktop = 1;", 1),
         ("全大写常量应报错", f"{legacy.upper()}_DATA_DIR", 1),

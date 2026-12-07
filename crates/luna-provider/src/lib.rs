@@ -23,6 +23,7 @@ pub mod mock;
 pub mod opus_uplink;
 pub mod registry;
 pub mod router;
+pub mod speak_cloud;
 pub mod sse;
 pub mod token_counter;
 

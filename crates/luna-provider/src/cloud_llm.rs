@@ -179,6 +179,7 @@ fn wire_capability(capability: Capability) -> &'static str {
         Capability::Diarize => "diarize",
         Capability::Embed => "embed",
         Capability::Custom => "custom",
+        Capability::Speak => "speak",
     }
 }
 
@@ -819,8 +820,7 @@ impl AIProvider for CloudLlmProvider {
                         return;
                     }
                 };
-                let text = String::from_utf8_lossy(&chunk);
-                for payload in sse.push(&text) {
+                for payload in sse.push(&chunk) {
                     let SsePayload::Data { event, json } = payload else {
                         continue; // 原生面不发 `[DONE]`，它有自己的 `done` 事件。
                     };

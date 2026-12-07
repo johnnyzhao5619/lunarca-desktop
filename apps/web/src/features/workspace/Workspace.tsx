@@ -6,7 +6,7 @@
  * 的改动时 `beforeunload` 拦截；会话在服务端结束时由 `App` 经 `unsavedProbe` 问到它们（PRD-21-004）。
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { classifyAssetTarget } from "@lunarca/editor-core/asset-kind";
 import { AccountPage } from "../account/AccountPage";
@@ -17,7 +17,6 @@ import type { NoteSession } from "../editor/note-session";
 import { SessionRegistry, type UnsavedDraft } from "../editor/session-registry";
 import { webEditorHost } from "../editor/web-editor-host";
 import { HistoryPanel } from "../library/HistoryPanel";
-import type { UploadStatus } from "../media/upload-extension";
 import { NoteReader } from "../reader/NoteReader";
 import { idleLockMs, readIdleLockSetting, type IdleLockSetting } from "../session/idle-lock";
 import { useIdleTimer } from "../session/use-idle-timer";
@@ -27,13 +26,15 @@ import { saveErrorText } from "../../lib/error-message";
 import type { FileSummary, OpenedVault, SealedDrafts, SessionSummary, TreeNode, VaultSummary, WrittenFile } from "../../worker/protocol";
 import { WorkerError, type WorkerClient } from "../../worker/worker-client";
 import { Footer } from "./Footer";
+import { DraftCopyList } from "../session/UnsavedNotice";
+import { useCompactLayout } from "./use-compact-layout";
 import { Sidebar } from "./Sidebar";
 
 export interface WorkspaceProps {
   client: WorkerClient;
   session: SessionSummary;
   onLock(): void;
-  onSignOut(): void;
+  onSignOut(): Promise<void>;
   /** 会话在服务端结束时，`App` 经它问「还有哪些没存上的改动」。 */
   unsavedProbe: { current: (() => UnsavedDraft[]) | null };
   /** 离线锁定时封存的改动：解锁后打开那个库、解开、接着存（TDD-17 §4）。 */
@@ -70,15 +71,13 @@ function findFile(nodes: readonly TreeNode[], fileId: string): FileSummary | nul
 
 type View = "notes" | "account";
 
-/** 「附件已上传」停留多久。 */
-const UPLOAD_DONE_MS = 4_000;
-
 /** 页面可见时多久确认一次会话还在。 */
 const SESSION_CHECK_MS = 60_000;
 
 export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, sealed, onSealedRestored }: WorkspaceProps) {
   const { t, i18n } = useTranslation("web");
   const dialogs = useDialogs();
+  const compact = useCompactLayout();
   const [idleSetting, setIdleSetting] = useState<IdleLockSetting>(() => readIdleLockSetting(window.localStorage));
 
   const host = useMemo(() => webEditorHost(client), [client]);
@@ -128,7 +127,7 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
   const [notice, setNotice] = useState<string | null>(null);
   /** 正在看哪一篇的版本历史（PRD-21-026）。 */
   const [historyOf, setHistoryOf] = useState<string | null>(null);
-  const upload = useSyncExternalStore(host.uploads.subscribe, host.uploads.snapshot);
+  const [jump, setJump] = useState<{ fileId: string; line: number } | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
@@ -254,28 +253,6 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
     };
   }, [registry]);
 
-  // 「附件已上传」停一会儿就收起；失败与取消留着，直到下一次上传。
-  useEffect(() => {
-    if (upload?.kind !== "done") return;
-    const timer = window.setTimeout(host.uploads.dismiss, UPLOAD_DONE_MS);
-    return () => window.clearTimeout(timer);
-  }, [host, upload]);
-
-  function uploadText(status: UploadStatus): string {
-    switch (status.kind) {
-      case "uploading":
-        return t("upload.uploading");
-      case "done":
-        return t("upload.done");
-      case "cancelled":
-        return t("upload.cancelled");
-      case "save_first":
-        return t("upload.saveFirst");
-      case "failed":
-        return t("upload.failed", { reason: saveErrorText(t, status.code, status.param, i18n.language) });
-    }
-  }
-
   /** 从「最近删除」恢复了一个文件：打开它。 */
   async function restored(file: WrittenFile) {
     const summary = await client.call("file_by_path", { path: file.path }).catch(() => null);
@@ -332,49 +309,47 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
   }
 
   /** 改名、移动 = 同一个 `file_id` 换路径（PRD-21-022）；新路径的规则在 WASM。 */
-  async function relocate(file: FileSummary, path: string) {
+  async function relocate(file: FileSummary, nextPath: Promise<string>, action: "rename" | "move") {
     try {
+      const path = await nextPath;
+      if (path === file.path) return null;
       await registry.get(file.file_id)?.flush();
       const written = await client.call("rename", { file_id: file.file_id, path });
-      const summary = await client.call("file_by_path", { path: written.path });
-      setSelected(summary ?? { ...file, path: written.path });
+      const summary = await client.call("file_by_path", { path: written.path }).catch(() => null);
+      setSelected(summary ?? { ...file, path: written.path, name: written.path.split("/").at(-1) ?? file.name });
+      return null;
     } catch (error) {
-      fail(error);
+      const { code, param } = codeOf(error);
+      if (action === "move" && code === "path_taken") return t("note.move.occupied");
+      return saveErrorText(t, code, param, i18n.language);
     }
   }
 
   async function rename(file: FileSummary) {
     setNotice(null);
-    const name = await dialogs.prompt({
+    await dialogs.prompt({
       title: t("note.rename.title"),
+      description: t("note.currentPath", { path: file.path }),
       label: t("note.rename.label"),
       value: file.name,
       confirmLabel: t("note.rename.confirm"),
+      onSubmit: (name) => relocate(file, client.call("renamed_path", { path: file.path, name }), "rename"),
     });
-    if (name === null) return;
-    try {
-      await relocate(file, await client.call("renamed_path", { path: file.path, name }));
-    } catch (error) {
-      fail(error);
-    }
   }
 
   async function move(file: FileSummary) {
     setNotice(null);
     const folders = foldersOf(opened?.tree ?? []);
-    const dir = await dialogs.prompt({
+    const parent = file.path.split("/").slice(0, -1).join("/");
+    await dialogs.prompt({
       title: t("note.move.title"),
+      description: t("note.currentPath", { path: file.path }),
       label: t("note.move.label"),
-      value: "",
+      value: parent,
       confirmLabel: t("note.move.confirm"),
       choices: [{ value: "", label: t("note.move.root") }, ...folders.map((folder) => ({ value: folder, label: folder }))],
+      onSubmit: (dir) => relocate(file, client.call("moved_path", { path: file.path, dir }), "move"),
     });
-    if (dir === null) return;
-    try {
-      await relocate(file, await client.call("moved_path", { path: file.path, dir }));
-    } catch (error) {
-      fail(error);
-    }
   }
 
   /** 删除（PRD-21-023）：写明会进各设备的 Lunarca 回收站；别处刚改过就不删并说明原因。 */
@@ -401,24 +376,36 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
     }
   }
 
-  async function signOut() {
-    await registry.flushAll();
-    if (registry.hasUnsaved()) {
-      const confirmed = await dialogs.confirm({
+  const shell = useRef<HTMLDivElement>(null);
+  const endingSession = useRef(false);
+  async function signOut(beforeEnd?: () => Promise<unknown>) {
+    if (endingSession.current) return;
+    endingSession.current = true;
+    try {
+      await registry.flushAll();
+      if (!shell.current) return;
+      const drafts = registry.unsavedDrafts();
+      if (drafts.length && !await dialogs.confirm({
         title: t("note.signOutUnsaved.title"),
-        description: t("note.signOutUnsaved.body", { count: registry.unsavedDrafts().length }),
+        description: t("note.signOutUnsaved.body", { count: drafts.length }),
+        content: <DraftCopyList drafts={drafts} />,
         confirmLabel: t("note.signOutUnsaved.confirm"),
-      });
-      if (!confirmed) return;
+      })) return;
+      if (!shell.current) return;
+      shell.current.inert = true;
+      await beforeEnd?.();
+      if (shell.current) await onSignOut();
+    } finally {
+      if (shell.current) shell.current.inert = false;
+      endingSession.current = false;
     }
-    onSignOut();
   }
 
   const vaultName = opened?.name ?? null;
   const isNote = selected !== null && classifyAssetTarget(selected.path) === null && !notText.has(selected.file_id);
 
   return (
-    <div className="luna-web-shell" data-note-open={selected ? "true" : undefined}>
+    <div ref={shell} className="luna-web-shell" data-note-open={selected ? "true" : undefined}>
       <header className="luna-web-header">
         <span className="luna-web-header__brand">{t("app.name")}</span>
         {opened ? (
@@ -443,9 +430,11 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
           <button type="button" className="luna-web-button luna-web-button--quiet" onClick={() => setView("account")}>
             {t("header.account")}
           </button>
-          <button type="button" className="luna-web-button luna-web-button--quiet" onClick={() => void signOut()}>
-            {t("header.signOut")}
-          </button>
+          {!compact && (
+            <button type="button" className="luna-web-button luna-web-button--quiet" onClick={() => void signOut()}>
+              {t("header.signOut")}
+            </button>
+          )}
         </div>
       </header>
       {view === "account" ? (
@@ -456,7 +445,7 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
             idleSetting={idleSetting}
             onIdleSettingChange={setIdleSetting}
             onBack={() => setView("notes")}
-            onSignOut={onSignOut}
+            onSignOut={signOut}
           />
         </main>
       ) : opened ? (
@@ -467,7 +456,12 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
             recent={opened.recent}
             selectedId={selected?.file_id ?? null}
             selectedPath={selected?.path ?? null}
-            onSelect={(file) => setSelected(file)}
+            onSelect={(file, line) => {
+              setHistoryOf(null);
+              setSelected(file);
+              setJump(line === undefined ? null : { fileId: file.file_id, line });
+              if (line !== undefined && mode === "reading") setMode("live");
+            }}
             canCreate={writeGate === null}
             onNewNote={(dir) => void newNote(dir)}
             onNewFolder={(dir) => void newFolder(dir)}
@@ -485,17 +479,12 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
                   <button type="button" className="luna-web-button luna-web-button--quiet luna-web-reader__back" onClick={() => setSelected(null)}>
                     {t("reader.back")}
                   </button>
-                  {historyOf !== selected.file_id ? (
+                  {historyOf !== selected.file_id && !(isNote && compact) ? (
                     <button type="button" className="luna-web-button luna-web-button--quiet" onClick={() => setHistoryOf(selected.file_id)}>
                       {t("history.open")}
                     </button>
                   ) : null}
                 </div>
-                {upload ? (
-                  <p className="luna-web-hint" role="status" data-testid="upload-status" data-status={upload.kind}>
-                    {uploadText(upload)}
-                  </p>
-                ) : null}
                 {historyOf === selected.file_id ? (
                   <HistoryPanel
                     client={client}
@@ -513,6 +502,13 @@ export function Workspace({ client, session, onLock, onSignOut, unsavedProbe, se
                     client={client}
                     host={host}
                     registry={registry}
+                    compact={compact}
+                    jump={jump}
+                    onJumpHandled={() => setJump(null)}
+                    onHistory={(file) => {
+                      setSelected(file);
+                      setHistoryOf(file.file_id);
+                    }}
                     file={selected}
                     mode={mode}
                     onModeChange={setMode}

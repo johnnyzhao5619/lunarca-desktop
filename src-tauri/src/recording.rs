@@ -401,10 +401,31 @@ pub struct RecordingController {
     /// 只在转移时叫，不在每帧计时更新时叫：计时走会话 Channel 的节流 `State`。
     state_observer: Mutex<Option<StateObserver>>,
     pub(crate) sound_check: Mutex<Option<Arc<AtomicBool>>>,
+    /// 会议录音本人轨的混入接线（见 [`OwnTrackPart`]）。
+    own_track: Mutex<Option<OwnTrackPart>>,
 }
 
 /// 状态转移观察者（见 [`RecordingController::state_observer`]）。
 type StateObserver = Box<dyn Fn(&RecordingState) + Send + Sync>;
+
+/// 会议录音本人轨的混入接线（TDD-18 §6.5）：当前段麦克风轨的混入源与采集时钟，以及会话的
+/// 静音位与麦克风档位。只由会话任务写（段建立时装、段收尾时卸、静音切换时改），别处只读。
+struct OwnTrackPart {
+    mix_tx: std::sync::mpsc::Sender<luna_audio::MixSegment>,
+    clock: Arc<luna_audio::CaptureClock>,
+    vpio: bool,
+    muted: bool,
+}
+
+/// 本人轨此刻的处境（克隆声混入判定的输入，TDD-18 §6.5）。`None` 的含义见
+/// [`RecordingController::own_track_status`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnTrackStatus {
+    /// 麦克风轨已静音（PRD-04-003）。
+    pub muted: bool,
+    /// 麦克风侧走双轨档的系统级语音处理（VPIO）。
+    pub vpio: bool,
+}
 
 /// 两份快照之间是否发生了**转移**（值得广播），而非仅计时推进。
 fn is_state_transition(previous: &RecordingState, next: &RecordingState) -> bool {
@@ -422,8 +443,25 @@ impl Default for RecordingController {
             level_channels: Mutex::new(HashMap::new()),
             state_observer: Mutex::new(None),
             sound_check: Mutex::new(None),
+            own_track: Mutex::new(None),
         }
     }
+}
+
+/// 把一段已播出的克隆声落到本段时间轴：起点为负（早于本段首个采集样本）的部分裁掉。
+/// 全部早于段起点时返回 `None`。
+fn own_track_segment(index: i64, samples: &[f32]) -> Option<luna_audio::MixSegment> {
+    if index >= 0 {
+        return Some(luna_audio::MixSegment {
+            start: index.unsigned_abs(),
+            samples: samples.to_vec(),
+        });
+    }
+    let skip = usize::try_from(index.unsigned_abs()).unwrap_or(usize::MAX);
+    (skip < samples.len()).then(|| luna_audio::MixSegment {
+        start: 0,
+        samples: samples[skip..].to_vec(),
+    })
 }
 
 // ─── 公开 API ─────────────────────────────────────────────────────────────────
@@ -441,6 +479,53 @@ impl RecordingController {
         if let Ok(slot) = self.state_observer.lock() {
             if let Some(observer) = slot.as_ref() {
                 observer(state);
+            }
+        }
+    }
+
+    /// 本人轨此刻的处境：会议录音（`SessionPurpose::Record`）正在录、且有麦克风轨时才有；
+    /// 暂停、仅系统轨、实时字幕、提词器跟读、空闲都是 `None`（不混入，也不说明）。
+    #[must_use]
+    pub fn own_track_status(&self) -> Option<OwnTrackStatus> {
+        self.own_track
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|part| OwnTrackStatus {
+                muted: part.muted,
+                vpio: part.vpio,
+            })
+    }
+
+    /// 投递一段已播出的克隆声（16 kHz 单声道，`started_at` 为它首个样本的设备播放时刻）到当前
+    /// 段的本人轨。没有正在录的会议录音段、或采集时钟还没有首批次时返回 `false`（不投、不回补）。
+    /// 早于段起点的部分裁掉；是否赶得上对齐窗口由混入器判定。
+    pub fn deliver_played_speech(&self, started_at: std::time::Instant, samples: &[f32]) -> bool {
+        let Ok(guard) = self.own_track.lock() else {
+            return false;
+        };
+        let Some(part) = guard.as_ref() else {
+            return false;
+        };
+        let Some(index) = part.clock.timeline_index_at(started_at) else {
+            return false;
+        };
+        let Some(segment) = own_track_segment(index, samples) else {
+            return true;
+        };
+        part.mix_tx.send(segment).is_ok()
+    }
+
+    fn set_own_track(&self, part: Option<OwnTrackPart>) {
+        if let Ok(mut slot) = self.own_track.lock() {
+            *slot = part;
+        }
+    }
+
+    fn set_own_track_muted(&self, muted: bool) {
+        if let Ok(mut slot) = self.own_track.lock() {
+            if let Some(part) = slot.as_mut() {
+                part.muted = muted;
             }
         }
     }
@@ -841,9 +926,20 @@ pub struct RecordingStartOptions {
     pub asr_provider: Option<Arc<dyn luna_core::StreamingAsr>>,
     /// 归档回调：收到所有 parts + segments + 书签后调用（返回 note_rel 或错误）。
     pub finalize_fn: FinalizeFn,
+    /// 麦克风轨挂不挂克隆声混入源（TDD-18 §6.5）：语音克隆应用已启用时为 `true`。挂上之后麦克风轨
+    /// 整体延后一个对齐窗口，没用语音克隆的录音不付这个代价。
+    pub speak_mix: bool,
     /// 主轨实时转写的旁听者（提词器跟读，ADR-162 ⑤ C4b）：每次 Partial 到达时收到这次新确定
     /// 的文字与此刻的暂定尾。`None` = 没人旁听。只读，不影响转写与归档。
     pub partial_observer: Option<PartialObserver>,
+}
+
+/// 这一段的麦克风轨挂不挂克隆声混入源（TDD-18 §6.5）：只有会议录音、录到麦克风、且语音克隆应用
+/// 已启用；字幕、跟读、仅系统轨与没用语音克隆的录音都不挂（不挂就不延后对齐窗口）。
+fn attaches_own_track(options: &RecordingStartOptions) -> bool {
+    options.speak_mix
+        && options.purpose == SessionPurpose::Record
+        && options.capture_source.uses_microphone()
 }
 
 /// 实时转写旁听者：（这次新确定的文字，此刻的暂定尾）。
@@ -1225,7 +1321,15 @@ impl RecordingController {
                 ),
                 sample_rate: TARGET_SAMPLE_RATE,
             });
-            let cfg = CaptureConfig {
+            let own_track_enabled = attaches_own_track(&options);
+            let (mut own_mix_tx, own_inlet) = if own_track_enabled {
+                let (tx, inlet) = luna_audio::SpeakMixInlet::channel();
+                (Some(tx), Some(inlet))
+            } else {
+                (None, None)
+            };
+            let mut cfg = CaptureConfig {
+                speak_mix: own_inlet,
                 mode: CaptureMode::RealtimeStream,
                 emit_level: true,
                 tuning: options.tuning,
@@ -1278,6 +1382,12 @@ impl RecordingController {
                     match vpio_handle {
                         Some(handle) => handle,
                         None => {
+                            // VPIO 尝试失败时管线可能已取走混入源：回退的 cpal 管线换一对新的。
+                            if own_track_enabled {
+                                let (tx, inlet) = luna_audio::SpeakMixInlet::channel();
+                                own_mix_tx = Some(tx);
+                                cfg.speak_mix = Some(inlet);
+                            }
                             // 回退/单源：cpal。Both 回退时构造应用内 AEC3（TDD-02 §3.1-I
                             // 层③回退线）：system 轨归一化输出为参考、mic 轨写盘/波形/VAD
                             // 前消回声；构造失败 → 直通 + 层②转写去重兜底。
@@ -1512,6 +1622,15 @@ impl RecordingController {
             if microphone_muted && options.capture_source.uses_microphone() {
                 capture.set_muted(true);
             }
+            // 本段的本人轨混入接线：段建立时装上（暂停 / 收尾时卸下，见段收尾）。
+            if let Some(mix_tx) = own_mix_tx.take() {
+                self.set_own_track(Some(OwnTrackPart {
+                    mix_tx,
+                    clock: capture.clock(),
+                    vpio: mic_vpio_guard.is_active(),
+                    muted: microphone_muted,
+                }));
+            }
             let mut capture_opt = Some(capture);
             let inner_exit: InnerExit;
             // 本采集会话墙钟起点：HUD 计时由**连续的 Level 事件**（采集存活即每帧触发，静音亦触发）
@@ -1544,6 +1663,7 @@ impl RecordingController {
                             }
                             RecordingControl::SetMicrophoneMuted { muted: m } => {
                                 microphone_muted = m;
+                                self.set_own_track_muted(m);
                                 if options.capture_source.uses_microphone() {
                                     if let Some(c) = &capture_opt {
                                         c.set_muted(m);
@@ -2169,6 +2289,8 @@ impl RecordingController {
             // ── 收尾本采集会话（PRD-04-030 瞬时停止）──────────────────────────
             // 1. 停采集：**先停平台源**（tap 不再灌帧，TDD-02 §3.1-I 停止顺序契约），
             //    再停 CaptureHandle（flush writer → 真实分片区间表，保住已录音频）。
+            // 本人轨混入接线先卸：暂停与收尾期间不投、不回补（TDD-18 §6.5）。
+            self.set_own_track(None);
             system_guard.release();
             mic_vpio_guard.release(); // VPIO 先停（不再灌帧），再停 CaptureHandle（同平台源契约）
                                       // 启动偏差校正（§3.1-I 任务④）：停轨**前**读两轨采集主机锚点，对晚启动轨算头部
@@ -2323,6 +2445,8 @@ impl RecordingController {
             }
         }
         // ── outer loop 结束 ──────────────────────────────────────────────────
+        // 任何出口（含采集失败）都不留本人轨接线。
+        self.set_own_track(None);
 
         // 释放麦克风。
         let _ = mic
@@ -3411,7 +3535,10 @@ fn transcribe_admission_delay(event: &Option<JobEvent>) -> Option<u64> {
 
 fn transcribe_stopped_code(event: &Option<JobEvent>) -> Option<Option<String>> {
     match event {
-        Some(JobEvent::Failed(e)) => Some(Some(e.code().to_owned())),
+        // 冻结码经唯一投影（注销进行中说成正在注销，TDD-18 §4.4）。
+        Some(JobEvent::Failed(e)) => {
+            Some(Some(luna_cloud::erasure::project_code(e.code()).to_owned()))
+        }
         Some(JobEvent::Finished(_) | JobEvent::Cancelled) | None => Some(None),
         Some(_) => None,
     }
@@ -3455,6 +3582,64 @@ pub fn recording_event_is_log_safe(event: &RecordingEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 本人轨投递：时间轴落点为负的部分裁掉，全部早于段起点则不投。
+    #[test]
+    fn played_speech_is_trimmed_to_the_part_timeline() {
+        let segment = own_track_segment(100, &[0.1, 0.2]).unwrap();
+        assert_eq!((segment.start, segment.samples), (100, vec![0.1, 0.2]));
+        let trimmed = own_track_segment(-1, &[0.1, 0.2, 0.3]).unwrap();
+        assert_eq!((trimmed.start, trimmed.samples), (0, vec![0.2, 0.3]));
+        assert!(own_track_segment(-3, &[0.1, 0.2, 0.3]).is_none());
+    }
+
+    /// 没有正在录的会议录音段（空闲 / 暂停 / 收尾后）时：没有处境、不投；装上之后按采集时钟
+    /// 落到段时间轴、静音位跟着会话走；卸下即停（段切换换新源，旧源随之丢弃）。
+    #[test]
+    fn own_track_wiring_follows_the_part_lifecycle() {
+        let controller = RecordingController::default();
+        assert_eq!(controller.own_track_status(), None);
+        assert!(!controller.deliver_played_speech(std::time::Instant::now(), &[0.5]));
+
+        let epoch = std::time::Instant::now();
+        let clock = luna_audio::CaptureClock::new(epoch);
+        let (tx, inlet) = luna_audio::SpeakMixInlet::channel();
+        let rx = inlet.take().unwrap();
+        controller.set_own_track(Some(OwnTrackPart {
+            mix_tx: tx,
+            clock: Arc::clone(&clock),
+            vpio: true,
+            muted: false,
+        }));
+        assert_eq!(
+            controller.own_track_status(),
+            Some(OwnTrackStatus {
+                muted: false,
+                vpio: true
+            })
+        );
+        assert!(
+            !controller.deliver_played_speech(epoch, &[0.5]),
+            "采集时钟还没有首批次：换算不了，不投"
+        );
+        clock.mark_captured(160);
+        let after = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        assert!(controller.deliver_played_speech(after, &[0.5; 4]));
+        let segment = rx.try_recv().expect("投进了本段的混入源");
+        assert!(
+            segment.start >= 1_590,
+            "约 100 ms 之后（实得 {}）",
+            segment.start
+        );
+
+        controller.set_own_track_muted(true);
+        assert_eq!(controller.own_track_status().map(|s| s.muted), Some(true));
+
+        controller.set_own_track(None);
+        assert_eq!(controller.own_track_status(), None);
+        assert!(!controller.deliver_played_speech(after, &[0.5]));
+        assert!(rx.try_recv().is_err(), "卸下后不再投递");
+    }
     use crate::arbiter::MicHolder;
     use luna_core::{LangContext, TargetLangMode};
     use luna_provider::LinguaDetector;
@@ -3593,8 +3778,25 @@ mod tests {
             asr_provider: None,
             asr_model_name: Arc::new(Mutex::new(None)),
             finalize_fn: Box::new(|_, _, _| Ok("Recordings/test.md".to_string())),
+            speak_mix: false,
             partial_observer: None,
         }
+    }
+
+    /// 没启用语音克隆的会议录音不挂混入源（否则麦克风轨、电平与实时转写平白延后一个对齐窗口）；
+    /// 启用了也只挂会议录音的麦克风轨。
+    #[test]
+    fn the_own_track_mix_is_attached_only_when_voice_clone_is_enabled() {
+        let mut options = dummy_options("s");
+        options.capture_source = RecordingCaptureSource::Mic;
+        assert!(!attaches_own_track(&options), "语音克隆未启用：不挂");
+        options.speak_mix = true;
+        assert!(attaches_own_track(&options));
+        options.capture_source = RecordingCaptureSource::SystemAudio;
+        assert!(!attaches_own_track(&options), "仅系统轨：不挂");
+        options.capture_source = RecordingCaptureSource::Mic;
+        options.purpose = SessionPurpose::Caption;
+        assert!(!attaches_own_track(&options), "实时字幕：不挂");
     }
 
     // ─── 转写闸门 = 腿的存在性（ADR-080）────────────────────────────────────
@@ -3948,6 +4150,7 @@ mod tests {
         let (provider, queue, mut eyes) = observed_asr_stack(luna_jobqueue::AdmissionCapacity {
             compute: 2,
             session: 1,
+            speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         });
         let options = dummy_options("gate-reopen-busy");
 

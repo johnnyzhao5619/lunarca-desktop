@@ -30,6 +30,7 @@ import {
 import { ChatView } from "../features/chat/ChatView";
 import { AppsView } from "../features/apps/AppsView";
 import { TeleprompterHome } from "../features/teleprompter/TeleprompterHome";
+import { VoiceCloneSpace } from "../features/voice-clone/VoiceCloneSpace";
 import { createTeleprompterDraft, openInTeleprompter } from "../features/teleprompter/teleprompter-actions";
 import { CreatorBoard } from "../features/creator/CreatorBoard";
 import { CreatorNotePage } from "../features/creator/CreatorNotePage";
@@ -62,7 +63,7 @@ import { DoubleTapDetector } from "../lib/double-tap";
 import { QuickSwitcher } from "../features/command/QuickSwitcher";
 import { CommandPalette } from "../features/command/CommandPalette";
 import { EMPTY_EDITOR_METRICS, VaultEditor, type EditorMetrics } from "../features/editor/VaultEditor";
-import { setTabFocusMode, useTabFocusMode } from "../lib/tab-focus-mode";
+import { setTabFocusMode, useTabFocusMode } from "@lunarca/editor-core/tab-focus-mode";
 import { AssetView } from "../features/media/AssetView";
 import { classifyAssetTarget } from "@lunarca/editor-core/asset-kind";
 import { DashboardView } from "../features/dashboard/DashboardView";
@@ -172,6 +173,7 @@ import { GraphSidebar } from "../features/graph/GraphSidebar";
 import { GraphRescanDialog } from "../features/graph/GraphRescanDialog";
 import { DistillBatchDialog } from "../features/distill/DistillBatchDialog";
 import { CheckupDialog } from "../features/knowledge/CheckupDialog";
+import { OAuthApprovalDialog } from "../features/account/OAuthApprovalDialog";
 import { TopicDraftHost } from "../features/knowledge/TopicDraftHost";
 import { VaultSwitcher } from "../features/vault/VaultSwitcher";
 import { VaultManagerDialog } from "../features/vault/VaultManagerDialog";
@@ -204,6 +206,7 @@ import {
 import { ArchiveRowMeta } from "./ArchiveRowMeta";
 import { deleteNotesWithConfirm, useNoteMenu } from "../features/workspace/note-menu";
 import { useConfirm, type ConfirmOptions } from "../components/ConfirmHost";
+import { confirmLeavingVoiceClone } from "../features/voice-clone/leave-guard";
 import { isTaskActive } from "../features/processing/processing-labels";
 import { ArchiveListFilters } from "../features/transcribe/ArchiveListFilters";
 import { withoutErrorCode } from "../lib/task-failure";
@@ -341,12 +344,24 @@ export function WorkspaceApp({
    * 分区"这种只在特定跳转顺序下才复现的状态。
    */
   const [location, setLocationRaw] = useState<WorkspaceLocation>(() => locationFor("notes"));
-  const setLocation = useCallback((update: SetStateAction<WorkspaceLocation>) => {
-    void withEditorSaveGuard(() => setLocationRaw(update));
-  }, []);
   /** 最新位置（命令上下文是 memo 化的，侧栏开合的判据要读此刻而不是创建那一刻的位置）。 */
   const locationRef = useRef(location);
   locationRef.current = location;
+  // 切出语音克隆空间前的训练离页确认（PRD-22-018）：经 ref 读，`setLocation` 的身份保持稳定。
+  const askLeave = useConfirm();
+  const askLeaveRef = useRef(askLeave);
+  askLeaveRef.current = askLeave;
+  const leaveTRef = useRef(t);
+  leaveTRef.current = t;
+  const setLocation = useCallback((update: SetStateAction<WorkspaceLocation>) => {
+    // 只拿目标空间做判定；更新本身原样交给 React，函数式更新照旧按顺序串联。
+    const current = locationRef.current;
+    const next = typeof update === "function" ? update(current) : update;
+    void confirmLeavingVoiceClone(current.space, next.space, askLeaveRef.current, leaveTRef.current)
+      .then((proceed) => {
+        if (proceed) void withEditorSaveGuard(() => setLocationRaw(update));
+      });
+  }, []);
   const space = location.space;
   const section = location.section;
   /** 去某个位置（不传分区 = 该空间的默认分区）。 */
@@ -1342,6 +1357,15 @@ export function WorkspaceApp({
           // 提词器应用未生效：深链落到它的详情页（ADR-165 ④ 同一条）。
           if (appOfUnavailableSpaceRef.current.has("teleprompter")) {
             setAppsSelection("teleprompter" satisfies AppId);
+            setLocation(locationFor("apps"));
+            break;
+          }
+          setLocation(intent.location);
+          break;
+        case "voice_clone":
+          // 语音克隆应用未生效：深链落到它的详情页（ADR-165 ④ 同一条）。
+          if (appOfUnavailableSpaceRef.current.has("voice_clone")) {
+            setAppsSelection("voice_clone" satisfies AppId);
             setLocation(locationFor("apps"));
             break;
           }
@@ -2595,6 +2619,8 @@ export function WorkspaceApp({
       {/* 知识体检报告：同一常驻宿主模式，经 `luna:checkup` 唤起（PRD-16-030/032）。
           它必须在 Shell 层——体检卡的动作会把用户带去笔记/批量确认卡，报告自己得先关掉。 */}
       <CheckupDialog />
+      {/* 「在 Lunarca 中批准」同意框（TDD-19 §6）：浏览器授权的深链送达即弹，不属于任何目的地。 */}
+      <OAuthApprovalDialog />
       {/* 新建主题页的对话框（整理中 → 逐条预览 → 确认发布，PRD-16-016/017 ADR-134 修订）。 */}
       <TopicDraftHost />
       <DistillPreviewDialog controller={distillPreview} />
@@ -3440,6 +3466,8 @@ export function WorkspaceApp({
         )}
 
         {isAt("teleprompter") && vaultOpen !== false && <TeleprompterHome />}
+
+        {isAt("voice_clone") && <VoiceCloneSpace />}
 
         {isAt("apps") && <AppsView selected={appsSelection} />}
 

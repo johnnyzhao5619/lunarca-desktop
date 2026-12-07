@@ -28,6 +28,10 @@
 //! `AudioDeviceStart` 成功但 IOProc **静默零回调**（无任何错误码）——检测归
 //! `luna-audio` 消费线程的零回调看门狗（`CaptureDiagnostic::NoCaptureData`），本模块不做。
 
+use super::coreaudio_hal::{
+    fourcc, get_object_list, get_prop, get_prop_var, read_cfstring_prop, AudioObjectId,
+    AudioObjectPropertyAddress, OsStatus, SYSTEM_OBJECT,
+};
 use luna_audio::FrameInjector;
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -40,37 +44,9 @@ use core_foundation::array::CFArray;
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
-use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::string::CFString;
 
 // ---------- Core Audio HAL FFI（仅本模块使用的最小面；类型/常量对齐 AudioHardware.h） ----------
-
-type AudioObjectId = u32;
-type OsStatus = i32;
-
-/// `kAudioObjectSystemObject`。
-const SYSTEM_OBJECT: AudioObjectId = 1;
-
-const fn fourcc(b: &[u8; 4]) -> u32 {
-    u32::from_be_bytes(*b)
-}
-
-#[repr(C)]
-struct AudioObjectPropertyAddress {
-    selector: u32,
-    scope: u32,
-    element: u32,
-}
-
-impl AudioObjectPropertyAddress {
-    /// 全局作用域 + 主元素（本模块用到的属性全部如此）。
-    const fn global(selector: u32) -> Self {
-        Self {
-            selector,
-            scope: fourcc(b"glob"), // kAudioObjectPropertyScopeGlobal
-            element: 0,             // kAudioObjectPropertyElementMain
-        }
-    }
-}
 
 /// `AudioStreamBasicDescription`（读 tap 原生格式用）。
 #[repr(C)]
@@ -121,21 +97,6 @@ type AudioDeviceIoProcId = Option<AudioDeviceIoProc>;
 
 #[link(name = "CoreAudio", kind = "framework")]
 extern "C-unwind" {
-    fn AudioObjectGetPropertyData(
-        object: AudioObjectId,
-        address: *const AudioObjectPropertyAddress,
-        qualifier_size: u32,
-        qualifier: *const c_void,
-        io_size: *mut u32,
-        out_data: *mut c_void,
-    ) -> OsStatus;
-    fn AudioObjectGetPropertyDataSize(
-        object: AudioObjectId,
-        address: *const AudioObjectPropertyAddress,
-        qualifier_size: u32,
-        qualifier: *const c_void,
-        out_size: *mut u32,
-    ) -> OsStatus;
     fn AudioObjectSetPropertyData(
         object: AudioObjectId,
         address: *const AudioObjectPropertyAddress,
@@ -347,6 +308,22 @@ fn tap_format_from_asbd(asbd: AudioStreamBasicDescription) -> Result<TapFormat, 
     })
 }
 
+/// 本进程在 HAL 里的音频进程对象（`kAudioHardwarePropertyTranslatePIDToProcessObject`）。
+fn own_process_object() -> Option<AudioObjectId> {
+    let pid: i32 = i32::try_from(std::process::id()).ok()?;
+    let addr = AudioObjectPropertyAddress::global(fourcc(b"id2p"));
+    let mut object: AudioObjectId = 0;
+    let mut size = u32::try_from(std::mem::size_of::<AudioObjectId>()).unwrap_or(0);
+    let status = super::coreaudio_hal::get_prop_with_qualifier(
+        SYSTEM_OBJECT,
+        &addr,
+        &pid,
+        &mut size,
+        &mut object,
+    );
+    (status == 0 && object != 0).then_some(object)
+}
+
 /// 本系统是否具备 CATap 能力（符号 + 类双探测；不触发 TCC）。
 #[must_use]
 pub fn is_supported() -> bool {
@@ -487,8 +464,19 @@ impl SystemAudioTap {
         let fns = tap_fns().ok_or(TapError::Unsupported)?;
         let cls = AnyClass::get(c"CATapDescription").ok_or(TapError::Unsupported)?;
 
-        // CATapDescription：initStereoGlobalTapButExcludeProcesses:@[]（全局立体声 mixdown）。
-        let exclude: Retained<NSArray<NSObject>> = NSArray::new();
+        // CATapDescription：initStereoGlobalTapButExcludeProcesses:@[本进程]（全局立体声 mixdown）。
+        // 排除自身进程（TDD-02 §3.1-I、TDD-18 §6.5）：本进程播出的克隆声已按判定混入本人轨，
+        // 再进对方轨就成了同一句两份。查不到本进程的音频对象（系统还没为它建，即本进程尚未出过声）
+        // 时排除列表为空——此刻也没有本进程的声音可采。
+        let exclude: Retained<NSArray<NSObject>> = match own_process_object() {
+            Some(object) => {
+                let number = objc2_foundation::NSNumber::new_u32(object);
+                let as_object: Retained<NSObject> =
+                    Retained::into_super(Retained::into_super(number));
+                NSArray::from_retained_slice(&[as_object])
+            }
+            None => NSArray::new(),
+        };
         // Safety：动态查得的类按头文件契约调用 alloc/init；init 失败返回 nil。
         let desc: Option<Retained<AnyObject>> = unsafe {
             let alloc: *mut AnyObject = msg_send![cls, alloc];
@@ -747,53 +735,6 @@ impl Drop for AggIdGuard {
     }
 }
 
-/// 读定长 POD 属性。
-fn get_prop<T: Copy + Default>(
-    object: AudioObjectId,
-    addr: &AudioObjectPropertyAddress,
-) -> Result<T, OsStatus> {
-    let mut value = T::default();
-    let mut size = u32::try_from(std::mem::size_of::<T>()).unwrap_or(0);
-    // Safety：out 缓冲为 T 大小；HAL 按 io_size 写入。
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            object,
-            addr,
-            0,
-            std::ptr::null(),
-            &raw mut size,
-            (&raw mut value).cast::<c_void>(),
-        )
-    };
-    if status != 0 {
-        return Err(status);
-    }
-    Ok(value)
-}
-
-/// 读 CFString 属性（Core Audio create 规则：调用方持有释放责任）。
-fn read_cfstring_prop(object: AudioObjectId, selector: u32) -> Result<CFString, OsStatus> {
-    let addr = AudioObjectPropertyAddress::global(selector);
-    let mut string_ref: CFStringRef = std::ptr::null();
-    let mut size = u32::try_from(std::mem::size_of::<CFStringRef>()).unwrap_or(0);
-    // Safety：out 缓冲为 CFStringRef 大小。
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            object,
-            &addr,
-            0,
-            std::ptr::null(),
-            &raw mut size,
-            (&raw mut string_ref).cast::<c_void>(),
-        )
-    };
-    if status != 0 || string_ref.is_null() {
-        return Err(if status != 0 { status } else { -1 });
-    }
-    // Safety：create 规则返回 +1 引用，wrap_under_create_rule 接管释放。
-    Ok(unsafe { CFString::wrap_under_create_rule(string_ref) })
-}
-
 fn read_tap_uid(tap_id: AudioObjectId) -> Result<CFString, OsStatus> {
     read_cfstring_prop(tap_id, fourcc(b"tuid"))
 }
@@ -805,40 +746,6 @@ fn read_tap_format(tap_id: AudioObjectId) -> Result<AudioStreamBasicDescription,
     )
 }
 
-/// 读变长属性到 8 字节对齐的存储（`AudioBufferList` / 流对象数组等含指针的 C 结构）。
-///
-/// 返回 `Vec<u64>` 而非 `Vec<u8>` 是为了对齐：`AudioBuffer` 含裸指针，按 `u8` 缓冲起头
-/// 转指针是未定义行为的经典写法。
-fn get_prop_var(
-    object: AudioObjectId,
-    addr: &AudioObjectPropertyAddress,
-) -> Result<(Vec<u64>, usize), OsStatus> {
-    let mut size: u32 = 0;
-    // Safety：仅查询长度，不写出参缓冲。
-    let status =
-        unsafe { AudioObjectGetPropertyDataSize(object, addr, 0, std::ptr::null(), &raw mut size) };
-    if status != 0 {
-        return Err(status);
-    }
-    let bytes = size as usize;
-    let mut storage = vec![0u64; bytes.div_ceil(std::mem::size_of::<u64>()).max(1)];
-    // Safety：out 缓冲不小于 HAL 报告的长度，且 8 字节对齐。
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            object,
-            addr,
-            0,
-            std::ptr::null(),
-            &raw mut size,
-            storage.as_mut_ptr().cast::<c_void>(),
-        )
-    };
-    if status != 0 {
-        return Err(status);
-    }
-    Ok((storage, bytes))
-}
-
 /// 聚合设备**输入作用域**的流对象列表。
 fn read_input_streams(device: AudioObjectId) -> Result<Vec<AudioObjectId>, OsStatus> {
     let addr = AudioObjectPropertyAddress {
@@ -846,12 +753,7 @@ fn read_input_streams(device: AudioObjectId) -> Result<Vec<AudioObjectId>, OsSta
         scope: fourcc(b"inpt"),    // kAudioObjectPropertyScopeInput
         element: 0,
     };
-    let (storage, bytes) = get_prop_var(device, &addr)?;
-    let count = bytes / std::mem::size_of::<AudioObjectId>();
-    // Safety：HAL 按 AudioObjectID 数组写入，长度取自其自报字节数。
-    let ids =
-        unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<AudioObjectId>(), count) };
-    Ok(ids.to_vec())
+    get_object_list(device, &addr)
 }
 
 /// 流的**虚拟格式**（= IOProc 实际看到的格式，与设备物理格式可以不同）。

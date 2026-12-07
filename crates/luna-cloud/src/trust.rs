@@ -581,6 +581,9 @@ pub enum OrgConfigRejection {
     /// 地址不是可用的 origin（缺 scheme / 带路径）。
     #[error("bad server url")]
     BadServerUrl,
+    /// 地址是内置官方后端：官方的信任锚随应用编入，不能被一份文件换掉（ADR-158 ④）。
+    #[error("org config points at the official server")]
+    OfficialServer,
     /// 公钥不是 64 位 hex 或不是合法曲线点。`field` = `lease` / `catalog`。
     #[error("bad pubkey: {field}")]
     BadPubkey { field: String },
@@ -606,6 +609,11 @@ pub fn parse_org_config(bytes: &[u8]) -> Result<OrgConfig, OrgConfigRejection> {
     let server_url = raw.server_url.trim().trim_end_matches('/').to_owned();
     if !is_origin_url(&server_url) {
         return Err(OrgConfigRejection::BadServerUrl);
+    }
+    if crate::config::server_bucket(&server_url)
+        == crate::config::server_bucket(&crate::config::official_api_base())
+    {
+        return Err(OrgConfigRejection::OfficialServer);
     }
     let lease_pubkey =
         normalized_pubkey(&raw.lease_pubkey).ok_or(OrgConfigRejection::BadPubkey {
@@ -769,6 +777,15 @@ mod tests {
             .unwrap_err(),
             OrgConfigRejection::BadServerUrl,
             "缺 scheme 的地址必须当场拒——这正是 InvalidEndpoint 那条教训的入口侧"
+        );
+        let official = crate::config::official_api_base().replacen("https://", "http://", 1);
+        assert_eq!(
+            parse_org_config(&org_config_json(
+                serde_json::json!({ "server_url": official })
+            ))
+            .unwrap_err(),
+            OrgConfigRejection::OfficialServer,
+            "指向官方后端的文件会把攻击者的钥与根证书钉进官方桶；换协议也是同一台"
         );
         assert_eq!(
             parse_org_config(&org_config_json(

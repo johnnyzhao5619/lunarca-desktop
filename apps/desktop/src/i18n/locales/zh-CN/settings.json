@@ -464,6 +464,8 @@
     "teleprompter_toggle_desc": "提词器被录进画面时一键藏起，再按一次叫回；只在装了「提词器」应用时生效。",
     "teleprompter_send": "送进提词器",
     "teleprompter_send_desc": "把选中的文字送进提词器；读不到选中文字（如 Google Docs）时送剪贴板里的文字。只在装了「提词器」应用时生效。",
+    "voice_clone_stop": "停止说话",
+    "voice_clone_stop_desc": "只在试听播放中或会议分身本场进行中生效：立即静音正在说的那一句。",
     "teleprompter_play": "提词器：开始 / 暂停",
     "teleprompter_play_desc": "浮窗显示时可用：开始或暂停匀速滚动。",
     "teleprompter_line_up": "提词器：上一行",
@@ -533,6 +535,8 @@
     "creator_dir_desc": "视频项目文件夹与灵感条目的落盘目录。",
     "teleprompter_dir": "提词稿目录",
     "teleprompter_dir_desc": "「新建提词稿」与「从剪贴板新建」的落盘目录。",
+    "voice_clone_dir": "语音克隆目录",
+    "voice_clone_dir_desc": "「保存为音频文件」的落盘目录。",
     "translate_space_dir_desc": "译境中确认保存的原文与译文写入此目录。",
     "knowledge_dir_desc": "仅新建主题页与知识地图使用，已有页面不移动。",
     "attachment_location_desc": "粘贴的图片与文件放到库根、笔记同级、笔记同级子目录，还是某个指定目录。",
@@ -1426,6 +1430,7 @@
       "TRUST_FILE_NOT_ORG_CONFIG": "这不是 Lunarca 组织配置文件，请确认选择的文件。",
       "TRUST_FILE_UNSUPPORTED_VERSION": "这份配置文件的格式比当前版本新，请先更新 Lunarca。",
       "TRUST_FILE_BAD_SERVER_URL": "文件中的服务端地址无效（应形如 https://主机:端口），请向管理员核对。",
+      "TRUST_FILE_OFFICIAL_SERVER": "这份文件指向 Lunarca 云。Lunarca 云不需要也不接受配置文件，直接登录即可。",
       "TRUST_FILE_BAD_PUBKEY": "文件中的签名公钥无效，请向管理员重新索取。",
       "TRUST_CREDENTIAL_CLEAR_FAILED": "清除旧登录凭据失败。请解锁系统钥匙串后重试。",
       "TRUST_CLOUD_UNAVAILABLE": "本版本未包含云客户端。"
@@ -1511,6 +1516,7 @@
       "chat": "AI 对话",
       "creator": "创作",
       "teleprompter": "提词器",
+      "voice_clone": "语音克隆",
       "apps": "应用",
       "trash": "回收站",
       "settings": "设置"
