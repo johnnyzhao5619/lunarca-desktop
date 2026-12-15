@@ -449,6 +449,9 @@ pub struct LunaMeta {
     /// 创建时间（RFC3339 字符串，原样保留避免时区漂移）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// Opaque calendar occurrence identifier for meeting recordings (ADR-189).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting_id: Option<String>,
     /// 语音速记 AI 提炼的落盘时间（RFC3339，PRD-06-058 C′）；`None` = 没提炼过。
     /// 它同时是幂等标记：有值即不再跑第二次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -597,6 +600,14 @@ pub struct LunaMeta {
     /// 文件名不是身份，用户移动/重命名后仍可由该标记定位。
     #[serde(default, skip_serializing_if = "is_false")]
     pub knowledge_map: bool,
+    /// **记忆页**身份（ADR-185）：每个库一页「关于我」，与主题页、知识地图互斥。
+    /// 文件名不是身份，用户移动/重命名后仍由该标记认出。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub memory: bool,
+    /// **实体页**身份（ADR-185 ⑩ D6）：从记忆页「人与项目」拆出的人物 / 项目页。它是用户资料，
+    /// 不打 AI 标签、不作主题来源，照常可搜。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub entity: bool,
     /// **（主题页侧）** 出身标签：这一页是从哪个标签的笔记簇合成的（PRD-16-016）。
     ///
     /// 只服务「这个标签已经有主题页了，别再建议一次」这一个判断——**不是**来源清单
@@ -634,6 +645,7 @@ impl Default for LunaMeta {
             project_publish_date: None,
             project_archived: false,
             created: None,
+            meeting_id: None,
             refined_at: None,
             adopted: None,
             dates: Vec::new(),
@@ -656,6 +668,8 @@ impl Default for LunaMeta {
             distill_output_truncated: None,
             topic: false,
             knowledge_map: false,
+            memory: false,
+            entity: false,
             topic_src: None,
             knowledge: None,
             synth_body: None,
@@ -672,6 +686,19 @@ impl LunaMeta {
     #[must_use]
     pub fn stage(&self) -> NoteStage {
         NoteStage::resolve(self.note_type, self.stage_raw.as_deref())
+    }
+
+    /// 这一篇**本该被自动打 AI 关系标签**吗——自动触发、全库重扫与语言盘点共用这一处。
+    ///
+    /// 白名单（ADR-024 类型 × ADR-086 成熟度）之外再豁免三类页：知识地图是导航页
+    /// （PRD-16-023），记忆页与从它拆出的实体页是用户的个人资料（ADR-185），给它们打标只会混进
+    /// 标签簇与主题候选。
+    #[must_use]
+    pub fn allows_auto_ai_tags(&self) -> bool {
+        !self.knowledge_map
+            && !crate::memory::is_memory_page(self)
+            && !crate::memory::is_entity_page(self)
+            && self.stage().allows_auto_ai_tags(self.note_type)
     }
 }
 

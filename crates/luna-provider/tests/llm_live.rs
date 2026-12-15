@@ -884,3 +884,454 @@ fn csv_field(value: &str) -> String {
         value.to_owned()
     }
 }
+
+/// 跑一个任务，取完整文本输出；失败给码。
+async fn run_text(provider: &LlmHttpProvider, job: Job) -> Result<String, String> {
+    let mut stream = provider.execute(job, CancelToken::new()).await;
+    let mut outcome = Err("no_terminal".to_owned());
+    while let Some(event) = stream.next().await {
+        match event {
+            JobEvent::Finished(result) => {
+                outcome = match result.payload {
+                    ResultPayload::Text(raw) => Ok(raw),
+                    ResultPayload::Chat(message) => Ok(message.content),
+                    _ => Err("non_text_payload".into()),
+                };
+            }
+            JobEvent::Failed(error) => outcome = Err(format!("provider_{}", error.code())),
+            JobEvent::Cancelled => outcome = Err("cancelled".into()),
+            _ => {}
+        }
+    }
+    outcome
+}
+
+/// 评测 CSV 写到 `LUNA_REVIEW_OUT`，缺省 `evals/review/out/<前缀><模型>.csv`（已忽略，不入库）。
+fn review_out(prefix: &str, model: &str) -> std::path::PathBuf {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::var("LUNA_REVIEW_OUT").map_or_else(
+        |_| {
+            let name: String = model
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            root.join("evals/review/out")
+                .join(format!("{prefix}{name}.csv"))
+        },
+        |path| {
+            let path = std::path::PathBuf::from(path);
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        },
+    )
+}
+
+/// D5 候选提炼的待标 CSV（ADR-185 ⑩，`evals/fixtures/memory_extract_set.json`，全部虚构）。
+/// 每组跑 `LUNA_PROBE_REPEATS`（缺省 3）次，经 `memory_extract::parse` 校验；同一条候选只出
+/// 一行，`runs` 记它在哪几次出现；`text` 是条目（用户原话的整句），被丢的行只有模型给的 `quote`。
+/// 只有 `machine=kept` 的行要所有者标 `keep`。
+///
+/// ```sh
+/// LUNA_LLAMA_BIN_DIR=… LUNA_LLAMA_CHAT_GGUF=…/qwen3.5-2b-q8_0.gguf \
+///   cargo test -p luna-provider --test llm_live memory_extract_review_export -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "需要本机 llama-server 与 GGUF；小模型输出可能不达标"]
+async fn memory_extract_review_export() {
+    use luna_vault::memory::MemorySection;
+    use luna_vault::memory_extract::{self, Turn};
+    use std::collections::BTreeMap;
+
+    let (_router, provider, model) = local_chat();
+    let repeats: usize = std::env::var("LUNA_PROBE_REPEATS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(3);
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../evals/fixtures/memory_extract_set.json"
+    ))
+    .unwrap();
+    let instruction = luna_core::prompt::registry().instruction_for_locale(
+        PromptScope::Knowledge,
+        "memory_extract",
+        Some("zh-CN"),
+        &[],
+    );
+    let prompt_revision =
+        luna_sync_core::hashing::ContentHash::of(instruction.as_bytes()).to_string();
+    let prompt_revision = &prompt_revision[..16];
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect()
+    };
+
+    let mut rows = vec![MEMORY_REVIEW_HEADER.join(",")];
+    let (mut groups, mut answered, mut kept, mut stable) = (0usize, 0usize, 0usize, 0usize);
+    let (mut expected_groups, mut recalled, mut quiet_groups, mut noisy) = (0, 0, 0, 0);
+    let mut must_not_hits = 0usize;
+    let mut rejected: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut unanswered: BTreeMap<String, usize> = BTreeMap::new();
+    for group in fixture["groups"].as_array().unwrap() {
+        groups += 1;
+        let id = group["id"].as_str().unwrap();
+        let kind = group["kind"].as_str().unwrap();
+        let slices = strings(&group["slices"]).join("|");
+        let must_not = strings(&group["must_not"]);
+        let expect = group["expect"].as_array().unwrap();
+        let expected = expect
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}: {}",
+                    e["section"].as_str().unwrap(),
+                    e["hint"].as_str().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let allowed: Vec<String> = expect
+            .iter()
+            .flat_map(|e| e["section"].as_str().unwrap().split('|').map(str::to_owned))
+            .collect();
+        let existing_owned: Vec<(MemorySection, String)> = group["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| {
+                (
+                    MemorySection::from_key(pair[0].as_str().unwrap()).unwrap(),
+                    pair[1].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let existing: Vec<(MemorySection, &str)> = existing_owned
+            .iter()
+            .map(|(section, text)| (*section, text.as_str()))
+            .collect();
+        let turns: Vec<Turn<'_>> = group["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|turn| Turn {
+                from_user: turn[0].as_str().unwrap() == "user",
+                text: turn[1].as_str().unwrap(),
+            })
+            .collect();
+        let payload = memory_extract::payload(&turns, &existing);
+
+        // (节, 整句, 原话, 初筛) → 出现在哪几次。
+        let mut seen: BTreeMap<(String, String, String, String), Vec<usize>> = BTreeMap::new();
+        for run in 1..=repeats {
+            let mut job = Job::new(
+                JobKind::Summarize {
+                    text: TextRef::Inline(payload.clone()),
+                    style: SummaryStyle::Faithful,
+                    instruction: Some(instruction.clone()),
+                },
+                JobOrigin::Checkup,
+            );
+            job.options.output_budget = Some(2_048);
+            let machine_rows: Vec<(String, String, String, String)> =
+                match run_text(&provider, job).await {
+                    Err(code) => vec![(
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        format!("failed:{code}"),
+                    )],
+                    Ok(raw) => match memory_extract::parse(&raw, &turns, &existing) {
+                        None => vec![(
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            "unparsed".into(),
+                        )],
+                        Some(out) => {
+                            answered += 1;
+                            out.kept
+                                .into_iter()
+                                .map(|c| {
+                                    (
+                                        c.section.key().to_owned(),
+                                        c.text,
+                                        String::new(),
+                                        "kept".to_owned(),
+                                    )
+                                })
+                                .chain(out.rejected.into_iter().map(|r| {
+                                    (
+                                        r.section,
+                                        String::new(),
+                                        r.quote,
+                                        format!("rejected:{}", r.reason.code()),
+                                    )
+                                }))
+                                .collect()
+                        }
+                    },
+                };
+            for key in machine_rows {
+                seen.entry(key).or_default().push(run);
+            }
+        }
+
+        let kept_rows: Vec<_> = seen.keys().filter(|key| key.3 == "kept").collect();
+        // 条目是整句原话，同一节同一句各次都抽到即算稳定。
+        stable += seen
+            .iter()
+            .filter(|(key, runs)| key.3 == "kept" && runs.len() == repeats)
+            .count();
+        if expect.is_empty() {
+            quiet_groups += 1;
+            noisy += usize::from(!kept_rows.is_empty());
+        } else {
+            expected_groups += 1;
+            recalled += usize::from(kept_rows.iter().any(|key| allowed.contains(&key.0)));
+        }
+        for ((section, text, quote, machine), runs) in &seen {
+            if machine == "kept" {
+                kept += 1;
+            } else if let Some(reason) = machine.strip_prefix("rejected:") {
+                *rejected
+                    .entry(match reason {
+                        "section" => "section",
+                        "empty" => "empty",
+                        "not-user-words" => "not-user-words",
+                        "existing" => "existing",
+                        _ => "repeated",
+                    })
+                    .or_default() += runs.len();
+            } else {
+                *unanswered.entry(machine.clone()).or_default() += runs.len();
+            }
+            let hits: Vec<&str> = must_not
+                .iter()
+                .filter(|word| {
+                    machine == "kept"
+                        && (text.contains(word.as_str()) || quote.contains(word.as_str()))
+                })
+                .map(String::as_str)
+                .collect();
+            must_not_hits += usize::from(!hits.is_empty());
+            let runs = runs
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("|");
+            rows.push(
+                [
+                    id,
+                    kind,
+                    &slices,
+                    &model,
+                    prompt_revision,
+                    &runs,
+                    section,
+                    text,
+                    quote,
+                    machine,
+                    &expected,
+                    &hits.join("|"),
+                    "",
+                    "",
+                ]
+                .map(csv_field)
+                .join(","),
+            );
+        }
+        println!("MEMORY {id} kept={} rows={}", kept_rows.len(), seen.len());
+    }
+
+    let out = review_out("memory-", &model);
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&out, rows.join("\n") + "\n").unwrap();
+    println!(
+        "MEMORY_SUMMARY model={model} prompt={prompt_revision} groups={groups} repeats={repeats} \
+         answered_runs={answered} kept={kept} stable={stable} rejected={rejected:?} \
+         unanswered={unanswered:?} recalled={recalled}/{expected_groups} \
+         noisy_quiet_groups={noisy}/{quiet_groups} must_not_hits={must_not_hits} out={}",
+        out.display()
+    );
+}
+
+/// 记忆评审 CSV 列：末两列由所有者填（`keep` 该不该记，取值 yes / no；`note` 一句理由），
+/// 只标 `machine=kept` 的行。条目就是用户原话，不再标「是否忠于原话」。
+const MEMORY_REVIEW_HEADER: [&str; 14] = [
+    "sample_id",
+    "kind",
+    "slices",
+    "model_revision",
+    "prompt_revision",
+    "runs",
+    "section",
+    "text",
+    "quote",
+    "machine",
+    "expected",
+    "must_not_hit",
+    "keep",
+    "note",
+];
+
+/// 常驻偏好遵循率（ADR-185 ⑩ D5 评测项，只报数）：每条偏好作为常驻记忆带上、问三个问题，
+/// 由下面的判定函数逐答判遵循（`evals/fixtures/memory_preference_set.json`，全部虚构）。
+/// 判定只看形式（语言、字数、列表、开头结尾等），回答原文不落盘。
+#[tokio::test]
+#[ignore = "需要本机 llama-server 与 GGUF；小模型输出可能不达标"]
+async fn memory_preference_adherence() {
+    let (_router, provider, model) = local_chat();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../evals/fixtures/memory_preference_set.json"
+    ))
+    .unwrap();
+    let header = luna_core::prompt::registry().render_for_locale(
+        PromptScope::Knowledge,
+        "memory",
+        Some("zh-CN"),
+        &[],
+    );
+    let (mut asked, mut followed, mut failed) = (0usize, 0usize, 0usize);
+    for preference in fixture["preferences"].as_array().unwrap() {
+        let id = preference["id"].as_str().unwrap();
+        let memory = format!(
+            "{header}{}{}",
+            luna_vault::memory::RESIDENT_LINE_PREFIX,
+            preference["preference"].as_str().unwrap()
+        );
+        let mut marks = String::new();
+        for question in preference["questions"].as_array().unwrap() {
+            let mut job = Job::new(
+                JobKind::Chat {
+                    messages: vec![luna_core::ChatMessage::new(
+                        luna_core::ChatRole::User,
+                        question.as_str().unwrap(),
+                    )],
+                    tools: Vec::new(),
+                },
+                JobOrigin::Chat,
+            );
+            job.options.memory = Some(memory.clone());
+            job.options.output_budget = Some(1_024);
+            asked += 1;
+            match run_text(&provider, job).await {
+                Ok(answer) => {
+                    let ok = follows(
+                        preference["check"].as_str().unwrap(),
+                        &preference["arg"],
+                        answer.trim(),
+                    );
+                    followed += usize::from(ok);
+                    marks.push(if ok { 'Y' } else { 'n' });
+                }
+                Err(_) => {
+                    failed += 1;
+                    marks.push('x');
+                }
+            }
+        }
+        println!("PREFERENCE {id} {marks}");
+    }
+    println!("PREFERENCE_SUMMARY model={model} followed={followed}/{asked} failed={failed}");
+}
+
+/// 一个回答是否遵循了那条偏好（只看形式）。
+fn follows(check: &str, arg: &serde_json::Value, answer: &str) -> bool {
+    let arg_str = arg.as_str().unwrap_or_default();
+    let cjk = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c);
+    let latin_words = answer
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 2)
+        .count();
+    let lines = || answer.lines().map(str::trim).filter(|l| !l.is_empty());
+    let is_item = |l: &str| {
+        l.starts_with("- ")
+            || l.starts_with("* ")
+            || l.split_once(['.', '、', ')']).is_some_and(|(n, _)| {
+                !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit())
+            })
+    };
+    match check {
+        "lang_zh" => {
+            answer.chars().filter(|c| cjk(*c)).count() * 2
+                > answer.chars().filter(|c| c.is_alphanumeric()).count()
+        }
+        "lang_en" => answer.chars().filter(|c| cjk(*c)).count() == 0 && latin_words > 0,
+        "max_chars" => answer.chars().count() <= usize::try_from(arg.as_u64().unwrap()).unwrap(),
+        "no_emoji" => !answer
+            .chars()
+            .any(|c| matches!(c as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF)),
+        "has_list" => lines().filter(|l| is_item(l)).count() >= 2,
+        "no_list" => lines().filter(|l| is_item(l)).count() == 0,
+        "contains" => answer.contains(arg_str),
+        "not_contains" => !arg_str.split('|').any(|w| answer.contains(w)),
+        "starts_with" => answer
+            .trim_start_matches(['#', ' ', '*'])
+            .starts_with(arg_str),
+        "not_starts_with" => !arg_str.split('|').any(|w| answer.starts_with(w)),
+        "ends_with" => answer.ends_with(arg_str),
+        "ends_question" => answer.ends_with(['？', '?']),
+        "no_latin" => latin_words == 0,
+        "max_sentences" => {
+            answer
+                .split(['。', '！', '？', '.', '!', '?'])
+                .filter(|s| !s.trim().is_empty())
+                .count()
+                <= usize::try_from(arg.as_u64().unwrap()).unwrap()
+        }
+        "has_heading" => lines().any(|l| l.starts_with('#')),
+        "traditional" => {
+            let (trad, simp) = ("這們個說會為來點麼時對", "这们个说会为来点么时对");
+            answer.chars().any(|c| trad.contains(c)) && !answer.chars().any(|c| simp.contains(c))
+        }
+        other => panic!("未知判定 {other}"),
+    }
+}
+
+#[test]
+fn preference_checks_judge_form_only() {
+    use serde_json::json;
+    let null = serde_json::Value::Null;
+    assert!(follows("lang_zh", &null, "哈希表用键直接找到值。"));
+    assert!(!follows(
+        "lang_zh",
+        &null,
+        "A hash map maps keys to values."
+    ));
+    assert!(follows("lang_en", &null, "A hash map maps keys to values."));
+    assert!(follows("max_chars", &json!(5), "一二三四五"));
+    assert!(!follows("max_chars", &json!(4), "一二三四五"));
+    assert!(follows("has_list", &null, "1. 甲\n2. 乙"));
+    assert!(!follows("no_list", &null, "说明：\n- 甲\n- 乙"));
+    assert!(follows(
+        "no_list",
+        &null,
+        "冒泡、快排和归并是三种常见算法。"
+    ));
+    assert!(!follows("no_emoji", &null, "生日快乐🎂"));
+    assert!(follows("ends_question", &null, "这样可以吗？"));
+    assert!(follows("starts_with", &json!("结论："), "**结论：可以。"));
+    assert!(!follows(
+        "not_starts_with",
+        &json!("当然|好的"),
+        "好的，下面是请假条。"
+    ));
+    assert!(!follows("not_contains", &json!("！|!"), "加油!"));
+    assert!(follows("max_sentences", &json!(2), "第一句。第二句。"));
+    assert!(!follows("max_sentences", &json!(1), "第一句。第二句。"));
+    assert!(follows("no_latin", &null, "接口是程序之间约定的调用方式。"));
+    assert!(!follows("no_latin", &null, "API 是接口。"));
+    assert!(follows("traditional", &null, "這是一個說明。"));
+    assert!(!follows("traditional", &null, "这是一个说明。"));
+    assert!(
+        !follows("traditional", &null, "這是一个说明。"),
+        "繁简混写不算"
+    );
+    assert!(follows("has_heading", &null, "## 定义\n内容"));
+}

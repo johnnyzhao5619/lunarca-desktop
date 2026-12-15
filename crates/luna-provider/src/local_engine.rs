@@ -53,6 +53,11 @@ impl std::fmt::Debug for LocalEngineEndpoint {
 pub trait LocalEngineSource: Send + Sync {
     /// 就绪时的地址；没起、起着、熔断时为 `None`。
     fn endpoint(&self) -> Option<LocalEngineEndpoint>;
+
+    /// 一次请求在途期间持有的凭证（引擎据此知道此刻有没有请求在跑）；默认不计。
+    fn hold(&self) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
 }
 
 /// 把引擎特有的失败归一成可行动的错误；不是这几种形状时返回 `None`，交回通用分类。

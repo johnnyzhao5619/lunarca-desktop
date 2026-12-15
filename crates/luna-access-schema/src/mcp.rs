@@ -103,13 +103,38 @@ impl ToolDefinition {
 #[derive(Debug, Clone, Copy)]
 pub struct FeatureTools {
     pub scope: AccessScope,
+    /// 技能名（Agent Skills `name`：小写字母、数字与连字符），也是技能目录名。
+    pub skill_name: &'static str,
+    /// 技能的触发说明（Agent Skills `description`，英文）：做什么、什么时候用。
+    pub skill_description: &'static str,
     /// 给助手的使用说明（英文）。技能与官网片段由它导出（TDD-19 §7）。
     pub instructions: &'static str,
     pub tools: &'static [ToolDefinition],
 }
 
+impl FeatureTools {
+    /// 这个功能的 `SKILL.md`：前言 + 使用说明 + 工具一览（TDD-19 §7）。公开开发仓里的技能文件
+    /// 就是它的输出，门禁比对。
+    #[must_use]
+    pub fn skill_markdown(&self) -> String {
+        let mut tools: Vec<_> = self.tools.iter().collect();
+        tools.sort_by_key(|t| t.name);
+        let list: String = tools
+            .iter()
+            .map(|t| format!("- `{}` ({}): {}\n", t.name, t.title, t.description))
+            .collect();
+        format!(
+            "---\nname: {}\ndescription: {}\n---\n\n{}\n\n## Tools\n\n{list}",
+            self.skill_name, self.skill_description, self.instructions
+        )
+    }
+}
+
 /// 全部功能的登记，按登记先后；`instructions` 按这个顺序拼接。
-pub const FEATURES: &[FeatureTools] = &[crate::twin::FEATURE];
+pub const FEATURES: &[FeatureTools] = &[
+    #[cfg(feature = "voice-clone")]
+    crate::twin::FEATURE,
+];
 
 /// 凭据作用域内的工具，按名字排序。为空即该凭据不能用 MCP 入口。
 #[must_use]
@@ -420,6 +445,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "voice-clone")]
     #[test]
     fn listing_follows_scopes() {
         assert!(tools_for(&BTreeSet::from([AccessScope::Inference])).is_empty());

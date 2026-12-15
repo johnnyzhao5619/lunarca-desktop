@@ -70,6 +70,7 @@ function done(action: FloatingMenuAction, output: string): FloatingMenuResult {
     truncatedChars: null,
     meta: null,
     chunkProgress: null,
+    memory: null,
   };
 }
 
@@ -79,7 +80,7 @@ function panel(result: FloatingMenuResult, fitTarget: { seconds: number; estimat
       <AiResultPanel scope="selection" result={result} originalText="今天我们来聊一聊口播稿。" candidateIndex={0} candidateCount={1}
         onSelectCandidate={() => {}} routeLabel={null} acceptShortcut="⌘↵" onStop={() => {}} onRetry={() => {}}
         onReject={() => {}} onCopy={() => {}} onSaveNote={() => {}} onLand={() => {}} onFollowUp={() => {}}
-        onSavePreset={null} onExplain={async () => ""} onBackground={null} fitTarget={fitTarget} />,
+        onSavePreset={null} onExplain={async () => ""} onBackground={null} fitTarget={fitTarget} onSkipMemory={() => {}} />,
     ),
   );
 }

@@ -32,7 +32,8 @@ pub enum Capability {
     Custom,
     /// 文本 → 本人克隆声线的语音（语音克隆，ADR-180 / TDD-18 §3）。
     ///
-    /// 只有云端落点：客户端没有本机合成，`CloudSpeakProvider` 是它唯一的宣告者；音频不进
+    /// 落点声明为云端（严格本地时不提供）：官方构建由语音克隆的 Speak 路由唯一宣告，云端腿是
+    /// `CloudSpeakProvider`，云端暂不可用时本场可改由本机合成接手（ADR-186）。音频不进
     /// `ResultPayload`，而是经 [`crate::StreamingSpeech`] 会话直达 Rust 输出流。
     Speak,
 }

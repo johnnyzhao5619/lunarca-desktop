@@ -312,6 +312,7 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
             case "floating_menu":
             case "floating_chunk":
             case "floating_rejected":
+            case "memory":
               return slot;
           }
         }),

@@ -13,7 +13,7 @@ import { comparableLocaleKeys, pluralBaseKey, type LocaleDict } from "@lunarca/l
  * 用 `import.meta.glob` 收全两个语言目录：新增 namespace 自动纳入守护，不必回来登记。
  */
 
-const MODULES = import.meta.glob(["./locales/*/*.json", "../../../../packages/*/src/locales/*/*.json"], { eager: true }) as Record<
+const MODULES = import.meta.glob(["./locales/*/*.json", "../features/*/locales/*/*.json", "../../../../packages/*/src/locales/*/*.json"], { eager: true }) as Record<
   string,
   { default: LocaleDict }
 >;
@@ -26,7 +26,9 @@ function byLocale(): Map<string, Map<string, string[]>> {
     if (!match) {
       continue;
     }
-    const [, locale, file] = match;
+    const [, locale, name] = match;
+    // 功能自带的词条与共享的同名命名空间各比各的（文件名前带上所在目录）。
+    const file = path.startsWith("../features/") ? `${path.slice(0, match.index)}/${name}` : name;
     if (!out.has(locale!)) {
       out.set(locale!, new Map());
     }

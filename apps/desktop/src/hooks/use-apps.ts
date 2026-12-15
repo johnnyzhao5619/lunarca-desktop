@@ -94,8 +94,9 @@ export async function setAppEnabled(id: string, enabled: boolean): Promise<boole
 export async function installApp(
   id: string,
   confirmed: readonly string[],
+  declined: readonly string[] = [],
 ): Promise<{ ok: true; limitedBy: string[] } | { ok: false; error: string }> {
-  const result = await commands.appInstall(id, [...confirmed]);
+  const result = await commands.appInstall(id, [...confirmed], [...declined]);
   return result.status === "ok"
     ? { ok: true, limitedBy: result.data.limited_by }
     : { ok: false, error: result.error };

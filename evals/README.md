@@ -70,6 +70,23 @@ LUNA_LLAMA_BIN_DIR=<引擎目录> LUNA_LLAMA_CHAT_GGUF=<4B 的 .gguf> LUNA_LLAMA
 范围外引用、缺失的分歧指向分别标出，协议失败时附原始输出前缀（夹具全为虚构内容）。
 Rust 只能拦下逐字重复；换一种说法的重复与范围判断仍靠模型，须由所有者在固定评测集上判定。
 
+## 记忆候选提炼（ADR-185 ⑩ D5）
+
+D5 放行前的离线评测，按模型档分别出数，所有者看过点头才放行那一档（只评随包 0.8B 与 2B）：
+
+```sh
+LUNA_LLAMA_BIN_DIR=<引擎目录> LUNA_LLAMA_CHAT_GGUF=<模型 .gguf> cargo test -p luna-provider --test llm_live \
+  memory_extract_review_export -- --ignored --nocapture       # 待标 CSV → evals/review/out/memory-<模型>.csv
+LUNA_LLAMA_BIN_DIR=<引擎目录> LUNA_LLAMA_CHAT_GGUF=<0.8B 的 .gguf> cargo test -p luna-provider --test llm_live \
+  memory_preference_adherence -- --ignored --nocapture        # 常驻偏好遵循率，只报数
+python3 evals/review/report.py evals/review/out/memory-<模型>.csv   # 标完后出数
+```
+
+- 材料：`fixtures/memory_extract_set.json`，60 组虚构（存档对话 40、速记 20），切片见各组 `slices`；`fixtures/memory_preference_set.json`，20 条可由脚本判定的偏好 × 3 问。
+- 每组跑 3 次（`LUNA_PROBE_REPEATS`），模型只出节与原话，经 `memory_extract::parse` 与应用同一套校验：原话须逐字出自某个用户轮，条目就是它所在的整句（`text` 列）。同一条候选只出一行，`runs` 记它出现在哪几次。被机器丢弃的（原话不是用户逐字说的、节不对、已记过、重复）与没答出的行不用标。
+- 所有者只标 `machine=kept` 的行：`keep`（这句原话该不该记），取值 `yes` / `no`，`note` 一句理由。`expected` 与 `must_not_hit` 只帮定位，不替代判断。
+- 报告给准确率、误记率与各次都抽到的条数；参考线与放行规则在 ADR-185 ⑩。
+
 ## 语义质量的人工验收（PRD-16 §4）
 
 要求本身在 PRD-16 §4（所有者本人判断、按模型/提示词版本分别报告）；这里只写**怎么做**：

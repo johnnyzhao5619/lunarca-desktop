@@ -362,7 +362,7 @@ pub async fn transcribe_pcm(
             // 术语表注入（PRD-05-003 / PRD-01-017）：让 whisper 倾向识别出正确的专有名词。
             // 与实时录音同一合成函数（`luna_core::glossary`），离线路径此前恒为 None——
             // 用户维护的词典对导入与二次转写完全不生效。
-            initial_prompt: glossary_initial_prompt(glossary),
+            initial_prompt: glossary_initial_prompt(glossary, &[]),
         },
         JobOrigin::SecondPass,
     );
@@ -380,21 +380,24 @@ pub async fn transcribe_pcm(
 
 /// 段序列**权威写回**（正文哨兵块 + 边车 + 标记一致）——阻塞线程池持 Vault 锁改写。
 /// 二次转写、二次翻译、整篇编辑、手动细分共用此单一写回点（DRY）。`model=None` 保留原模型标记。
-pub(crate) async fn write_recording_segments(
+pub(crate) async fn write_recording_segments<T: Send + 'static>(
     vault_arc: &Arc<Mutex<Option<Vault>>>,
     note_rel: &str,
     segments: Vec<Segment>,
     model: Option<String>,
     authority: luna_vault::TranscriptAuthority,
-) -> Result<(), String> {
+    before_write: impl FnOnce(&Vault, &[Segment]) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let vault_arc = Arc::clone(vault_arc);
     let note_rel = note_rel.to_string();
     tokio::task::spawn_blocking(move || {
         let guard = vault_arc.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| "Vault 未打开".to_string())?;
+        let receipt = before_write(vault, &segments)?;
         vault
             .rewrite_recording_transcript(&note_rel, &segments, model, authority)
-            .map_err(|e| format!("WRITE_FAILED: {e}"))
+            .map_err(|e| format!("WRITE_FAILED: {e}"))?;
+        Ok(receipt)
     })
     .await
     .map_err(|e| format!("WRITE_TASK_PANIC: {e}"))?
@@ -410,7 +413,8 @@ pub(crate) async fn write_recording_segments(
 /// [`crate::ipc::processing`] 的回滚——**永久删除**刚建的笔记。用一次翻译失败去销毁一段
 /// 已经跑完的转写，比没有信号贵得多。`Err` 在这里只留给真正的写回失败；档位那一层的结局
 /// 由 [`BatchTranslateOutcome`] 表达，`#[must_use]` 保证调用方必须表态。
-pub(crate) async fn translate_and_write(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn translate_and_write<T: Send + 'static>(
     queue: &Arc<JobQueue>,
     vault_arc: &Arc<Mutex<Option<Vault>>>,
     note_rel: &str,
@@ -418,7 +422,8 @@ pub(crate) async fn translate_and_write(
     translate_config: Option<TranslationConfig>,
     model: Option<String>,
     cancel: &TaskCancel,
-) -> Result<BatchTranslateOutcome, String> {
+    before_write: impl FnOnce(&Vault, &[Segment]) -> Result<T, String> + Send + 'static,
+) -> Result<(BatchTranslateOutcome, T), String> {
     // 本函数只服务「导入首转 / 停录后重转写」：批量转写已完整跑完，写回即权威转写
     // （PRD-16-047）。翻译失败不影响转写本身的权威性。
     let mut outcome = BatchTranslateOutcome::Completed;
@@ -427,15 +432,16 @@ pub(crate) async fn translate_and_write(
         // 二次转写路径进度由分片计数承载，逐句转译进度不投影（本路径无译文进度事件）。
         outcome = translate_segments_batch(&sink, &cfg, &mut segments, cancel, |_, _| {}).await;
     }
-    write_recording_segments(
+    let receipt = write_recording_segments(
         vault_arc,
         note_rel,
         segments,
         model,
         luna_vault::TranscriptAuthority::Authoritative,
+        before_write,
     )
     .await?;
-    Ok(outcome)
+    Ok((outcome, receipt))
 }
 
 /// 把一次批量转译的结局折成任务终态：`Stopped` → 带稳定码的失败，其余 → 成功。

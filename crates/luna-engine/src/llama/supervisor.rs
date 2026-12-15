@@ -15,6 +15,7 @@
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -104,6 +105,17 @@ struct Shared {
     client: reqwest::Client,
     status: watch::Sender<EngineStatus>,
     run: Mutex<Option<RunHandle>>,
+    /// 在途请求数（[`RequestHold`] 计数）：有请求在途时不卸模型。
+    in_flight: AtomicUsize,
+}
+
+/// 一次在途请求：活着就计一个，丢掉即归还。
+pub struct RequestHold(Arc<Shared>);
+
+impl Drop for RequestHold {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct RunHandle {
@@ -137,6 +149,7 @@ impl LlamaServerSupervisor {
                 client: reqwest::Client::new(),
                 status,
                 run: Mutex::new(None),
+                in_flight: AtomicUsize::new(0),
             }),
         }
     }
@@ -207,6 +220,54 @@ impl LlamaServerSupervisor {
         }
     }
 
+    /// 记一次在途请求（Provider 在请求期间持有）。
+    #[must_use]
+    pub fn hold(&self) -> RequestHold {
+        self.shared.in_flight.fetch_add(1, Ordering::Relaxed);
+        RequestHold(Arc::clone(&self.shared))
+    }
+
+    /// 没有请求在途时，请路由器卸掉已加载的模型、腾出内存给别的本机引擎（下次请求再加载）。
+    /// 返回卸掉了几个；有请求在途、没就绪或请求失败 = 0（调用方照常走自己的内存准入）。
+    pub async fn unload_idle_models(&self) -> usize {
+        if self.shared.in_flight.load(Ordering::Relaxed) > 0 {
+            return 0;
+        }
+        let Some((base, key)) = self.endpoint() else {
+            return 0;
+        };
+        let client = &self.shared.client;
+        let Ok(listed) = client
+            .get(format!("{base}/models"))
+            .bearer_auth(&key)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        else {
+            return 0;
+        };
+        let Ok(body) = listed.json::<serde_json::Value>().await else {
+            return 0;
+        };
+        let mut unloaded = 0;
+        for model in loaded_models(&body) {
+            // 列完到卸之间来了请求：不卸，宁可让 TTS 准入拒绝也不打断用户的对话。
+            if self.shared.in_flight.load(Ordering::Relaxed) > 0 {
+                break;
+            }
+            let done = client
+                .post(format!("{base}/models/unload"))
+                .bearer_auth(&key)
+                .json(&serde_json::json!({ "model": model }))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            unloaded += usize::from(done);
+        }
+        unloaded
+    }
+
     /// 停止并等进程退出（SIGTERM → 3 s → SIGKILL）。没在跑时什么也不做。
     pub async fn stop(&self) {
         let handle = self.shared.run.lock().ok().and_then(|mut run| run.take());
@@ -215,6 +276,25 @@ impl LlamaServerSupervisor {
             let _ = handle.task.await;
         }
     }
+}
+
+/// `GET /models` 里状态为已加载的模型 id。
+fn loaded_models(body: &serde_json::Value) -> Vec<String> {
+    body.get("data")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m.pointer("/status/value")
+                .and_then(serde_json::Value::as_str)
+                == Some("loaded")
+        })
+        .filter_map(|m| {
+            m.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
 }
 
 /// 一次运行中的子进程与它的日志事件。
@@ -478,7 +558,8 @@ async fn terminate(child: &Arc<Mutex<Child>>) {
     let _ = tokio::task::spawn_blocking(move || terminate_blocking(&child)).await;
 }
 
-fn terminate_blocking(child: &Mutex<Child>) {
+/// 同步版的 [`terminate`]（SIGTERM → 3 s → SIGKILL 并回收）；本机合成引擎的监管器共用它。
+pub fn terminate_blocking(child: &Mutex<Child>) {
     let Ok(mut child) = child.lock() else {
         return;
     };
@@ -512,9 +593,9 @@ fn send_term(_pid: u32) {
     // Windows 没有 SIGTERM；直接走 kill（TerminateProcess）。
 }
 
-/// 结束上次运行崩溃留下的路由器：pid 文件里的进程**仍在跑且可执行文件就是我们的
-/// `llama-server`** 才动它，否则只删 pid 文件（pid 可能已被系统复用给别的进程）。
-fn reap_stale(pid_path: &Path, server_bin: &Path) {
+/// 结束上次运行崩溃留下的子进程：pid 文件里的进程**仍在跑且可执行文件就是 `server_bin`**
+/// 才动它，否则只删 pid 文件（pid 可能已被系统复用给别的进程）。本机合成引擎的监管器共用它。
+pub fn reap_stale(pid_path: &Path, server_bin: &Path) {
     let Some(pid) = std::fs::read_to_string(pid_path)
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
@@ -581,4 +662,32 @@ fn set_state(shared: &Shared, state: EngineState, failure: Option<Failure>) {
             status.last_failure = failure;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loaded_models_are_listed_for_unloading() {
+        let body = serde_json::json!({ "data": [
+            { "id": "chat", "status": { "value": "loaded" } },
+            { "id": "translate", "status": { "value": "sleeping" } },
+            { "id": "embed", "status": { "value": "unloaded" } },
+            { "id": "odd" },
+        ]});
+        assert_eq!(loaded_models(&body), ["chat"]);
+        assert!(loaded_models(&serde_json::json!({})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn requests_in_flight_block_unloading_until_they_are_dropped() {
+        let supervisor = LlamaServerSupervisor::new();
+        let hold = supervisor.hold();
+        assert_eq!(supervisor.shared.in_flight.load(Ordering::Relaxed), 1);
+        assert_eq!(supervisor.unload_idle_models().await, 0);
+        drop(hold);
+        assert_eq!(supervisor.shared.in_flight.load(Ordering::Relaxed), 0);
+        assert_eq!(supervisor.unload_idle_models().await, 0, "没就绪");
+    }
 }

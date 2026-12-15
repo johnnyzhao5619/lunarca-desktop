@@ -35,6 +35,69 @@ pub fn queue_state_path(vault_root: &Path) -> PathBuf {
     vault_root.join(".luna").join(QUEUE_STATE_FILENAME)
 }
 
+/// 会议任务只能消费同一笔记中本次录音的音频，重启与重试都需核对。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MeetingIntent {
+    pub id: String,
+    pub scope: String,
+    pub preview: String,
+    pub authoritative: Option<String>,
+    pub audio: Vec<String>,
+    pub(crate) organize: crate::calendar::Organizer,
+    pub language: Option<String>,
+}
+
+/// 整理任务在入队时固定唯一的落点。写回源笔记前退出也能找回同一份纪要。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MinutesIntent {
+    pub source: MeetingIntent,
+    pub target: String,
+}
+
+impl MeetingIntent {
+    pub(crate) fn scope(app: &tauri::AppHandle, root: &Path) -> Result<String, String> {
+        use sha2::{Digest as _, Sha256};
+        let owner = crate::account_scope::current_in(app)
+            .as_ref()
+            .map(crate::account_scope::account_key);
+        // 会后重试不能因隐私模式改变而切到不同的处理范围。
+        let local = tauri::Manager::state::<crate::ipc::AppState>(app).strict_local();
+        let bytes =
+            serde_json::to_vec(&(owner, root, local)).map_err(|_| "CALENDAR_VAULT_CHANGED")?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    /// 只接受本场预览或已登记的权威写回，拒绝编辑后的正文与被替换的资料。
+    pub(crate) fn verify(
+        &self,
+        vault: &luna_vault::Vault,
+        rel: &str,
+        scope: &str,
+    ) -> Result<luna_vault::NoteDoc, String> {
+        if scope != self.scope {
+            return Err("CALENDAR_VAULT_CHANGED".into());
+        }
+        let doc = vault.read(rel).map_err(|_| "CALENDAR_CHANGED")?;
+        let expected = if doc.meta.transcript_authoritative {
+            self.authoritative.as_ref().ok_or("CALENDAR_CHANGED")?
+        } else {
+            &self.preview
+        };
+        if doc.meta.meeting_id.as_ref() != Some(&self.id)
+            || doc
+                .meta
+                .media
+                .iter()
+                .map(|part| &part.path)
+                .ne(self.audio.iter())
+            || vault.body_fingerprint(rel).as_ref() != Some(expected)
+        {
+            return Err("CALENDAR_CHANGED".into());
+        }
+        Ok(doc)
+    }
+}
+
 /// 任务类型 + 处理所需载荷（内部 + 续跑档；DTO 只投影 `kind` 标签，不外泄载荷路径）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -108,6 +171,7 @@ pub enum ProcTaskKind {
     Retranscribe {
         note_rel: String,
         translate_to: Option<String>,
+        meeting: Option<MeetingIntent>,
     },
     /// 对已归档录音二次翻译（按目标语言批量转译既有段 → 权威写回）。
     Translate {
@@ -145,6 +209,7 @@ pub enum ProcTaskKind {
         note_rel: String,
         template: Option<String>,
         full_text: Option<bool>,
+        meeting: Option<MinutesIntent>,
     },
     /// 把这几篇合成一篇（PRD-06-047）。
     ///
@@ -838,6 +903,29 @@ impl ProcessingQueue {
         Ok(())
     }
 
+    /// 先持久化预期指纹，崩溃恢复时可区分写回前、写回后与人工修改。
+    pub(crate) fn prepare_transcript(&self, id: u64, fingerprint: String) -> Result<(), String> {
+        {
+            let mut inner = self.inner.lock().map_err(|_| "CALENDAR_STORAGE")?;
+            let task = inner
+                .items
+                .iter_mut()
+                .find(|t| t.id == id && matches!(t.status, ProcStatus::Running { .. }))
+                .ok_or("CALENDAR_CHANGED")?;
+            let ProcTaskKind::Retranscribe {
+                meeting: Some(intent),
+                ..
+            } = &mut task.kind
+            else {
+                return Err("CALENDAR_CHANGED".into());
+            };
+            intent.authoritative = Some(fingerprint);
+            inner.touch();
+        }
+        self.persist_checked()
+            .map_err(|_| "CALENDAR_STORAGE".into())
+    }
+
     /// 持久化一件封存计划应用意图；落盘失败即回滚，调用方不得宣称「已确认」。
     ///
     /// 同一 `operation_id` 已有未终态任务时返回那一件的 id，不重复入队。
@@ -958,9 +1046,54 @@ impl ProcessingQueue {
 
     /// 写盘前持久化知识意图。持久化失败会回滚内存项并返回错误，调用方不得继续写文件。
     pub fn prepare_knowledge(&self, kind: ProcTaskKind, label: String) -> Result<u64, String> {
-        let mut inner = self.inner.lock().expect("processing queue poisoned");
         if !matches!(kind, ProcTaskKind::KnowledgeLifecycle { .. }) {
             return Err("KNOWLEDGE_INTENT_INVALID".to_owned());
+        }
+        self.prepare_write(kind, label, None)
+    }
+
+    pub(crate) fn prepare_meeting(
+        &self,
+        root: &Path,
+        kind: ProcTaskKind,
+        label: String,
+    ) -> Result<u64, String> {
+        match &kind {
+            ProcTaskKind::Retranscribe {
+                meeting: Some(intent),
+                ..
+            } if !intent.audio.is_empty() => {}
+            ProcTaskKind::Distill {
+                meeting: Some(minutes),
+                ..
+            } if minutes.source.authoritative.is_some()
+                && minutes.source.organize == crate::calendar::Organizer::MeetingMinutes
+                && !minutes.target.is_empty() => {}
+            _ => return Err("CALENDAR_INVALID".into()),
+        }
+        self.prepare_write(kind, label, Some(root))
+    }
+
+    fn prepare_write(
+        &self,
+        kind: ProcTaskKind,
+        label: String,
+        root: Option<&Path>,
+    ) -> Result<u64, String> {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        if let Some(root) = root {
+            if inner.handover
+                || inner.persist_path.as_deref() != Some(queue_state_path(root).as_path())
+            {
+                return Err("CALENDAR_VAULT_CHANGED".into());
+            }
+            if inner.items.iter().any(|task| {
+                !task.status.is_terminal()
+                    && task.kind.tag() == kind.tag()
+                    && task.kind.note_rel() == kind.note_rel()
+            }) {
+                return Err("CALENDAR_CHANGED".into());
+            }
         }
         let id = inner.next_id;
         inner.next_id += 1;
@@ -993,7 +1126,7 @@ impl ProcessingQueue {
     }
 
     /// 文件原子写成功后才把同一意图推进到可运行态。
-    pub fn mark_knowledge_written(&self, id: u64) -> Result<(), String> {
+    pub fn mark_written(&self, id: u64) -> Result<(), String> {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
         let Some(task) = inner
             .items
@@ -1019,7 +1152,7 @@ impl ProcessingQueue {
             Err(error) => {
                 // 文件已写成功；旧续跑档仍是 Prepared，重启会按文件指纹恢复，本进程则按
                 // Queued 继续。此刻向用户报“保存失败”会与磁盘事实相反。
-                eprintln!("[knowledge] 提交态持久化失败，将以内存队列继续：{error}");
+                eprintln!("[processing] 提交态持久化失败，将以内存队列继续：{error}");
             }
         }
         Ok(())
@@ -1027,7 +1160,7 @@ impl ProcessingQueue {
 
     /// 知识文件未能落盘时撤销尚未提交的意图。只允许撤销 `Prepared`，避免调用方
     /// 误删已经开始维护的任务；撤销本身也同步持久化，重启后不会复活一件不存在的产物。
-    pub fn abandon_prepared_knowledge(&self, id: u64) {
+    pub fn abandon_prepared_write(&self, id: u64) {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
         let before = inner.items.len();
         inner
@@ -1535,7 +1668,389 @@ mod tests {
         }
     }
 
-    /// 导入任务的目标文件夹是可缺省的：存档里没有这个字段的导入任务照常读回、落默认文件夹。
+    fn meeting_fixture(
+        vault: &luna_vault::Vault,
+        rel: &str,
+    ) -> (luna_vault::RecordingPart, MeetingIntent) {
+        use luna_vault::{NoteType, RecordingPart, TemplateVars, Vault};
+        let id = "a".repeat(64);
+        vault
+            .create(
+                rel,
+                NoteType::Recording,
+                &TemplateVars {
+                    meeting_id: Some(id.clone()),
+                    body: "# Example\n".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let part = RecordingPart {
+            path: "Custom/session.wav".into(),
+            start_ms: 0,
+            end_ms: 1000,
+            duration: Some(1.0),
+            model: None,
+            lang: None,
+            tracks: None,
+        };
+        let shell = vault.read(rel).unwrap();
+        let intent = MeetingIntent {
+            id,
+            scope: "local".into(),
+            audio: vec![part.path.clone()],
+            preview: Vault::recording_body_fingerprint(&shell, &[], Some(&[])),
+            authoritative: None,
+            language: Some("en".into()),
+            organize: crate::calendar::Organizer::MeetingMinutes,
+        };
+        (part, intent)
+    }
+
+    #[test]
+    fn meeting_recovery_recognizes_both_writes_and_rejects_edit_or_account_change() {
+        use luna_vault::{TranscriptAuthority, Vault};
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let rel = "Custom/Meetings/example.md";
+        let (part, intent) = meeting_fixture(&vault, rel);
+        assert!(intent.verify(&vault, rel, "local").is_err());
+        let queue = || ProcessingQueue::new(Some(queue_state_path(dir.path())));
+        let q = queue();
+        q.prepare_meeting(
+            dir.path(),
+            ProcTaskKind::Retranscribe {
+                note_rel: rel.into(),
+                translate_to: Some("zh".into()),
+                meeting: Some(intent),
+            },
+            "session".into(),
+        )
+        .unwrap();
+        vault
+            .finalize_recording(rel, &[part], &[], &[], TranscriptAuthority::Preview)
+            .unwrap();
+        drop(q);
+        let resume = |q: &ProcessingQueue| {
+            let (
+                task,
+                ProcTaskKind::Retranscribe {
+                    meeting: Some(m), ..
+                },
+                _,
+            ) = q.next_or_release().unwrap()
+            else {
+                panic!("missing meeting")
+            };
+            (task, m)
+        };
+        let q = queue();
+        let (task, m) = resume(&q);
+        let preview = m.verify(&vault, rel, "local").unwrap();
+        assert!(!preview.meta.transcript_authoritative);
+        assert!(m.verify(&vault, rel, "other").is_err());
+        vault
+            .write(rel, &format!("{}\nuser edit", preview.content))
+            .unwrap();
+        assert!(m.verify(&vault, rel, "local").is_err());
+        vault.write(rel, &preview.content).unwrap();
+        let segments = [luna_core::Segment {
+            id: luna_core::SegmentId::new(),
+            start: Default::default(),
+            end: std::time::Duration::from_secs(1),
+            text: "Hello".into(),
+            translation: Some("你好".into()),
+            speaker: None,
+            confidence: None,
+            words: None,
+        }];
+        q.prepare_transcript(
+            task,
+            Vault::recording_body_fingerprint(&preview, &segments, None),
+        )
+        .unwrap();
+        drop(q);
+        assert!(
+            !resume(&queue())
+                .1
+                .verify(&vault, rel, "local")
+                .unwrap()
+                .meta
+                .transcript_authoritative
+        );
+        vault
+            .rewrite_recording_transcript(rel, &segments, None, TranscriptAuthority::Authoritative)
+            .unwrap();
+        let (_, m) = resume(&queue());
+        let result = m.verify(&vault, rel, "local").unwrap();
+        assert!(result.meta.transcript_authoritative);
+        assert!(result.content.contains("你好"));
+        vault
+            .write(rel, &result.content.replace("Hello", "Edited"))
+            .unwrap();
+        assert!(m.verify(&vault, rel, "local").is_err());
+        assert!(vault.read(rel).unwrap().content.contains("Edited"));
+    }
+
+    fn minutes_task(rel: &str, source: MeetingIntent) -> ProcTaskKind {
+        ProcTaskKind::Distill {
+            note_rel: rel.to_owned(),
+            template: Some("meeting".into()),
+            full_text: None,
+            meeting: Some(MinutesIntent {
+                source,
+                target: "Notes/minutes.md".into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn meeting_intent_write_failure_leaves_no_runnable_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let vault = luna_vault::Vault::open(root).unwrap();
+        let rel = "Meetings/example.md";
+        let (_, mut source) = meeting_fixture(&vault, rel);
+        let path = queue_state_path(root);
+        std::fs::create_dir(&path).unwrap();
+        let queue = ProcessingQueue::new(Some(path.clone()));
+        let transcription = ProcTaskKind::Retranscribe {
+            note_rel: rel.into(),
+            translate_to: None,
+            meeting: Some(source.clone()),
+        };
+        source.authoritative = Some("verified".into());
+        for kind in [transcription, minutes_task(rel, source)] {
+            assert!(queue.prepare_meeting(root, kind, "session".into()).is_err());
+            assert!(queue.next_or_release().is_none());
+            assert!(ProcessingQueue::new(Some(path.clone()))
+                .next_or_release()
+                .is_none());
+        }
+    }
+
+    /// 子进程不执行析构，父进程仅从 Vault 与队列文件恢复。
+    #[test]
+    fn meeting_process_exit_preserves_only_authorized_stages() {
+        use luna_vault::{TranscriptAuthority, Vault};
+        const ROOT: &str = "LUNA_TEST_MEETING_EXIT_ROOT";
+        const REL: &str = "Meetings/example.md";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let stage = std::env::var("LUNA_TEST_MEETING_EXIT_STAGE").unwrap();
+            let vault = Vault::open(&root).unwrap();
+            let (part, mut source) = meeting_fixture(&vault, REL);
+            let queue = ProcessingQueue::new(Some(queue_state_path(&root)));
+            let task = if stage == "audio" {
+                None
+            } else {
+                Some(
+                    queue
+                        .prepare_meeting(
+                            &root,
+                            ProcTaskKind::Retranscribe {
+                                note_rel: REL.into(),
+                                translate_to: None,
+                                meeting: Some(source.clone()),
+                            },
+                            "session".into(),
+                        )
+                        .unwrap(),
+                )
+            };
+            vault
+                .finalize_recording(REL, &[part], &[], &[], TranscriptAuthority::Preview)
+                .unwrap();
+            if stage == "audio" || stage == "archive" {
+                std::process::exit(86);
+            }
+            queue.mark_written(task.unwrap()).unwrap();
+            let (id, _, _) = queue.next_or_release().unwrap();
+            if stage == "transcribing" {
+                queue.persist_if_changed();
+                std::process::exit(86);
+            }
+            let preview = source.verify(&vault, REL, "local").unwrap();
+            let hash = Vault::recording_body_fingerprint(&preview, &[], None);
+            queue.prepare_transcript(id, hash.clone()).unwrap();
+            vault
+                .rewrite_recording_transcript(REL, &[], None, TranscriptAuthority::Authoritative)
+                .unwrap();
+            if stage == "transcript" {
+                std::process::exit(86);
+            }
+            source.authoritative = Some(hash);
+            let task = queue
+                .prepare_meeting(&root, minutes_task(REL, source), "summary".into())
+                .unwrap();
+            queue.mark_written(task).unwrap();
+            if stage == "organizing" {
+                assert!(matches!(
+                    queue.next_or_release(),
+                    Some((_, ProcTaskKind::Distill { .. }, _))
+                ));
+                queue.persist_if_changed();
+                std::process::exit(86);
+            }
+            if matches!(stage.as_str(), "published" | "linked") {
+                let original = vault.read(REL).unwrap();
+                vault
+                    .write_distilled(REL, "Notes/minutes.md", "summary", "meeting", false, None)
+                    .unwrap();
+                if stage == "published" {
+                    // 模拟已发布纪要而来源文件的原子替换尚未发生。
+                    vault.write(REL, &original.content).unwrap();
+                }
+            }
+            std::process::exit(86);
+        }
+        for stage in [
+            "audio",
+            "archive",
+            "transcribing",
+            "transcript",
+            "minutes",
+            "organizing",
+            "published",
+            "linked",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "processing_queue::tests::meeting_process_exit_preserves_only_authorized_stages"])
+                .env(ROOT, dir.path())
+                .env("LUNA_TEST_MEETING_EXIT_STAGE", stage)
+                .status().unwrap();
+            assert_eq!(status.code(), Some(86), "{stage}");
+            let vault = Vault::open(dir.path()).unwrap();
+            let queue = ProcessingQueue::new(Some(queue_state_path(dir.path())));
+            if stage == "audio" {
+                assert!(queue.next_or_release().is_none());
+                assert_eq!(vault.read(REL).unwrap().meta.media.len(), 1);
+                continue;
+            }
+            let (
+                _,
+                ProcTaskKind::Retranscribe {
+                    meeting: Some(m), ..
+                },
+                _,
+            ) = queue.next_or_release().unwrap()
+            else {
+                panic!("missing source task")
+            };
+            let doc = m.verify(&vault, REL, "local").unwrap();
+            assert_eq!(
+                doc.meta.transcript_authoritative,
+                !matches!(stage, "archive" | "transcribing")
+            );
+            let has_minutes = matches!(stage, "minutes" | "organizing" | "published" | "linked");
+            assert_eq!(queue.has_active(REL, "distill"), has_minutes);
+            if has_minutes {
+                assert!(queue
+                    .prepare_meeting(dir.path(), minutes_task(REL, m), "duplicate".into())
+                    .is_err());
+                let (
+                    _,
+                    ProcTaskKind::Distill {
+                        meeting: Some(minutes),
+                        ..
+                    },
+                    _,
+                ) = queue.next_or_release().unwrap()
+                else {
+                    panic!("missing minutes task")
+                };
+                assert_eq!(minutes.target, "Notes/minutes.md");
+                assert!(minutes.source.verify(&vault, REL, "local").is_ok());
+                if matches!(stage, "published" | "linked") {
+                    let body = vault.read(&minutes.target).unwrap().content;
+                    for _ in 0..2 {
+                        assert!(vault.recover_meeting_minutes(REL, &minutes.target).unwrap());
+                        assert_eq!(
+                            vault.read(REL).unwrap().meta.distill_note.as_deref(),
+                            Some("Notes/minutes.md")
+                        );
+                        assert_eq!(vault.read(&minutes.target).unwrap().content, body);
+                    }
+                }
+            }
+            assert!(queue.next_or_release().is_none());
+        }
+    }
+
+    #[test]
+    fn meeting_intent_is_vault_bound_and_survives_restart_without_reloading_defaults() {
+        let vault = tempfile::tempdir().unwrap();
+        let queue = || ProcessingQueue::new(Some(queue_state_path(vault.path())));
+        let task = || ProcTaskKind::Retranscribe {
+            note_rel: "Recordings/Meetings/session.md".into(),
+            translate_to: Some("zh".into()),
+            meeting: Some(MeetingIntent {
+                id: "occurrence".into(),
+                scope: "local".into(),
+                preview: "preview".into(),
+                authoritative: None,
+                audio: vec!["session.wav".into()],
+                organize: crate::calendar::Organizer::MeetingMinutes,
+                language: Some("en".into()),
+            }),
+        };
+        let active = queue();
+        let other = tempfile::tempdir().unwrap();
+        assert!(active
+            .prepare_meeting(other.path(), task(), "session".into())
+            .is_err());
+        let id = active
+            .prepare_meeting(vault.path(), task(), "session".into())
+            .unwrap();
+        assert!(active.next_or_release().is_none());
+        assert!(active
+            .prepare_meeting(vault.path(), task(), "duplicate".into())
+            .is_err());
+        active.mark_written(id).unwrap();
+        drop(active);
+        let restored = queue();
+        let (_, kind, _) = restored.next_or_release().unwrap();
+        let ProcTaskKind::Retranscribe {
+            translate_to,
+            meeting: Some(choice),
+            ..
+        } = kind
+        else {
+            panic!("missing meeting intent")
+        };
+        assert_eq!(translate_to.as_deref(), Some("zh"));
+        assert_eq!(choice.language.as_deref(), Some("en"));
+        assert_eq!(choice.organize, crate::calendar::Organizer::MeetingMinutes);
+        assert_eq!(choice.audio, ["session.wav"]);
+        assert!(restored.next_or_release().is_none());
+    }
+
+    #[test]
+    fn abandoned_meeting_does_not_resume() {
+        let vault = tempfile::tempdir().unwrap();
+        let path = queue_state_path(vault.path());
+        let queue = ProcessingQueue::new(Some(path.clone()));
+        let task = ProcTaskKind::Retranscribe {
+            note_rel: "session.md".into(),
+            translate_to: None,
+            meeting: Some(MeetingIntent {
+                id: "occurrence".into(),
+                scope: "local".into(),
+                preview: "preview".into(),
+                authoritative: None,
+                audio: vec!["session.wav".into()],
+                organize: crate::calendar::Organizer::Off,
+                language: None,
+            }),
+        };
+        let id = queue
+            .prepare_meeting(vault.path(), task, "session".into())
+            .unwrap();
+        queue.abandon_prepared_write(id);
+        assert!(ProcessingQueue::new(Some(path)).next_or_release().is_none());
+    }
+
     #[test]
     fn first_task_enqueue_rejects_wrong_vault_and_handover() {
         let vault = tempfile::tempdir().unwrap();
@@ -1692,6 +2207,7 @@ mod tests {
             ProcTaskKind::Retranscribe {
                 note_rel: "R/a.md".into(),
                 translate_to: None,
+                meeting: None,
             },
             "a".into(),
         );

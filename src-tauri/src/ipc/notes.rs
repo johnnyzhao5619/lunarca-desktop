@@ -897,6 +897,19 @@ pub(crate) fn create_unique_note_with<F>(
 where
     F: FnMut(&str) -> String,
 {
+    create_unique_note_from_template(i18n, vault, rel_path, note_type, |stem| TemplateVars {
+        body: body_for_stem(stem),
+        ..TemplateVars::default()
+    })
+}
+
+pub(crate) fn create_unique_note_from_template(
+    i18n: BackendCopy<'_>,
+    vault: &Vault,
+    rel_path: &str,
+    note_type: NoteType,
+    mut vars_for_stem: impl FnMut(&str) -> TemplateVars,
+) -> Result<NoteDoc, String> {
     let path = Path::new(rel_path);
     let parent = path
         .parent()
@@ -913,14 +926,7 @@ where
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or(stem);
-        match vault.create(
-            &candidate,
-            note_type,
-            &TemplateVars {
-                body: body_for_stem(candidate_stem),
-                ..TemplateVars::default()
-            },
-        ) {
+        match vault.create(&candidate, note_type, &vars_for_stem(candidate_stem)) {
             Ok(doc) => return Ok(doc),
             Err(VaultError::AlreadyExists(_)) => continue,
             Err(err) => return Err(vault_err(err)),

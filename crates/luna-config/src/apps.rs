@@ -241,6 +241,20 @@ macro_rules! first_party_apps {
 }
 
 first_party_apps! {
+    /// 日历与会议辅助（ADR-188 / ADR-189）。
+    CALENDAR_APP = "calendar" {
+        space: None,
+        note_types: &[],
+        setting_keys: &[],
+        setting_prefixes: &[],
+        permissions: &[AppPermission::Network, AppPermission::Microphone],
+        contributions: &[AppContribution::Windows],
+        components: &[],
+        highlights: &["offline", "updates"],
+        windows: &["calendar"],
+        store_copy: StoreCopy::GENERIC,
+    }
+
     /// 「创作」（PRD-19 / ADR-162 / ADR-165）。
     CREATOR_APP = "creator" {
         space: Some("creator"),
@@ -335,7 +349,8 @@ first_party_apps! {
         store_copy: StoreCopy::GENERIC,
     }
 
-    /// 「语音克隆」（PRD-22 / ADR-180）：训练本人声线并用它说话；只由 Lunarca 云提供。空间是设置向导或
+    /// 「语音克隆」（PRD-22 / ADR-180）：训练本人声线并用它说话；由 Lunarca 云提供，订阅含语音合成时默认由
+    /// 这台设备合成（ADR-186，安装确认多一条本机保存的告知）。空间是设置向导或
     /// 会议分身首页（两态，TDD-18 §6.7），会议分身本场进行中另有一扇非激活浮窗（PRD-22-032）。
     VOICE_CLONE_APP = "voice_clone" {
         space: Some("voice_clone"),
@@ -366,6 +381,7 @@ first_party_apps! {
                 "apps.voice_clone.store.install.data",
                 "apps.voice_clone.store.install.recipients",
                 "apps.voice_clone.store.install.retention",
+                "apps.voice_clone.store.install.local",
             ],
             disable_description: Some("apps.voice_clone.store.disable"),
             uninstall_description: Some("apps.voice_clone.store.uninstall"),
@@ -391,10 +407,18 @@ pub fn window_available(settings: &Settings, label: &str) -> bool {
     owners.peek().is_none() || owners.any(|app| is_enabled(settings, app.id))
 }
 
-/// 按 id 找清单。
+/// 本构建带的一方应用（清单顺序）：语音克隆只在官方构建里（ADR-182 ②）。清单本身两种构建一致，
+/// 前端绑定与 `apps.*` 选项全集不随构建变。
+pub fn shipped_apps() -> impl Iterator<Item = &'static AppManifest> {
+    FIRST_PARTY_APPS
+        .iter()
+        .filter(|app| cfg!(feature = "voice-clone") || app.id != VOICE_CLONE_APP.id)
+}
+
+/// 按 id 找本构建带的清单。
 #[must_use]
 pub fn manifest(id: &str) -> Option<&'static AppManifest> {
-    FIRST_PARTY_APPS.iter().find(|app| app.id == id)
+    shipped_apps().find(|app| app.id == id)
 }
 
 /// 某个开关键归一化后的取值（与注册表的有序开关列表同一个实现：未知 id 丢弃、重复只留首次、
@@ -424,7 +448,9 @@ fn on_ids(settings: &Settings, key: &str) -> Vec<&'static str> {
 /// 已安装的应用 id（按清单顺序）。
 #[must_use]
 pub fn installed_ids(settings: &Settings) -> Vec<&'static str> {
-    on_ids(settings, APPS_INSTALLED_KEY)
+    let mut ids = on_ids(settings, APPS_INSTALLED_KEY);
+    ids.retain(|id| manifest(id).is_some());
+    ids
 }
 
 /// 这个应用装了没有（未知 id 一律为否）。
@@ -779,12 +805,25 @@ mod tests {
         assert!(!note_type_available(&paused, "script"));
     }
 
+    /// 公开构建里语音克隆装了、开了也不生效，商店也不列它（ADR-182 ②）。
+    #[test]
+    fn voice_clone_ships_only_with_the_feature() {
+        let on = installed_and_enabled(&["voice_clone"], &["voice_clone"]);
+        let shipped = cfg!(feature = "voice-clone");
+        assert_eq!(is_enabled(&on, "voice_clone"), shipped);
+        assert_eq!(space_available(&on, "voice_clone"), shipped);
+        assert_eq!(window_available(&on, "voice-clone-twin"), shipped);
+        assert_eq!(manifest("voice_clone").is_some(), shipped);
+        assert_eq!(shipped_apps().any(|app| app.id == "voice_clone"), shipped);
+    }
+
     #[test]
     fn installing_writes_the_full_set_in_manifest_order() {
         let off = Settings::default();
         assert_eq!(
             ids_of(&with_installed(&off, "link_import", true)),
             [
+                "off:calendar",
                 "off:creator",
                 "off:teleprompter",
                 "link_import",
@@ -935,6 +974,7 @@ mod tests {
         assert_eq!(
             ids_of(&with_enabled(&off, "creator", true)),
             [
+                "off:calendar",
                 "creator",
                 "off:teleprompter",
                 "off:link_import",
@@ -945,6 +985,7 @@ mod tests {
         assert_eq!(
             ids_of(&with_enabled(&on, "creator", false)),
             [
+                "off:calendar",
                 "off:creator",
                 "off:teleprompter",
                 "off:link_import",
@@ -954,6 +995,7 @@ mod tests {
         assert_eq!(
             ids_of(&with_enabled(&on, "bogus", true)),
             [
+                "off:calendar",
                 "creator",
                 "off:teleprompter",
                 "off:link_import",
@@ -1000,6 +1042,7 @@ mod tests {
             "voice_clone.output_device",
             "voice_clone.speed",
             "voice_clone.history_keep",
+            "voice_clone.local_fallback",
             "vault.voice_clone_dir",
             "shortcuts.voice_clone_stop",
         ] {

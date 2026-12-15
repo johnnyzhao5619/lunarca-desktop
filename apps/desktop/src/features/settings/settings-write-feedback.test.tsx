@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createElement, useEffect } from "react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 import { commandMock, emitEvent, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { SettingValueDto } from "../../ipc/bindings";
 import { createSettingSpecFixture } from "./settings-test-fixture";
-import { useSettingsController } from "./use-settings-controller";
+import { type SettingsController, useSettingsController } from "./use-settings-controller";
 import { useSettingDraft } from "./use-setting-draft";
 
 function deferred<T>() {
@@ -97,4 +98,27 @@ it("注册表一次都没读成：不落到面板型页，错误留给视图如�
   await waitFor(() => expect(result.current.loading).toBe(false));
   expect(result.current.activePage).toBe("");
   expect(result.current.error).not.toBeNull();
+});
+
+it("首次载入时子视图的深链切页不被首页兜底盖掉", async () => {
+  // 真机（2026-12-09）：冷启动后第一次从别处深链进设置落到「通用」。子视图的深链 effect
+  // 先于控制器的兜底 effect 执行，兜底拿着旧闭包里的空 activePage 又改回了首页。
+  setCommandReply("listSettings", {
+    status: "ok",
+    data: [createSettingSpecFixture({ key: "general.language", group: "general" })],
+  });
+  let controller!: ReturnType<typeof useSettingsController>;
+  function DeepLinkChild({ target }: { target: SettingsController }) {
+    const page = target.pages[target.pages.length - 1];
+    useEffect(() => { if (page) target.selectPage(page); }, [page, target.selectPage]);
+    return null;
+  }
+  function Host() {
+    controller = useSettingsController(true);
+    return !controller.loading && controller.specs.length > 0 ? createElement(DeepLinkChild, { target: controller }) : null;
+  }
+  render(createElement(Host));
+  await waitFor(() => expect(controller.loading).toBe(false));
+  expect(controller.pages.length).toBeGreaterThan(1);
+  expect(controller.activePage).toBe(controller.pages[controller.pages.length - 1]);
 });

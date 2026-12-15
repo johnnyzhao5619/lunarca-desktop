@@ -16,6 +16,7 @@
 import { createElement, type ReactElement } from "react";
 import { createInstance, type i18n as I18nInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
+import { withFeatureLocales } from "./feature-locales";
 
 const BUNDLES = import.meta.glob(["./locales/zh-CN/*.json", "../../../../packages/*/src/locales/zh-CN/*.json"], { eager: true }) as Record<
   string,
@@ -35,7 +36,7 @@ void testI18n.init({
   fallbackLng: "zh-CN",
   defaultNS: "common",
   ns: Object.keys(resources),
-  resources: { "zh-CN": resources },
+  resources: { "zh-CN": withFeatureLocales("zh-CN", resources) },
   interpolation: { escapeValue: false },
 });
 

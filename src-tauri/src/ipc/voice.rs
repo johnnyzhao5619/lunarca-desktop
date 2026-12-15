@@ -29,6 +29,7 @@ pub(crate) fn voice_start_options_from_settings(settings: &Settings) -> VoiceInp
         },
         refine_mode: VoiceRefineMode::General,
         glossary: Vec::new(),
+        memory_vocabulary: Vec::new(),
         lang_hint,
         audio_capture_dir: None,
         vad: None,
@@ -394,6 +395,11 @@ pub(crate) fn voice_input_start(
         translate_target_lang: Lang::from(current.translate_target_lang.as_str()),
         refine_mode,
         glossary: load_glossary_entries(&state),
+        // HUD 语音输入带不带「人与项目」词表看 `memory.voice_input`（ADR-185 ⑭）；弹窗与脚本口述不带。
+        memory_vocabulary: super::memory::memory_vocabulary_for(
+            &state,
+            super::memory::MemoryPurpose::VoiceInput,
+        ),
         save_quick_note: Some(voice_quick_note_saver(app.clone(), &state)),
         // 原始录音（PRD-02-030）：设置开着就落到应用缓存目录，落成速记时再搬进笔记附件目录。
         audio_capture_dir: settings

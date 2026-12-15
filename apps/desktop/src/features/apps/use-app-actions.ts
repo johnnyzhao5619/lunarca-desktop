@@ -151,6 +151,8 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
       if (plan.status !== "ok") return false;
       const downloads = plan.data.downloads;
       const bytes = downloads.reduce((sum, item) => sum + (item.approx_disk_bytes ?? 0), 0);
+      // 确认框里取消勾选的可选项（修复不重问）。
+      const declined = new Set<string>();
       const ok = await confirm({
         title: t(repair ? "apps.repair.title" : "apps.install.title", { name }),
         content: createElement(InstallConfirmContent, {
@@ -158,6 +160,13 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
           notes: repair ? [] : app.store_copy.install_notes,
           downloadSize: downloads.length > 0 ? formatBytes(bytes, i18n.language) : null,
           usesExisting: plan.data.present.length > 0,
+          options: repair
+            ? []
+            : plan.data.options.map((option) => ({
+                id: option.id,
+                label: t(option.label, { size: formatBytes(option.approx_download_bytes, i18n.language) }),
+              })),
+          onOption: (id: string, on: boolean) => void (on ? declined.delete(id) : declined.add(id)),
         }),
         confirmLabel: t(repair ? "apps.action.repair" : "apps.action.install"),
         destructive: false,
@@ -167,12 +176,14 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
       const result = await installApp(
         app.id,
         downloads.map((item) => item.id),
+        [...declined],
       );
       if (!result.ok) {
         setNotice("apps.install.failed");
         return false;
       }
       if (result.limitedBy.length > 0) setNotice("apps.install.limited");
+      if (app.id === "calendar" && !repair) void commands.calendarOpen(null);
       return true;
     }, true);
 
@@ -211,6 +222,9 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
       case "leave_strict_local":
         return { id: "leave_strict_local", label: t("apps.action.leave_strict_local"), run: () => goTo(STRICT_LOCAL_ROUTE) };
       case "open":
+        if (app.id === "calendar") {
+          return { id: "open", label: t("apps.action.open"), run: () => void commands.calendarOpen(null) };
+        }
         return app.space ? { id: "open", label: t("apps.action.open"), run: () => goTo(`${app.space}://`) } : null;
       case "update":
         // 更新是用户点了才发生的一次下载（ADR-168 ⑧）：不另弹确认，进度照样上按钮。

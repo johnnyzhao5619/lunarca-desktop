@@ -36,8 +36,15 @@ import {
 
 const SEEDED_REV = 1;
 
+// 每台「设备」一个独立代理来源：不带这个头的上下文共用 127.0.0.1 的会话桶（突发 20、约 15 秒回 1 个），
+// 整套跑下来会被耗尽，刷新与登出回 429、页面停在「正在连接」。本文件不加载跨源资源，带这个头不影响请求。
+let nextDevice = 1;
+
 async function device(browser: Browser, account: (typeof ACCOUNTS)[number]): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ locale: "zh-CN" });
+  const context = await browser.newContext({
+    locale: "zh-CN",
+    extraHTTPHeaders: { "X-Forwarded-For": `198.51.100.${nextDevice++}` },
+  });
   await watchCsp(context);
   const page = await context.newPage();
   await signIn(page, account);

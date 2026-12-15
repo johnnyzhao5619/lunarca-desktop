@@ -136,6 +136,7 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             }
         };
         let report = TaskReporter {
+            id,
             progress: &progress,
             on_executor: &on_executor,
             on_queue: &on_queue,
@@ -158,6 +159,12 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 .and_then(|metrics| metrics.begin())
         } else {
             None
+        };
+        let organizer = match &kind {
+            ProcTaskKind::Retranscribe {
+                meeting: Some(m), ..
+            } => Some(m.organize),
+            _ => None,
         };
         let result: Result<TaskDone, String> = match kind {
             // 回填的历史项是终态、永远不会被领取（next_or_release 只取 Queued）；这里只为穷尽。
@@ -241,7 +248,8 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             ProcTaskKind::Retranscribe {
                 note_rel,
                 translate_to,
-            } => process_retranscribe(&app, note_rel, translate_to, &report, &cancel)
+                meeting,
+            } => process_retranscribe(&app, note_rel, translate_to, meeting, &report, &cancel)
                 .await
                 .map(TaskDone::maybe),
             ProcTaskKind::Translate {
@@ -277,6 +285,7 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 .map(|()| TaskDone::at(note_rel))
             }
             ProcTaskKind::Distill {
+                meeting,
                 note_rel,
                 template,
                 full_text,
@@ -285,9 +294,16 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 // 完成后返回**源笔记**路径——队列项的归属与深链都指向它（用户是从那篇资料
                 // 发起的；蒸馏产物由徽标与通知给出入口）。
                 let reporter = super::distill::DistillReporter::new(&progress, &cancel);
-                super::distill::run_distill(&app, &note_rel, template, full_text, &reporter)
-                    .await
-                    .map(|_| TaskDone::at(note_rel))
+                super::distill::run_distill(
+                    &app,
+                    &note_rel,
+                    template,
+                    full_text,
+                    &reporter,
+                    meeting.as_ref(),
+                )
+                .await
+                .map(|_| TaskDone::at(note_rel))
             }
             ProcTaskKind::Merge { notes, origin } => {
                 // 汇总成一篇（PRD-06-047）：产出**新**笔记，完成后返回产物路径——队列项
@@ -417,6 +433,7 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 tag,
                 result.ok().and_then(|d| d.note_rel).as_deref(),
                 notify_in_background,
+                organizer,
             );
             // 一次成功的处理任务可能就是这台设备上的**首个 AI 结果**（PRD-14-050）。引导的
             // 「第一个任务」判的正是它，而判定在 `setup_status` 的用量回填里——不发这一条，
@@ -822,16 +839,12 @@ fn note_route(app: &tauri::AppHandle, note_rel: Option<&str>) -> String {
 
 /// 长任务完成 → 完成通知（脱敏，仅笔记路径入私有载荷）。
 ///
-/// **本地导入与二次翻译现在也发**（2026-09-06，随 PRD-15-012 系统通道接线）。此前刻意
-/// 不发，理由是「用户刚在文件选择器里操作过、注意力还在应用上」——那个理由只在通知一律
-/// 走前台 toast 的年代成立。现在路由按在场态分流：在前台是一条 8 秒自动消散的 toast，
-/// 切走或收起窗口时才发系统横幅——而后者正是「导入几个小时的会议录音然后去干别的」这个
-/// PRD-05-014 场景最需要的那一条提醒（真机 2026-09-06：收起窗口等转写完，什么都没弹）。
 fn notify_processing_done(
     app: &tauri::AppHandle,
     tag: &str,
     note_rel: Option<&str>,
     notify_in_background: Option<bool>,
+    organizer: Option<crate::calendar::Organizer>,
 ) {
     let mut kind = match tag {
         "import" => "transcribe_imported",
@@ -845,7 +858,7 @@ fn notify_processing_done(
     };
     // 「完成后提示」档（PRD-06-044）：不新造一套通知机构，只把既有完成通知换成带一句
     // 「可生成知识笔记」的变体——深链照旧落到笔记，页头徽标承接动作。
-    if note_rel.is_some_and(|rel| super::distill::distill_hint_for(app, rel)) {
+    if note_rel.is_some_and(|rel| super::distill::distill_hint_for(app, rel, organizer)) {
         kind = match kind {
             "recording_retranscribed" => "recording_retranscribed_distill",
             "transcribe_fetched" => "transcribe_fetched_distill",
@@ -1435,7 +1448,7 @@ async fn import_after_plan(
     if run.translate_config.is_some() {
         (report.progress)(ProcPhase::Translating, 0, 0);
     }
-    let translated = crate::pipeline::translate_and_write(
+    let (translated, ()) = crate::pipeline::translate_and_write(
         run.queue,
         run.vault_arc,
         &plan.note_rel,
@@ -1443,6 +1456,7 @@ async fn import_after_plan(
         run.translate_config,
         run.model_name,
         cancel,
+        |_, _| Ok(()),
     )
     .await?;
     // 取消若发生在转译阶段，上游会跳过翻译并正常返回——此处显式收口为失败，否则一件被
@@ -1515,6 +1529,7 @@ fn maybe_enqueue_auto_diarize(app: &tauri::AppHandle, note_rel: &str) {
 /// 且都需要闭包捕获同一个队列项 id。平铺开来只会让每个处理函数的参数表继续变长，
 /// 而下一条汇报（比如"用了多少额度"）又要再加一个。
 struct TaskReporter<'a> {
+    id: u64,
     progress: &'a (dyn Fn(crate::processing_queue::ProcPhase, u32, u32) + Sync),
     /// 记下实际执行者（PRD-17-033）。`None` = 本机，不写伪记录。
     on_executor: &'a (dyn Fn(Option<luna_core::ExecutorInfo>) + Sync),
@@ -1529,16 +1544,38 @@ async fn process_retranscribe(
     app: &tauri::AppHandle,
     note_rel: String,
     translate_to: Option<String>,
+    meeting: Option<crate::processing_queue::MeetingIntent>,
     report: &TaskReporter<'_>,
     cancel: &TaskCancel,
 ) -> Result<Option<String>, String> {
+    use crate::processing_queue::MeetingIntent;
     use crate::processing_queue::ProcPhase;
+    if let Some(intent) = &meeting {
+        cancel.bail_if_cancelled()?;
+        let state = app.state::<AppState>();
+        let complete = {
+            let guard = state.vault.lock().map_err(|_| "CALENDAR_STORAGE")?;
+            let vault = guard.as_ref().ok_or("CALENDAR_VAULT_CHANGED")?;
+            let scope = MeetingIntent::scope(app, vault.root())?;
+            intent
+                .verify(vault, &note_rel, &scope)?
+                .meta
+                .transcript_authoritative
+        };
+        if complete {
+            super::distill::queue_meeting_minutes(app, &note_rel, intent, cancel).await?;
+            return Ok(Some(note_rel));
+        }
+    }
     let (provider_id, queue, vault_arc, lang, translate_config, model_name, parts, glossary) = {
         let state = app.state::<AppState>();
         let provider_id = state.ensure_batch_asr_provider(app)?;
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
-        let lang = batch_transcribe_lang(&settings);
+        let lang = meeting.as_ref().map_or_else(
+            || batch_transcribe_lang(&settings),
+            |m| m.language.as_deref().map(Lang::from),
+        );
         let glossary = load_glossary_entries(&state);
         // 翻译意图随任务走（`translate_to`）：停录后台重转写带目标语言，手动二次转写为 None。
         let translate_config = translate_to.map(|target| {
@@ -1554,6 +1591,9 @@ async fn process_retranscribe(
         let parts = {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
             let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+            if let Some(intent) = &meeting {
+                intent.verify(vault, &note_rel, &MeetingIntent::scope(app, vault.root())?)?;
+            }
             build_retranscribe_parts(vault, &note_rel)?
         };
         (
@@ -1586,7 +1626,11 @@ async fn process_retranscribe(
     if translating {
         (report.progress)(ProcPhase::Translating, 0, 0);
     }
-    let translated = crate::pipeline::translate_and_write(
+    let write_app = app.clone();
+    let rel = note_rel.clone();
+    let flag = cancel.flag();
+    let task = report.id;
+    let (translated, meeting) = crate::pipeline::translate_and_write(
         &queue,
         &vault_arc,
         &note_rel,
@@ -1594,6 +1638,29 @@ async fn process_retranscribe(
         translate_config,
         model_name,
         cancel,
+        move |vault, segments| {
+            let Some(mut intent) = meeting else {
+                return Ok(None);
+            };
+            if flag.is_cancelled() {
+                return Err("CANCELLED".into());
+            }
+            let doc = intent.verify(
+                vault,
+                &rel,
+                &MeetingIntent::scope(&write_app, vault.root())?,
+            )?;
+            if doc.meta.transcript_authoritative {
+                return Err("CALENDAR_CHANGED".into());
+            }
+            let hash = luna_vault::Vault::recording_body_fingerprint(&doc, segments, None);
+            write_app
+                .state::<AppState>()
+                .processing
+                .prepare_transcript(task, hash.clone())?;
+            intent.authoritative = Some(hash);
+            Ok(Some(intent))
+        },
     )
     .await?;
     emit_vault_changed(app, &note_rel, false);
@@ -1603,7 +1670,11 @@ async fn process_retranscribe(
     super::embed::spawn_embed_if_configured(app, &note_rel);
     // 蒸馏的边界事件之一（PRD-06-044）：文本此刻才是权威的，早于此蒸馏等于整理了草稿。
     // `Auto` 档在此后台生成；`Prompt` 档不动手，由完成通知带一句「可生成知识笔记」。
-    spawn_distill_if_configured(app, &note_rel);
+    if let Some(intent) = meeting {
+        super::distill::queue_meeting_minutes(app, &note_rel, &intent, cancel).await?;
+    } else {
+        super::distill::spawn_distill_if_configured(app, &note_rel);
+    }
     // 停录重转写已权威写回：本设备授权录音/转写作为来源时，为把它当候选的主题准备建议。
     super::ingest::enqueue_topic_preparations(app, &note_rel);
     // 折终态放在最后：上面那些跟着的是**转写**的落定（刷新前端 / 关系标签 / 语义索引 /
@@ -1669,6 +1740,7 @@ async fn process_translate(
         segments,
         None,
         luna_vault::TranscriptAuthority::Unchanged,
+        |_, _| Ok(()),
     )
     .await?;
     emit_vault_changed(app, &note_rel, false);
@@ -1763,6 +1835,7 @@ async fn process_diarize(
             segments,
             None,
             luna_vault::TranscriptAuthority::Unchanged,
+            |_, _| Ok(()),
         )
         .await?;
         emit_vault_changed(app, &note_rel, false);

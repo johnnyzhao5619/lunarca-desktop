@@ -44,14 +44,20 @@ fn queue_with(providers: Vec<Arc<dyn AIProvider>>, concurrency: usize) -> JobQue
     for p in providers {
         reg.register(p);
     }
-    JobQueue::new(
+    let queue = JobQueue::new(
         Arc::new(reg),
         AdmissionCapacity {
             compute: concurrency,
             session: concurrency,
             speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
-    )
+    );
+    // 夹具钉在云端优先：这里的用例验的是调度与回落处置，不是默认预设（默认是按任务分配，
+    // 短翻译会先去本机，「云端不可达 → 本机」那几条就成了碰巧通过）。
+    queue
+        .route_strategy()
+        .set(luna_provider::RouteStrategy::CloudFirst);
+    queue
 }
 
 #[derive(Default)]
@@ -300,6 +306,77 @@ async fn cloud_unreachable_falls_back_to_local_before_commit() {
         Some(JobEvent::Finished(result))
             if matches!(&result.payload, ResultPayload::Text(text) if text == "local recovery")
     ));
+}
+
+/// 按任务分配（ADR-187 ③）：短翻译先去本机；本机**不可达**时交给云端，本机**已应答的错误**
+/// 原样报出、不换腿；而「本机优先」那一档下同样的不可达仍然停下（ADR-117 不变）。
+#[tokio::test]
+async fn by_task_escalates_a_short_local_first_job_only_when_local_is_unreachable() {
+    use luna_provider::RouteStrategy;
+    let queue = |local: JobError, strategy| {
+        let q = queue_with(
+            vec![
+                translate_provider_at(
+                    "local",
+                    ProviderLocation::LocalService,
+                    MockScript::Fail(local),
+                ),
+                translate_provider_at(
+                    "cloud",
+                    ProviderLocation::Cloud,
+                    MockScript::TextResult("from cloud".into()),
+                ),
+            ],
+            2,
+        );
+        q.route_strategy().set(strategy);
+        q
+    };
+    let unreachable = || JobError::ProviderUnavailable {
+        provider: "local".into(),
+    };
+
+    let events = queue(unreachable(), RouteStrategy::ByTask)
+        .submit(translate_job())
+        .collect()
+        .await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(JobEvent::Finished(result))
+                if matches!(&result.payload, ResultPayload::Text(text) if text == "from cloud")
+        ),
+        "本机不可达 → 云端接手：{events:?}"
+    );
+
+    let answered = JobError::Upstream {
+        provider: "local".into(),
+        code: Some("500".into()),
+        message: "engine error frame".into(),
+    };
+    let events = queue(answered, RouteStrategy::ByTask)
+        .submit(translate_job())
+        .collect()
+        .await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(JobEvent::Failed(JobError::Upstream { .. }))
+        ),
+        "本机已应答的错误不换腿：{events:?}"
+    );
+
+    let events = queue(unreachable(), RouteStrategy::LocalFirst)
+        .submit(translate_job())
+        .collect()
+        .await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(JobEvent::Failed(JobError::ProviderUnavailable { .. }))
+        ),
+        "「本机优先」下本机失败仍不外发：{events:?}"
+    );
 }
 
 #[derive(Clone, Copy, Debug)]

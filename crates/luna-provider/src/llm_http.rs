@@ -213,10 +213,36 @@ pub fn build_chat_messages(registry: &PromptRegistry, job: &Job) -> AssembledPro
         | JobKind::Speak { .. } => Vec::new(),
     };
     AssembledPrompt {
-        messages,
+        messages: merge_system_messages(with_memory(messages, job.options.memory.as_deref())),
         prompt_version,
         prompt_variant,
     }
+}
+
+/// 记忆常驻块排在打头的那几条 system 之后（能力提示词在前，ADR-185 ⑥）；本 Provider 不适用的
+/// Job（空消息）不加。
+fn with_memory(mut messages: Vec<OpenAiMessage>, memory: Option<&str>) -> Vec<OpenAiMessage> {
+    if let Some(memory) = memory.filter(|_| !messages.is_empty()) {
+        let at = messages.iter().take_while(|m| m.role == "system").count();
+        messages.insert(at, sys(memory));
+    }
+    messages
+}
+
+/// 所有 system 按原顺序合成**一条**放最前（预设 → 记忆 → 摘录……）。不少本机模型的对话模板
+/// 只认打头的那一条 system，第二条直接抛错（Qwen3.5：`System message must be at the
+/// beginning`），所以多段系统指令只能在这里合并，不能交给模板。
+fn merge_system_messages(messages: Vec<OpenAiMessage>) -> Vec<OpenAiMessage> {
+    let (system, rest): (Vec<_>, Vec<_>) = messages.into_iter().partition(|m| m.role == "system");
+    if system.is_empty() {
+        return rest;
+    }
+    let joined = system
+        .into_iter()
+        .map(|m| m.content)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    std::iter::once(sys(joined)).chain(rest).collect()
 }
 
 /// 从一个 OpenAI 流式 chunk 的 JSON 里取出本次 `delta.content`（无内容返回 `None`）。
@@ -599,6 +625,8 @@ impl AIProvider for LlmHttpProvider {
                 });
                 return;
             };
+            // 请求在途期间计一个，引擎据此不在这时卸模型。
+            let _hold = config.engine.hold();
             let url = endpoint_url(&base);
             let body = build_request_body(&config, &messages, &options);
             let request = client.post(&url).json(&body).bearer_auth(&api_key);
@@ -921,6 +949,92 @@ mod tests {
                 .all(|p| p.system_prompt.as_deref().is_some_and(|s| !s.is_empty())),
             "对话角色预设必须从注册表取到 system 提示词"
         );
+    }
+
+    #[test]
+    fn job_memory_joins_the_capability_prompt_as_one_leading_system() {
+        let registry = bundled();
+        let refine = |memory: Option<&str>| {
+            let mut job = Job::new(
+                JobKind::Refine {
+                    text: TextRef::Inline("原文".into()),
+                    instruction: Some(luna_core::Instruction::raw("按要求改写")),
+                },
+                JobOrigin::FloatingMenu,
+            );
+            job.options.memory = memory.map(str::to_owned);
+            build_chat_messages(&registry, &job).messages
+        };
+        let plain = refine(None);
+        let with = refine(Some("MEMORY-BLOCK"));
+        assert_eq!(with.iter().filter(|m| m.role == "system").count(), 1);
+        assert_eq!(
+            with[0].content,
+            format!("{}\n\nMEMORY-BLOCK", plain[0].content)
+        );
+        assert_eq!(with[1..], plain[1..]);
+        assert!(!plain[0].content.contains("MEMORY-BLOCK"));
+    }
+
+    #[test]
+    fn chat_sends_exactly_one_leading_system_for_every_combination() {
+        use luna_core::{ChatMessage, ChatRole};
+        let msg = |role, text: &str| ChatMessage::new(role, text);
+        let history = [
+            msg(ChatRole::User, "q1"),
+            msg(ChatRole::Assistant, "a1"),
+            msg(ChatRole::User, "q2"),
+        ];
+        // 预设 / 记忆 / 摘录三段 system 的全部组合（对话会话按这个顺序插在历史之前）。
+        for mask in 0u8..8 {
+            let blocks: Vec<&str> = [(1, "preset"), (2, "memory"), (4, "grounding")]
+                .into_iter()
+                .filter(|(bit, _)| mask & bit != 0)
+                .map(|(_, text)| text)
+                .collect();
+            let mut messages: Vec<ChatMessage> =
+                blocks.iter().map(|t| msg(ChatRole::System, t)).collect();
+            messages.extend(history.iter().cloned());
+            let job = Job::new(
+                JobKind::Chat {
+                    messages,
+                    tools: Vec::new(),
+                },
+                JobOrigin::Chat,
+            );
+            let sent = build_chat_messages(&bundled(), &job).messages;
+            let systems = sent.iter().filter(|m| m.role == "system").count();
+            assert_eq!(systems, usize::from(!blocks.is_empty()), "mask {mask}");
+            if !blocks.is_empty() {
+                assert_eq!(sent[0].content, blocks.join("\n\n"), "mask {mask}");
+            }
+            let tail: Vec<&str> = sent
+                .iter()
+                .skip(usize::from(!blocks.is_empty()))
+                .map(|m| m.content.as_str())
+                .collect();
+            assert_eq!(tail, ["q1", "a1", "q2"], "mask {mask}");
+        }
+    }
+
+    #[test]
+    fn a_system_message_behind_the_history_moves_to_the_front() {
+        use luna_core::{ChatMessage, ChatRole};
+        let job = Job::new(
+            JobKind::Chat {
+                messages: vec![
+                    ChatMessage::new(ChatRole::System, "a"),
+                    ChatMessage::new(ChatRole::User, "q"),
+                    ChatMessage::new(ChatRole::System, "b"),
+                ],
+                tools: Vec::new(),
+            },
+            JobOrigin::Chat,
+        );
+        let sent = build_chat_messages(&bundled(), &job).messages;
+        let roles: Vec<&str> = sent.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["system", "user"]);
+        assert_eq!(sent[0].content, "a\n\nb");
     }
 
     #[test]

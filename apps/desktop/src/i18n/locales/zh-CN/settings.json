@@ -209,6 +209,7 @@
     "route": {
       "chat": "对话与翻译",
       "embedding": "语义索引",
+      "short_text": "短的翻译与措辞",
       "transcription": "录音转写",
       "local": "这台设备",
       "server_cloud": "Lunarca 云",
@@ -216,6 +217,7 @@
       "inline": {
         "chat": "对话、翻译",
         "embedding": "语义索引",
+        "short_text": "短的翻译、措辞",
         "transcription": "录音转写"
       }
     },
@@ -258,7 +260,10 @@
       "server_not_allowed": "组织未开放这一项在服务端运行，在本机运行",
       "strategy_local": "「AI 运行偏好」设为本机优先，先在本机执行",
       "strategy_local_only": "「AI 运行偏好」设为仅本机，不发往服务端",
-      "strategy_local_unavailable": "本机模型不可用，暂由服务端执行。"
+      "strategy_local_unavailable": "本机模型不可用，暂由服务端执行。",
+      "task_local": "「AI 运行偏好」为按任务分配，这一项先在本机执行",
+      "task_local_unavailable": "本机没有可用模型，这一项暂由服务端执行",
+      "index_on_server": "这个库的语义索引建在服务端，继续由它生成。可在「笔记库 › 语义索引」改用本机并重建"
     },
     "switch": "更改",
     "handover": {
@@ -266,6 +271,12 @@
       "body": "这些能力仍使用你指定的本机模型。是否改由服务端执行？",
       "accept": "交给服务端",
       "keep": "保持不变"
+    },
+    "transcription_offer": {
+      "title": "要用云端转写吗？",
+      "body": "音频会上传到服务端转写，通常更快也更准；不开就一直在这台设备上转写。只对停止录音后的转写和之后的录音生效，随时可在「设置 › AI 服务」里改。",
+      "accept": "用云端转写（推荐）",
+      "keep": "继续用本机"
     },
     "summary": {
       "server": "{{where}}：{{names}}",
@@ -283,12 +294,12 @@
     "llm_cost_per_million_tokens_desc": "仅估算，与实际账单无关。",
     "remote_asr_enabled": "服务端转写",
     "remote_asr_enabled_aliases": "上传 联网 云端转写",
-    "remote_asr_enabled_desc": "允许上传音频进行转写；关闭后音频仅在本机处理。"
+    "remote_asr_enabled_desc": "推荐开启：通常更快也更准。允许上传音频进行转写；关闭后音频仅在本机处理。"
   },
   "ai": {
     "route_strategy": "AI 运行偏好",
     "route_strategy_aliases": "算力 算力落点 在哪跑 上云 联网 离线",
-    "route_strategy_desc": "设置本机与服务端均可用时的优先执行位置。",
+    "route_strategy_desc": "设置本机与服务端均可用时的优先执行位置。「按任务分配」让短的翻译与措辞先在本机执行，对话与长文本交给服务端。",
     "assignment": {
       "default_llm": "默认对话模型",
       "realtime_llm": "翻译与实时模型",
@@ -606,6 +617,7 @@
   "option": {
     "ai": {
       "route_strategy": {
+        "by_task": "按任务分配（短文本在本机，其余用服务端）",
         "cloud_first": "服务端优先",
         "local_first": "本机优先（本机跑不了就停下）",
         "local_first_fallback": "本机优先，必要时用服务端",
@@ -804,6 +816,13 @@
     }
   },
   "models": {
+    "embed_switch": {
+      "title": "更换嵌入模型？",
+      "rebuild": "换了之后，语义索引要重新建立：{{count}} 篇笔记会在后台重新计算。建好之前语义检索会变弱，关键词搜索照常可用。",
+      "leaves_device": "新模型在服务端运行：建索引时笔记正文会发送到服务端计算，之后每次提问也会发送。",
+      "confirm": "更换",
+      "cancel": "取消"
+    },
     "title": "模型库",
     "storage_root": "模型存储位置",
     "relocate": {
@@ -1218,6 +1237,14 @@
     "distill_mode": "对话知识笔记",
     "distill_mode_desc": "对话结束（开始新对话时）后，是否把它整理成一篇知识笔记存入笔记库。"
   },
+  "memory": {
+    "enabled": "对话带上记忆",
+    "enabled_desc": "对话时带上「关于我」页里的偏好与自述，每次回答下方可看到带了哪几条。这一页随笔记库同步，同步不是端到端加密。",
+    "translate": "翻译带上人名与项目",
+    "translate_desc": "开着时，翻译把记忆页「人与项目」里的条目当作专名词表一起发出，人名与项目名照原写法；偏好与自述不带。",
+    "voice_input": "语音输入带上人名与项目",
+    "voice_input_desc": "开着时，语音输入把记忆页「人与项目」里的条目作为专名提示交给识别与润色，人名与项目名更容易写对；偏好与自述不带。"
+  },
   "speech": {
     "rate": "朗读语速",
     "highlight": "跟读高亮",
@@ -1392,7 +1419,13 @@
     },
     "currentModel": "当前嵌入模型：{{model}}",
     "openAssignment": "前往模型分配",
-    "openModels": "去下载"
+    "openModels": "去下载",
+    "serverHint": "嵌入由服务端计算：建立索引会把笔记正文发送到服务端。",
+    "switchToLocal": "改用本机并重建",
+    "switchToLocalHint": "这个库的索引建在服务端。本机已装嵌入模型，可以改由本机生成，之后新增与修改的笔记不再发往服务端。",
+    "switchToLocalTitle": "把语义索引改到本机并重建？",
+    "switchToLocalBody": "{{notes}} 篇笔记要在本机重新计算向量，预计 {{eta}}，可随时取消、之后接着建。服务端建的那一批会先删掉，重建完成前搜索只按关键词。",
+    "switchToLocalConfirm": "改用本机并重建"
   },
   "compute": {},
   "trust": {
@@ -1452,6 +1485,7 @@
     "ingest_mode_desc": "为相关主题准备补充建议；证据页确认后写入，旧格式主题自动补充。",
     "semantic": "语义检索",
     "semantic_desc": "按语义补充关键词检索，缺少本地嵌入模型时使用关键词检索。",
+    "semantic_server_asked_for": "已询问在服务端建立语义索引的向量空间",
     "checkup_reminder": "深度体检提醒",
     "checkup_reminder_desc": "每两周提醒检查知识库，不自动运行 AI。"
   },

@@ -40,6 +40,12 @@ BUILD_FLAGS=(--bundles app --config '{"bundle":{"active":true}}')
 if [[ "$PROFILE" == "debug" ]]; then
   BUILD_FLAGS=(--debug "${BUILD_FLAGS[@]}")
 fi
+# 语音克隆只在官方源码树里（ADR-182 ②）：在就带上，公开源码树照常构建。本机兜底的合成引擎
+# （ADR-186）随它一起：先构建（没变就跳过），再经 tauri.voice-clone.conf.json 放进应用资源。
+if [[ -d "$ROOT_DIR/src-tauri/src/voice_clone" ]]; then
+  bash "$ROOT_DIR/scripts/build-speak-engine.sh"
+  BUILD_FLAGS=(--features voice-clone --config "$ROOT_DIR/src-tauri/tauri.voice-clone.conf.json" "${BUILD_FLAGS[@]}")
+fi
 "${TAURI[@]}" build "${BUILD_FLAGS[@]}"
 
 # 调试包默认是 linker 生成的 ad-hoc 签名，cdhash 随二进制内容变——而钥匙串条目的 ACL 与「本地

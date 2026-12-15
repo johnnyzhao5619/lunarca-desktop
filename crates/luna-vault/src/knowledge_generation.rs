@@ -190,7 +190,10 @@ impl Vault {
                 true,
                 meta.note_type,
                 meta.stage(),
-                meta.topic || meta.knowledge_map,
+                meta.topic
+                    || meta.knowledge_map
+                    || crate::memory::is_memory_page(&meta)
+                    || crate::memory::is_entity_page(&meta),
                 has_text,
                 policy,
                 false,
@@ -1411,6 +1414,14 @@ mod tests {
                 "Knowledge/地图.md",
                 "---\nluna:\n  knowledge_map: true\n---\n\n地图正文。\n",
             ),
+            (
+                "Knowledge/关于我.md",
+                "---\nluna:\n  memory: true\n---\n\n## 偏好\n- 回复用中文\n",
+            ),
+            (
+                "Knowledge/苏蔓.md",
+                "---\nluna:\n  entity: true\n---\n\n# 苏蔓\n- 苏蔓负责北极星\n",
+            ),
             ("Notes/空白.md", "\n"),
         ];
         for (path, content) in corpus {
@@ -1427,7 +1438,7 @@ mod tests {
             .unwrap();
         assert_eq!(batch.evidence.len(), 1);
         assert_eq!(batch.evidence[0].source.source_path, "Notes/正式.md");
-        assert_eq!(batch.omitted_sources, 9);
+        assert_eq!(batch.omitted_sources, 11);
         assert!(!batch.input_complete);
     }
 

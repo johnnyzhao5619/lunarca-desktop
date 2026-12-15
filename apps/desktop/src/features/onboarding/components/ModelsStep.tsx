@@ -194,6 +194,87 @@ function RecommendedModelCard({
   );
 }
 
+/**
+ * 服务端形态下预选的两个本机小模型（PRD-14-010 / ADR-187 ⑨）：一颗按钮一并下载，不点就是跳过。
+ * 选哪两个由 Rust 下发；每个模型的体积与许可在各自卡上，合计体积在按钮上——确认前都看得见。
+ * 被拦下的（磁盘不够等）落回与设置页同一张确认卡，由它说原因。
+ */
+function ShortTaskModels({
+  ids,
+  online,
+  models,
+}: {
+  ids: string[];
+  online: boolean;
+  models: ModelsController;
+}) {
+  const { t, i18n } = useTranslation("onboarding");
+  const [blocked, setBlocked] = useState<ModelInstallPlanDto[]>([]);
+  const [starting, setStarting] = useState(false);
+  const picked = ids
+    .map((id) => models.models.find((model) => model.id === id))
+    .filter((model): model is ModelEntryDto => model !== undefined);
+  if (picked.length === 0) return null;
+  const idle = (model: ModelEntryDto) => {
+    const progress = models.progressById[model.id];
+    return model.status === "downloadable" && (progress === undefined || progress.done);
+  };
+  const pending = picked.filter(idle);
+  const totalBytes = pending.reduce((sum, model) => sum + (model.size_bytes ?? 0), 0);
+
+  const downloadAll = async () => {
+    setStarting(true);
+    const stopped: ModelInstallPlanDto[] = [];
+    for (const model of pending) {
+      const plan = await models.planInstall(model.id);
+      if (plan === null) continue;
+      // 不等下载跑完：`startInstall` 整段下完才返回，两个模型并行下。
+      if (plan.can_start) void models.startInstall(plan.plan_id);
+      else stopped.push(plan);
+    }
+    setBlocked(stopped);
+    setStarting(false);
+  };
+
+  return (
+    <section className="luna-onboarding-models__section">
+      <h3>{t("step.models.short_task_title")}</h3>
+      <p className="luna-onboarding__hint">{t("step.models.short_task_hint")}</p>
+      {pending.length > 1 && online ? (
+        <button
+          type="button"
+          className="luna-btn luna-btn--primary"
+          disabled={starting}
+          onClick={() => void downloadAll()}
+        >
+          <DownloadIcon size={14} />
+          {t("step.models.short_task_install_all", {
+            count: pending.length,
+            size: formatBytes(totalBytes, i18n.language),
+          })}
+        </button>
+      ) : null}
+      {picked.map((model) => (
+        <RecommendedModelCard
+          key={model.id}
+          model={model}
+          progress={models.progressById[model.id]}
+          online={online}
+          models={models}
+        />
+      ))}
+      {blocked.map((plan) => (
+        <ModelInstallPlanCard
+          key={plan.plan_id}
+          plan={plan}
+          onConfirm={() => setBlocked((rest) => rest.filter((other) => other !== plan))}
+          onCancel={() => setBlocked((rest) => rest.filter((other) => other !== plan))}
+        />
+      ))}
+    </section>
+  );
+}
+
 export function ModelsStep({
   hardware,
   models,
@@ -331,6 +412,14 @@ export function ModelsStep({
             />
           ) : null}
         </section>
+      ) : null}
+
+      {serverCompute ? (
+        <ShortTaskModels
+          ids={hardware.summary?.recommended_short_task_models ?? []}
+          online={online}
+          models={models}
+        />
       ) : null}
 
       {error ? (

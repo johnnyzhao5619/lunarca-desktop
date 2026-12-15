@@ -13,9 +13,9 @@ use super::settings::{apply_setting_side_effects, set_setting_value, SettingValu
 use super::*;
 use luna_config::apps::{
     install_plan, is_enabled, is_installed, lifecycle, limited_by, manifest, primary_action,
-    with_enabled, with_installed, AppAction, AppContribution, AppLifecycle, AppManifest,
-    AppPermission, ComponentFact, ComponentNeed, ComponentPresence, APPS_ENABLED_KEY,
-    APPS_INSTALLED_KEY, FIRST_PARTY_APPS, FIRST_PARTY_DEVELOPER, FIRST_PARTY_LICENSE,
+    shipped_apps, with_enabled, with_installed, AppAction, AppContribution, AppLifecycle,
+    AppManifest, AppPermission, ComponentFact, ComponentNeed, ComponentPresence, APPS_ENABLED_KEY,
+    APPS_INSTALLED_KEY, FIRST_PARTY_DEVELOPER, FIRST_PARTY_LICENSE,
 };
 use luna_fetch::tool::ExternalTool;
 
@@ -411,14 +411,35 @@ fn app_dto(
 pub(crate) fn apps_list(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Vec<AppDto> {
     let settings = state.settings_snapshot();
     let models_root = state.models_root(&app);
-    FIRST_PARTY_APPS
-        .iter()
+    shipped_apps()
         .map(|manifest| {
             let probed = probe_components(manifest, &settings, &models_root);
             let facts: Vec<ComponentFact> = probed.iter().map(|p| p.fact).collect();
             let installed = is_installed(&settings, manifest.id);
             let size = size_bytes(installed, &facts, &models_root);
-            app_dto(manifest, &settings, &probed, size)
+            let mut dto = app_dto(manifest, &settings, &probed, size);
+            if manifest.id == crate::calendar_market::CALENDAR_ID {
+                let (active, offer) = crate::calendar_market::snapshot(&app);
+                dto.version = active.as_ref().map_or_else(
+                    || {
+                        luna_content_schema::calendar::bundled_package()
+                            .version
+                            .to_string()
+                    },
+                    |active| active.version.to_string(),
+                );
+                if dto.installed && dto.enabled {
+                    let status = match (active.as_ref(), offer) {
+                        (_, Some(_)) => AppLifecycle::UpdateAvailable,
+                        (None, None) => AppLifecycle::NeedsRepair,
+                        (Some(_), None) => AppLifecycle::Installed,
+                    };
+                    dto.enabled = active.is_some();
+                    dto.state = status.into();
+                    dto.action = primary_action(status, &[], settings.strict_local()).into();
+                }
+            }
+            dto
         })
         .collect()
 }
@@ -438,11 +459,24 @@ pub struct AppDownloadDto {
     pub progress_id: String,
 }
 
+/// 安装时可以取消勾选的一项（默认勾选；应用自己声明，确认框逐项列出）。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct AppInstallOptionDto {
+    /// 取消勾选时原样交回 `app_install` 的 `declined`。
+    pub id: String,
+    /// 文案键（带 `{{size}}`）。
+    pub label: String,
+    /// 勾选时之后要下载的约数（字节）。
+    pub approx_download_bytes: f64,
+}
+
 /// 「安装」确认框要说的事（ADR-168 ③）：它可以做什么、要下载什么、本机已有什么。不联网。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct AppInstallPlanDto {
     pub id: String,
     pub permissions: Vec<AppPermissionDto>,
+    /// 可以取消勾选的项（没有就是空）。
+    pub options: Vec<AppInstallOptionDto>,
     /// 要下载的组件（按清单顺序；没有就是空，确认框只列权限）。
     pub downloads: Vec<AppDownloadDto>,
     /// 本机已有、将直接使用的组件 id（用户自己装的那几件）。
@@ -482,8 +516,21 @@ pub(crate) fn app_install_plan(
             })
         })
         .collect();
+    #[cfg(feature = "voice-clone")]
+    let options: Vec<AppInstallOptionDto> =
+        crate::voice_clone::local_switch::install_option(&state, manifest.id)
+            .map(|bytes| AppInstallOptionDto {
+                id: crate::voice_clone::local_switch::INSTALL_OPTION.to_owned(),
+                label: crate::voice_clone::local_switch::INSTALL_OPTION_LABEL.to_owned(),
+                approx_download_bytes: bytes as f64,
+            })
+            .into_iter()
+            .collect();
+    #[cfg(not(feature = "voice-clone"))]
+    let options = Vec::new();
     Ok(AppInstallPlanDto {
         id: manifest.id.to_owned(),
+        options,
         permissions: manifest
             .permissions
             .iter()
@@ -527,7 +574,16 @@ fn announce(app: &tauri::AppHandle, state: &AppState) {
     apply_setting_side_effects(app, state, APPS_INSTALLED_KEY);
     apply_setting_side_effects(app, state, APPS_ENABLED_KEY);
     // 语音克隆的可用性含「应用生效」一项：装上 / 启用 / 停用 / 卸载后重算（注册或解除 Speak）。
+    #[cfg(feature = "voice-clone")]
     crate::voice_clone::refresh_after_app_change(app, state);
+    emit_apps_changed(app);
+}
+
+pub(crate) fn emit_apps_changed(app: &tauri::AppHandle) {
+    if let Some(store) = app.try_state::<crate::calendar::CalendarStore>() {
+        store.reminders_changed.notify_one();
+    }
+    crate::refresh_tray_menu(app);
     let _ = SettingsChanged {
         key: APPS_ENABLED_KEY.to_owned(),
     }
@@ -574,7 +630,7 @@ pub(crate) fn require_window(
 }
 
 /// **安装**（ADR-168 ③）：核对用户看过的计划 → 下载本机缺的必需与推荐组件 → 两位置开。修复
-/// 是对已安装的应用再跑一遍（计划只剩缺的那几件）。
+/// 是对已安装的应用再跑一遍（计划只剩缺的那几件）。`declined` 是确认框里取消勾选的可选项。
 ///
 /// 必需组件下载失败 = 安装失败、两位不动；推荐组件失败 = 装上了、在结果里注明（yt-dlp 能用
 /// 就说它能用，与 `install_toolchain` 同一条）。进度沿用 `model://download` 事件。
@@ -589,8 +645,11 @@ pub(crate) async fn app_install(
     state: tauri::State<'_, AppState>,
     id: String,
     confirmed: Vec<String>,
+    declined: Vec<String>,
 ) -> Result<AppInstallOutcomeDto, String> {
     let manifest = manifest_or_err(&id)?;
+    // 修复是对已装的应用再跑一遍：那时不重问、也不改用户之后自己定的选择。
+    let fresh = !luna_config::apps::is_installed(&state.settings_snapshot(), manifest.id);
     let models_root = state.models_root(&app);
     let facts = component_facts(manifest, &state.settings_snapshot(), &models_root);
     let plan = install_plan(&facts);
@@ -601,6 +660,22 @@ pub(crate) async fn app_install(
     }
     if !plan.is_empty() {
         refuse_if_strict_local(&app, &state)?;
+    }
+    if id == crate::calendar_market::CALENDAR_ID {
+        return with_calendar_lifecycle(&app, || {
+            if is_installed(&state.settings_snapshot(), manifest.id)
+                && crate::calendar_market::active(&app).is_err()
+            {
+                crate::calendar_market::repair_baseline(&app)
+                    .map_err(|_| calendar_package_error(&app))?;
+            }
+            require_calendar_package(&app)?;
+            mark_installed_and_enabled(&state, manifest)?;
+            announce(&app, &state);
+            Ok(AppInstallOutcomeDto {
+                limited_by: Vec::new(),
+            })
+        });
     }
     for component_id in plan {
         let Some(component) = crate::components::component(component_id) else {
@@ -617,23 +692,34 @@ pub(crate) async fn app_install(
             eprintln!("[apps] {component_id} 没装成，应用照常装上并注明受限：{err}");
         }
     }
-    let settings = state.settings_snapshot();
-    write_bit(
-        &state,
-        APPS_INSTALLED_KEY,
-        with_installed(&settings, manifest.id, true),
-    )?;
-    let settings = state.settings_snapshot();
-    write_bit(
-        &state,
-        APPS_ENABLED_KEY,
-        with_enabled(&settings, manifest.id, true),
-    )?;
+    mark_installed_and_enabled(&state, manifest)?;
+    #[cfg(feature = "voice-clone")]
+    if fresh {
+        crate::voice_clone::local_switch::on_app_installed(&app, &state, manifest.id, &declined)?;
+    }
+    #[cfg(not(feature = "voice-clone"))]
+    let _ = (fresh, declined);
     announce(&app, &state);
     let after = component_facts(manifest, &state.settings_snapshot(), &models_root);
     Ok(AppInstallOutcomeDto {
         limited_by: limited_by(&after).into_iter().map(str::to_owned).collect(),
     })
+}
+
+fn mark_installed_and_enabled(state: &AppState, manifest: &AppManifest) -> Result<(), String> {
+    let settings = state.settings_snapshot();
+    write_bit(
+        state,
+        APPS_INSTALLED_KEY,
+        with_installed(&settings, manifest.id, true),
+    )?;
+    let settings = state.settings_snapshot();
+    write_bit(
+        state,
+        APPS_ENABLED_KEY,
+        with_enabled(&settings, manifest.id, true),
+    )?;
+    Ok(())
 }
 
 /// 严格本地开着就拦下联网的那几步（与抓取工具同一个错误码，并发一条通知）。
@@ -665,8 +751,7 @@ pub(crate) async fn apps_check_updates(
     let models_root = state.models_root(&app);
     crate::fetch_tool::check_updates(&models_root).await?;
     let settings = state.settings_snapshot();
-    Ok(FIRST_PARTY_APPS
-        .iter()
+    Ok(shipped_apps()
         .filter(|manifest| is_installed(&settings, manifest.id))
         .filter(|manifest| {
             component_facts(manifest, &settings, &models_root)
@@ -691,6 +776,16 @@ pub(crate) async fn app_update(
 ) -> Result<(), String> {
     let manifest = manifest_or_err(&id)?;
     refuse_if_strict_local(&app, &state)?;
+    if id == crate::calendar_market::CALENDAR_ID {
+        return with_calendar_lifecycle(&app, || {
+            if !is_installed(&state.settings_snapshot(), &id) {
+                return Err(coded_error(&app, "APP_NOT_INSTALLED", "app-not-installed"));
+            }
+            crate::calendar_market::update(&app).map_err(|_| calendar_package_error(&app))?;
+            emit_apps_changed(&app);
+            Ok(())
+        });
+    }
     let models_root = state.models_root(&app);
     let stale: Vec<&'static dyn crate::components::Component> =
         component_facts(manifest, &state.settings_snapshot(), &models_root)
@@ -717,25 +812,48 @@ pub(crate) fn app_set_enabled(
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    let manifest = manifest_or_err(&id)?;
+    if id == crate::calendar_market::CALENDAR_ID {
+        return with_calendar_lifecycle(&app, || set_enabled(&app, &state, &id, enabled));
+    }
+    set_enabled(&app, &state, &id, enabled)
+}
+
+fn set_enabled(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let manifest = manifest_or_err(id)?;
     let settings = state.settings_snapshot();
     if enabled && !is_installed(&settings, manifest.id) {
-        return Err(coded_error(&app, "APP_NOT_INSTALLED", "app-not-installed"));
+        return Err(coded_error(app, "APP_NOT_INSTALLED", "app-not-installed"));
+    }
+    if !enabled && id == crate::calendar_market::CALENDAR_ID {
+        crate::calendar::schedule::revoke(app)?;
+    }
+    #[cfg(feature = "voice-clone")]
+    if !enabled && id == crate::voice_clone::APP_ID {
+        crate::calendar::schedule::revoke_twins(app)?;
+    }
+    if enabled && id == crate::calendar_market::CALENDAR_ID {
+        require_calendar_package(app)?;
     }
     write_bit(
-        &state,
+        state,
         APPS_ENABLED_KEY,
         with_enabled(&settings, manifest.id, enabled),
     )?;
     if !enabled {
+        #[cfg(feature = "voice-clone")]
         crate::voice_clone::on_app_retracted(
-            &app,
+            app,
             manifest.id,
             crate::voice_clone::TeardownReason::Disabled,
         );
-        retract_windows(&app, &state, manifest);
+        retract_windows(app, state, manifest);
     }
-    announce(&app, &state);
+    announce(app, state);
     Ok(())
 }
 
@@ -751,33 +869,77 @@ pub(crate) fn app_uninstall(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let manifest = manifest_or_err(&id)?;
+    if id == crate::calendar_market::CALENDAR_ID {
+        return with_calendar_lifecycle(&app, || uninstall(&app, &state, &id));
+    }
+    uninstall(&app, &state, &id)
+}
+
+fn uninstall(app: &tauri::AppHandle, state: &AppState, id: &str) -> Result<(), String> {
+    #[cfg(feature = "voice-clone")]
+    if id == crate::voice_clone::APP_ID {
+        crate::calendar::schedule::revoke_twins(app)?;
+    }
+    if id == crate::calendar_market::CALENDAR_ID {
+        crate::calendar::schedule::revoke(app)?;
+    }
+    let manifest = manifest_or_err(id)?;
     let settings = state.settings_snapshot();
     write_bit(
-        &state,
+        state,
         APPS_ENABLED_KEY,
         with_enabled(&settings, manifest.id, false),
     )?;
     let settings = state.settings_snapshot();
     write_bit(
-        &state,
+        state,
         APPS_INSTALLED_KEY,
         with_installed(&settings, manifest.id, false),
     )?;
+    #[cfg(feature = "voice-clone")]
     crate::voice_clone::on_app_retracted(
-        &app,
+        app,
         manifest.id,
         crate::voice_clone::TeardownReason::Uninstalled,
     );
-    retract_windows(&app, &state, manifest);
-    announce(&app, &state);
-    let models_root = state.models_root(&app);
+    // 卸载语音克隆：本机合成的参考、租约缓存与模型全删（ADR-186 ②）。
+    #[cfg(feature = "voice-clone")]
+    if manifest.id == crate::voice_clone::APP_ID {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::voice_clone::local_fallback::purge_all(&app).await;
+        });
+    }
+    retract_windows(app, state, manifest);
+    announce(app, state);
+    let models_root = state.models_root(app);
     for declared in manifest.components {
         if let Some(component) = crate::components::component(declared.id) {
             component.uninstall(&models_root)?;
         }
     }
+    if id == crate::calendar_market::CALENDAR_ID {
+        let profile = tauri::Manager::path(app)
+            .app_data_dir()
+            .map_err(|_| calendar_package_error(app))?;
+        crate::calendar::sync::cache::uninstall(&profile)?;
+        crate::calendar_market::uninstall(app).map_err(|_| calendar_package_error(app))?;
+    }
     Ok(())
+}
+
+pub(crate) fn with_calendar_lifecycle<T>(
+    app: &tauri::AppHandle,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let market = app
+        .try_state::<std::sync::Arc<crate::calendar_market::CalendarMarket>>()
+        .ok_or_else(|| calendar_package_error(app))?;
+    let _guard = market
+        .lifecycle
+        .lock()
+        .map_err(|_| calendar_package_error(app))?;
+    operation()
 }
 
 /// 入口命令的护栏：这个应用没启用就拒绝（前端此时本不该露出入口；这是别处触达时的兜底）。
@@ -787,15 +949,33 @@ pub(crate) fn require_app(
     id: &str,
 ) -> Result<(), String> {
     if is_enabled(&state.settings_snapshot(), id) {
+        if id == crate::calendar_market::CALENDAR_ID {
+            require_calendar_package(app)?;
+        }
         Ok(())
     } else {
         Err(coded_error(app, "APP_DISABLED", "app-disabled"))
     }
 }
 
+fn calendar_package_error(app: &tauri::AppHandle) -> String {
+    coded_error(
+        app,
+        "CALENDAR_PACKAGE_UNAVAILABLE",
+        "calendar-package-unavailable",
+    )
+}
+
+fn require_calendar_package(app: &tauri::AppHandle) -> Result<(), String> {
+    crate::calendar_market::active(app)
+        .map(|_| ())
+        .map_err(|_| calendar_package_error(app))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use luna_config::apps::FIRST_PARTY_APPS;
 
     /// 清单里的组件 id 与抓取工具的词表是同一个（本 crate 两边都能看到，在这里钉住）。
     #[test]
@@ -916,12 +1096,13 @@ mod tests {
                     declared.id
                 );
             }
-            // 清单里声明的窗口都是应用真的会建的那几扇（新窗口要在这里与 `retract_window` 里各认一次）。
+            // 清单标签必须与宿主创建的窗口一致，并在权限清单中注册。
             for label in app.windows {
                 assert!(
                     [
+                        crate::calendar::WINDOW,
                         super::super::teleprompter::TELEPROMPTER_LABEL,
-                        crate::voice_clone::TWIN_PANEL_LABEL,
+                        "voice-clone-twin",
                     ]
                     .contains(label),
                     "{} 声明的窗口 {label} 不是已知窗口",

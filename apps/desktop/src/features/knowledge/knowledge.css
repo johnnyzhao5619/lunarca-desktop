@@ -923,6 +923,35 @@
   font-size: var(--font-size-xs);
 }
 
+/* 重复 / 冲突卡（ADR-185 ⑩ D4）：两条原文逐行摆出，冲突卡每行右侧一个「移入历史」。 */
+.luna-checkup__pair {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.luna-checkup__pair-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.luna-checkup__merge {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.luna-checkup__merge-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
 .luna-checkup__card-actions {
   display: flex;
   align-items: center;

@@ -72,10 +72,14 @@ futures.workspace = true
 fluent-bundle = "0.16"
 unic-langid = { version = "0.9", features = ["macros"] }
 serde.workspace = true
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
 serde_json.workspace = true
 rusqlite.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
+# 语音克隆的本机参考按账户加密落盘（ADR-186 ②）；只随语音克隆功能编译。
+aes-gcm = { workspace = true, optional = true }
 thiserror.workspace = true
 chrono.workspace = true
 uuid.workspace = true
@@ -171,7 +175,7 @@ foreign-types = "0.5"
 objc2 = "0.6"
 block2 = "0.6"
 # NSSpellChecker：西文拼写建议与「学习拼写」（W6a，`platform/macos/spelling.rs`），同一 crate 的 feature，零新增依赖。
-# NSWorkspace：语音克隆训练录音在休眠前停下当前段（`platform/macos/screen_lock.rs`，TDD-18 §6.6），同 crate feature。
+# NSWorkspace：公共锁屏与睡眠状态（TDD-05 §6）。
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSResponder", "NSView", "NSPasteboard", "NSSpellChecker", "NSWorkspace"] }
 # S15 桌面翻译镜：窗口枚举、显示器排除过滤器与只计数不读像素的 `SCStreamOutput`。
 # 关闭默认 feature，避免把录制、Picker、AVFoundation 等与本次验证无关的绑定引入依赖图。
@@ -186,11 +190,26 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["C
 # NSDictionary/NSError/NSURL：截屏翻译 Vision OCR（platform/macos/ocr.rs，PRD-01-007）构造
 # VNImageRequestHandler 所需（同 crate 内 feature 扩展，零新增依赖）。
 # NSDistributedNotificationCenter/NSNotification/NSOperation/block2：锁屏通知（`platform/macos/screen_lock.rs`，
-# TDD-18 §6.4 ② / §6.6），同 crate feature，零新增依赖。
+# TDD-05 §6），同 crate feature。
 objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray", "NSDictionary", "NSError", "NSURL", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "block2"] }
 
 [dev-dependencies]
 tempfile = "3"
+# 语音克隆的租约缓存用例要自己签租约（运行时只验签，走 luna-cloud 重新导出的公钥类型）。
+ed25519-dalek = { workspace = true }
 # 可控时钟（`start_paused`）：会话池准入的放弃阈值是十几秒量级，用例不该真的等它
 # ——同 luna-jobqueue 的 dev 依赖，理由见那里。
 tokio = { workspace = true, features = ["test-util"] }
+# 语音克隆的 Speak 路由用例对着本地假云端跑（真 WebSocket）；luna-provider 已用它，不新增 crate。
+tokio-tungstenite.workspace = true
+
+[features]
+# 语音克隆只在私有开发仓与官方安装包（ADR-182）：公开快照以默认功能构建，开发、测试与发行脚本显式开启。
+voice-clone = [
+    "dep:aes-gcm",
+    "luna-access-schema/voice-clone",
+    "luna-audio/voice-clone",
+    "luna-cloud/voice-clone",
+    "luna-config/voice-clone",
+    "luna-provider/voice-clone",
+]

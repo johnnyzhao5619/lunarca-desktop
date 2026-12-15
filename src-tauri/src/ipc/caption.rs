@@ -17,8 +17,13 @@ pub(crate) fn caption_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     session_id: String,
+    meeting: Option<crate::calendar::MeetingRecordingRequest>,
     on_event: tauri::ipc::Channel<RecordingEvent>,
 ) -> Result<RecordingState, String> {
+    let target = meeting
+        .as_ref()
+        .map(|request| crate::calendar::caption_target(&app, &state, request))
+        .transpose()?;
     let settings = state.settings_snapshot();
     // 实时字幕与录音是两个任务：字幕默认同时听麦克风 + 系统声音，且持有独立设置，
     // 避免用户为了录视频/会议改过录音来源后，下一次字幕悄然漏掉另一侧声音。
@@ -38,24 +43,33 @@ pub(crate) fn caption_start(
         .get_str("recording.input_device")
         .filter(|s| !s.trim().is_empty());
     // 系统声音用于视频/会议听译；Both 失败时既有编排会诚实降级为麦克风继续。
-    // 字幕是会话不变量，始终转写；翻译偏好由 caption 设置单点拥有，HUD 只回显、不复制状态。
-    // 不读取录音的 realtime 开关，两个任务的偏好互不污染。
+    // 本场翻译选择只作用于字幕会话，普通入口读取字幕偏好。
     let transcribe_enabled = true;
-    let translate_enabled = settings
-        .get_bool("caption.translation_enabled")
-        .unwrap_or(true);
+    let translate_enabled = target.as_ref().map_or_else(
+        || {
+            settings
+                .get_bool("caption.translation_enabled")
+                .unwrap_or(true)
+        },
+        Option::is_some,
+    );
     // 转译不再传定向 LLM（ADR-083 ⑥）：档位由 `Job::service_class()` 推导，
     // 路由层按「泳道 → 模型槽位」总映射填 `preferred_provider`，调用点一律不声明。
     let glossary = load_glossary_entries(&state);
     // 术语表同时喂给 ASR（`initial_prompt` + canonical 兜底）与转译（命中项作强制译法），
     // 一份词典四路注入（PRD-01-017，合成逻辑单一来源 `luna_core::glossary`）。
-    let translate_config = realtime_translate_config(
+    let mut translate_config = realtime_translate_config(
         &settings,
         Arc::clone(&state.detector),
         Arc::from(glossary.clone()),
     );
 
+    if let Some(Some(lang)) = target {
+        translate_config.mode = TargetLangMode::Fixed(luna_core::Lang::from(lang.as_str()));
+    }
     let options = RecordingStartOptions {
+        automatic: false,
+        meeting_shell: None,
         session_id,
         purpose: crate::recording::SessionPurpose::Caption,
         note_rel: String::new(),                  // 字幕不归档，无笔记

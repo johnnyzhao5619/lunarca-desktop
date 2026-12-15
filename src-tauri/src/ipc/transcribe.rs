@@ -50,6 +50,7 @@ pub(crate) async fn enqueue_retranscribe(
                 // 手动二次转写只重跑转写；要译文请点「翻译」——翻译是显式动作，
                 // 不由一个全局开关替用户决定（PRD-05-031 修订）。
                 translate_to: None,
+                meeting: None,
             },
             note_task_label(&note_rel),
         );

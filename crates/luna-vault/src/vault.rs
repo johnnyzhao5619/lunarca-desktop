@@ -16,8 +16,8 @@ use crate::frontmatter::{
 use crate::index::{Index, Query, SearchHit, TagCount, TagSummary};
 use crate::pathutil::markdown_link;
 use crate::retrieve::{
-    allows_grounding, pack_passages, question_terms, resolve_anchor, score_note, Anchor, AnchorHit,
-    Retrieval, RetrieveOptions, CANDIDATES_PER_TERM, MAX_CANDIDATES,
+    allows_grounding, pack_passages, resolve_anchor, Anchor, AnchorHit, Retrieval, RetrieveOptions,
+    CANDIDATES_PER_TERM, MAX_CANDIDATES,
 };
 use crate::sidecar::{
     read_sidecar_for_media, sidecar_path_for, write_sidecar, Sidecar, SidecarLoad,
@@ -319,6 +319,7 @@ fn collect_trash_children(root: &Path, dir: &Path, out: &mut Vec<String>) {
 pub(crate) type PathPairs = Vec<(String, String)>;
 
 pub struct Vault {
+    meeting_recordings: Mutex<std::collections::HashMap<String, Option<String>>>,
     root: PathBuf,
     /// 库身份（`.luna/vault-id`，ADR-140 ②）：设备状态按它存在库外。
     id: crate::identity::VaultId,
@@ -411,6 +412,7 @@ impl Vault {
             placeholders: Mutex::new(std::collections::HashSet::new()),
             sync_cloud_only: Mutex::new(std::collections::HashSet::new()),
             unreadable_dirs: Mutex::new(Vec::new()),
+            meeting_recordings: Mutex::default(),
         })
     }
 
@@ -441,6 +443,7 @@ impl Vault {
             placeholders: Mutex::new(std::collections::HashSet::new()),
             sync_cloud_only: Mutex::new(std::collections::HashSet::new()),
             unreadable_dirs: Mutex::new(Vec::new()),
+            meeting_recordings: Mutex::default(),
         })
     }
 
@@ -780,6 +783,23 @@ impl Vault {
         self.write(note_rel, &final_content)?;
 
         Ok(())
+    }
+
+    /// 预计算录音写回后的正文指纹，供处理队列在写盘前持久化，重启时与 body_fingerprint 核对。
+    /// 首次归档传入本场书签，重转写沿用笔记中的书签。
+    #[must_use]
+    pub fn recording_body_fingerprint(
+        doc: &NoteDoc,
+        segments: &[Segment],
+        bookmarks: Option<&[Bookmark]>,
+    ) -> String {
+        let marks = bookmarks.map_or_else(
+            || bookmarks_of(&doc.meta.bookmarks, &doc.content),
+            normalize_bookmarks,
+        );
+        let block = build_transcript_block(segments, &marks);
+        let body = replace_or_append_transcript_block(body_of(&doc.content), &block);
+        ContentHash::of(body.as_bytes()).to_string()
     }
 
     /// 权威重转写写回（PRD-04-030 / 停录后台重转写 / 导入）：用**全量新段**整体替换该录音
@@ -1513,15 +1533,52 @@ impl Vault {
                 .to_owned(),
         );
         let content = update_luna(&staged, &meta)?;
-        self.write(target_rel, &content)?;
+        // 首次生成会议纪要时，模型运行期间用户可能已经占用目标文件名。
+        if source.meta.meeting_id.is_some() && source.meta.distill_note.is_none() {
+            self.publish_new(target_rel, &content)?;
+        } else {
+            self.write(target_rel, &content)?;
+        }
+        self.link_distilled(source, source_rel, target_rel)
+    }
 
-        // 反向指针写回源笔记（写在蒸馏笔记落定**之后**：先有实体再有指针，中途失败
-        // 只会留下一篇没被指向的笔记，而不是一个指向虚空的指针）。
+    /// 自动整理重启后，只修复已发布纪要的反向关联。返回 false 表示尚未发布。
+    /// 已移走、删除、重名或来源不匹配均不得另建或覆盖文件。
+    pub fn recover_meeting_minutes(&self, source_rel: &str, target_rel: &str) -> Result<bool> {
+        let source = self.read(source_rel)?;
+        if source.meta.meeting_id.is_none()
+            || source
+                .meta
+                .distill_note
+                .as_deref()
+                .is_some_and(|rel| rel != target_rel)
+        {
+            return Err(VaultError::AlreadyExists(target_rel.into()));
+        }
+        if source.meta.distill_note.is_none() && self.path_is_free(target_rel) {
+            return Ok(false);
+        }
+        let target = self.read(target_rel)?;
+        let hash = ContentHash::of(body_of(&source.content).as_bytes());
+        if target.meta.distill_source.as_deref() != Some(source_rel)
+            || target.meta.distill_src.as_deref() != Some(hash.as_str())
+            || target.meta.distill_body.is_none()
+        {
+            return Err(VaultError::AlreadyExists(target_rel.into()));
+        }
+        self.link_distilled(source, source_rel, target_rel)?;
+        Ok(true)
+    }
+
+    fn link_distilled(&self, source: NoteDoc, source_rel: &str, target_rel: &str) -> Result<()> {
         let mut source_meta = source.meta;
         if source_meta.distill_note.as_deref() != Some(target_rel) {
             source_meta.distill_note = Some(target_rel.to_owned());
             let updated = update_luna(&source.content, &source_meta)?;
-            self.write(source_rel, &updated)?;
+            let expected = ContentHash::of(source.content.as_bytes());
+            if !self.write_if_current(source_rel, expected.as_str(), &updated)? {
+                return Err(VaultError::AlreadyExists(source_rel.into()));
+            }
         }
         Ok(())
     }
@@ -2307,6 +2364,46 @@ impl Vault {
         self.index.sources_created_since(since_ms)
     }
 
+    /// 库里全部记忆页，按路径字节序；第一页生效（ADR-185 ⑧），写入只改它。
+    pub fn memory_pages(&self) -> Result<Vec<String>> {
+        self.index.memory_pages()
+    }
+
+    /// 生效记忆页的条目（ADR-185，含历史节）：注入与检索去重读这里，不各自去解析页面。
+    pub fn memory_items(&self) -> Result<Vec<crate::memory::MemoryRow>> {
+        self.index.memory_items()
+    }
+
+    /// 记一次真正发出的请求里记忆的去留（ADR-185 ⑬，见 [`Index::record_memory_usage`]）。
+    pub fn record_memory_usage(
+        &self,
+        used: &[String],
+        truncated: &[String],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.index.record_memory_usage(used, truncated, now_ms)
+    }
+
+    pub fn memory_usage(&self) -> Result<crate::memory::MemoryUsage> {
+        self.index.memory_usage()
+    }
+
+    /// 记下一对记忆条目的判定（ADR-185 ⑩ D4，见 [`Index::record_memory_pair`]）。
+    pub fn record_memory_pair(
+        &self,
+        a: &str,
+        b: &str,
+        verdict: crate::memory::PairVerdict,
+    ) -> Result<()> {
+        self.index.record_memory_pair(a, b, verdict)
+    }
+
+    pub fn memory_pairs(
+        &self,
+    ) -> Result<std::collections::HashMap<(String, String), crate::memory::PairVerdict>> {
+        self.index.memory_pairs()
+    }
+
     pub fn knowledge_maps(&self) -> Result<Vec<String>> {
         self.index.knowledge_maps()
     }
@@ -2620,7 +2717,7 @@ impl Vault {
             // 知识地图同档豁免（PRD-16-023 修订）：落盘路径本就跳过打标
             // （`origin == "knowledge_map"`），重扫不豁免就是「生成侧不打、重扫补上」
             // 的自相矛盾——真机第五轮坐实：地图被打上 `#cutover-迁移`，混进标签页计数。
-            if doc.meta.knowledge_map || !doc.meta.stage().allows_auto_ai_tags(doc.meta.note_type) {
+            if !doc.meta.allows_auto_ai_tags() {
                 scan.excluded_type += 1;
                 continue;
             }
@@ -2670,7 +2767,7 @@ impl Vault {
                 continue; // 同 graph_tag_scan：单篇不可读不拖垮整个盘点。
             };
             // 判定面与「全部重新生成」严格对齐（含知识地图豁免，理由见 `graph_tag_scan`）。
-            if doc.meta.knowledge_map || !doc.meta.stage().allows_auto_ai_tags(doc.meta.note_type) {
+            if !doc.meta.allows_auto_ai_tags() {
                 continue;
             }
             if doc.meta.ai_tags.is_empty() {
@@ -4206,6 +4303,34 @@ impl Vault {
         self.index.list_by_type(note_type, limit, cursor)
     }
 
+    /// 按录音创建顺序返回会议标识及当前路径。只在正文或元数据变化时重新解析，
+    /// 复用索引已有的全文指纹，避免日历翻页重读录音或要求全库重建。
+    pub fn meeting_recordings(&self) -> Result<Vec<(String, String)>> {
+        let mut cache = self
+            .meeting_recordings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut current = std::collections::HashMap::new();
+        let mut rows = Vec::new();
+        for (path, hash) in self.index.recording_fingerprints()? {
+            let meeting = if let Some(id) = cache.get(&hash) {
+                id.clone()
+            } else {
+                let Ok(doc) = self.read(&path) else { continue };
+                if ContentHash::of(doc.content.as_bytes()).as_str() != hash {
+                    continue;
+                }
+                doc.meta.meeting_id.filter(|_| !doc.meta.media.is_empty())
+            };
+            if let Some(id) = &meeting {
+                rows.push((id.clone(), path));
+            }
+            current.insert(hash, meeting);
+        }
+        *cache = current;
+        Ok(rows)
+    }
+
     /// 某一类型的笔记总数（委派派生索引；对话历史徽标用，PRD-03-013）。
     pub fn count_notes_of_type(&self, note_type: crate::frontmatter::NoteType) -> Result<u32> {
         self.index.count_by_type(note_type)
@@ -4373,6 +4498,16 @@ impl Vault {
         self.index.embedding_counts(identity)
     }
 
+    /// 库里有没有运行时身份以 `prefix` 开头的向量。
+    pub fn has_embeddings_with_digest_prefix(&self, prefix: &str) -> Result<bool> {
+        self.index.has_embeddings_with_digest_prefix(prefix)
+    }
+
+    /// 删掉运行时身份以 `prefix` 开头的全部向量。返回删掉的行数。
+    pub fn delete_embeddings_with_digest_prefix(&self, prefix: &str) -> Result<usize> {
+        self.index.delete_embeddings_with_digest_prefix(prefix)
+    }
+
     /// 清掉非当前向量空间的向量。返回删掉的行数。
     pub fn prune_stale_embeddings(
         &self,
@@ -4429,14 +4564,26 @@ impl Vault {
     ///
     /// `now_ms` 同理由传入：待沉淀积压的陈化判据要它（PRD-06-055），而判定内核是纯函数、
     /// 不读时钟。
+    ///
+    /// `resident_cap` = 请求落在本机时这台设备的常驻条数上限（ADR-185 ⑫，档位在应用层探测）；`0` 不按条数判。
     pub fn checkup_t0(
         &self,
         ai_tags_enabled: bool,
         now_ms: i64,
+        resident_cap: usize,
     ) -> Result<Vec<crate::checkup::Finding>> {
         let mut rows = self.index.checkup_rows()?;
         rows.ai_tags_enabled = ai_tags_enabled;
         rows.now_ms = now_ms;
+        rows.memory_resident_cap = resident_cap;
+        // 只读生效的那一页；读不出（刚被删、占位符）就不报坏条目，不让一篇文件拖垮整次体检。
+        if let Some(page) = rows.memory_pages.first() {
+            if let Ok(doc) = self.read(page) {
+                let parsed = crate::memory::parse_memory_page(page, &doc.content);
+                rows.memory_malformed_lines = parsed.malformed_lines;
+                rows.memory_items = parsed.items;
+            }
+        }
         let ignored = self.checkup_ignores()?;
         let mut findings = crate::checkup::t0_findings(&rows);
         findings.extend(crate::checkup::unreadable_folder_findings(
@@ -4984,7 +5131,8 @@ impl Vault {
     /// ③ 按相关度与预算装箱。`scanned` 报的是**真正读盘打过分的篇数**——界面上那句
     /// 「已检索 N 篇」必须对得上真实工作量，不能拿候选数充数。
     pub fn retrieve(&self, question: &str, options: &RetrieveOptions) -> Result<Retrieval> {
-        let terms = question_terms(question);
+        let terms =
+            crate::retrieve::question_terms_with_context(question, options.follow_up.as_deref());
         if terms.is_empty() {
             return Ok(Retrieval::default());
         }
@@ -5013,7 +5161,10 @@ impl Vault {
                 break;
             }
             let query = SearchQuery::parse(&quote_term(term), false);
-            for hit in self.index.search_candidates(&query, CANDIDATES_PER_TERM)? {
+            for hit in self
+                .index
+                .relevance_candidates(&query, CANDIDATES_PER_TERM)?
+            {
                 if candidates.len() >= MAX_CANDIDATES {
                     truncated = true;
                     break;
@@ -5035,6 +5186,8 @@ impl Vault {
         // 已真正读过盘的路径（语义路补摘录时据此去重计数：读过但打分为 None 的笔记
         // 被语义命中时会再读一次，但「已检索 N 篇」只能算它一次——双计同样是虚报）。
         let mut scanned_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // 先读齐、再在这批候选上统计词频（BM25 的 idf 与平均篇长），再逐篇打分。
+        let mut read: Vec<(crate::index::NoteListEntry, NoteType, NoteStage, String)> = Vec::new();
         for candidate in candidates {
             let note_type = NoteType::from_key(&candidate.note_type).unwrap_or(NoteType::Note);
             // 成熟度事实取自索引列（写索引那一刻由 `NoteStage::resolve` 算过），不重判。
@@ -5058,15 +5211,30 @@ impl Vault {
             let Ok(content) = self.read_note_text(&candidate.path) else {
                 continue;
             };
+            // 记忆页不作为整篇笔记参与检索（ADR-185）：它的「人与项目」条目在下面逐条检索。
+            if crate::memory::is_memory_page(&read_luna(&content)) {
+                continue;
+            }
+            read.push((candidate, note_type, stage, content));
+        }
+        let stats = crate::retrieve::TermStats::from_notes(
+            &terms.score,
+            &read
+                .iter()
+                .map(|(_, _, _, content)| content.as_str())
+                .collect::<Vec<_>>(),
+        );
+        for (candidate, note_type, stage, content) in read {
             // 地图命中只把真实链接目标扩展进候选；自身永不成为 passage。
             if read_luna(&content).knowledge_map {
-                if let Some(map_hit) = score_note(
+                if let Some(map_hit) = crate::retrieve::score_note_with(
                     &candidate.path,
                     &candidate.title,
                     note_type,
                     stage,
                     &content,
                     &terms.score,
+                    &stats,
                 ) {
                     for target in self.index.outgoing_links(&candidate.path)? {
                         map_routes.push((target, map_hit.score));
@@ -5076,13 +5244,14 @@ impl Vault {
             }
             scanned += 1;
             scanned_paths.insert(candidate.path.clone());
-            if let Some(passage) = score_note(
+            if let Some(passage) = crate::retrieve::score_note_with(
                 &candidate.path,
                 &candidate.title,
                 note_type,
                 stage,
                 &content,
                 &terms.score,
+                &stats,
             ) {
                 passages.push(passage);
             }
@@ -5115,13 +5284,14 @@ impl Vault {
             if scanned_paths.insert(target.clone()) {
                 scanned += 1;
             }
-            if let Some(mut passage) = score_note(
+            if let Some(mut passage) = crate::retrieve::score_note_with(
                 &target,
                 &luna_sync_core::links::title_of(&target),
                 doc.meta.note_type,
                 doc.meta.stage(),
                 &doc.content,
                 &terms.score,
+                &stats,
             )
             .or_else(|| {
                 crate::retrieve::passage_at_line(
@@ -5136,6 +5306,15 @@ impl Vault {
             }) {
                 passage.score = passage.score.max(route_score);
                 passages.push(passage);
+            }
+        }
+
+        let mut memory_ids = Vec::new();
+        if options.memory && options.scope.is_empty() {
+            if let Some((passage, ids)) = self.memory_passage(&terms.score, &stats, options)? {
+                scanned += 1;
+                passages.push(passage);
+                memory_ids = ids;
             }
         }
 
@@ -5162,10 +5341,21 @@ impl Vault {
         }
 
         let packed = pack_passages(self.drop_superseded_material(passages), options);
+        // 记忆那一条被装箱挤掉了，就没有哪条「人与项目」真的发出去（记忆摘录恒落在生效页上）。
+        if !memory_ids.is_empty() {
+            let page = self.index.memory_pages()?.into_iter().next();
+            if !packed
+                .iter()
+                .any(|p| page.as_deref() == Some(p.path.as_str()))
+            {
+                memory_ids.clear();
+            }
+        }
         Ok(Retrieval {
             passages: self.mark_claim_notices(packed, &options.claim_notices),
             scanned,
             truncated,
+            memory_ids,
         })
     }
 
@@ -5319,6 +5509,68 @@ impl Vault {
     /// 语义路的补齐与融合（[`Vault::retrieve`] 的第三步；拆出来只为让那个函数保持可读）。
     ///
     /// 返回「关键词路没覆盖到的那些语义命中的摘录」+「RRF 融合后的路径次序」。
+    /// 记忆页「人与项目」节逐条检索（ADR-185）：命中的条目合成**一条**出处，锚在最相关的那条上。
+    /// 「偏好」「关于我」每轮常驻、「历史」是被忘掉的旧说法，都不参与。
+    fn memory_passage(
+        &self,
+        terms: &[String],
+        stats: &crate::retrieve::TermStats,
+        options: &RetrieveOptions,
+    ) -> Result<Option<(crate::retrieve::Passage, Vec<String>)>> {
+        let Some(rel) = self.index.memory_pages()?.into_iter().next() else {
+            return Ok(None);
+        };
+        if options.excluded.contains(&rel) {
+            return Ok(None);
+        }
+        let Ok(doc) = self.read(&rel) else {
+            return Ok(None);
+        };
+        let page = crate::memory::parse_memory_page(&rel, &doc.content);
+        let mut hits: Vec<(f64, &crate::memory::MemoryItem)> = page
+            .items
+            .iter()
+            .filter(|item| item.section == crate::memory::MemorySection::People)
+            .filter_map(|item| {
+                crate::retrieve::score_note_with(
+                    &rel,
+                    "",
+                    NoteType::Note,
+                    NoteStage::Knowledge,
+                    &item.text,
+                    terms,
+                    stats,
+                )
+                .map(|passage| (passage.score, item))
+            })
+            .collect();
+        hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some(&(score, best)) = hits.first() else {
+            return Ok(None);
+        };
+        let Some(mut passage) = crate::retrieve::passage_at_line(
+            &rel,
+            &luna_sync_core::links::title_of(&rel),
+            doc.meta.note_type,
+            doc.meta.stage(),
+            &doc.content,
+            best.line,
+            0.0,
+        ) else {
+            return Ok(None);
+        };
+        passage.text = hits
+            .iter()
+            .map(|(_, item)| format!("- {}", item.text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        passage.score = score;
+        Ok(Some((
+            passage,
+            hits.iter().map(|(_, item)| item.id.clone()).collect(),
+        )))
+    }
+
     fn fuse_semantic(
         &self,
         keyword: &[crate::retrieve::Passage],
@@ -5361,6 +5613,9 @@ impl Vault {
             let Ok(doc) = self.read(&hit.path) else {
                 continue;
             };
+            if crate::memory::is_memory_page(&doc.meta) {
+                continue;
+            }
             let note_type = doc.meta.note_type;
             let stage = doc.meta.stage();
             if doc.meta.knowledge_map {
@@ -7862,7 +8117,7 @@ mod tests {
         )
         .unwrap();
         let unreadable: Vec<_> = v
-            .checkup_t0(false, 0)
+            .checkup_t0(false, 0, 0)
             .unwrap()
             .into_iter()
             .filter(|f| f.kind == crate::checkup::FindingKind::UnreadableFolder)
@@ -7873,7 +8128,7 @@ mod tests {
 
         v.scan().unwrap();
         assert!(v
-            .checkup_t0(false, 0)
+            .checkup_t0(false, 0, 0)
             .unwrap()
             .iter()
             .all(|f| f.kind != crate::checkup::FindingKind::UnreadableFolder));
@@ -7922,7 +8177,7 @@ mod tests {
         )
         .unwrap();
 
-        let findings = v.checkup_t0(true, 0).unwrap();
+        let findings = v.checkup_t0(true, 0, 0).unwrap();
         let of = |kind: crate::checkup::FindingKind| -> Vec<crate::checkup::Finding> {
             findings
                 .iter()
@@ -7986,7 +8241,7 @@ mod tests {
         v.clear_cache().unwrap();
         v.scan().unwrap();
         assert!(
-            v.checkup_t0(true, 0)
+            v.checkup_t0(true, 0, 0)
                 .unwrap()
                 .iter()
                 .all(|f| f.id != orphan_id),
@@ -8541,6 +8796,87 @@ mod tests {
     }
 
     #[test]
+    fn retrieve_answers_the_questions_that_used_to_find_nothing() {
+        // 评审 2026-12-08 复现：这几问在只有三字窗探测时零命中（「预算是」「么时候」都不在笔记里）。
+        let (_dir, v) = open_vault();
+        let budget = seed_note(
+            &v,
+            "Notes/北极星项目",
+            NoteType::Note,
+            "北极星项目的预算最后定为 120 万，计划三月上线。",
+        );
+        let contract = seed_note(&v, "Notes/采购", NoteType::Note, "供应商合同下周二签署。");
+        for (question, expected) in [
+            ("预算是多少", &budget),
+            ("我们这个项目的预算最后是怎么定的", &budget),
+            ("合同什么时候签", &contract),
+        ] {
+            let found = v.retrieve(question, &RetrieveOptions::default()).unwrap();
+            assert!(
+                found.passages.iter().any(|p| &p.path == expected),
+                "{question} 应命中 {expected}：{:?}",
+                found.passages.iter().map(|p| &p.path).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn retrieve_follow_up_finds_what_it_refers_to() {
+        let (_dir, v) = open_vault();
+        let target = seed_note(
+            &v,
+            "Notes/北极星项目",
+            NoteType::Note,
+            "北极星项目的预算最后定为 120 万，计划三月上线。",
+        );
+        seed_note(&v, "Notes/官网改版", NoteType::Note, "官网改版下周上线。");
+        seed_note(&v, "Notes/客服系统", NoteType::Note, "客服系统已经上线。");
+        let found = v
+            .retrieve(
+                "那它什么时候上线？",
+                &RetrieveOptions {
+                    follow_up: Some("北极星项目的预算是多少".into()),
+                    ..RetrieveOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            found.passages.first().map(|p| &p.path),
+            Some(&target),
+            "{:?}",
+            found.passages.iter().map(|p| &p.path).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn retrieve_candidates_rank_by_relevance_not_recency() {
+        // 探测词每个封顶 40 篇：40 篇只顺带提一句的新笔记，不该把专讲它的那篇挤出候选。
+        let (_dir, v) = open_vault();
+        let focused = seed_note(
+            &v,
+            "Notes/限流设计",
+            NoteType::Note,
+            "令牌桶限流。令牌桶容量 100。令牌桶每秒补充 10 个。令牌桶溢出即拒绝。",
+        );
+        for i in 0..(CANDIDATES_PER_TERM + 5) {
+            seed_note(
+                &v,
+                &format!("Notes/周报{i}"),
+                NoteType::Note,
+                &format!(
+                    "第 {i} 周：会议、评审、排期、上线、复盘，顺带提了一句令牌桶，其余是杂事。"
+                ),
+            );
+        }
+        let query = SearchQuery::parse(&quote_term("令牌桶"), false);
+        let ranked = v
+            .index
+            .relevance_candidates(&query, CANDIDATES_PER_TERM)
+            .unwrap();
+        assert_eq!(ranked.first().map(|e| &e.path), Some(&focused));
+    }
+
+    #[test]
     fn retrieve_excludes_chat_notes_until_explicitly_included() {
         // 反投毒（ADR-026 ②b）：对话笔记默认不作事实源，但排除必须可翻转。
         let (_dir, v) = open_vault();
@@ -8852,7 +9188,7 @@ mod tests {
     /// 反向验证时（把短路条件改成 `if true`）它没有变红，故重写成现在这样。
     #[test]
     fn empty_semantic_matches_the_batch_one_kernel_exactly() {
-        use crate::retrieve::{pack_passages, question_terms, score_note};
+        use crate::retrieve::{pack_passages, question_terms, score_note_with, TermStats};
         let (_dir, v) = open_vault();
         let paths = [
             seed_note(&v, "Notes/甲", NoteType::Note, "预算审批流程走三级签字。"),
@@ -8867,19 +9203,24 @@ mod tests {
         let question = "预算审批流程";
         let options = RetrieveOptions::default();
 
-        // 独立基线：批次 1 的两个纯函数直接算一遍（不经 `retrieve`）。
+        // 独立基线：纯函数直接算一遍（不经 `retrieve`）；词统计取这三篇（即全部候选）。
         let terms = question_terms(question);
+        let contents: Vec<String> = paths.iter().map(|p| v.read_note_text(p).unwrap()).collect();
+        let stats = TermStats::from_notes(
+            &terms.score,
+            &contents.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
         let mut expected: Vec<crate::retrieve::Passage> = Vec::new();
-        for path in &paths {
-            let content = v.read_note_text(path).unwrap();
+        for (path, content) in paths.iter().zip(&contents) {
             let meta = v.read(path).unwrap().meta;
-            if let Some(passage) = score_note(
+            if let Some(passage) = score_note_with(
                 path,
                 &luna_sync_core::links::title_of(path),
                 meta.note_type,
                 meta.stage(),
-                &content,
+                content,
                 &terms.score,
+                &stats,
             ) {
                 expected.push(passage);
             }
@@ -9106,6 +9447,22 @@ mod tests {
         v.put_embeddings(&rel, &identity, &chunks, &[vec![1.0, 0.0]])
             .unwrap();
         assert_eq!(v.embedding_counts(&identity).unwrap(), (1, 1));
+        // 按产出方前缀分辨向量空间：查得到、别的前缀查不到、删只删那一批。
+        assert!(v.has_embeddings_with_digest_prefix("sha256:").unwrap());
+        assert!(!v.has_embeddings_with_digest_prefix("server:").unwrap());
+        let served = embedding_identity("bge-m3", "server:bucket:bge-m3", 2);
+        v.put_embeddings(&rel, &served, &chunks, &[vec![0.0, 1.0]])
+            .unwrap();
+        assert!(v.has_embeddings_with_digest_prefix("server:").unwrap());
+        assert_eq!(
+            v.delete_embeddings_with_digest_prefix("server:").unwrap(),
+            1
+        );
+        assert!(!v.has_embeddings_with_digest_prefix("server:").unwrap());
+        // 上面那次写入是「先删后插」，把本机那一批换掉了；写回来，后半段照旧验重扫与删除。
+        v.put_embeddings(&rel, &identity, &chunks, &[vec![1.0, 0.0]])
+            .unwrap();
+        assert_eq!(v.embedding_counts(&identity).unwrap(), (1, 1));
 
         v.scan().unwrap();
         assert_eq!(
@@ -9301,6 +9658,67 @@ mod tests {
             v.link_mention(&host, &mention).is_err(),
             "陈旧坐标必须被拒绝，绝不按旧偏移改写"
         );
+    }
+
+    #[test]
+    fn meeting_minutes_recover_the_link_without_rewriting_user_edits() {
+        let (dir, vault) = open_vault();
+        let rel = "Meetings/source.md";
+        let target = "Notes/minutes.md";
+        let original = format!(
+            "---\nluna:\n  type: recording\n  meeting_id: {}\n---\n\nmeeting",
+            "a".repeat(64)
+        );
+        vault.write(rel, &original).unwrap();
+        assert!(!vault.recover_meeting_minutes(rel, target).unwrap());
+        vault
+            .write_distilled(rel, target, "summary", "meeting", false, None)
+            .unwrap();
+        // 复现发布完成但反向关联尚未写回的文件状态。
+        vault.write(rel, &original).unwrap();
+        let edited = format!("{}\nuser edit", vault.read(target).unwrap().content);
+        vault.write(target, &edited).unwrap();
+        drop(vault);
+        let vault = Vault::open(dir.path()).unwrap();
+        for _ in 0..2 {
+            assert!(vault.recover_meeting_minutes(rel, target).unwrap());
+            assert_eq!(vault.read(target).unwrap().content, edited);
+            assert!(matches!(
+                vault.distill_state(rel).unwrap(),
+                DistillState::Present { edited: true, .. }
+            ));
+        }
+        std::fs::remove_file(dir.path().join(target)).unwrap();
+        assert!(vault.recover_meeting_minutes(rel, target).is_err());
+        assert!(!vault.exists(target));
+    }
+
+    #[test]
+    fn meeting_minutes_never_replace_an_occupied_target_or_link_a_different_source() {
+        let (_dir, vault) = open_vault();
+        let rel = "Meetings/source.md";
+        let target = "Notes/minutes.md";
+        let original = format!(
+            "---\nluna:\n  type: recording\n  meeting_id: {}\n---\n\nmeeting",
+            "a".repeat(64)
+        );
+        vault.write(rel, &original).unwrap();
+        vault.write(target, "manual note").unwrap();
+        assert!(vault
+            .write_distilled(rel, target, "generated", "meeting", false, None)
+            .is_err());
+        assert!(vault.recover_meeting_minutes(rel, target).is_err());
+        assert_eq!(vault.read(target).unwrap().content, "manual note");
+        assert!(vault.read(rel).unwrap().meta.distill_note.is_none());
+        let other = "Notes/other.md";
+        vault
+            .write_distilled(rel, other, "summary", "meeting", false, None)
+            .unwrap();
+        vault
+            .write(rel, &format!("{original}\nnew material"))
+            .unwrap();
+        assert!(vault.recover_meeting_minutes(rel, other).is_err());
+        assert!(vault.read(rel).unwrap().meta.distill_note.is_none());
     }
 
     #[test]
@@ -10832,7 +11250,7 @@ luna:
 
         let count = v.unlinked_knowledge_notes().unwrap();
         let orphans = v
-            .checkup_t0(true, 0)
+            .checkup_t0(true, 0, 0)
             .unwrap()
             .into_iter()
             .filter(|f| f.kind == crate::checkup::FindingKind::Orphan)
@@ -13077,11 +13495,13 @@ luna:
     fn finalize_recording_zero_segment_part_writes_honest_metadata() {
         // 纯录音/无语音分片：不写空边车，transcript=false、segments=None（诚实元数据）。
         let (_d, v) = open_vault();
+        let meeting_id = "a".repeat(64);
         v.create(
             "录音/无语音.md",
             NoteType::Recording,
             &TemplateVars {
                 body: "# 无语音\n".into(),
+                meeting_id: Some(meeting_id.clone()),
                 ..Default::default()
             },
         )
@@ -13106,6 +13526,7 @@ luna:
         .unwrap();
 
         let doc = v.read("录音/无语音.md").unwrap();
+        assert_eq!(doc.meta.meeting_id.as_deref(), Some(meeting_id.as_str()));
         let mr = &doc.meta.media[0];
         assert!(!mr.transcript, "零段分片 transcript 应为 false");
         assert!(mr.segments.is_none(), "零段分片不应登记边车路径");
@@ -14556,5 +14977,302 @@ luna:
         let diff = v.snapshot_diff("a.md", &snap[0].id).unwrap();
         assert_eq!((diff.added, diff.removed), (1, 1));
         assert!(!diff.degraded);
+    }
+
+    /// 记忆页（ADR-185）：库删了索引重开，条目与删之前一字不差；体检报出坏条目与多余的页。
+    #[test]
+    fn memory_items_survive_an_index_rebuild_and_checkup_reports_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = "---\nluna:\n  memory: true\n---\n## 偏好\n<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ad -->\n- 回复用中文\n<!-- /luna:claim -->\n- 手写一条\n## 关于我\n<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ae -->\n- 缺收尾\n";
+        std::fs::create_dir_all(dir.path().join("Knowledge")).unwrap();
+        std::fs::create_dir_all(dir.path().join("Old")).unwrap();
+        std::fs::write(dir.path().join("Knowledge/关于我.md"), page).unwrap();
+        std::fs::write(
+            dir.path().join("Old/关于我.md"),
+            "---\nluna:\n  memory: true\n---\n## 偏好\n- 旧页\n",
+        )
+        .unwrap();
+        let before = {
+            let v = Vault::open(dir.path()).unwrap();
+            v.scan().unwrap();
+            let findings = v.checkup_t0(false, 0, 0).unwrap();
+            let malformed = findings
+                .iter()
+                .find(|f| f.kind == crate::checkup::FindingKind::MemoryItemMalformed)
+                .expect("坏条目要报出来");
+            assert_eq!(malformed.paths, vec!["Knowledge/关于我.md"]);
+            assert_eq!((malformed.line, malformed.count), (Some(11), 1));
+            let duplicate = findings
+                .iter()
+                .find(|f| f.kind == crate::checkup::FindingKind::MemoryPageDuplicate)
+                .expect("多余的记忆页要报出来");
+            assert_eq!(duplicate.paths, vec!["Old/关于我.md"]);
+            assert_eq!(duplicate.subject, "Knowledge/关于我.md");
+            v.memory_items().unwrap()
+        };
+        let texts: Vec<_> = before.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec!["回复用中文", "手写一条"], "坏块不进派生表");
+
+        std::fs::remove_file(dir.path().join(".luna/index.sqlite")).unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        v.scan().unwrap();
+        assert_eq!(v.memory_items().unwrap(), before);
+    }
+
+    /// 出处已删除（ADR-185 ⑪）：生效节里出处不在库里的条目一条一张卡；已忘掉进「历史」的不报。
+    #[test]
+    fn checkup_reports_memories_whose_source_note_is_gone() {
+        use crate::memory::{self, MemorySection, MemorySource};
+        let (dir, v) = open_vault();
+        let rel = "Knowledge/关于我.md";
+        std::fs::create_dir_all(dir.path().join("Chats")).unwrap();
+        std::fs::write(
+            dir.path().join("Chats/在.md"),
+            "---\nluna:\n  type: chat\n---\n## User\n还在\n",
+        )
+        .unwrap();
+        let src = |path| MemorySource {
+            path,
+            title: "c",
+            quote: "原话",
+        };
+        let mut page = memory::new_memory_page(true);
+        let gone = "019d1a08-7cf3-72d7-90fa-382ef03524a1";
+        let kept = "019d1a08-7cf3-72d7-90fa-382ef03524a2";
+        let old = "019d1a08-7cf3-72d7-90fa-382ef03524a3";
+        for (id, source, section) in [
+            (gone, "Chats/删了.md", MemorySection::Preference),
+            (kept, "Chats/在.md", MemorySection::About),
+            (old, "Chats/也删了.md", MemorySection::Preference),
+        ] {
+            page = memory::remember(rel, &page, section, id, Some(src(source)), id, true);
+        }
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-09T00:00:00+08:00").unwrap();
+        page = memory::forget(&page, &[old.to_owned()], at, true)
+            .unwrap()
+            .0;
+        // 页里一条普通断链：与出处无关，照常报。
+        page.push_str("\n参见 [[还没写的页]]\n");
+        v.write(rel, &page).unwrap();
+        v.scan().unwrap();
+        let all = v.checkup_t0(false, 0, 0).unwrap();
+        let of = |kind| all.iter().filter(move |f| f.kind == kind);
+        let findings: Vec<_> = of(crate::checkup::FindingKind::MemorySourceMissing).collect();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].id, format!("memory-source-missing:{gone}"));
+        assert_eq!(findings[0].paths, vec![rel.to_owned()]);
+        // 同一个事实只出一张卡：已删出处（含已移入历史的）不再另报断链；普通断链照报。
+        let broken: Vec<_> = of(crate::checkup::FindingKind::BrokenLink).collect();
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert_eq!(broken[0].subject, "还没写的页");
+        assert_eq!(broken[0].paths, vec![rel.to_owned()]);
+    }
+
+    /// 记住 / 忘掉 / 恢复（ADR-185 ②⑦）：按预览指纹写入后派生表立刻跟着变（下一轮即生效），
+    /// 指纹过时就一个字节不写，每次写入都留下版本快照。
+    #[test]
+    fn memory_writes_go_through_the_fingerprint_and_refresh_the_projection() {
+        use crate::memory::{self, MemorySection};
+        let (_dir, v) = open_vault();
+        let rel = "Knowledge/关于我.md";
+        let id = "019d1a08-7cf3-72d7-90fa-382ef03524ad".to_owned();
+        let hash = |v: &Vault| {
+            ContentHash::of(v.read(rel).unwrap().content.as_bytes())
+                .as_str()
+                .to_owned()
+        };
+        let active = |v: &Vault| {
+            v.memory_items()
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.section != MemorySection::History)
+                .map(|row| row.text)
+                .collect::<Vec<_>>()
+        };
+        v.write(rel, &memory::new_memory_page(true)).unwrap();
+        assert_eq!(v.memory_pages().unwrap(), vec![rel.to_owned()]);
+
+        let preview = hash(&v);
+        let content = v.read(rel).unwrap().content;
+        let next = memory::remember(
+            rel,
+            &content,
+            MemorySection::Preference,
+            "回复用中文",
+            None,
+            &id,
+            true,
+        );
+        assert!(v.write_if_current(rel, &preview, &next).unwrap());
+        assert_eq!(active(&v), ["回复用中文"]);
+
+        // 预览之后页面被外部改过：不覆盖。
+        let stale = preview;
+        let content = v.read(rel).unwrap().content;
+        let again = memory::remember(
+            rel,
+            &content,
+            MemorySection::About,
+            "我在做北极星",
+            None,
+            "019d1a08-7cf3-72d7-90fa-382ef03524ae",
+            true,
+        );
+        assert!(!v.write_if_current(rel, &stale, &again).unwrap());
+        assert_eq!(active(&v), ["回复用中文"]);
+
+        let content = v.read(rel).unwrap().content;
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-09T10:00:00+08:00").unwrap();
+        let (forgotten, moved) =
+            memory::forget(&content, std::slice::from_ref(&id), at, true).unwrap();
+        assert!(v.write_if_current(rel, &hash(&v), &forgotten).unwrap());
+        assert!(active(&v).is_empty(), "忘掉后不再生效");
+
+        let content = v.read(rel).unwrap().content;
+        let restored = memory::restore(&content, &moved[0], true).unwrap();
+        assert!(v.write_if_current(rel, &hash(&v), &restored).unwrap());
+        assert_eq!(active(&v), ["回复用中文"], "恢复后重新生效");
+        assert_eq!(v.snapshots(rel).len(), 3, "三次覆盖各留一个快照");
+    }
+
+    /// 记忆页三处豁免（ADR-185）之一：AI 打标。全库重扫把它计入「类型」那一档，不进候选。
+    #[test]
+    fn graph_tag_scan_exempts_the_memory_page() {
+        let (_dir, v) = open_vault();
+        v.write("普通.md", "一篇普通笔记的正文").unwrap();
+        v.write(
+            "关于我.md",
+            "---\nluna:\n  memory: true\n---\n## 偏好\n- 回复用中文\n",
+        )
+        .unwrap();
+        let scan = v.graph_tag_scan(None).unwrap();
+        assert_eq!(scan.stale, vec!["普通.md".to_string()]);
+        assert_eq!(scan.excluded_type, 1);
+    }
+
+    /// 实体页（ADR-185 ⑩ D6）：不打 AI 标签、不作主题候选；照常被检索，也不算体检里的缺标签。
+    #[test]
+    fn entity_page_is_searched_but_never_tagged_or_a_topic_source() {
+        let (_dir, v) = open_vault();
+        v.write("普通.md", "---\ntags: [北极星]\n---\n北极星周报")
+            .unwrap();
+        v.write(
+            "苏蔓.md",
+            "---\ntags: [北极星]\nluna:\n  entity: true\n---\n\n# 苏蔓\n- 苏蔓负责北极星的预算\n",
+        )
+        .unwrap();
+        v.write(
+            "主题.md",
+            "---\nluna:\n  topic: true\n  topic_src: 北极星\n---\n\n# 北极星\n",
+        )
+        .unwrap();
+        let scan = v.graph_tag_scan(None).unwrap();
+        assert!(!scan.stale.iter().any(|p| p == "苏蔓.md"), "{scan:?}");
+        assert_eq!(
+            v.index.topic_tag_candidates("主题.md").unwrap(),
+            ["普通.md"]
+        );
+        let hit = v
+            .retrieve("苏蔓负责什么预算", &RetrieveOptions::default())
+            .unwrap();
+        assert!(
+            hit.passages.iter().any(|p| p.path == "苏蔓.md"),
+            "{:?}",
+            hit.passages
+        );
+        let rows = v.index.checkup_rows().unwrap();
+        let entity = rows.notes.iter().find(|n| n.path == "苏蔓.md").unwrap();
+        assert!(entity.is_entity && !entity.allows_auto_tags());
+    }
+
+    const PEOPLE_PAGE: &str = "---\nluna:\n  memory: true\n---\n## 偏好\n- 北极星周报用中文\n## 人与项目\n- 北极星项目负责人是林岚\n- 火星基地由老周牵头\n## 历史\n- 北极星项目负责人是老王\n";
+
+    /// 记忆页不作为整篇笔记被检索、也不计入「知识笔记」；「人与项目」逐条检索，合成一条出处。
+    #[test]
+    fn retrieve_reads_people_entries_but_never_the_memory_page_as_a_note() {
+        let (_dir, v) = open_vault();
+        v.write("关于我.md", PEOPLE_PAGE).unwrap();
+        v.write("项目/北极星.md", "北极星项目的预算是 120 万。")
+            .unwrap();
+        let counts: std::collections::BTreeMap<String, u32> =
+            v.note_counts_by_type().unwrap().into_iter().collect();
+        assert_eq!(counts.get("note").copied(), Some(1), "{counts:?}");
+
+        let question = "北极星项目负责人是谁";
+        let on = RetrieveOptions {
+            memory: true,
+            ..RetrieveOptions::default()
+        };
+        let hit = v.retrieve(question, &on).unwrap();
+        let memory: Vec<_> = hit
+            .passages
+            .iter()
+            .filter(|p| p.path == "关于我.md")
+            .collect();
+        assert_eq!(memory.len(), 1, "{:?}", hit.passages);
+        assert_eq!(memory[0].text, "- 北极星项目负责人是林岚");
+        assert_eq!(memory[0].title, "关于我");
+        // 用量信号（ADR-185 ⑬）：随摘录发出的那几条「人与项目」的 id 一并交回。
+        let lead = v
+            .memory_items()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.text == "北极星项目负责人是林岚")
+            .unwrap();
+        assert_eq!(hit.memory_ids, [lead.id]);
+
+        // 记忆总开关关掉：记忆页一条都不带，整篇也不会被关键词路当成笔记捞回来。
+        let off = v.retrieve(question, &RetrieveOptions::default()).unwrap();
+        assert!(
+            off.passages.iter().all(|p| p.path != "关于我.md"),
+            "{:?}",
+            off.passages
+        );
+        assert!(off.passages.iter().any(|p| p.path == "项目/北极星.md"));
+
+        // 语义路命中记忆页同样不算。
+        let semantic = RetrieveOptions {
+            semantic: vec![crate::semantic::SemanticHit {
+                path: "关于我.md".into(),
+                chunk_seq: 0,
+                line_start: 5,
+                score: 0.9,
+            }],
+            ..RetrieveOptions::default()
+        };
+        let off = v.retrieve(question, &semantic).unwrap();
+        assert!(
+            off.passages.iter().all(|p| p.path != "关于我.md"),
+            "{:?}",
+            off.passages
+        );
+
+        // 被点名剔除的记忆页同样不带。
+        let excluded = RetrieveOptions {
+            memory: true,
+            excluded: vec!["关于我.md".into()],
+            ..RetrieveOptions::default()
+        };
+        let hit = v.retrieve(question, &excluded).unwrap();
+        assert!(hit.passages.iter().all(|p| p.path != "关于我.md"));
+        assert!(hit.memory_ids.is_empty());
+    }
+
+    /// 记忆页三处豁免之二：体检不把它报成孤儿 / 空页，也不数进「还没有标签」。
+    #[test]
+    fn checkup_does_not_flag_the_memory_page() {
+        let (_dir, v) = open_vault();
+        v.write(
+            "关于我.md",
+            "---\nluna:\n  memory: true\n---\n## 偏好\n- 回复用中文\n",
+        )
+        .unwrap();
+        let findings = v.checkup_t0(true, 0, 0).unwrap();
+        assert!(
+            findings
+                .iter()
+                .all(|f| !f.paths.iter().any(|p| p == "关于我.md")),
+            "{findings:?}"
+        );
     }
 }

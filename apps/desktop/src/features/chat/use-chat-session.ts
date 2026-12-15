@@ -19,6 +19,8 @@ import {
   commands,
   events,
   type ChatEvent,
+  type MemoryInfoDto,
+  type MemoryRememberPreviewDto,
   type AnswerMetaDto,
   type ChatFailureDto,
   type ChatScope,
@@ -27,6 +29,7 @@ import {
   type RetrievalInfoDto,
   type RetrievalSourceDto,
 } from "../../ipc/bindings";
+import { memoryCardOf, withoutPendingTurn, type MemoryAction, type MemoryCard } from "./chat-memory-card";
 
 export type ChatMessageStatus = "done" | "running" | "failed" | "cancelled";
 
@@ -41,6 +44,8 @@ export interface ChatUiMessage {
   truncated?: boolean;
   /** 本轮的库内检索透明信息（PRD-16-006；未检索时缺省）。 */
   retrieval?: RetrievalInfoDto;
+  /** 本轮带上的记忆（PRD-16-071；不适用时缺省）。 */
+  memory?: MemoryInfoDto;
   /** 本条回答实际引用的出处（PRD-16-005）。 */
   sources?: RetrievalSourceDto[];
   /** Rust 终局依据判定；未检索的普通对话保持缺省。 */
@@ -62,6 +67,8 @@ export interface ReaskOverrides {
   excludeDrafts: boolean;
   /** 本次剔除的笔记路径（PRD-16-006）。 */
   excluded: string[];
+  /** 本次「这次不用」的记忆条目 id（PRD-16-071）。 */
+  excludedMemory: string[];
 }
 
 /** 会话的渲染投影（不可变快照：每次变化换一份新的）。 */
@@ -76,6 +83,8 @@ export interface ChatSessionSnapshot {
   notePath: string | null;
   /** 本会话是否检索知识库（PRD-16-005 输入区芯片的真值）。 */
   grounding: boolean;
+  /** 记忆的预览 / 回执卡（PRD-16-069/070）；没有进行中的记忆操作时为空。 */
+  memoryCard: MemoryCard | null;
 }
 
 /** 会话动作（引用恒定：随共享源一起建一次）。 */
@@ -103,6 +112,19 @@ export interface ChatSessionActions {
   openNote: (path: string) => Promise<boolean>;
   /** 整段会话存入笔记；成功返回笔记路径。 */
   saveToNote: () => Promise<string | null>;
+  /** 「记住这条」：为用户自己的一条消息出预览卡；失败返回 `false`。 */
+  rememberMessage: (messageIndex: number) => Promise<boolean>;
+  /** 透明行条目旁的「忘掉」：出确认卡；失败返回 `false`。 */
+  forgetMemory: (id: string) => Promise<boolean>;
+  /** 确认「记住」（节与整句可能已改）。 */
+  confirmRemember: (preview: MemoryRememberPreviewDto) => Promise<void>;
+  /** 确认「忘掉」勾选的条目。 */
+  confirmForget: (ids: string[], fingerprint: string) => Promise<void>;
+  /** 确认「拆成一页」勾选的条目。 */
+  confirmSplit: (name: string, ids: string[], fingerprint: string) => Promise<void>;
+  /** 历史里的一条回到原节。 */
+  restoreMemory: (id: string) => Promise<void>;
+  dismissMemoryCard: () => void;
 }
 
 /** 对话视图拿到的整份会话：投影 + 动作。 */
@@ -130,6 +152,7 @@ const INITIAL_SNAPSHOT: ChatSessionSnapshot = {
   presetId: null,
   notePath: null,
   grounding: true,
+  memoryCard: null,
 };
 
 export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
@@ -177,6 +200,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
       presetId: dto.preset_id,
       notePath: dto.note_path,
       grounding: dto.grounding,
+      memoryCard: null,
     });
   };
 
@@ -242,6 +266,31 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
             case "retrieval":
               // 检索先于生成到达，故引用角标不必等流式结束即可点击。
               updateMessage(assistantId, { retrieval: event.data });
+              break;
+            case "memory":
+              updateMessage(assistantId, { memory: event.data });
+              break;
+            case "memory_remember":
+            case "memory_forget":
+            case "memory_split":
+              // 「记住：」「忘掉：」「拆成一页：」不进对话：撤掉刚放上去的那一问一答，改出卡片。
+              patch({
+                messages: withoutPendingTurn(snapshot.messages, assistantId),
+                memoryCard:
+                  event.kind === "memory_remember"
+                    ? { kind: "remember", preview: event.data }
+                    : event.kind === "memory_forget"
+                      ? { kind: "forget", preview: event.data }
+                      : { kind: "split", preview: event.data },
+              });
+              resolve();
+              break;
+            case "memory_refused":
+              patch({
+                messages: withoutPendingTurn(snapshot.messages, assistantId),
+                memoryCard: { kind: "refused", reason: event.data },
+              });
+              resolve();
               break;
             case "token":
               appendToken(assistantId, event.data);
@@ -320,6 +369,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
       // 上一版的检索与出处一并清掉：重答可能换一批依据（PRD-16-006 剔除后重答），
       // 陈旧的透明行挂在新回答上是谎报（新 Retrieval 事件到达前那几百毫秒也不行）。
       retrieval: undefined,
+      memory: undefined,
       sources: undefined,
     });
     await runTurn(last.id, (channel) => commands.chatRegenerate(scope, channel));
@@ -355,7 +405,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
   };
 
   /** 换一批检索依据重答：设覆盖项 → 重新生成（覆盖项由 Rust 在该轮收尾时复位）。 */
-  const reask = async ({ includeChat, excludeDrafts, excluded }: ReaskOverrides) => {
+  const reask = async ({ includeChat, excludeDrafts, excluded, excludedMemory }: ReaskOverrides) => {
     if (snapshot.isRunning) {
       return;
     }
@@ -364,6 +414,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
       includeChat,
       excludeDrafts,
       excluded,
+      excludedMemory,
       [],
     );
     if (result.status !== "ok") {
@@ -382,7 +433,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     // 「发新消息即复位」是 RetrievalOverrides 的既定契约，这里是它的执行点。
     // 形态解析在 Rust（认不出的一律丢弃）；设失败就照常发——范围收窄不了
     // 远好过整条消息发不出去。
-    await commands.chatSetRetrievalOverrides(scope, false, false, [], mentions);
+    await commands.chatSetRetrievalOverrides(scope, false, false, [], [], mentions);
     await send(message);
   };
 
@@ -401,6 +452,47 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     return null;
   };
 
+  const rememberMessage = async (messageIndex: number) => {
+    const result = await commands.memoryPreviewRemember(scope, messageIndex);
+    if (result.status === "ok") {
+      patch({ memoryCard: { kind: "remember", preview: result.data } });
+    }
+    return result.status === "ok";
+  };
+
+  const forgetMemory = async (id: string) => {
+    const result = await commands.memoryPreviewForget(id, null);
+    if (result.status === "ok") {
+      patch({ memoryCard: { kind: "forget", preview: result.data } });
+    }
+    return result.status === "ok";
+  };
+
+  const settle = (
+    action: MemoryAction,
+    result: Awaited<ReturnType<typeof commands.memoryRestore>>,
+  ) => {
+    patch({ memoryCard: memoryCardOf(action, result) });
+  };
+
+  const confirmRemember = async (preview: MemoryRememberPreviewDto) => {
+    settle("remember", await commands.memoryRememberApply(preview));
+  };
+
+  const confirmForget = async (ids: string[], fingerprint: string) => {
+    settle("forget", await commands.memoryForgetApply(ids, fingerprint));
+  };
+
+  const confirmSplit = async (name: string, ids: string[], fingerprint: string) => {
+    settle("split", await commands.memorySplitApply(name, ids, fingerprint));
+  };
+
+  const restoreMemory = async (id: string) => {
+    settle("restore", await commands.memoryRestore(id));
+  };
+
+  const dismissMemoryCard = () => patch({ memoryCard: null });
+
   return {
     subscribe: (onChange) => {
       listeners.add(onChange);
@@ -418,6 +510,13 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     reask,
     sendWithScope,
     saveMessageToNote,
+    rememberMessage,
+    forgetMemory,
+    confirmRemember,
+    confirmForget,
+    confirmSplit,
+    restoreMemory,
+    dismissMemoryCard,
   };
 }
 

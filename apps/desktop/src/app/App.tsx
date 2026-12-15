@@ -11,12 +11,13 @@ import { DesktopNoteWindow } from "../features/capture/DesktopNoteWindow";
 import { RecordingHud } from "../features/recording/RecordingHud";
 import { CaptionPanel } from "../features/caption/CaptionPanel";
 import { TeleprompterPanel } from "../features/teleprompter/TeleprompterPanel";
-import { TwinFloat } from "../features/voice-clone/TwinFloat";
+import { voiceCloneModule } from "./voice-clone-slot";
 import { CaptionTranslationWindow } from "../features/caption/CaptionTranslationWindow";
 import { NoteWindow } from "../features/editor/NoteWindow";
 import { NotePrintView } from "../features/editor/NotePrintView";
 import { SecondaryVaultWindow } from "../features/vault/SecondaryVaultWindow";
 import { WorkspaceApp } from "./WorkspaceApp";
+import { CalendarWindow } from "../features/calendar/CalendarSurface";
 import { KnowledgeReceiptHost } from "../features/knowledge/KnowledgeReceiptHost";
 import { CitationOutcomeHost } from "../features/chat/CitationOutcomeHost";
 import { ChatPanel } from "../features/chat/ChatPanel";
@@ -121,6 +122,10 @@ export function App() {
     }
   }, [windowLabel, onboarding.loading]);
 
+  if (windowLabel === "calendar") {
+    return <CalendarWindow />;
+  }
+
   if (isPopup) {
     return <PopupTranslateView presets={presets} />;
   }
@@ -169,8 +174,8 @@ export function App() {
     return <TeleprompterPanel />;
   }
 
-  if (isVoiceCloneTwin) {
-    return <TwinFloat />;
+  if (isVoiceCloneTwin && voiceCloneModule) {
+    return <voiceCloneModule.TwinFloat />;
   }
 
   if (isPrintWindow) {

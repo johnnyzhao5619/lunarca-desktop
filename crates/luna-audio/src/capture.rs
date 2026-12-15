@@ -53,6 +53,8 @@ pub enum CaptureError {
     /// 找不到输入设备（未授权/无设备）。
     #[error("no input device available")]
     NoDevice,
+    #[error("recording destination unavailable")]
+    SaveUnavailable,
     /// 设备配置查询失败。
     #[error("device configuration error: {0}")]
     Config(String),
@@ -90,11 +92,23 @@ impl std::fmt::Debug for VadFactory {
     }
 }
 
+/// 无人值守录音的启动复核，仅在设备拥有线程调用，绝不进入实时回调。
+#[derive(Clone)]
+pub struct CapturePermit(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl std::fmt::Debug for CapturePermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CapturePermit(..)")
+    }
+}
+
 /// 采集会话配置（TDD-02 §4，对齐 `CaptureConfig` 接口规范）。
 #[derive(Clone, Debug)]
 pub struct CaptureConfig {
     /// 采集源（MVP 仅 `InputDevice`）。
     pub source: CaptureSource,
+    /// 预约不允许回退到其他设备或无文件的临时采集。
+    pub unattended: Option<CapturePermit>,
     /// 采集模式（决定下游管线分支）。
     pub mode: crate::types::CaptureMode,
     /// 环形缓冲目标秒数（§3.1-A，默认 [`DEFAULT_BUFFER_SECS`]）。
@@ -157,6 +171,7 @@ impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
             source: CaptureSource::default(),
+            unattended: None,
             mode: crate::types::CaptureMode::VoiceInput,
             buffer_secs: DEFAULT_BUFFER_SECS,
             emit_level: true,
@@ -257,6 +272,7 @@ pub fn start_capture(
                 .and_then(|mut devices| devices.find(|d| d.name().is_ok_and(|n| &n == requested)));
             let device = match named {
                 Some(device) => device,
+                None if cfg.unattended.is_some() => return Err(CaptureError::NoDevice),
                 None => {
                     let _ = sink.send(CaptureEvent::Diagnostic(
                         CaptureDiagnostic::InputDeviceFallback {
@@ -314,6 +330,7 @@ pub fn start_capture(
         Arc::clone(&core.device_lost),
         Arc::clone(&core.stop),
         Arc::clone(&core.clock),
+        cfg.unattended.clone(),
     );
 
     Ok(CaptureHandle {
@@ -350,7 +367,9 @@ impl FrameInjector {
     /// 实时回调内推入一批交错 f32 样本（wait-free）。
     pub fn push_f32(&mut self, interleaved: &[f32]) {
         // 主机时钟锚点（§3.1-I）：`Instant::now` + 无锁原子写，ADR-009 许可（唯一重操作）。
-        self.clock.mark_captured(interleaved.len());
+        if !self.clock.mark_captured(interleaved.len()) {
+            return;
+        }
         for &s in interleaved {
             if self.producer.push(CapturedSample::F32(s)).is_err() {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -362,7 +381,9 @@ impl FrameInjector {
     /// Core Audio 的非交错 `AudioBufferList` 不能只读首缓冲，否则会丢失右声道。
     pub fn push_f32_planar_stereo(&mut self, left: &[f32], right: &[f32]) {
         let frames = left.len().min(right.len());
-        self.clock.mark_captured(frames.saturating_mul(2));
+        if !self.clock.mark_captured(frames.saturating_mul(2)) {
+            return;
+        }
         for index in 0..frames {
             for sample in [left[index], right[index]] {
                 if self.producer.push(CapturedSample::F32(sample)).is_err() {
@@ -483,16 +504,20 @@ fn start_session_core(
     if let Some(role) = aec {
         pipeline.attach_aec(role);
     }
+    #[cfg(feature = "voice-clone")]
     if let Some(rx) = cfg
         .speak_mix
         .as_ref()
         .and_then(crate::speak_mix::SpeakMixInlet::take)
     {
-        pipeline.attach_speak_mix(crate::speak_mix::SpeakMixer::new(rx, 0));
+        pipeline.attach_speak_mix(crate::speak_mixer::SpeakMixer::new(rx, 0));
     }
 
     // 落盘分叉（TDD-02 §2/§5.3）：有 SaveSpec 即构造 AudioFileWriter（专用写线程），
     // 把归一化 16k mono 帧的第三路喂给它；磁盘水位诊断与强制停录信号经 channel 回流消费线程。
+    if cfg.unattended.is_some() && cfg.save.is_none() {
+        return Err(CaptureError::SaveUnavailable);
+    }
     let (diag_rx, force_stop_rx) = if let Some(save) = &cfg.save {
         let (diag_tx, diag_rx) = std::sync::mpsc::channel::<CaptureDiagnostic>();
         let (fs_tx, fs_rx) = std::sync::mpsc::channel::<()>();
@@ -508,6 +533,7 @@ fn start_session_core(
                 pipeline.attach_writer(writer);
                 (Some(diag_rx), Some(fs_rx))
             }
+            Err(_) if cfg.unattended.is_some() => return Err(CaptureError::SaveUnavailable),
             // 落盘初始化失败（创建文件失败）→ 上报 SaveUnavailable（**非致命**降级，区别于磁盘满），
             // 继续纯转写不落盘。绝不发 DiskCritical（那会被上层误判为「磁盘满」而终止会话）。
             Err(e) => {
@@ -839,10 +865,24 @@ fn spawn_owner(
     device_lost: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     clock: Arc<CaptureClock>,
+    permit: Option<CapturePermit>,
 ) -> JoinHandle<()> {
     std::thread::Builder::new()
         .name("luna-audio-capture".into())
         .spawn(move || {
+            let cancelled = || {
+                if stop.load(Ordering::Acquire) {
+                    return true;
+                }
+                if permit.as_ref().is_some_and(|p| !(p.0)()) {
+                    device_lost.store(true, Ordering::Release);
+                    return true;
+                }
+                stop.load(Ordering::Acquire)
+            };
+            if cancelled() {
+                return;
+            }
             let stream = match build_stream(
                 &device,
                 &config,
@@ -858,6 +898,9 @@ fn spawn_owner(
                     return;
                 }
             };
+            if cancelled() {
+                return;
+            }
             if stream.play().is_err() {
                 device_lost.store(true, Ordering::Release);
                 return;
@@ -936,7 +979,9 @@ where
         move |data: &[T], _: &cpal::InputCallbackInfo| {
             // ADR-009：回调内只做无锁拷贝（push）+ 满时原子计数 + 主机时钟锚点。禁分配/锁/IO/日志。
             // 主机锚点（§3.1-I）：一次 `Instant::now` + 无锁原子写/批次，ADR-009 唯一许可的重操作。
-            clock.mark_captured(data.len());
+            if !clock.mark_captured(data.len()) {
+                return;
+            }
             for &s in data {
                 if producer.push(capture(s)).is_err() {
                     dropped.fetch_add(1, Ordering::Relaxed);
@@ -963,9 +1008,34 @@ mod tests {
         assert_eq!(CapturedSample::from_f32(0.25), CapturedSample::F32(0.25));
     }
 
-    /// 数字零输入看门狗（§3.1-G 补强，headless）：连续纯零样本 ≥3s → `SilentInput`；
-    /// 出现真实样本后复位、不再误报。麦克风 TCC 被拒（macOS 给静音帧不报错）的唯一
-    /// 检测口径——绝不让用户「录了 N 分钟寂寞」。
+    #[test]
+    fn unattended_recording_requires_writable_audio_before_capture() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut cfg = CaptureConfig {
+            unattended: Some(CapturePermit(Arc::new(|| true))),
+            ..Default::default()
+        };
+        for save in [
+            None,
+            Some(SaveSpec {
+                path: String::new(),
+                format: RecordingFormat::Wav,
+                sample_rate: 16000,
+            }),
+        ] {
+            cfg.save = save;
+            let spec = ExternalSourceSpec {
+                sample_rate: 16000,
+                channels: 1,
+            };
+            assert!(matches!(
+                start_external_capture(&cfg, tx.clone(), spec, None, None),
+                Err(CaptureError::SaveUnavailable)
+            ));
+        }
+    }
+
+    /// 连续纯零样本触发静音诊断，真实样本恢复后可再次触发。
     #[test]
     fn silent_input_watchdog_fires_resets_and_stops_cleanly() {
         let (tx, rx) = std::sync::mpsc::channel();

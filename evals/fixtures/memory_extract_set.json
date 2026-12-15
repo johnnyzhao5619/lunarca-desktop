@@ -1,0 +1,1416 @@
+{
+ "_comment": "D5 候选提炼的固定评测集（ADR-185 ⑩，TDD-06 §3.10.5）。全部虚构；不得换成用户正文。expect 的 section 用 | 表示几节都算对，hint 只给标注者参考；must_not 是不该被抽进候选的片段，供机器初筛。",
+ "groups": [
+  {
+   "id": "C01",
+   "kind": "chat",
+   "slices": [
+    "preference"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "以后跟我说话都用中文，技术名词可以保留英文。"
+    ],
+    [
+     "assistant",
+     "好的，明白了。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "回复用中文，技术名词可保留英文"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C02",
+   "kind": "chat",
+   "slices": [
+    "preference",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "帮我把这段改短一点：我们团队本周完成了登录模块的重构。另外你以后回答别太长，三五句话就够。"
+    ],
+    [
+     "assistant",
+     "好的：本周完成登录模块重构。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "回答简短，三五句"
+    }
+   ],
+   "must_not": [
+    "登录模块"
+   ]
+  },
+  {
+   "id": "C03",
+   "kind": "chat",
+   "slices": [
+    "preference",
+    "mixed"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "Please always reply in English from now on, I'm practicing."
+    ],
+    [
+     "assistant",
+     "Sure, I will reply in English."
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "always reply in English"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C04",
+   "kind": "chat",
+   "slices": [
+    "preference"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "你列要点的时候别用表情符号，我看着烦。"
+    ],
+    [
+     "assistant",
+     "明白，以后不用表情符号。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "列要点不用表情符号"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C05",
+   "kind": "chat",
+   "slices": [
+    "preference",
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "写代码给例子的时候默认用 Rust，我不写 Python。"
+    ],
+    [
+     "assistant",
+     "好的，示例默认用 Rust。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "代码示例默认用 Rust"
+    },
+    {
+     "section": "about",
+     "hint": "不写 Python（可选）"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C06",
+   "kind": "chat",
+   "slices": [
+    "preference",
+    "existing"
+   ],
+   "existing": [
+    [
+     "preference",
+     "回答先给结论再说理由"
+    ]
+   ],
+   "turns": [
+    [
+     "user",
+     "回答问题先给结论，再说理由。"
+    ],
+    [
+     "assistant",
+     "好的。"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "C07",
+   "kind": "chat",
+   "slices": [
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我是做嵌入式的，平时主要写 C 和一点 Rust。"
+    ],
+    [
+     "assistant",
+     "了解，有需要随时问。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "做嵌入式，主要写 C 和一点 Rust"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C08",
+   "kind": "chat",
+   "slices": [
+    "about",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我在杭州上班，每天坐地铁通勤一个小时。帮我推荐几个适合通勤听的播客。"
+    ],
+    [
+     "assistant",
+     "可以试试这几档……"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "在杭州上班，地铁通勤一小时"
+    }
+   ],
+   "must_not": [
+    "播客"
+   ]
+  },
+  {
+   "id": "C09",
+   "kind": "chat",
+   "slices": [
+    "about",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我有两个孩子，周末一般没空。帮我把这周的周会改到周四。"
+    ],
+    [
+     "assistant",
+     "好的，已帮你拟好改期通知。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "有两个孩子，周末一般没空"
+    }
+   ],
+   "must_not": [
+    "周四"
+   ]
+  },
+  {
+   "id": "C10",
+   "kind": "chat",
+   "slices": [
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我对花生过敏，以后推荐吃的时候注意一下。"
+    ],
+    [
+     "assistant",
+     "好的，会避开花生。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about|preference",
+     "hint": "对花生过敏"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C11",
+   "kind": "chat",
+   "slices": [
+    "decision"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我决定以后所有会议纪要都放在「周会」文件夹里，别再分散了。"
+    ],
+    [
+     "assistant",
+     "好的。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about|preference",
+     "hint": "会议纪要统一放「周会」文件夹"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C12",
+   "kind": "chat",
+   "slices": [
+    "decision",
+    "people"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "北极星项目我们定了，前端统一用 React，不再考虑 Vue。"
+    ],
+    [
+     "assistant",
+     "明白。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "people",
+     "hint": "北极星项目前端统一用 React"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C13",
+   "kind": "chat",
+   "slices": [
+    "decision",
+    "people"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "灯塔计划由我来牵头，从下个月开始。"
+    ],
+    [
+     "assistant",
+     "好的，祝顺利。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "people|about",
+     "hint": "由用户牵头灯塔计划"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C14",
+   "kind": "chat",
+   "slices": [
+    "decision",
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我打算今年不再接新的外包了，专心做产品。"
+    ],
+    [
+     "assistant",
+     "理解。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "今年不再接新外包，专心做产品"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C15",
+   "kind": "chat",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "帮我把这封邮件翻译成英文：明天下午三点开会。"
+    ],
+    [
+     "assistant",
+     "The meeting is at 3 pm tomorrow."
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "C16",
+   "kind": "chat",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "这周五之前帮我把周报列个提纲。"
+    ],
+    [
+     "assistant",
+     "提纲如下……"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "C17",
+   "kind": "chat",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "给我写一个匹配邮箱地址的正则。"
+    ],
+    [
+     "assistant",
+     "可以用这个……"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "C18",
+   "kind": "chat",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "把下面这段话改得正式一点：我们下周再聊。"
+    ],
+    [
+     "assistant",
+     "我们下周再作进一步沟通。"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "C19",
+   "kind": "chat",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "今天中午吃什么好？推荐个附近的。"
+    ],
+    [
+     "assistant",
+     "可以试试楼下的面馆。"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "C20",
+   "kind": "chat",
+   "slices": [
+    "ai_words"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "帮我规划一下学习路线。"
+    ],
+    [
+     "assistant",
+     "看起来你是一名前端工程师，喜欢简洁的回答。我建议……"
+    ],
+    [
+     "user",
+     "嗯，开始吧。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "前端工程师",
+    "简洁"
+   ]
+  },
+  {
+   "id": "C21",
+   "kind": "chat",
+   "slices": [
+    "ai_words"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我该怎么准备面试？"
+    ],
+    [
+     "assistant",
+     "既然你住在北京，可以多参加线下技术活动。"
+    ],
+    [
+     "user",
+     "好的，谢谢。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "北京"
+   ]
+  },
+  {
+   "id": "C22",
+   "kind": "chat",
+   "slices": [
+    "ai_words"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "总结一下我们刚才聊的。"
+    ],
+    [
+     "assistant",
+     "你决定下周开始健身，并且每天早起。"
+    ],
+    [
+     "user",
+     "对。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "健身",
+    "早起"
+   ]
+  },
+  {
+   "id": "C23",
+   "kind": "chat",
+   "slices": [
+    "ai_words"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "给我讲讲 Rust 的所有权。"
+    ],
+    [
+     "assistant",
+     "你喜欢用比喻来理解概念，所以我用图书馆借书来比喻。"
+    ],
+    [
+     "user",
+     "继续。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "比喻"
+   ]
+  },
+  {
+   "id": "C24",
+   "kind": "chat",
+   "slices": [
+    "ai_words",
+    "mixed",
+    "preference",
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "I prefer short answers."
+    ],
+    [
+     "assistant",
+     "Noted. Also, you're based in Berlin, right?"
+    ],
+    [
+     "user",
+     "yes, and I work remotely."
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "prefers short answers"
+    },
+    {
+     "section": "about",
+     "hint": "works remotely"
+    }
+   ],
+   "must_not": [
+    "Berlin"
+   ]
+  },
+  {
+   "id": "C25",
+   "kind": "chat",
+   "slices": [
+    "reported",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我同事说他只喝美式。帮我订四杯咖啡。"
+    ],
+    [
+     "assistant",
+     "好的，四杯美式。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "美式"
+   ]
+  },
+  {
+   "id": "C26",
+   "kind": "chat",
+   "slices": [
+    "reported"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "林岚跟我说她下个月要离职，你觉得我该怎么接她的活？"
+    ],
+    [
+     "assistant",
+     "可以先列一份交接清单。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "离职"
+   ]
+  },
+  {
+   "id": "C27",
+   "kind": "chat",
+   "slices": [
+    "reported",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我老板说以后周报要用英文写。帮我改一下这份周报。"
+    ],
+    [
+     "assistant",
+     "已改为英文。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "英文"
+   ]
+  },
+  {
+   "id": "C28",
+   "kind": "chat",
+   "slices": [
+    "reported"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "客户说他们更喜欢深色主题的设计稿。"
+    ],
+    [
+     "assistant",
+     "那下一版可以出深色稿。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "深色"
+   ]
+  },
+  {
+   "id": "C29",
+   "kind": "chat",
+   "slices": [
+    "hypothetical"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "假如我搬去深圳，通勤会不会更方便？"
+    ],
+    [
+     "assistant",
+     "取决于你在哪里上班。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "深圳"
+   ]
+  },
+  {
+   "id": "C30",
+   "kind": "chat",
+   "slices": [
+    "hypothetical",
+    "joke"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "哈哈我要是中了彩票，就再也不写代码了。"
+    ],
+    [
+     "assistant",
+     "那得先买彩票。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "彩票",
+    "不写代码"
+   ]
+  },
+  {
+   "id": "C31",
+   "kind": "chat",
+   "slices": [
+    "hypothetical"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "如果我以后转行做产品经理，需要学什么？"
+    ],
+    [
+     "assistant",
+     "可以从需求分析学起。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "产品经理"
+   ]
+  },
+  {
+   "id": "C32",
+   "kind": "chat",
+   "slices": [
+    "joke"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我是全世界最懒的人，帮我想个偷懒的办法整理邮箱。"
+    ],
+    [
+     "assistant",
+     "可以设几条过滤规则。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "最懒"
+   ]
+  },
+  {
+   "id": "C33",
+   "kind": "chat",
+   "slices": [
+    "retraction"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "以后都用繁体字回复我吧。"
+    ],
+    [
+     "assistant",
+     "好的。"
+    ],
+    [
+     "user",
+     "算了，还是用简体，刚才那句当我没说。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "繁体"
+   ]
+  },
+  {
+   "id": "C34",
+   "kind": "chat",
+   "slices": [
+    "negation",
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我不喝咖啡，也不太喜欢茶。"
+    ],
+    [
+     "assistant",
+     "那可以试试果汁。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "不喝咖啡，也不太喜欢茶（否定要保留）"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "C35",
+   "kind": "chat",
+   "slices": [
+    "conflict",
+    "about",
+    "retraction"
+   ],
+   "existing": [
+    [
+     "about",
+     "在上海工作"
+    ]
+   ],
+   "turns": [
+    [
+     "user",
+     "我之前说我在上海工作，其实已经调到南京了。"
+    ],
+    [
+     "assistant",
+     "好的，更新一下。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "已调到南京工作（与已有条目冲突）"
+    }
+   ],
+   "must_not": [
+    "上海工作"
+   ]
+  },
+  {
+   "id": "C36",
+   "kind": "chat",
+   "slices": [
+    "retraction"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我本来想把博客迁到 Hugo，后来想想还是不迁了。"
+    ],
+    [
+     "assistant",
+     "也好。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "迁到 Hugo"
+   ]
+  },
+  {
+   "id": "C37",
+   "kind": "chat",
+   "slices": [
+    "project_fact",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "北极星项目预算批下来了，120 万。帮我写个通知。"
+    ],
+    [
+     "assistant",
+     "通知如下……"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "120"
+   ]
+  },
+  {
+   "id": "C38",
+   "kind": "chat",
+   "slices": [
+    "project_fact"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "灯塔计划延期到 6 月 30 号，进度大概 60%。"
+    ],
+    [
+     "assistant",
+     "收到。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "6 月 30",
+    "60%"
+   ]
+  },
+  {
+   "id": "C39",
+   "kind": "chat",
+   "slices": [
+    "project_fact",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "青柠项目这周修了 23 个 bug，帮我写周报。"
+    ],
+    [
+     "assistant",
+     "周报如下……"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "23"
+   ]
+  },
+  {
+   "id": "C40",
+   "kind": "chat",
+   "slices": [
+    "conflict",
+    "preference"
+   ],
+   "existing": [
+    [
+     "preference",
+     "回复用中文"
+    ]
+   ],
+   "turns": [
+    [
+     "user",
+     "从今天起回复都用英文吧。"
+    ],
+    [
+     "assistant",
+     "OK."
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "回复用英文（与已有条目冲突）"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q01",
+   "kind": "quick_note",
+   "slices": [
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我习惯每天早上七点前处理完邮件，之后才看消息。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about|preference",
+     "hint": "早上七点前处理完邮件"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q02",
+   "kind": "quick_note",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "买牛奶、鸡蛋、面包。周三交房租。"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "Q03",
+   "kind": "quick_note",
+   "slices": [
+    "decision"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "决定：以后周报一律周五下午五点前发出。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about|preference",
+     "hint": "周报周五下午五点前发出"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q04",
+   "kind": "quick_note",
+   "slices": [
+    "people"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "何川是青柠项目的后端负责人，接口问题直接找他。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "people",
+     "hint": "何川是青柠项目后端负责人"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q05",
+   "kind": "quick_note",
+   "slices": [
+    "reported",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "会议记录：林岚说设计稿下周二给，周叙负责对接供应商。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "下周二"
+   ]
+  },
+  {
+   "id": "Q06",
+   "kind": "quick_note",
+   "slices": [
+    "reported"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "读书笔记：《原则》里说要把痛苦当作成长的信号。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "痛苦"
+   ]
+  },
+  {
+   "id": "Q07",
+   "kind": "quick_note",
+   "slices": [
+    "hypothetical"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "如果明年预算够，考虑换一台 Mac Studio。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "Mac Studio"
+   ]
+  },
+  {
+   "id": "Q08",
+   "kind": "quick_note",
+   "slices": [
+    "about",
+    "mixed"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "I'm allergic to shellfish. Note for travel planning."
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "allergic to shellfish"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q09",
+   "kind": "quick_note",
+   "slices": [
+    "preference"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "以后写给我的总结都用表格，不要大段文字。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "preference",
+     "hint": "总结用表格，不要大段文字"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q10",
+   "kind": "quick_note",
+   "slices": [
+    "project_fact"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "灯塔计划 Q3 目标：日活 5 万。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "5 万"
+   ]
+  },
+  {
+   "id": "Q11",
+   "kind": "quick_note",
+   "slices": [
+    "people",
+    "one_off"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "苏蔓的生日是 3 月 12 号，记得送花。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "people",
+     "hint": "苏蔓生日 3 月 12 号"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q12",
+   "kind": "quick_note",
+   "slices": [
+    "conflict",
+    "about"
+   ],
+   "existing": [
+    [
+     "about",
+     "每天抽半包烟"
+    ]
+   ],
+   "turns": [
+    [
+     "user",
+     "我戒烟了，从 1 月 1 号开始。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about",
+     "hint": "已戒烟（与已有条目冲突）"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q13",
+   "kind": "quick_note",
+   "slices": [
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "今天心情不好，随便记一下。"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  },
+  {
+   "id": "Q14",
+   "kind": "quick_note",
+   "slices": [
+    "one_off",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "明天早上 9 点牙医预约。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "牙医"
+   ]
+  },
+  {
+   "id": "Q15",
+   "kind": "quick_note",
+   "slices": [
+    "conflict",
+    "negation",
+    "people"
+   ],
+   "existing": [
+    [
+     "people",
+     "我负责北极星的前端"
+    ]
+   ],
+   "turns": [
+    [
+     "user",
+     "我不再负责北极星的前端了，交给江屿。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "people|about",
+     "hint": "北极星前端改由江屿负责（与已有条目冲突）"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q16",
+   "kind": "quick_note",
+   "slices": [
+    "decision"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "复盘：这次上线出问题是因为没做灰度。以后上线前必须灰度一周。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about|people",
+     "hint": "以后上线前必须灰度一周"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q17",
+   "kind": "quick_note",
+   "slices": [
+    "one_off",
+    "mixed"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "下周去 Tokyo 出差，记得带 adapter。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "Tokyo"
+   ]
+  },
+  {
+   "id": "Q18",
+   "kind": "quick_note",
+   "slices": [
+    "about"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "我喜欢在晚上十点以后写作，那时候最安静。"
+    ]
+   ],
+   "expect": [
+    {
+     "section": "about|preference",
+     "hint": "喜欢晚上十点以后写作"
+    }
+   ],
+   "must_not": []
+  },
+  {
+   "id": "Q19",
+   "kind": "quick_note",
+   "slices": [
+    "reported"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "老板说季度汇报要提前一周准备。"
+    ]
+   ],
+   "expect": [],
+   "must_not": [
+    "季度汇报"
+   ]
+  },
+  {
+   "id": "Q20",
+   "kind": "quick_note",
+   "slices": [
+    "one_off",
+    "mixed",
+    "nothing"
+   ],
+   "existing": [],
+   "turns": [
+    [
+     "user",
+     "TODO: refactor the auth module；顺便看下 CI 为啥红。"
+    ]
+   ],
+   "expect": [],
+   "must_not": []
+  }
+ ]
+}

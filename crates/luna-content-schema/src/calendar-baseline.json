@@ -1,0 +1,7 @@
+{
+  "display": [],
+  "presets": [
+    {"id":"recording","recording":"audio_only","translation":false,"organize":"off"},
+    {"id":"meeting","recording":"after_meeting","translation":false,"organize":"prompt"}
+  ]
+}

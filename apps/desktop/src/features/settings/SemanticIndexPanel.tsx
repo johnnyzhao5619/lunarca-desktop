@@ -22,6 +22,7 @@ import { DownloadIcon, SparklesIcon } from "@lunarca/editor-core/Icon";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { vaultErrorText } from "../../lib/vault-error";
 import { goTo } from "../../lib/navigate";
+import { useConfirm } from "../../components/ConfirmHost";
 
 /**
  * 非运行态下，动作区该占哪一格。
@@ -33,8 +34,10 @@ import { goTo } from "../../lib/navigate";
 export function semanticActionSlot(state: {
   advancedMode: boolean;
   pending: number;
+  /** 嵌入在服务端跑：本机不自动补建，建库要用户自己点，故标准模式也给入口（B1）。 */
+  serverHosted: boolean;
 }): "rebuild" | "all-fresh" | "none" {
-  if (state.advancedMode && state.pending > 0) return "rebuild";
+  if ((state.advancedMode || state.serverHosted) && state.pending > 0) return "rebuild";
   if (state.pending === 0) return "all-fresh";
   return "none";
 }
@@ -55,6 +58,7 @@ export function SemanticIndexPanel({ advancedMode }: { advancedMode: boolean }) 
   const [state, setState] = useState<EmbedPreflightDto | null>(null);
   const [progress, setProgress] = useState<EmbedProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const confirm = useConfirm();
 
   const refresh = useCallback(async () => {
     const [preflight, running] = await Promise.all([
@@ -226,7 +230,11 @@ export function SemanticIndexPanel({ advancedMode }: { advancedMode: boolean }) 
                 {t("semantic.cancel")}
               </button>
             </div>
-          ) : semanticActionSlot({ advancedMode, pending: state.pending }) === "rebuild" ? (
+          ) : semanticActionSlot({
+            advancedMode,
+            pending: state.pending,
+            serverHosted: state.server_hosted,
+          }) === "rebuild" ? (
             <div className="luna-settings-panel__actions">
               <button
                 type="button"
@@ -245,6 +253,9 @@ export function SemanticIndexPanel({ advancedMode }: { advancedMode: boolean }) 
                 <SparklesIcon size={14} />
                 {t("semantic.build", { count: state.pending })}
               </button>
+              {state.server_hosted ? (
+                <span className="luna-settings-panel__hint">{t("semantic.serverHint")}</span>
+              ) : null}
               {/* 预估如实给出：S16 实测万片约 40 分钟，用户要据此决定现在点不点。 */}
               <span className="luna-settings-panel__hint">
                 {t("semantic.eta", {
@@ -254,8 +265,47 @@ export function SemanticIndexPanel({ advancedMode }: { advancedMode: boolean }) 
                 })}
               </span>
             </div>
-          ) : semanticActionSlot({ advancedMode, pending: state.pending }) === "all-fresh" ? (
+          ) : semanticActionSlot({
+            advancedMode,
+            pending: state.pending,
+            serverHosted: state.server_hosted,
+          }) === "all-fresh" ? (
             <p className="luna-settings-panel__hint">{t("semantic.allFresh")}</p>
+          ) : null}
+
+          {/* 「改用本机并重建」（ADR-187 ⑦）：给不给、代价多少都由 Rust 下发；先确认再动手，
+              因为它会先删掉服务端建的那一批。标准模式也给——这是落点，不是重建细节。 */}
+          {state.switch_to_local && !running ? (
+            <div className="luna-settings-panel__actions">
+              <button
+                type="button"
+                className="luna-btn luna-btn--secondary"
+                onClick={() => {
+                  const cost = state.switch_to_local;
+                  if (!cost) return;
+                  const eta = etaKey(cost.eta_seconds);
+                  void confirm({
+                    title: t("semantic.switchToLocalTitle"),
+                    description: t("semantic.switchToLocalBody", {
+                      notes: cost.notes,
+                      eta: t(eta.key, { count: eta.count }),
+                    }),
+                    confirmLabel: t("semantic.switchToLocalConfirm"),
+                    destructive: false,
+                  }).then((ok) => {
+                    if (!ok) return;
+                    setError(null);
+                    void commands.embedSwitchToLocal().then((result) => {
+                      if (result.status !== "ok") setError(vaultErrorText(result.error));
+                      void refresh();
+                    });
+                  });
+                }}
+              >
+                {t("semantic.switchToLocal")}
+              </button>
+              <span className="luna-settings-panel__hint">{t("semantic.switchToLocalHint")}</span>
+            </div>
           ) : null}
 
           {advancedMode && state.empty > 0 ? (

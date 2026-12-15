@@ -36,6 +36,7 @@ impl AudioObjectPropertyAddress {
     }
 
     /// 输出作用域 + 主元素。
+    #[cfg(feature = "voice-clone")]
     pub(crate) const fn output(selector: u32) -> Self {
         Self {
             selector,

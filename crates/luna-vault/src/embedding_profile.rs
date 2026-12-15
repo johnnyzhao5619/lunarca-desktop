@@ -20,6 +20,8 @@ pub struct EmbeddingProfile {
     pub native_dimension: usize,
     pub query_instruction: Option<&'static str>,
     pub near_duplicate_threshold: Option<f32>,
+    /// 记忆条目两两判定的候选余弦下限（ADR-185 ⑩ D4）；`None` = 没标定过，这一项整个跳过。
+    pub memory_pair_threshold: Option<f32>,
     /// 只有完成本机端到端基准验收的模型才有分块策略；`None` = 可研究，不得进入生产索引。
     pub chunk_policy: Option<crate::EmbeddingChunkPolicy>,
 }
@@ -32,6 +34,7 @@ pub const BGE_M3_PROFILE: EmbeddingProfile = EmbeddingProfile {
     query_instruction: None,
     // 阈值的事实源在 luna-vault（与 near_duplicates 的守护测试同一份）；此处只引用不复制。
     near_duplicate_threshold: Some(crate::NEAR_DUPLICATE_THRESHOLD),
+    memory_pair_threshold: Some(crate::memory::MEMORY_PAIR_THRESHOLD),
     chunk_policy: Some(crate::BGE_M3_CHUNK_POLICY),
 };
 
@@ -46,6 +49,7 @@ pub const QWEN3_EMBED_06_PROFILE: EmbeddingProfile = EmbeddingProfile {
     native_dimension: 1024,
     query_instruction: Some(QWEN3_EMBED_QUERY_INSTRUCTION),
     near_duplicate_threshold: None,
+    memory_pair_threshold: None,
     chunk_policy: None,
 };
 
@@ -56,6 +60,7 @@ pub const QWEN3_EMBED_4_PROFILE: EmbeddingProfile = EmbeddingProfile {
     native_dimension: 2560,
     query_instruction: Some(QWEN3_EMBED_QUERY_INSTRUCTION),
     near_duplicate_threshold: None,
+    memory_pair_threshold: None,
     chunk_policy: None,
 };
 
@@ -66,6 +71,7 @@ pub const QWEN3_EMBED_8_PROFILE: EmbeddingProfile = EmbeddingProfile {
     native_dimension: 4096,
     query_instruction: Some(QWEN3_EMBED_QUERY_INSTRUCTION),
     near_duplicate_threshold: None,
+    memory_pair_threshold: None,
     chunk_policy: None,
 };
 

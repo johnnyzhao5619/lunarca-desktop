@@ -447,6 +447,14 @@ pub(crate) async fn popup_generate(
     // 的模型），而它的产出会被「替换原文」直接写进用户的邮件与代码。注入函数与悬浮菜单
     // 共用（`with_job_glossary`），四条翻译 / 润色路径从此真的是同一处。
     let kind = with_job_glossary(kind, &source, &load_glossary_entries(&state));
+    // 记忆「人与项目」词表（ADR-185 ⑭）只进翻译，开关 `memory.translate` 关着时连页面都不读。
+    let kind = match kind {
+        JobKind::Translate { .. } => with_translate_vocabulary(
+            kind,
+            &super::memory::memory_vocabulary_for(&state, super::memory::MemoryPurpose::Translate),
+        ),
+        other => other,
+    };
 
     let mut job = Job::new(kind, JobOrigin::PopupTranslate);
     job.options = preset.options.clone();
@@ -543,6 +551,30 @@ pub(crate) fn spike_show_popup(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 把记忆词表追加进翻译 Job 的指令（ADR-185 ⑭）；其余 Job 原样穿过，空词表不造指令。
+fn with_translate_vocabulary(kind: JobKind, vocabulary: &[String]) -> JobKind {
+    match kind {
+        JobKind::Translate {
+            text,
+            source,
+            target,
+            instruction,
+            template,
+        } => JobKind::Translate {
+            text,
+            source,
+            target,
+            instruction: luna_core::with_memory_vocabulary(
+                luna_core::prompt::registry(),
+                instruction,
+                vocabulary,
+            ),
+            template,
+        },
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,6 +652,27 @@ mod tests {
         assert!(instruction
             .expect("命中术语应产生约束段")
             .contains("Lunarca => 月弧"));
+    }
+
+    #[test]
+    fn translate_carries_the_memory_vocabulary_after_the_glossary() {
+        let kind = with_job_glossary(translate_kind(None), "Lunarca ships today.", &glossary());
+        let JobKind::Translate { instruction, .. } =
+            with_translate_vocabulary(kind, &["林岚负责北极星的设计".to_owned()])
+        else {
+            panic!("应仍是 Translate");
+        };
+        let instruction = instruction.expect("有指令");
+        let dictionary = instruction.as_str().find("Lunarca => 月弧").unwrap();
+        let vocabulary = instruction.as_str().find("林岚负责北极星的设计").unwrap();
+        assert!(dictionary < vocabulary, "{}", instruction.as_str());
+        // 空词表不改指令；非翻译 Job 原样穿过。
+        let JobKind::Translate { instruction, .. } =
+            with_translate_vocabulary(translate_kind(None), &[])
+        else {
+            panic!("应仍是 Translate");
+        };
+        assert_eq!(instruction, None);
     }
 
     #[test]

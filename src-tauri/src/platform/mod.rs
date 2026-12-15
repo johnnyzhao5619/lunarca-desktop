@@ -52,6 +52,48 @@ pub fn battery_is_low(battery: Option<(bool, u8)>, low_power_mode: bool) -> bool
         || battery.is_some_and(|(on_battery, percent)| on_battery && percent < LOW_BATTERY_PERCENT)
 }
 
+/// 接着电源的判定（纯逻辑）：只有读到「用电池供电」才算没接；读不到（台式机没有电池）算接着。
+#[must_use]
+pub fn is_external_power(battery: Option<(bool, u8)>) -> bool {
+    !battery.is_some_and(|(on_battery, _)| on_battery)
+}
+
+/// 此刻接着电源（ADR-185 ⑩：后台整理只在接电时排队）。其它平台读不到电源，恒为接着。
+#[must_use]
+pub fn on_external_power() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        is_external_power(macos::power_network::battery())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        is_external_power(self::windows::power_network::battery())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        true
+    }
+}
+
+/// 网络路径通不通（macOS 由路径监听回调写；监听没起来、读不到、其它平台恒为通）。
+static NETWORK_PATH: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(true));
+
+/// 订阅网络路径通不通：断网的那一刻就知道，不等连接超时（ADR-186 ②：断网交给本机）。
+#[must_use]
+pub fn network_path() -> tokio::sync::watch::Receiver<bool> {
+    NETWORK_PATH.subscribe()
+}
+
+/// 路径监听回调写入（值不变不通知）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn set_network_path(up: bool) {
+    let changed = NETWORK_PATH.send_if_modified(|current| std::mem::replace(current, up) != up);
+    if changed {
+        eprintln!("[网络] 路径{}", if up { "恢复" } else { "断开" });
+    }
+}
+
 /// 起网络路径监听（应用装配时调一次；幂等）。
 pub fn start_large_transfer_watch() {
     #[cfg(target_os = "macos")]

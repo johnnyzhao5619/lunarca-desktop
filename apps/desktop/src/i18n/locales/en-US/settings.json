@@ -212,6 +212,7 @@
     "route": {
       "chat": "Chat & translation",
       "embedding": "Semantic index",
+      "short_text": "Short translation & rewriting",
       "transcription": "Recording transcription",
       "local": "This device",
       "server_cloud": "Lunarca Cloud",
@@ -219,6 +220,7 @@
       "inline": {
         "chat": "chat, translation",
         "embedding": "semantic index",
+        "short_text": "short translation and rewriting",
         "transcription": "recording transcription"
       }
     },
@@ -261,7 +263,10 @@
       "server_not_allowed": "Your organization has not enabled this on the server; running on this device",
       "strategy_local": "“Run it where first” is set to local first; this runs on this device first",
       "strategy_local_only": "“Run it where first” is set to local only; nothing goes to the server",
-      "strategy_local_unavailable": "No local model is available. Currently running on the server."
+      "strategy_local_unavailable": "No local model is available. Currently running on the server.",
+      "task_local": "“AI execution preference” is set to by task; this runs on this device first",
+      "task_local_unavailable": "No local model is available; this currently runs on the server",
+      "index_on_server": "This vault’s semantic index was built on the server, so the server keeps producing it. You can switch to this device and rebuild under Note vault › Semantic index"
     },
     "switch": "Change",
     "handover": {
@@ -269,6 +274,12 @@
       "body": "These capabilities still use your selected local models. Switch them to the server?",
       "accept": "Hand over to server",
       "keep": "Leave unchanged"
+    },
+    "transcription_offer": {
+      "title": "Use cloud transcription?",
+      "body": "Audio is uploaded to the server for transcription, which is usually faster and more accurate. If you leave it off, transcription stays on this device. It applies to transcription after you stop recording and to later recordings; you can change it any time under Settings › AI services.",
+      "accept": "Use cloud transcription (recommended)",
+      "keep": "Keep using this device"
     },
     "summary": {
       "server": "{{where}}: {{names}}",
@@ -286,12 +297,12 @@
     "llm_cost_per_million_tokens_desc": "Estimates only, separate from actual bills.",
     "remote_asr_enabled": "Server-side transcription",
     "remote_asr_enabled_aliases": "upload cloud transcription consent",
-    "remote_asr_enabled_desc": "Allows audio uploads for transcription; turning it off keeps audio processing on this device."
+    "remote_asr_enabled_desc": "Recommended: usually faster and more accurate. Allows audio uploads for transcription; turning it off keeps audio processing on this device."
   },
   "ai": {
     "route_strategy": "AI execution preference",
     "route_strategy_aliases": "compute where ai runs cloud offline routing",
-    "route_strategy_desc": "Sets the preferred execution location when both the device and server are available.",
+    "route_strategy_desc": "Sets the preferred execution location when both the device and server are available. “By task” runs short translation and rewriting on this device first, and sends chat and long text to the server.",
     "assignment": {
       "default_llm": "Default conversation model",
       "realtime_llm": "Translation & real-time model",
@@ -609,6 +620,7 @@
   "option": {
     "ai": {
       "route_strategy": {
+        "by_task": "By task (short text here, the rest on the server)",
         "cloud_first": "Server first",
         "local_first": "Local first (stop if it can't run here)",
         "local_first_fallback": "Local first, server when needed",
@@ -807,6 +819,13 @@
     }
   },
   "models": {
+    "embed_switch": {
+      "title": "Change the embedding model?",
+      "rebuild": "The semantic index will be rebuilt: {{count}} notes will be re-processed in the background. Semantic retrieval is weaker until it finishes; keyword search keeps working.",
+      "leaves_device": "The new model runs on the server: note text is sent there to build the index, and each question is sent too.",
+      "confirm": "Change",
+      "cancel": "Cancel"
+    },
     "title": "Model library",
     "storage_root": "Model storage location",
     "relocate": {
@@ -1221,6 +1240,14 @@
     "distill_mode": "Chat knowledge note",
     "distill_mode_desc": "After a chat ends (when you start a new one), turn it into a knowledge note in your vault."
   },
+  "memory": {
+    "enabled": "Use memory in chat",
+    "enabled_desc": "Chat includes the preferences and facts from your “About me” page; each answer shows which ones were used. This page syncs with your vault, and sync is not end-to-end encrypted.",
+    "translate": "Use names and projects in translation",
+    "translate_desc": "When on, translation sends the entries under “People & projects” on your memory page as a list of names to keep as written. Preferences and facts about you are not sent.",
+    "voice_input": "Use names and projects in voice input",
+    "voice_input_desc": "When on, voice input passes the entries under “People & projects” on your memory page to recognition and polishing as name hints, so names come out right. Preferences and facts about you are not sent."
+  },
   "speech": {
     "rate": "Reading speed",
     "highlight": "Reading highlight",
@@ -1399,7 +1426,13 @@
     },
     "currentModel": "Current embedding model: {{model}}",
     "openAssignment": "Open model assignment",
-    "openModels": "Download"
+    "openModels": "Download",
+    "serverHint": "Embeddings run on the server: building the index sends your note text to the server.",
+    "switchToLocal": "Switch to this device and rebuild",
+    "switchToLocalHint": "This vault’s index was built on the server. An embedding model is installed here, so this device can produce it instead; new and edited notes then stop going to the server.",
+    "switchToLocalTitle": "Move the semantic index to this device and rebuild?",
+    "switchToLocalBody": "{{notes}} notes will be re-embedded on this device, about {{eta}}. You can cancel any time and continue later. The server-built vectors are removed first, so search is keyword-only until the rebuild finishes.",
+    "switchToLocalConfirm": "Switch and rebuild"
   },
   "compute": {},
   "trust": {
@@ -1459,6 +1492,7 @@
     "ingest_mode_desc": "Prepare additions for related topics. Evidence pages require confirmation; legacy topics receive additions automatically.",
     "semantic": "Semantic retrieval",
     "semantic_desc": "Adds semantic matching to keyword search; uses keyword search when a local embedding model is missing.",
+    "semantic_server_asked_for": "Vector space already asked about building the semantic index on the server",
     "checkup_reminder": "Deep checkup reminders",
     "checkup_reminder_desc": "Remind you to review the knowledge base every two weeks. Does not run AI automatically."
   },

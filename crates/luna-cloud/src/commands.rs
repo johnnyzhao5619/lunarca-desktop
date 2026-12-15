@@ -32,11 +32,9 @@ pub struct CloudState(pub Arc<CloudClient>);
 /// 保存对话框（装配方注入，见 [`crate::init`]）：账户数据导出用。
 pub struct ExportPickerState(pub ExportDestinationPicker);
 
-/// 这台服务端的全部签名目录（托管状态；ADR-017：一套基础设施、三份目录）。
+/// 这台服务端的全部签名目录（ADR-017）。
 ///
 /// **成组的动作只在这里写一次**：换服务端、换钥重钉、按受众重选、按龄刷新、用户的「刷新目录」。
-/// 此前两份目录在五处被逐个点名，加第三份时漏掉任何一处，表现都是上一台服务端（或旧身份）的
-/// 内容静默继续生效，而没有任何东西会报错。
 ///
 /// - `models`：本地模型目录（M3 / ADR-145），条目由 `luna-model-catalog` 宽松解析；
 /// - `prompts`：能力提示词目录（ADR-050）。模板正文是**运营侧产品配置**，但「此刻生效的是哪一版、
@@ -53,6 +51,7 @@ pub struct Catalogs {
     pub prompts: Arc<CatalogClient<luna_core::CapabilityPromptSet>>,
     pub themes: Arc<CatalogClient<serde_json::Value>>,
     pub templates: Arc<CatalogClient<serde_json::Value>>,
+    pub calendar: Arc<CatalogClient<serde_json::Value>>,
 }
 
 impl Catalogs {
@@ -62,6 +61,7 @@ impl Catalogs {
         self.prompts.reconfigure(api_base.to_owned(), pubkey);
         self.themes.reconfigure(api_base.to_owned(), pubkey);
         self.templates.reconfigure(api_base.to_owned(), pubkey);
+        self.calendar.reconfigure(api_base.to_owned(), pubkey);
     }
 
     /// 同一台服务端换了身份（本桶就地清零），见 [`CatalogClient::reset_for_repin`]。
@@ -70,6 +70,7 @@ impl Catalogs {
         self.prompts.reset_for_repin();
         self.themes.reset_for_repin();
         self.templates.reset_for_repin();
+        self.calendar.reset_for_repin();
     }
 
     /// 受众变了（界面语言），对缓存重选一次变体，见 [`CatalogClient::reselect`]。
@@ -78,6 +79,7 @@ impl Catalogs {
         self.prompts.reselect();
         self.themes.reselect();
         self.templates.reselect();
+        self.calendar.reselect();
     }
 
     /// 自发的那条：超龄才真的拉，失败只留状态。
@@ -86,6 +88,7 @@ impl Catalogs {
         let _ = self.prompts.refresh_if_stale(max_age_secs).await;
         let _ = self.themes.refresh_if_stale(max_age_secs).await;
         let _ = self.templates.refresh_if_stale(max_age_secs).await;
+        let _ = self.calendar.refresh_if_stale(max_age_secs).await;
     }
 
     /// 无条件拉全部，返回**模型目录**的状态（调用方再按自己关心的那几份各自判）。
@@ -94,10 +97,10 @@ impl Catalogs {
     /// 严格本地模式 → [`CloudError::StrictLocalBlocked`]（全部在发请求前被拦下）。
     pub async fn refresh(&self) -> Result<CatalogStatusDto, CloudError> {
         let models = self.models.refresh().await;
-        // 另两份没有界面事实要随这个按钮报，结果如实忽略，但**不跳过它们**——跳过就等于永远刷不到。
         let _ = self.prompts.refresh().await;
         let _ = self.themes.refresh().await;
         let _ = self.templates.refresh().await;
+        let _ = self.calendar.refresh().await;
         models
     }
 
@@ -119,6 +122,7 @@ impl Catalogs {
             &self.prompts.status(),
             &self.themes.status(),
             &self.templates.status(),
+            &self.calendar.status(),
         ]
         .iter()
         .any(|status| rejected_signature(status.last_error.as_deref()));
@@ -623,6 +627,9 @@ pub async fn fetch_entitlements(
     }
     if client.billing_standing() != standing_before {
         observer.notify(AccountChange::BillingStanding);
+    }
+    if client.verified_lease().is_some() {
+        observer.notify(AccountChange::Lease);
     }
     Ok(dto)
 }

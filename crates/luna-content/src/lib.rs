@@ -9,6 +9,7 @@
 //! 基座不知道条目长什么样：解析与校验由调用方按域传进来（主题包、模板包各有自己的类型，
 //! PRD-13 §1.8 禁止统一条目表）。
 
+pub mod calendar;
 mod install;
 mod layered;
 mod store;

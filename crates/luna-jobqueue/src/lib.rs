@@ -38,6 +38,7 @@ mod realtime_translate;
 
 pub use chat_session::{
     ChatContext, ChatSession, ChatSessionConfig, ChatSessionError, ChatTurn, ChatTurnOutcome,
+    TransientContext,
 };
 pub use queue::{
     AdmissionCapacity, AsrLoadGauge, JobHandle, JobQueue, JobSink, NoopUsageSink, UsageSink,

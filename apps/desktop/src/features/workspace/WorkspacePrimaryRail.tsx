@@ -1,5 +1,5 @@
 /**
- * 活动栏（rail，PRD-07-057 ①）：常驻纯图标条，只切换稳定对象空间。
+ * 活动栏（rail，PRD-07-057 ①）：常驻纯图标条，空间切换与工具启动分开（PRD-07-073）。
  *
  * 内容空间在上、系统维护区贴底（PRD-07-002b）；可发现性由三态高亮 + hover 悬浮标签
  * （flyout）+ tooltip 补偿——它恒为图标条，不引入汉堡菜单或"展开成文字"模式。
@@ -13,6 +13,7 @@ import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEve
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
+  CalendarIcon,
   CaptionsIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -90,6 +91,8 @@ export interface WorkspacePrimaryRailProps {
   onSelect: (space: WorkspaceSpace) => void;
   /** 右键「从侧栏隐藏 / 显示已隐藏的空间」——判定与落盘在 Rust，这里只派发。 */
   onSetVisible: (space: WorkspaceSpace, visible: boolean) => void;
+  /** PRD-07-073：只启动工具，不改变选中空间。 */
+  onOpenCalendar?: () => void;
   /** 拖拽排序落点（PRD-07-003 就地入口）：整条可见顺序一次交给 Rust compare-and-set。 */
   onReorder: (expected: readonly WorkspaceSpace[], ordered: readonly WorkspaceSpace[]) => void;
 }
@@ -110,6 +113,7 @@ interface RailSpacesProps {
   onSelect: (space: WorkspaceSpace) => void;
   /** 一格的右键菜单条目；`null` = 这一格没有右键动作（系统区、锚点）。 */
   onItemContextMenu: (event: ReactMouseEvent, item: RailItem) => void;
+  onOpenCalendar?: () => void;
   /** 给了才可拖（内容区）；系统区（回收站 / 设置）没有顺序可言。 */
   onReorder?: (expected: readonly WorkspaceSpace[], ordered: readonly WorkspaceSpace[]) => void;
 }
@@ -127,6 +131,7 @@ function RailSpaces({
   badges,
   onSelect,
   onItemContextMenu,
+  onOpenCalendar,
   onReorder,
 }: RailSpacesProps) {
   const { t } = useTranslation("workspace");
@@ -228,6 +233,21 @@ function RailSpaces({
           </Fragment>
         );
       })}
+      {onOpenCalendar && (
+        <button
+          type="button"
+          className="luna-workspace__rail-btn"
+          aria-label={t("calendar.full")}
+          title={t("calendar.full")}
+          onPointerEnter={(event) => showFlyout(event.currentTarget, t("calendar.full"))}
+          onPointerLeave={() => setFlyout(null)}
+          onFocus={(event) => showFlyout(event.currentTarget, t("calendar.full"))}
+          onBlur={() => setFlyout(null)}
+          onClick={() => { setFlyout(null); onOpenCalendar(); }}
+        >
+          <CalendarIcon />
+        </button>
+      )}
       {/* 尾部落区：占满活动栏余下的空白，表示"放到最后"；只在可排序的这一段渲染。 */}
       {onReorder ? (
         <span
@@ -255,6 +275,7 @@ export function WorkspacePrimaryRail({
   badges,
   onSelect,
   onSetVisible,
+  onOpenCalendar,
   onReorder,
 }: WorkspacePrimaryRailProps) {
   const { t } = useTranslation("workspace");
@@ -280,7 +301,7 @@ export function WorkspacePrimaryRail({
    * 只渐隐不够：被遮的常是格与格之间的留白，图标本身没淡（真机 2026-10-06）。
    */
   const listRef = useRef<HTMLElement>(null);
-  const primaryKey = primary.map((item) => item.space).join(",");
+  const primaryKey = primary.map((item) => item.space).join(",") + (onOpenCalendar ? ",calendar" : "");
   const edges = useScrollEdges(listRef, [primaryKey]);
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
@@ -369,6 +390,7 @@ export function WorkspacePrimaryRail({
           badges={badges}
           onSelect={onSelect}
           onItemContextMenu={openItemMenu}
+          onOpenCalendar={onOpenCalendar}
           onReorder={onReorder}
         />
       </nav>

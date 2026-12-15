@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Manager as _};
+use tauri::AppHandle;
+#[cfg(feature = "voice-clone")]
+use tauri::Manager as _;
 use tauri_specta::Event;
 
 pub use plan::{detect_sample, plan_speech, SpeechSegment};
@@ -407,6 +409,9 @@ fn emit(app: &AppHandle, snapshot: &TtsStateChanged) {
 /// 只在合成器真的停下之后调用：暂停 / 停止在主线程执行完平台调用之后，读完在最后一句的
 /// 完成回调里——绝不在派发之前，否则克隆声会和朗读的尾音叠在一起。
 fn confirm_tts_silent(app: &AppHandle) {
+    #[cfg(not(feature = "voice-clone"))]
+    let _ = app;
+    #[cfg(feature = "voice-clone")]
     if let Some(runtime) = app.try_state::<crate::voice_clone::VoiceCloneRuntime>() {
         runtime.system_tts_stopped();
     }
@@ -414,8 +419,15 @@ fn confirm_tts_silent(app: &AppHandle) {
 
 /// 系统朗读开始 / 继续之前问发声仲裁者；`false` = 此刻不许朗读（训练录音进行中）。
 fn admit_system_tts(app: &AppHandle) -> bool {
-    app.try_state::<crate::voice_clone::VoiceCloneRuntime>()
-        .is_none_or(|runtime| runtime.begin_system_tts().is_ok())
+    #[cfg(feature = "voice-clone")]
+    return app
+        .try_state::<crate::voice_clone::VoiceCloneRuntime>()
+        .is_none_or(|runtime| runtime.begin_system_tts().is_ok());
+    #[cfg(not(feature = "voice-clone"))]
+    {
+        let _ = app;
+        true
+    }
 }
 
 // —— 平台驱动（主线程编排；非 macOS 为诚实空实现，配合 `available()==false`）——

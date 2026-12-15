@@ -79,6 +79,16 @@ describe("命令面板（PRD-07-041）", () => {
     expect(ctx.createNewNote).toHaveBeenCalledTimes(1);
   });
 
+  it("仅在日历可用时显示打开日历的命令", () => {
+    open(false);
+    expect(screen.queryByText("打开日历")).toBeNull();
+    cleanup();
+    const openCalendar = vi.fn();
+    open(false, context({ openCalendar }));
+    fireEvent.click(screen.getByText("打开日历"));
+    expect(openCalendar).toHaveBeenCalledOnce();
+  });
+
   it("所属应用未启用的空间不列「前往」（ADR-165 ④），启用了就列", () => {
     open(false, context(), new Set<CommandSpace>(["creator"]));
     expect(screen.queryByText("前往：创作")).toBeNull();

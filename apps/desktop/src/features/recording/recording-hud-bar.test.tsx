@@ -6,7 +6,7 @@
 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 vi.mock("../../hooks/use-hud-window-auto-grow", () => ({ useHudWindowAutoGrow: () => {} }));
@@ -23,7 +23,7 @@ vi.mock("./use-recording", async (importOriginal) => {
   return { ...actual, useRecording: () => controller };
 });
 
-import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
+import { commandMock, emitEvent, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { NAVIGATE_EVENT } from "../../lib/navigate";
 import { RecordingHud } from "./RecordingHud";
@@ -80,6 +80,19 @@ describe("录音控制条", () => {
     expect(screen.getByText(t("recording:action.start"))).toBeTruthy();
     expect(view.container.querySelector(".luna-rec-hud__config-summary")).not.toBeNull();
     expect(view.container.querySelector(".luna-rec-hud__timer")).toBeNull();
+  });
+
+  it("预约倒计时只显示跳过，按本场标识取消，不发起采音", async () => {
+    controller = fakeRecording("idle");
+    setCommandReply("calendarSkipCountdown", { status: "ok", data: null });
+    render(withI18n(createElement(RecordingHud)));
+    await act(async () => emitEvent("meetingCountdown", { session: "scheduled", seconds: 8 }));
+    expect(screen.getByText(t("recording:countdown.starts", { seconds: 8 }))).toBeTruthy();
+    fireEvent.click(screen.getByText(t("recording:countdown.skip")));
+    expect(commandMock("calendarSkipCountdown")).toHaveBeenCalledWith("scheduled");
+    expect(commandMock("recordingStart")).not.toHaveBeenCalled();
+    await act(async () => emitEvent("meetingCountdown", null));
+    expect(screen.queryByText(t("recording:countdown.skip"))).toBeNull();
   });
 
   it("录音中：计时占身份位，暂停 / 书签 / 停止在同一行，停止是中性强调", () => {

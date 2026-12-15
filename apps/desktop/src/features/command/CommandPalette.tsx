@@ -80,6 +80,7 @@ export function CommandPalette({
       .filter((command) => !(command.space && unavailableSpaces.has(command.space)))
       .filter((command) => !command.needsCreatorProject || hasCreatorProject)
       .filter((command) => !command.needsActiveNote || hasActiveEditor)
+      .filter((command) => !command.needsCalendar || context.openCalendar)
       .map((command): PaletteItem => {
         const title = t(command.titleKey);
         const shortcut = commandShortcut(command, bindings);

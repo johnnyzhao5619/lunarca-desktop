@@ -62,6 +62,7 @@ export interface CommandContext {
    * 命令面板是既有的非导航入口，用它（对标 VS Code 的 Help → Welcome）。
    */
   openOverview: () => void;
+  openCalendar?: () => void;
   /** 创作：新建视频项目 / 新建灵感 / 打开灵感库（与侧栏、看板同一条实现）。 */
   createCreatorProject: () => void;
   createSwipe: () => void;
@@ -86,6 +87,7 @@ export type WorkspaceCommandId =
   | "new_tab"
   | "reopen_closed_tab"
   | "open_overview"
+  | "open_calendar"
   | "creator_new_project"
   | "creator_new_swipe"
   | "creator_swipe_library"
@@ -115,6 +117,7 @@ export interface CommandDefinition {
   needsCreatorProject?: true;
   /** 只在有一篇打开着的笔记时有意义（「在提词器中打开这篇」）：没有时命令面板不列。 */
   needsActiveNote?: true;
+  needsCalendar?: true;
   run: (context: CommandContext) => void;
 }
 
@@ -147,6 +150,13 @@ export const COMMAND_SPACES: readonly CommandSpace[] = [
 ];
 
 export const COMMANDS: readonly CommandDefinition[] = [
+  {
+    id: "open_calendar",
+    titleKey: "command:open_calendar.title",
+    scope: "workspace",
+    needsCalendar: true,
+    run: (context) => context.openCalendar?.(),
+  },
   {
     id: "quick_switcher",
     titleKey: "command:quick_switcher.title",

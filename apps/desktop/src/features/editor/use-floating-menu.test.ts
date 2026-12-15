@@ -13,6 +13,7 @@ function result(output = ""): FloatingMenuResult {
     truncatedChars: null,
     meta: null,
     chunkProgress: null,
+    memory: null,
   };
 }
 

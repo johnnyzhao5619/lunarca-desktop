@@ -25,7 +25,7 @@ const SOURCES = import.meta.glob(
   },
 ) as Record<string, string>;
 
-const LOCALES = import.meta.glob(["./locales/*/*.json", "../../../../packages/*/src/locales/*/*.json"], { eager: true }) as Record<
+const LOCALES = import.meta.glob(["./locales/*/*.json", "../features/*/locales/*/*.json", "../../../../packages/*/src/locales/*/*.json"], { eager: true }) as Record<
   string,
   { default: Record<string, unknown> }
 >;
@@ -48,7 +48,10 @@ function bundles(): Map<string, Map<string, Set<string>>> {
     if (!out.has(locale!)) {
       out.set(locale!, new Map());
     }
-    out.get(locale!)!.set(ns!, new Set(flatten(mod.default, "")));
+    // 功能自带的词条并进同名命名空间（与 feature-locales.ts 的运行时合并同一口径）。
+    const keys = out.get(locale!)!.get(ns!) ?? new Set<string>();
+    for (const key of flatten(mod.default, "")) keys.add(key);
+    out.get(locale!)!.set(ns!, keys);
   }
   return out;
 }

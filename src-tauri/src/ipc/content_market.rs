@@ -55,6 +55,7 @@ pub(crate) fn split_banned<T>(
 pub enum ContentCatalogDto {
     Themes,
     Templates,
+    Calendar,
 }
 
 /// 一份目录这次刷新的结果 → 「查没查成」（**纯函数**）。刷新失败在目录状态机里**不是 Err**（进 `Rejected`、沿用缓存，
@@ -68,6 +69,7 @@ fn check_outcome(catalog: ContentCatalogDto, last_error: Option<&str>) -> Result
             match catalog {
                 ContentCatalogDto::Themes => "themes",
                 ContentCatalogDto::Templates => "templates",
+                ContentCatalogDto::Calendar => "calendar",
             }
         )),
     }
@@ -125,8 +127,20 @@ pub(crate) async fn check_content_updates(
             let client = match catalog {
                 ContentCatalogDto::Themes => &clients.themes,
                 ContentCatalogDto::Templates => &clients.templates,
+                ContentCatalogDto::Calendar => &clients.calendar,
             };
-            check_outcome(*catalog, client.status().last_error.as_deref())
+            check_outcome(*catalog, client.status().last_error.as_deref())?;
+            if *catalog == ContentCatalogDto::Calendar {
+                use luna_content::calendar::PackageStoreError;
+                use luna_content_schema::calendar::CalendarPackageError;
+                crate::calendar_market::check_candidate(&app).map_err(|error| match error {
+                    PackageStoreError::InvalidPackage(CalendarPackageError::IncompatibleHost) => {
+                        "CALENDAR_REQUIRES_HOST_UPDATE".to_owned()
+                    }
+                    _ => "CONTENT_CHECK_FAILED: calendar:publisher".to_owned(),
+                })?;
+            }
+            Ok(())
         }),
         Err(luna_cloud::CloudError::StrictLocalBlocked) => Err("STRICT_LOCAL_BLOCKED".to_owned()),
         Err(error) => Err(format!("CONTENT_CHECK_FAILED: {error}")),
@@ -141,7 +155,11 @@ mod tests {
     /// 断网真机：此前一律当成功，页上什么也不说），服务端没发布那份目录只是没有更新。说明里带是哪一份目录。
     #[test]
     fn a_check_fails_on_any_rejection_except_an_unpublished_catalog() {
-        for catalog in [ContentCatalogDto::Themes, ContentCatalogDto::Templates] {
+        for catalog in [
+            ContentCatalogDto::Themes,
+            ContentCatalogDto::Templates,
+            ContentCatalogDto::Calendar,
+        ] {
             assert!(check_outcome(catalog, None).is_ok());
             assert!(check_outcome(catalog, Some("no_active_catalog")).is_ok());
         }

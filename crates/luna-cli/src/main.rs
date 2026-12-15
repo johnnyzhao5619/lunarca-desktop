@@ -102,6 +102,9 @@ enum Command {
         /// 以 JSON 一行输出汇总（便于记进基准表）。
         #[arg(long)]
         json: bool,
+        /// 每篇整篇当一个向量、不分块（记忆条目两两判定的阈值标定用：条目是一句话，短于分块下限）。
+        #[arg(long)]
+        whole: bool,
     },
     /// 目录条目的评测证据（ADR-145 ⑤）：用随包引擎与应用真实的提示词跑固定评测集，输出报告
     /// JSON（不含模型输出原文），在管理台上传给本地模型目录的生效闸。服务端用同一判据重算。
@@ -394,6 +397,7 @@ async fn main() -> ExitCode {
             hard_chars,
             batch,
             json,
+            whole,
         } => {
             bench_embed(
                 BenchEmbedModel {
@@ -403,8 +407,11 @@ async fn main() -> ExitCode {
                 },
                 corpus,
                 eval,
-                target_chars,
-                hard_chars,
+                BenchChunking {
+                    target_chars,
+                    hard_chars,
+                    whole,
+                },
                 batch,
                 json,
             )
@@ -775,6 +782,13 @@ struct BenchEmbedModel {
     resources: Option<PathBuf>,
 }
 
+/// `luna bench-embed` 怎么切语料：覆盖分块字数，或整篇当一个向量（`whole`）。
+struct BenchChunking {
+    target_chars: Option<usize>,
+    hard_chars: Option<usize>,
+    whole: bool,
+}
+
 /// profile 键 → 目录里的嵌入 GGUF 条目（取它的角色与上下文；映射与应用同一处）。
 fn embed_catalog_entry(profile_key: &str) -> Option<&'static luna_model_catalog::ModelEntry> {
     luna_model_catalog::bundled().iter().find(|entry| {
@@ -789,11 +803,15 @@ async fn bench_embed(
     target: BenchEmbedModel,
     corpus: PathBuf,
     eval: Option<PathBuf>,
-    target_chars: Option<usize>,
-    hard_chars: Option<usize>,
+    chunking: BenchChunking,
     batch: usize,
     json: bool,
 ) -> ExitCode {
+    let BenchChunking {
+        target_chars,
+        hard_chars,
+        whole,
+    } = chunking;
     use luna_core::EmbeddingPurpose;
     use luna_provider::{EmbedHttpConfig, EmbedHttpProvider};
     use luna_vault::{VectorMatrix, VectorRow};
@@ -874,6 +892,17 @@ async fn bench_embed(
         // ── 建库 ──
         let mut rows: Vec<(VectorRow, String)> = Vec::new();
         for (rel, text) in &notes {
+            if whole {
+                rows.push((
+                    VectorRow {
+                        path: rel.clone(),
+                        chunk_seq: 0,
+                        line_start: 1,
+                    },
+                    text.trim().to_owned(),
+                ));
+                continue;
+            }
             for chunk in luna_vault::chunk_note(text, policy) {
                 rows.push((
                     VectorRow {
@@ -961,6 +990,8 @@ async fn bench_embed(
             .near_duplicate_threshold
             .unwrap_or(luna_vault::NEAR_DUPLICATE_THRESHOLD);
         let mut dup_correct = 0usize;
+        // 每对的最高余弦（只有路径与分数、没有正文）：给阈值标定用，D4 记忆条目对同一做法。
+        let mut pair_cosines = Vec::new();
         for pair in &eval.duplicates {
             let best = vectors_by_row
                 .iter()
@@ -975,6 +1006,12 @@ async fn bench_embed(
             if (best >= threshold) == pair.duplicate {
                 dup_correct += 1;
             }
+            pair_cosines.push(serde_json::json!({
+                "a": pair.a,
+                "b": pair.b,
+                "duplicate": pair.duplicate,
+                "cosine": best,
+            }));
         }
         let dup_accuracy = (!eval.duplicates.is_empty())
             .then(|| dup_correct as f64 / eval.duplicates.len() as f64);
@@ -1002,6 +1039,7 @@ async fn bench_embed(
                     "mrr": mrr,
                     "near_duplicate_accuracy": dup_accuracy,
                     "near_duplicate_threshold": threshold,
+                    "pair_cosines": pair_cosines,
                 })
             );
             break 'run ExitCode::SUCCESS;

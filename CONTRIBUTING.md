@@ -19,11 +19,14 @@ node scripts/dev.mjs            # 启动开发环境（自动躲开被占端口�
 
 Rust 版本由 `rust-toolchain.toml` 钉死，Node 版本由 `.nvmrc` 钉死——**不要绕过它们**，环境漂移的代价由所有人分摊。
 
+运行原生 Rust 测试前，[安装 cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)。最低版本由 [`.config/nextest.toml`](.config/nextest.toml) 声明。
+
 ## 提交前必须自检
 
-维护者合入前会跑同一套门禁，本地先跑一遍能省一个来回：
+维护者合入前会跑同一套门禁，本地先跑一遍能省一个来回。在仓库根目录执行；桌面前端先构建 `dist`，供 Tauri 编译：
 
 ```bash
+npm --prefix apps/desktop run build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace --profile ci  # CI 用的命令（需安装 cargo-nextest）
@@ -32,12 +35,18 @@ cargo test --workspace                      # 本地等价命令：不装 nextes
 npm --prefix apps/desktop run typecheck
 npm --prefix apps/desktop run lint
 npm --prefix apps/desktop run lint:css
-npm --prefix apps/desktop run build
+npm --prefix apps/desktop run test
 npm --prefix packages/editor-core run lint
 npm --prefix packages/editor-core run typecheck
 npm --prefix packages/editor-core run test
 npm --prefix packages/lint-config run lint
 npm --prefix packages/lint-config run typecheck
+```
+
+同步逻辑改动还要跑一万种子模拟：
+
+```bash
+cargo test -p luna-sync --release -- --ignored ten_thousand_seeds
 ```
 
 网页与共享包的改动还需按 [README](README.md#快速开始) 准备 WASM 工具链并生成绑定，再执行以下命令。

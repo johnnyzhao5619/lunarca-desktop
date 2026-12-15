@@ -17,6 +17,7 @@
 
 .luna-chat:not([data-panel="true"]) > .luna-chat__header,
 .luna-chat:not([data-panel="true"]) > .luna-chat__body,
+.luna-chat:not([data-panel="true"]) > .luna-chat-memory-card,
 .luna-chat:not([data-panel="true"]) > .luna-chat__composer {
   inline-size: 100%;
   max-inline-size: 820px;
@@ -637,6 +638,14 @@
   font-size: var(--font-size-xs);
 }
 
+.luna-chat-sources__flag-action {
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 .luna-chat-sources__panel {
   display: flex;
   flex-direction: column;
@@ -902,3 +911,81 @@
 }
 
 /* Markdown 渲染 的样式已按 TDD-15 §3.3a 归位到 components/markdown.css。 */
+
+/* 记忆的预览 / 回执卡（PRD-16-069/070）：坐在输入框正上方——它是这一次输入的结果。 */
+.luna-chat-memory-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  margin-block-start: var(--space-2);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.luna-chat-memory-card__title {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.luna-chat-memory-card__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--color-text-secondary);
+}
+
+.luna-chat-memory-card__text {
+  resize: vertical;
+  color: var(--color-text-primary);
+}
+
+.luna-chat-memory-card__quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  border-inline-start: var(--border-width-thick) solid var(--color-border-subtle);
+  padding-inline-start: var(--space-2);
+  white-space: pre-wrap;
+}
+
+.luna-chat-memory-card__meta {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.luna-chat-memory-card__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.luna-chat-memory-card__list li,
+.luna-chat-memory-card__list label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.luna-chat-memory-card__item {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.luna-chat-memory-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

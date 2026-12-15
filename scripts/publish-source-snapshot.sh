@@ -12,14 +12,13 @@ set -euo pipefail
 # 两边才是同一份源码。顺序：先推本快照，再上传安装包（vps-edge 的 publish-lunarca-release.sh 会核对
 # 公开仓上有没有这个版本的标签、标签里记的开发仓提交与安装包是否一致）。
 #
-# 做法：把那个提交的树减去排除清单（临时索引 read-tree → rm --cached → write-tree，确定性），
+# 做法：scripts/public-tree.sh 把那个提交的树减去排除清单（确定性），
 # 用 git commit-tree 造快照提交，父提交是公开仓上一个快照。其余文件的 blob 原样复用，所以任何人拿
 # 开发仓提交按同一份清单重算都得到同一棵树；推送只带走快照链上可达的对象，开发仓历史一个提交也不会出去。标签 v<版本> 只推到远端，不在本仓建（本仓有同名的内部标签）。
 
 DEFAULT_REMOTE="https://github.com/johnnyzhao5619/lunarca-desktop.git"
 SNAPSHOT_REF="refs/source-snapshot/main"
 TRAILER="Source-Commit"
-EXCLUDE_FILE="scripts/public-snapshot-exclude.txt"
 
 usage() {
   echo "usage: $0 <版本> [<开发仓提交>] [--dry-run] [--remote <地址>]" >&2
@@ -58,22 +57,8 @@ TAG="v$VERSION"
 CONF_VERSION="$("${G[@]}" show "$COMMIT:src-tauri/tauri.conf.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
 [[ "$CONF_VERSION" == "$VERSION" ]] || fail "提交 ${COMMIT:0:12} 的 tauri.conf.json 版本是 $CONF_VERSION，不是 $VERSION"
 
-# 2. 公开的那棵树：开发仓提交的树减去排除清单（清单取自同一个提交，不读工作树）
-EXCLUDE_TEXT="$("${G[@]}" show "$COMMIT:$EXCLUDE_FILE" 2>/dev/null)" || fail "提交 ${COMMIT:0:12} 里没有 $EXCLUDE_FILE"
-EXCLUDES=()
-while IFS= read -r line; do
-  line="${line%%#*}"; line="${line%"${line##*[![:space:]]}"}"
-  [[ -z "$line" ]] || EXCLUDES+=("$line")
-done <<<"$EXCLUDE_TEXT"
-INDEX="$(mktemp)"
-trap 'rm -f "$INDEX"' EXIT
-GIT_INDEX_FILE="$INDEX" "${G[@]}" read-tree "$COMMIT"
-for path in "${EXCLUDES[@]}"; do
-  # 清单里写了却已不存在的路径说明清单陈旧了：停下改清单，免得以为排除了其实早改名漏出去
-  [[ -n "$(GIT_INDEX_FILE="$INDEX" "${G[@]}" ls-files -- "$path")" ]] || fail "$EXCLUDE_FILE 里的 $path 在提交里不存在：清单陈旧"
-  GIT_INDEX_FILE="$INDEX" "${G[@]}" rm -r --cached --quiet -- "$path"
-done
-TREE="$(GIT_INDEX_FILE="$INDEX" "${G[@]}" write-tree)"
+# 2. 公开的那棵树：开发仓提交的树减去排除清单（scripts/public-tree.sh，清单取自同一个提交，不读工作树）
+TREE="$("$ROOT_DIR/scripts/public-tree.sh" "$COMMIT")"
 
 # 3. 发出去之前查一遍内容：私钥、常见云凭据、超大文件。命中就停，查清再发——公开仓推上去就收不回。
 SECRET_PATTERN='BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9]{20,}|(sk|rk)_live_[A-Za-z0-9]{20,}'
@@ -83,7 +68,7 @@ if hits="$("${G[@]}" grep -nIE "$SECRET_PATTERN" "$TREE" -- . 2>/dev/null)"; the
 fi
 big="$("${G[@]}" ls-tree -r -l "$TREE" | awk '$4 > 20*1024*1024 {print $4, $5}')"
 [[ -z "$big" ]] || { printf '%s\n' "$big" >&2; fail "快照里有超过 20 MiB 的文件（见上）：大文件应走构建时下载，不进源码"; }
-ok "内容核查通过：$("${G[@]}" ls-tree -r "$TREE" | wc -l | tr -d ' ') 个文件（排除 ${#EXCLUDES[@]} 项），树 ${TREE:0:12}"
+ok "内容核查通过：$("${G[@]}" ls-tree -r "$TREE" | wc -l | tr -d ' ') 个文件，树 ${TREE:0:12}"
 
 # 4. 公开仓现状：上一个快照（第一版时为空）与这个版本的标签
 "${G[@]}" fetch --quiet --no-tags "$REMOTE" "+refs/heads/main:$SNAPSHOT_REF" 2>/dev/null || "${G[@]}" update-ref -d "$SNAPSHOT_REF" 2>/dev/null || true

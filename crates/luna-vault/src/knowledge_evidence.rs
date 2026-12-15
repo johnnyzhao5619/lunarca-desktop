@@ -360,7 +360,7 @@ pub fn render_scoped_topic(
     Ok((format!("# {title}\n\n{}\n", blocks.join("\n\n")), knowledge))
 }
 
-fn escape_markdown_text(text: &str) -> String {
+pub(crate) fn escape_markdown_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for char in text.chars() {
         if matches!(
@@ -469,7 +469,7 @@ pub fn topic_claim_statements(content: &str) -> Result<Vec<TopicClaimStatement>,
     Ok(statements)
 }
 
-fn unescape_markdown_text(text: &str) -> String {
+pub(crate) fn unescape_markdown_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(char) = chars.next() {
@@ -485,7 +485,7 @@ fn unescape_markdown_text(text: &str) -> String {
 }
 
 /// 声明块里一条出处链接指向的库内来源；越界、锚点或非 Markdown 目标不算。
-fn citation_source_path(topic_rel: &str, link: &str) -> Option<String> {
+pub(crate) fn citation_source_path(topic_rel: &str, link: &str) -> Option<String> {
     let decoded = luna_sync_core::links::percent_decode(link);
     (decoded.ends_with(".md") && !decoded.starts_with('/') && !decoded.contains(['#', '?', '\\']))
         .then(|| {
@@ -568,7 +568,7 @@ pub fn unverified_content_lines(body: &str) -> usize {
     count
 }
 
-fn marker_id(line: &str, prefix: &str) -> Option<String> {
+pub(crate) fn marker_id(line: &str, prefix: &str) -> Option<String> {
     let id = line.strip_prefix(prefix)?.strip_suffix(" -->")?;
     Uuid::parse_str(id).ok().map(|parsed| parsed.to_string())
 }

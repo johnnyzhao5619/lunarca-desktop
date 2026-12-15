@@ -291,7 +291,8 @@ pub(crate) fn recording_state(state: tauri::State<'_, AppState>) -> RecordingSta
     state.recording.state()
 }
 
-/// 订阅录音波形电平二进制通道（ADR-011，每帧 [peak, rms] 字节）。
+/// 订阅录音波形电平二进制通道（ADR-011，每帧 [peak, rms] 字节）及预约会话事件。
+/// 仅录音 HUD 接收预约事件，字幕等其他窗口只订阅波形。
 ///
 /// 按调用方**窗口 label** 登记订阅槽（多常驻录音表面并存互不覆盖；同窗重挂载替换）。
 #[tauri::command]
@@ -300,7 +301,11 @@ pub(crate) fn subscribe_recording_levels(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     channel: tauri::ipc::Channel<RawBytes>,
+    scheduled: tauri::ipc::Channel<RecordingEvent>,
 ) -> Result<(), String> {
+    state
+        .recording
+        .subscribe_scheduled_events(window.label(), scheduled)?;
     state
         .recording
         .subscribe_levels(window.label().to_string(), channel)
@@ -320,6 +325,94 @@ pub(crate) fn recording_start(
     confirm_microphone_fallback: bool,
     on_event: tauri::ipc::Channel<RecordingEvent>,
 ) -> Result<RecordingState, String> {
+    start_recording(
+        app,
+        &state,
+        session_id,
+        note_rel,
+        confirm_microphone_fallback,
+        on_event,
+        None,
+    )
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn recording_start_meeting(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    window: tauri::Window,
+    session_id: String,
+    request: crate::calendar::MeetingRecordingRequest,
+    confirm_microphone_fallback: bool,
+    on_event: tauri::ipc::Channel<RecordingEvent>,
+) -> Result<RecordingState, String> {
+    if window.label() != "recording-hud" {
+        return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
+    }
+    let meeting = crate::calendar::recording_request(&app, &state, &request)?;
+    crate::calendar::schedule::cancel_pending(&app, &meeting.id)?;
+    start_recording(
+        app,
+        &state,
+        session_id,
+        String::new(),
+        confirm_microphone_fallback,
+        on_event,
+        Some(meeting),
+    )
+}
+
+pub(crate) fn automatic_mic_ready(state: &AppState) -> bool {
+    let settings = state.settings_snapshot();
+    configured_source(&settings) == RecordingCaptureSource::Mic
+        && super::shell::check_permission(PermissionKind::Microphone).status
+            == PermissionStatus::Granted
+        && !state
+            .vault_switching_flag()
+            .load(std::sync::atomic::Ordering::Acquire)
+        && state
+            .vault_root()
+            .and_then(|root| fs4::available_space(root).ok())
+            .is_some_and(|free| free > capture_tuning(&settings).disk_warn_bytes)
+}
+
+pub(crate) fn start_scheduled(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    session: &str,
+    meeting: crate::calendar::MeetingRecording,
+) -> Result<RecordingState, String> {
+    if crate::calendar::schedule::capture_clock(app, session).is_none() || !meeting.automatic {
+        return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
+    }
+    let started = start_recording(
+        app.clone(),
+        state,
+        session.to_owned(),
+        String::new(),
+        false,
+        state.recording.scheduled_channel(),
+        Some(meeting),
+    )?;
+    if !started.session_open() {
+        return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
+    }
+    crate::show_recording_hud(app);
+    Ok(started)
+}
+
+fn start_recording(
+    app: tauri::AppHandle,
+    state: &AppState,
+    session_id: String,
+    note_rel: String,
+    confirm_microphone_fallback: bool,
+    on_event: tauri::ipc::Channel<RecordingEvent>,
+    meeting: Option<crate::calendar::MeetingRecording>,
+) -> Result<RecordingState, String> {
+    let meeting_recording = meeting.is_some();
+    let automatic = meeting.as_ref().is_some_and(|m| m.automatic);
     // 录音格式 + 转写语种 + 设备 + 转写开关（设置驱动，去硬编码/去死键）：
     // 当前仅 WAV 实现；语种 "auto" = 自动检测；设备空串 = 系统默认。
     let settings = state.settings_snapshot();
@@ -328,14 +421,55 @@ pub(crate) fn recording_start(
     let preflight = audio_preflight(source, microphone, system_audio_preparation(&app));
     let capture_source = source_for_recording(source, &preflight, confirm_microphone_fallback)?;
     let microphone_fallback = capture_source != source;
-    state.ensure_asr_provider_ready(&app)?;
+    if automatic
+        && (source != RecordingCaptureSource::Mic
+            || microphone_fallback
+            || microphone != PermissionStatus::Granted)
+    {
+        return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
+    }
+    let live = meeting.as_ref().is_none_or(|m| m.live);
+    if !meeting_recording {
+        state.ensure_asr_provider_ready(&app)?;
+    }
+    // 会议实时预览不可用仍保存原始录音，严禁拾取上次会话的 provider。
+    let asr_ready = live && (!meeting_recording || state.ensure_asr_provider_ready(&app).is_ok());
     if microphone_fallback {
         let _ = on_event.send(RecordingEvent::MicrophoneFallback);
     }
 
     // 音频落盘目录 = vault_root/<录音笔记附件目录>（录音音频作为笔记附件，遵循附件位置策略，
     // 与粘贴/图片附件同源；不再散落在录音归档根目录下，PRD-04-030 / PRD-06-012 收口）。
-    let vault_root = state.vault_root();
+    let created = if let Some(meeting) = &meeting {
+        if state.recording.state().session_open() {
+            return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
+        }
+        let title = luna_sync_core::naming::sanitized_file_stem(&meeting.title)
+            .map(|title| format!(" {title}"))
+            .unwrap_or_default();
+        let date = meeting.start.format("%Y-%m-%d %H-%M");
+        let directory = note_type_dir(&settings, NoteType::Recording);
+        let relative = format!("{directory}/Meetings/{date}{title}.md");
+        Some(state.with_vault("recording-hud", |vault| {
+            let doc = super::notes::create_unique_note_from_template(
+                state.copy(),
+                vault,
+                &relative,
+                NoteType::Recording,
+                |_| TemplateVars {
+                    meeting_id: Some(meeting.id.clone()),
+                    ..Default::default()
+                },
+            )?;
+            Ok((vault.root().to_path_buf(), doc))
+        })?)
+    } else {
+        None
+    };
+    let (vault_root, note_rel) = match &created {
+        Some((root, doc)) => (Some(root.clone()), doc.path.clone()),
+        None => (state.vault_root(), note_rel),
+    };
     let asset_dir = media_asset_dir(&settings, &note_rel);
     let audio_dir = vault_root.as_ref().map(|root| root.join(&asset_dir));
     // 落盘容器恒 WAV：FLAC 增量编码器待 spike（TDD-02 §3.5），此前那个「录音格式」设置只有
@@ -344,36 +478,56 @@ pub(crate) fn recording_start(
     // 采集调参（PRD-04 §5 / PRD-09-040）：波形帧率、磁盘预警阈值、滚动切分上限。
     // 三项在注册表登记已久却从未接线（writer/pipeline 只用编译期默认），此处收口。
     let tuning = capture_tuning(&settings);
-    let lang_str = settings
-        .get_str("realtime.transcribe_lang")
-        .filter(|s| !s.trim().is_empty() && s != "auto");
+    let lang_str = live
+        .then(|| {
+            settings
+                .get_str("realtime.transcribe_lang")
+                .filter(|s| !s.trim().is_empty() && s != "auto")
+        })
+        .flatten();
     let lang_hint = lang_str.as_deref().map(luna_core::Lang::from);
     let input_device = settings
         .get_str("recording.input_device")
         .filter(|s| !s.trim().is_empty());
     // 采集源（PRD-04-052）：麦克风 / 系统音频（会议对端声音）。
-    let transcribe_enabled = settings
-        .get_bool("realtime.transcribe_enabled")
-        .unwrap_or(true);
-    // 实时转译（PRD-04-011，TDD-08）：总开关 + 智能双向配置（默认关；语言决策与弹窗翻译同源，
-    // 按句检测源语言解析有效目标，从根上规避「中文语音开转译却仍输出中文」的同语改写）。
-    let translate_enabled = settings
-        .get_bool("realtime.translate_enabled")
-        .unwrap_or(false);
-    // 转译不再传定向 LLM（ADR-083 ⑥）：档位由 `Job::service_class()` 推导，
-    // 路由层按「泳道 → 模型槽位」总映射填 `preferred_provider`，调用点一律不声明。
-    let glossary = load_glossary_entries(&state);
+    let transcribe_enabled = meeting.as_ref().map_or_else(
+        || {
+            settings
+                .get_bool("realtime.transcribe_enabled")
+                .unwrap_or(true)
+        },
+        |m| m.live,
+    );
+    let translate_enabled = meeting.as_ref().map_or_else(
+        || {
+            settings
+                .get_bool("realtime.translate_enabled")
+                .unwrap_or(false)
+        },
+        |m| m.live && m.target.is_some(),
+    );
+    let glossary = if live {
+        load_glossary_entries(state)
+    } else {
+        Vec::new()
+    };
     // 术语表同时喂给 ASR（`initial_prompt` + canonical 兜底）与转译（命中项作强制译法），
     // 一份词典四路注入（PRD-01-017，合成逻辑单一来源 `luna_core::glossary`）。
-    let translate_config = realtime_translate_config(
+    let mut translate_config = realtime_translate_config(
         &settings,
         Arc::clone(&state.detector),
         Arc::from(glossary.clone()),
     );
+    if let Some(target) = meeting.as_ref().and_then(|m| m.target.as_deref()) {
+        translate_config.mode = TargetLangMode::Fixed(Lang::from(target));
+    }
+    let batch_language = batch_transcribe_lang(&settings).map(|lang| lang.to_string());
     // 媒体元数据（MediaRef.model/lang，PRD-04-021/030：对照、二次转写与导出提示）。
     // 起始值 = 本机权重名（服务端档下为 `None`——那时我们还不知道对方会用哪个模型）；
     // 会话中收到 `executed_by` 后由录音循环覆写成如实的那个。
-    let asr_model_name = Arc::new(std::sync::Mutex::new(state.asr_model_display_name()));
+    let asr_model_name = Arc::new(std::sync::Mutex::new(
+        asr_ready.then(|| state.asr_model_display_name()).flatten(),
+    ));
     let asr_model_for_finalize = Arc::clone(&asr_model_name);
 
     let vault_arc = state.vault_arc();
@@ -383,9 +537,14 @@ pub(crate) fn recording_start(
     // 「正在切换 / 尚未选择」是给人读的，不能只发一个码。
     let copy_for_finalize = state.backend_copy_arc();
     let note_rel_clone = note_rel.clone();
+    let meeting_root = created.as_ref().map(|(root, _)| root.clone());
     // 停录后台权威重转写（PRD-04-030）：即时归档用实时预览段，随后对已落盘音频以批量档模型
     // 重转写并覆盖为权威结果（+双语），故 finalize 闭包捕获 app 句柄以派发后台任务。
     let app_for_retr = app.clone();
+    let recording_root = vault_root.clone();
+    let meeting_scope = created
+        .as_ref()
+        .map(|(root, _)| crate::processing_queue::MeetingIntent::scope(&app, root));
     let finalize_fn: crate::recording::FinalizeFn =
         Box::new(move |mut parts, segments, bookmarks| {
             // 会话级模型/语种元数据回填到各分片（单点：finalize 闭包持有设置快照）。
@@ -406,6 +565,12 @@ pub(crate) fn recording_start(
                         switching.load(std::sync::atomic::Ordering::Acquire),
                     )
                 })?;
+                if meeting_root
+                    .as_deref()
+                    .is_some_and(|root| root != vault.root())
+                {
+                    return Err("CALENDAR_VAULT_CHANGED".to_owned());
+                }
                 // 控制器收集的是 `RecordingBookmark`（会话内形态），落盘用 Vault 的 `Bookmark`。
                 let bookmarks: Vec<luna_vault::Bookmark> = bookmarks
                     .into_iter()
@@ -414,7 +579,39 @@ pub(crate) fn recording_start(
                         note: b.note,
                     })
                     .collect();
-                vault
+                let app_state = app_for_retr.state::<AppState>();
+                if recording_root.as_deref() != Some(vault.root()) {
+                    return Err("CALENDAR_VAULT_CHANGED".into());
+                }
+                let intent = meeting
+                    .as_ref()
+                    .filter(|m| m.transcribe && !parts.is_empty())
+                    .map(|m| {
+                        let doc = vault.read(&note_rel_clone).map_err(vault_err)?;
+                        let kind = crate::processing_queue::ProcTaskKind::Retranscribe {
+                            note_rel: note_rel_clone.clone(),
+                            translate_to: m.target.clone(),
+                            meeting: Some(crate::processing_queue::MeetingIntent {
+                                id: m.id.clone(),
+                                scope: meeting_scope.clone().ok_or("CALENDAR_VAULT_CHANGED")??,
+                                preview: luna_vault::Vault::recording_body_fingerprint(
+                                    &doc,
+                                    &segments,
+                                    Some(&bookmarks),
+                                ),
+                                authoritative: None,
+                                audio: parts.iter().map(|p| p.path.clone()).collect(),
+                                organize: m.organize,
+                                language: batch_language.clone(),
+                            }),
+                        };
+                        app_state.processing.prepare_meeting(
+                            vault.root(),
+                            kind,
+                            note_task_label(&note_rel_clone),
+                        )
+                    });
+                let saved = vault
                     .finalize_recording(
                         &note_rel_clone,
                         &parts,
@@ -423,14 +620,35 @@ pub(crate) fn recording_start(
                         // 录音时的实时预览不是权威转写；停录后重转写写回才是（PRD-16-047）。
                         luna_vault::TranscriptAuthority::Preview,
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string());
+                drop(guard);
+                if let Some(Ok(id)) = intent {
+                    if let Err(error) = saved {
+                        app_state.processing.abandon_prepared_write(id);
+                        return Err(error);
+                    }
+                    app_state.processing.mark_written(id)?;
+                    emit_processing_queue(&app_for_retr);
+                    start_processing_worker_if_idle(&app_for_retr);
+                } else {
+                    saved?;
+                    if intent.is_some() {
+                        eprintln!("[calendar] CALENDAR_INTENT_NOT_SAVED");
+                    }
+                }
             }
             // 归档完成 → 触发后台权威重转写（不阻塞归档返回；无批量档模型/无音频则静默跳过）。
-            spawn_post_stop_retranscribe(app_for_retr.clone(), note_rel_clone.clone());
+            if meeting_recording {
+                emit_vault_changed(&app_for_retr, &note_rel_clone, false);
+            } else {
+                spawn_post_stop_retranscribe(app_for_retr.clone(), note_rel_clone.clone());
+            }
             Ok(note_rel_clone.clone())
         });
 
     let options = RecordingStartOptions {
+        automatic,
+        meeting_shell: created.as_ref().map(|(_, doc)| doc.content.clone()),
         session_id,
         purpose: crate::recording::SessionPurpose::Record,
         note_rel,
@@ -449,15 +667,17 @@ pub(crate) fn recording_start(
         translate_config,
         glossary,
         // 流式实时转录所需的 ASR Provider 具体句柄；None = 降级纯录音（无实时转写）。
-        asr_provider: state.asr_provider_handle(),
+        asr_provider: asr_ready.then(|| state.asr_provider_handle()).flatten(),
         asr_model_name,
         finalize_fn,
         // 录音不需要旁听者。
         partial_observer: None,
-        speak_mix: luna_config::apps::is_enabled(
-            &state.settings_snapshot(),
-            crate::voice_clone::APP_ID,
-        ),
+        speak_mix: !meeting_recording
+            && cfg!(feature = "voice-clone")
+            && luna_config::apps::is_enabled(
+                &state.settings_snapshot(),
+                luna_config::apps::VOICE_CLONE_APP.id,
+            ),
     };
 
     let started = state.recording.start(
@@ -467,10 +687,37 @@ pub(crate) fn recording_start(
         app.clone(),
         on_event,
     );
+    if let Some((root, doc)) = created {
+        if started.as_ref().is_ok_and(RecordingState::session_open) {
+            emit_vault_changed(&app, &doc.path, false);
+        } else {
+            discard_meeting_shell(&app, &root, &doc.path, &doc.content);
+        }
+    }
     // 麦克风此刻已被这场会话占住：语音速记与「开始录音」两个创建入口的可用性都变了
     // （TDD-07 §2.2 的「音频」那一档）。不发的话，已经打开的「添加内容」还画着可用。
     super::create_actions::publish_create_action_states(&app);
     started
+}
+
+pub(crate) fn discard_meeting_shell(app: &tauri::AppHandle, root: &Path, rel: &str, shell: &str) {
+    let state = app.state::<AppState>();
+    let removed = state.with_vault("recording-hud", |vault| {
+        if vault.root() != root
+            || !vault.read(rel).is_ok_and(|doc| {
+                doc.content == shell && doc.meta.meeting_id.is_some() && doc.meta.media.is_empty()
+            })
+        {
+            return Ok(false);
+        }
+        vault
+            .delete(rel, luna_vault::DeleteMode::Permanent)
+            .map_err(vault_err)?;
+        Ok(true)
+    });
+    if matches!(removed, Ok(true)) {
+        emit_vault_changed(app, rel, true);
+    }
 }
 /// 停止录音会话（收尾转写 + 归档）。
 #[tauri::command]
@@ -737,6 +984,7 @@ pub(crate) fn recording_hud_dismiss(app: tauri::AppHandle, state: tauri::State<'
 #[specta::specta]
 pub(crate) fn recording_show_hud(app: tauri::AppHandle) -> Result<(), String> {
     if crate::show_recording_hud(&app) {
+        let _ = crate::calendar::MeetingRecordingRequested(None).emit_to(&app, "recording-hud");
         Ok(())
     } else {
         Err("recording-hud 窗口未预热".to_string())
@@ -821,6 +1069,7 @@ pub(crate) fn spawn_post_stop_retranscribe(app: tauri::AppHandle, note_rel: Stri
                     // 录音时开着实时转译 = 用户要双语，停录后的权威重转写据此补译；
                     // 目标语言取录音会话同一口径（PRD-04-030/041）。
                     translate_to: post_stop_translate_target(&state),
+                    meeting: None,
                 },
                 note_task_label(&note_rel),
             );

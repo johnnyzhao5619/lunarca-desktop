@@ -9,6 +9,7 @@
 //! （ADR-161 ③）。
 
 mod builtin;
+pub mod calendar;
 mod id;
 pub mod revocation;
 pub mod template_archive;

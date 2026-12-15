@@ -1,6 +1,6 @@
 // 桌面 ESLint 配置的反向夹具：治理规则沿用 `@lunarca/lint-config` 那一份（规则本身的夹具在包里），
 // 这里证明的是**桌面这份配置**接上了它们，以及桌面独有的那条「禁手写 invoke」。
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ESLint } from "eslint";
@@ -23,7 +23,7 @@ test("桌面配置接上了共用治理规则：内联样式、写死的界面�
  * 上面三条是自定义规则，用 RuleTester 直接喂规则实现即可。这一条是**内置规则 + 项目配置**
  * ——真正要证明的不是「no-restricted-imports 这个规则能工作」（那是 ESLint 自己的事），
  * 而是「**本仓这份 eslint.config.js** 会因为手写 invoke 变红、且不会误伤 Channel /
- * convertFileSrc / 两份生成物」。所以这里用 ESLint 的 Node API 跑**真实配置**，
+ * convertFileSrc / 三份生成物」。所以这里用 ESLint 的 Node API 跑**真实配置**，
  * 而不是 RuleTester 跑一份重新拼出来的配置——后者证明的是那份重拼的配置，不是仓库的。
  *
  * 一条从未被证明会红的规则等于没有：写下它时全仓实测零违规，若判据写错（比如误写成
@@ -62,9 +62,11 @@ test("no-restricted-imports 挡住手写 invoke，且不误伤 Channel / convert
     assert.deepEqual(await restricted(code), [], `合法用法被误伤了：\n${code}`);
   }
 
-  // ④ 豁免只给两份生成物，且这条豁免必须是**有用的**：两个文件确实 import 了 invoke
+  // ④ 豁免只给三份生成物，且这条豁免必须是**有用的**：每个文件确实 import 了 invoke
   //    （否则「豁免」只是句空话），而 ESLint 确实不检查它们（顶部 ignores 已整体排除）。
-  for (const generated of ["src/ipc/bindings.ts", "src/ipc/cloud-bindings.ts"]) {
+  //    语音克隆那份只在官方源码树里（ADR-182 ②），公开源码树没有这个目录。
+  const voiceCloneBindings = existsSync("src/features/voice-clone") ? ["src/features/voice-clone/bindings.ts"] : [];
+  for (const generated of ["src/ipc/bindings.ts", "src/ipc/cloud-bindings.ts", ...voiceCloneBindings]) {
     assert.match(
       readFileSync(generated, "utf8"),
       /import\s*\{[^}]*\binvoke\b[^}]*\}\s*from\s*"@tauri-apps\/api\/core"/,

@@ -354,7 +354,8 @@ pub fn bundled_tiny_spec() -> &'static ModelEntry {
 /// 要求的构建号高于随包引擎时不可见，装上也加载不了。
 fn visible(entry: &ModelEntry) -> bool {
     // 版本区间（ADR-145 ③）：要求更新应用版本的条目，这个客户端看不到。
-    if !entry.supports_client(env!("CARGO_PKG_VERSION")) {
+    // 语音合成条目归语音克隆模块按 id 自取，不进通用的本机模型管理（ADR-186）。
+    if entry.task == Task::Tts || !entry.supports_client(env!("CARGO_PKG_VERSION")) {
         return false;
     }
     entry
@@ -1464,6 +1465,15 @@ mod tests {
     }
 
     #[test]
+    fn tts_entries_stay_out_of_generic_model_management() {
+        // 语音合成条目只经语音克隆模块按 id 取，通用列表与按 id 查都看不到（ADR-186）。
+        let mut tts = bundled_tiny_spec().clone();
+        tts.task = Task::Tts;
+        assert!(!visible(&tts));
+        assert!(visible(bundled_tiny_spec()));
+    }
+
+    #[test]
     fn remote_catalog_covers_speed_to_accuracy_tiers_with_integrity_specs() {
         let ids: Vec<&str> = remote_model_specs().map(|s| s.id.as_str()).collect();
         for id in [
@@ -1498,6 +1508,7 @@ mod tests {
                 }
                 // 来源钉提交号与 ModelScope 兜底由目录 crate 的测试守着；这里只守「是 GGUF 条目」。
                 Task::Llm | Task::Embed => assert!(spec.gguf.is_some(), "{}", spec.id),
+                Task::Tts => panic!("{} 语音合成不随包", spec.id),
                 Task::Diarize | Task::Vad => {
                     assert!(
                         spec.weights

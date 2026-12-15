@@ -4,6 +4,7 @@
   "description": "Lunarca 默认能力（最小权限，TDD-12 §4）。后续按功能逐步细分 capability。",
   "windows": [
     "main",
+    "calendar",
     "popup-translate",
     "voice-input-hud",
     "quick-chat",

@@ -651,12 +651,13 @@ pub(crate) fn startup_mark(
     if !milestone.frontend_allowed() {
         return Err(format!("STARTUP_MILESTONE_NOT_FRONTEND: {milestone:?}"));
     }
-    let newly = app
-        .try_state::<StartupTimeline>()
-        .map(|timeline| timeline.mark(milestone))
-        .unwrap_or(false);
-    if newly && milestone == StartupMilestone::FirstFrame {
-        crate::show_main_window(&app);
+    if let Some(timeline) = app.try_state::<StartupTimeline>() {
+        if timeline.mark(milestone)
+            && milestone == StartupMilestone::FirstFrame
+            && timeline.claim_initial_show()
+        {
+            crate::show_main_window(&app);
+        }
     }
     Ok(())
 }

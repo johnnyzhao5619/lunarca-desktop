@@ -7,7 +7,9 @@ use luna_core::{
     JobEventStream, JobKind, JobResult, ModelId, PartialPayload, ProviderDescriptor,
     ProviderHealth, ProviderId, ProviderLocation, ResultPayload, Timestamp, Timings, Usage,
 };
-use luna_jobqueue::{AdmissionCapacity, ChatSession, ChatSessionConfig, JobQueue};
+use luna_jobqueue::{
+    AdmissionCapacity, ChatSession, ChatSessionConfig, JobQueue, TransientContext,
+};
 use luna_provider::{ProviderRegistry, TokenBudget, TokenCount, TokenCountMethod, TokenCounter};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -167,6 +169,14 @@ fn queue_with(provider: Arc<dyn AIProvider>) -> JobQueue {
     )
 }
 
+/// 只带检索摘录的瞬态上下文。
+fn grounding(text: &str) -> TransientContext<'_> {
+    TransientContext {
+        grounding: Some(text),
+        ..TransientContext::default()
+    }
+}
+
 fn session_with_budget(context_window: u32, reserved_output_tokens: u32) -> ChatSession {
     ChatSession::new(
         ChatSessionConfig {
@@ -199,7 +209,11 @@ async fn chat_session_truncates_context_within_n_ctx_and_preserves_system() {
     }
 
     let turn = session
-        .send("new prompt with enough length", None, &queue)
+        .send(
+            "new prompt with enough length",
+            TransientContext::default(),
+            &queue,
+        )
         .expect("send should start");
     let outcome = turn.drain_into(&mut session).await;
     assert!(outcome.truncated);
@@ -227,7 +241,7 @@ async fn regenerate_reuses_context_and_replaces_previous_assistant() {
     let mut session = session_with_budget(128, 16);
 
     let turn = session
-        .send("hello", None, &queue)
+        .send("hello", TransientContext::default(), &queue)
         .expect("send should start");
     turn.drain_into(&mut session).await;
     assert_eq!(
@@ -236,7 +250,7 @@ async fn regenerate_reuses_context_and_replaces_previous_assistant() {
     );
 
     let regenerate = session
-        .regenerate(None, &queue)
+        .regenerate(TransientContext::default(), &queue)
         .expect("regenerate should start");
     regenerate.drain_into(&mut session).await;
 
@@ -260,7 +274,9 @@ async fn stopping_generation_keeps_tokens_already_received() {
     let queue = queue_with(RecordingChatProvider::hanging(seen, vec!["par", "tial"]));
     let mut session = session_with_budget(128, 16);
 
-    let turn = session.send("stop after partial", None, &queue).unwrap();
+    let turn = session
+        .send("stop after partial", TransientContext::default(), &queue)
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
     session.stop(&turn);
     let outcome = turn.drain_into(&mut session).await;
@@ -282,7 +298,9 @@ async fn drain_into_with_forwards_each_streaming_token() {
 
     let streamed = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = streamed.clone();
-    let turn = session.send("hi", None, &queue).unwrap();
+    let turn = session
+        .send("hi", TransientContext::default(), &queue)
+        .unwrap();
     let outcome = turn
         .drain_into_with(&mut session, move |token| {
             sink.lock().unwrap().push(token.to_string());
@@ -311,7 +329,9 @@ async fn local_only_routing_is_applied_to_submitted_chat_job() {
     let mut session = session_with_budget(128, 16);
 
     session.set_local_only(true);
-    let turn = session.send("hi", None, &queue).unwrap();
+    let turn = session
+        .send("hi", TransientContext::default(), &queue)
+        .unwrap();
     turn.drain_into(&mut session).await;
 
     assert_eq!(*seen_local_only.lock().unwrap(), vec![true]);
@@ -343,7 +363,7 @@ async fn grounding_context_reaches_provider_but_never_enters_history() {
     let turn = session
         .send(
             "项目 X 的进展如何",
-            Some("[1] 项目周报\n> 本周完成部署"),
+            grounding("[1] 项目周报\n> 本周完成部署"),
             &queue,
         )
         .expect("send should start");
@@ -387,7 +407,7 @@ async fn grounding_context_reserves_budget_against_long_history() {
     }
 
     let turn = session
-        .send("新的问题", Some("检索到的关键依据在此"), &queue)
+        .send("新的问题", grounding("检索到的关键依据在此"), &queue)
         .expect("send should start");
     turn.drain_into(&mut session).await;
 
@@ -416,12 +436,12 @@ async fn regenerate_takes_fresh_grounding_not_the_previous_one() {
     let mut session = session_with_budget(4096, 256);
 
     session
-        .send("问题", Some("旧的检索摘录"), &queue)
+        .send("问题", grounding("旧的检索摘录"), &queue)
         .expect("send")
         .drain_into(&mut session)
         .await;
     session
-        .regenerate(Some("新的检索摘录"), &queue)
+        .regenerate(grounding("新的检索摘录"), &queue)
         .expect("regenerate")
         .drain_into(&mut session)
         .await;
@@ -432,5 +452,74 @@ async fn regenerate_takes_fresh_grounding_not_the_previous_one() {
     assert!(
         !second.iter().any(|m| m.content.contains("旧的检索摘录")),
         "上一轮的摘录绝不能残留：{second:?}"
+    );
+}
+
+#[test]
+fn recent_user_messages_are_newest_first_and_skip_other_roles() {
+    let mut session = session_with_budget(4_096, 512);
+    assert!(session.recent_user_messages(2).is_empty());
+    session.push_history(ChatMessage::new(ChatRole::User, "北极星项目的预算是多少"));
+    session.push_history(ChatMessage::new(ChatRole::Assistant, "120 万"));
+    session.push_history(ChatMessage::new(ChatRole::User, "那它什么时候上线？"));
+    assert_eq!(
+        session.recent_user_messages(2),
+        vec!["那它什么时候上线？", "北极星项目的预算是多少"]
+    );
+    assert_eq!(session.recent_user_messages(1), vec!["那它什么时候上线？"]);
+    assert_eq!(session.input_limit(), 4_096 - 512);
+}
+
+/// 记忆是一条独立 System 消息（ADR-185 ⑥）：在角色预设之后、检索摘录之前，长历史挤不掉它，
+/// 不进会话历史，总量仍守住输入上限；下一轮不给就没有（不缓存）。
+#[tokio::test]
+async fn memory_sits_between_preset_and_grounding_and_never_enters_history() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let queue = queue_with(RecordingChatProvider::text(seen.clone(), "ok"));
+    let mut session = session_with_budget(200, 20);
+    for i in 0..12 {
+        session.push_history(ChatMessage::new(ChatRole::User, format!("历史提问 {i}")));
+        session.push_history(ChatMessage::new(
+            ChatRole::Assistant,
+            format!("历史回答 {i}"),
+        ));
+    }
+
+    let transient = TransientContext {
+        memory: Some("- 回复用中文"),
+        grounding: Some("检索到的关键依据"),
+    };
+    session
+        .send("新的问题", transient, &queue)
+        .expect("send")
+        .drain_into(&mut session)
+        .await;
+    session
+        .regenerate(TransientContext::default(), &queue)
+        .expect("regenerate")
+        .drain_into(&mut session)
+        .await;
+
+    let contexts = seen.lock().unwrap();
+    let first = &contexts[contexts.len() - 2];
+    let position = |needle: &str| first.iter().position(|m| m.content.contains(needle));
+    assert_eq!(position("system rules"), Some(0));
+    assert_eq!(position("回复用中文"), Some(1), "{first:?}");
+    assert_eq!(position("检索到的关键依据"), Some(2), "{first:?}");
+    assert_eq!(first[1].role, ChatRole::System);
+    assert!(first.last().unwrap().content.contains("新的问题"));
+    assert!(CharTokenCounter.count_chat_tokens(first).tokens <= 180);
+
+    let second = contexts.last().unwrap();
+    assert!(
+        !second.iter().any(|m| m.content.contains("回复用中文")),
+        "记忆不缓存"
+    );
+    assert!(
+        !session
+            .messages()
+            .iter()
+            .any(|m| m.content.contains("回复用中文")),
+        "记忆不进会话历史"
     );
 }

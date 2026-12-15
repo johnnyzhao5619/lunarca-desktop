@@ -97,3 +97,7 @@ winreg = "0.55"
 # 无法离线自证。契约测试随服务端留在商业仓（对着 pinned upstream 的本 crate 跑）。
 tokio = { workspace = true }
 tempfile = "3"
+
+[features]
+# 语音克隆的训练提交与会议分身本场只在私有开发仓（ADR-182）；官方构建开启。
+voice-clone = ["luna-access-schema/voice-clone"]

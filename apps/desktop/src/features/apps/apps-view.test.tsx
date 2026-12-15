@@ -72,35 +72,6 @@ function creator(enabled: boolean): AppDto {
   };
 }
 
-/** 语音克隆：有外发例外，商店文案由 Rust 清单覆盖（TDD-18 §6.1）。 */
-function voiceClone(enabled: boolean): AppDto {
-  return {
-    ...STORE_FACTS,
-    id: "voice_clone",
-    enabled,
-    installed: enabled,
-    state: enabled ? "installed" : "not_installed",
-    action: enabled ? "open" : "install",
-    size_bytes: null,
-    space: "voice_clone",
-    note_types: [],
-    permissions: ["microphone", "network", "ai", "voice_clone", "vault_folder"],
-    contributions: ["space", "settings"],
-    components: [],
-    highlights: ["train", "test", "yours"],
-    store_copy: {
-      privacy_lead: "apps.voice_clone.store.privacy_lead",
-      install_notes: [
-        "apps.voice_clone.store.install.data",
-        "apps.voice_clone.store.install.recipients",
-        "apps.voice_clone.store.install.retention",
-      ],
-      disable_description: "apps.voice_clone.store.disable",
-      uninstall_description: "apps.voice_clone.store.uninstall",
-    },
-  };
-}
-
 function linkImport(state: AppDto["state"]): AppDto {
   const installed = state !== "not_installed";
   return {
@@ -161,7 +132,7 @@ function recordRoutes() {
 }
 
 function plan(downloads: AppInstallPlanDto["downloads"]): AppInstallPlanDto {
-  return { id: "creator", permissions: [], downloads, present: [], strict_local_blocked: false };
+  return { id: "creator", permissions: [], options: [], downloads, present: [], strict_local_blocked: false };
 }
 
 function show(selected: string | null) {
@@ -198,7 +169,7 @@ describe("「应用」目的地", () => {
     expect(screen.queryByText(t("workspace:apps.status.not_installed"))).toBeNull();
     fireEvent.click(install);
     await confirmWith(t("workspace:apps.action.install"));
-    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", []));
+    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", [], []));
     // 创作有入门：从列表行装上就带去详情页，入门在那里出现。
     await waitFor(() => expect(routes.list).toEqual(["apps://creator"]));
     fireEvent.click(row);
@@ -269,7 +240,7 @@ describe("「应用」目的地", () => {
     }
     expect(dialog.queryByText(/MiB/)).toBeNull();
     await confirmWith(t("workspace:apps.action.install"));
-    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", []));
+    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", [], []));
   });
 
   it("要下载的安装先确认大小，取消什么都不装；确认后交回计划里的组件 id", async () => {
@@ -294,7 +265,7 @@ describe("「应用」目的地", () => {
 
     fireEvent.click(install);
     await confirmWith(t("workspace:apps.action.install"));
-    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", ["yt_dlp", "js_runtime"]));
+    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", ["yt_dlp", "js_runtime"], []));
 
     // 进度按计划给的 progress_id 认领，两件合起来算；别的下载（模型）不算进来。
     expect(await screen.findByText(t("workspace:apps.progress.downloading", { percent: 0 }))).toBeTruthy();
@@ -318,6 +289,7 @@ describe("「应用」目的地", () => {
         ]),
         id: "link_import",
         permissions: ["network", "external_programs", "vault_folder"],
+        options: [],
       },
     });
     show("link_import");
@@ -326,7 +298,7 @@ describe("「应用」目的地", () => {
     expect(await screen.findByText(t("workspace:apps.repair.title", { name }))).toBeTruthy();
     expect(screen.queryByText(t("workspace:apps.install.canLead"))).toBeNull();
     await confirmWith(t("workspace:apps.action.repair"));
-    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("link_import", ["yt_dlp"]));
+    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("link_import", ["yt_dlp"], []));
   });
 
   it("暂时停用的应用主按钮是「启用」，点了只改启用那一位", async () => {
@@ -335,44 +307,6 @@ describe("「应用」目的地", () => {
     fireEvent.click(await screen.findByRole("button", { name: t("workspace:apps.action.enable") }));
     await waitFor(() => expect(commandMock("appSetEnabled")).toHaveBeenCalledWith("creator", true));
     expect(commandMock("appInstall")).not.toHaveBeenCalled();
-  });
-
-  it("有外发例外的应用按清单换掉隐私首条，安装确认另列数据、接收方与留存例外，不出现「不收集数据」", async () => {
-    setCommandReply("appsList", [voiceClone(false)]);
-    setCommandReply("appInstallPlan", {
-      status: "ok",
-      data: { ...plan([]), id: "voice_clone", permissions: voiceClone(false).permissions },
-    });
-    show("voice_clone");
-    await screen.findByRole("heading", { name: t("workspace:apps.voice_clone.name") });
-    expect(screen.getByText(t("workspace:apps.voice_clone.store.privacy_lead"))).toBeTruthy();
-    expect(screen.queryByText(t("workspace:apps.privacy.noCollection"))).toBeNull();
-    for (const kind of voiceClone(false).permissions) {
-      expect(screen.getByText(t(`workspace:apps.voice_clone.permission.${kind}`))).toBeTruthy();
-    }
-    fireEvent.click(screen.getByRole("button", { name: t("workspace:apps.action.install") }));
-    const dialog = within(await screen.findByRole("alertdialog"));
-    for (const note of voiceClone(false).store_copy.install_notes) {
-      expect(dialog.getByText(t(`workspace:${note}`))).toBeTruthy();
-    }
-    expect(dialog.getByText(t("workspace:apps.can.voice_clone"))).toBeTruthy();
-    await confirmWith(t("workspace:apps.action.install"));
-    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("voice_clone", []));
-  });
-
-  it("有外发例外的应用，停用与卸载确认写明声线仍在账户里", async () => {
-    setCommandReply("appsList", [voiceClone(true)]);
-    show("voice_clone");
-    const name = t("workspace:apps.voice_clone.name");
-    await pickFromMore(t("workspace:apps.disable.action"));
-    expect(await screen.findByText(t("workspace:apps.voice_clone.store.disable", { name }))).toBeTruthy();
-    expect(screen.queryByText(t("workspace:apps.disable.description", { name }))).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: t("common:action.cancel") }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    await pickFromMore(t("workspace:apps.uninstall.action"));
-    expect(await screen.findByText(t("workspace:apps.voice_clone.store.uninstall", { name }))).toBeTruthy();
-    await confirmWith(t("workspace:apps.uninstall.confirm"));
-    await waitFor(() => expect(commandMock("appUninstall")).toHaveBeenCalledWith("voice_clone"));
   });
 
   it("卸载先确认，确认框写明内容不动；确认才卸载", async () => {
@@ -437,7 +371,7 @@ describe("「应用」目的地", () => {
     fireEvent.click(install);
     await confirmWith(t("workspace:apps.action.install"));
     // 写回后由设置变更驱动重读（不乐观置位）。
-    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", []));
+    await waitFor(() => expect(commandMock("appInstall")).toHaveBeenCalledWith("creator", [], []));
     emitEvent("settingsChanged", { key: "apps.enabled" });
     expect(await screen.findByRole("heading", { name: t("workspace:creator.setup.title") })).toBeTruthy();
     // 常发渠道多选：按下抖音 = 「我的渠道」里再加抖音，也作新项目默认。
@@ -782,7 +716,7 @@ describe("「已安装」里的模板包（纵切 7b B2，PRD-18-011 / 016）", 
     setCommandReply("checkContentUpdates", { status: "ok", data: null });
     show(null);
     fireEvent.click(await screen.findByRole("button", { name: t("workspace:apps.updates.check") }));
-    await waitFor(() => expect(commandMock("checkContentUpdates")).toHaveBeenCalledWith(["themes", "templates"]));
+    await waitFor(() => expect(commandMock("checkContentUpdates")).toHaveBeenCalledWith(["themes", "templates", "calendar"]));
     expect(commandMock("checkContentUpdates")).toHaveBeenCalledTimes(1);
   });
 

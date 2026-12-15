@@ -636,10 +636,9 @@ async fn run_job(
                             .iter()
                             .find_map(|next_id| registry.get(next_id))
                             .map(|next| next.descriptor().location);
-                        // 第四档「本机优先，不可用时用服务端」放开本地 → 外部这一条（ADR-117）；
-                        // 判据从路由策略句柄现读，改设置即刻生效。
-                        let allow_local_to_cloud =
-                            router.strategy_handle().get().allows_local_to_cloud();
+                        // 「本机优先，不可用时用服务端」与「按任务分配」里没被钉住的本机优先任务放开
+                        // 本地 → 外部这一条（ADR-117、ADR-187 ③）；判据现读，改设置即刻生效。
+                        let allow_local_to_cloud = router.allows_local_to_cloud(&job);
                         if next_location.is_some_and(|next| {
                             err.failover_disposition_with(
                                 current_location,

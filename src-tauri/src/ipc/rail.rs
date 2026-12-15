@@ -265,6 +265,12 @@ mod tests {
                 ]),
             );
         }
-        assert!(unavailable_spaces(&on).is_empty());
+        // 公开构建不带语音克隆（ADR-182 ②）：装了、开了也照旧不在活动栏。
+        let still_frozen: &[&str] = if cfg!(feature = "voice-clone") {
+            &[]
+        } else {
+            &["voice_clone"]
+        };
+        assert_eq!(unavailable_spaces(&on), still_frozen);
     }
 }

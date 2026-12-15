@@ -1,4 +1,8 @@
 {
+  "calendar_reminder": {
+    "title": "日程提醒",
+    "body": "打开日历查看即将开始的日程。"
+  },
   "config_recovered": {
     "title": "配置文件已损坏，已重建",
     "body": "设备配置文件无法解析，本次启动使用默认值；原文件已留档为 config.corrupt-<时间>.toml，可从中取回内容。设置现在可以正常修改。",
@@ -278,6 +282,10 @@
   "knowledge_checkup_due": {
     "title": "该做一次知识体检了",
     "body": "距上次深度体检已超过两周。点击查看，跑不跑由你决定。"
+  },
+  "semantic_server_backfill": {
+    "title": "要在服务端建立语义索引吗？",
+    "body": "有 {{count}} 篇笔记还没有语义索引。嵌入由服务端计算，建立索引会把这些笔记的正文发送到服务端。点击去设置里决定，不点不会上传。"
   },
   "knowledgeReceipt": {
     "hostLabel": "知识处理回执",

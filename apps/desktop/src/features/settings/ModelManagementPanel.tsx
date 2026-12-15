@@ -11,6 +11,8 @@ import { HelpDetails } from "../../components/ui/HelpDetails";
 import { InlineDetails } from "../../components/ui/InlineDetails";
 import { CopyValueButton } from "../../components/ui/CopyValueButton";
 import { goTo } from "../../lib/navigate";
+import { useConfirm } from "../../components/ConfirmHost";
+import { commands } from "../../ipc/bindings";
 import type {
   AsrServerGate,
   ModelAssignmentDto,
@@ -107,6 +109,28 @@ export function SlotRow({
   const label = t(`models.slot.${assignment.slot}`);
   const detail = t(`models.slot_desc.${assignment.slot}`);
   const gate = assignment.server_gate;
+  const confirm = useConfirm();
+
+  // 换嵌入模型 = 换向量空间：代价（重建篇数、正文是否离开本机）由 Rust 判定，这里只如实陈述。
+  const confirmEmbedSwitch = async (target: string): Promise<boolean> => {
+    if (assignment.slot !== "default_embedding") return true;
+    const impact = await commands.embedSwitchImpact(target);
+    if (impact.status === "error") return true;
+    const { rebuild_notes: count, leaves_device: leaves } = impact.data;
+    if (count === 0 && !leaves) return true;
+    return confirm({
+      title: t("models.embed_switch.title"),
+      content: (
+        <>
+          {count > 0 ? <p>{t("models.embed_switch.rebuild", { count })}</p> : null}
+          {leaves ? <p>{t("models.embed_switch.leaves_device")}</p> : null}
+        </>
+      ),
+      confirmLabel: t("models.embed_switch.confirm"),
+      cancelLabel: t("models.embed_switch.cancel"),
+      destructive: false,
+    });
+  };
 
   return (
     // `data-setting-key` 是深链的落点：搜索命中「默认对话模型」时用户被带到这一行，
@@ -162,13 +186,17 @@ export function SlotRow({
           value={selected}
           onChange={(event) => {
             const target = event.target.value;
-            // 空值 = 「跟随策略」这一档本身：必须真的清除显式分配，而不是当无事发生——
-            // 否则它就是一个选了会弹回去的死选项。
-            if (target) {
-              void assign(assignment.slot, target);
-            } else if (assignment.configured_target) {
-              void clearAssignment(assignment.slot);
-            }
+            if (!target && !assignment.configured_target) return;
+            void confirmEmbedSwitch(target).then((ok) => {
+              if (!ok) return;
+              // 空值 = 「跟随策略」这一档本身：必须真的清除显式分配，而不是当无事发生——
+              // 否则它就是一个选了会弹回去的死选项。
+              if (target) {
+                void assign(assignment.slot, target);
+              } else {
+                void clearAssignment(assignment.slot);
+              }
+            });
           }}
         >
           {/* 空选项 = 「自动选择」，同时是清掉显式分配的**唯一**入口——旁边再放一颗

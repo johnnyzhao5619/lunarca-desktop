@@ -166,7 +166,8 @@ pub struct ConsumerPipeline {
     #[cfg(test)]
     forwarded_tap: Vec<f32>,
     /// 克隆声混入（TDD-18 §6.5，会议录音本人轨；`None` = 不混入）。
-    speak_mix: Option<crate::speak_mix::SpeakMixer>,
+    #[cfg(feature = "voice-clone")]
+    speak_mix: Option<crate::speak_mixer::SpeakMixer>,
     // VAD 定长重切缓冲（消费线程变长帧 → 320 定长，§3.2 同位置）。
     vad_buf: Vec<f32>,
     /// 与 `vad_buf` 逐样本对齐的静音标记与混入标记（混入器的延迟让二者不再等于当前状态）。
@@ -216,6 +217,7 @@ impl ConsumerPipeline {
             forwarded: 0,
             #[cfg(test)]
             forwarded_tap: Vec::new(),
+            #[cfg(feature = "voice-clone")]
             speak_mix: None,
             vad_buf: Vec::new(),
             vad_muted: Vec::new(),
@@ -315,7 +317,8 @@ impl ConsumerPipeline {
 
     /// 挂接克隆声混入源（录音的每个段建立时挂接，TDD-18 §6.5）。挂接后输出整体延后一个对齐
     /// 窗口（[`crate::speak_mix::ALIGN_WINDOW_MS`]），收尾时全部交出。
-    pub fn attach_speak_mix(&mut self, mixer: crate::speak_mix::SpeakMixer) {
+    #[cfg(feature = "voice-clone")]
+    pub fn attach_speak_mix(&mut self, mixer: crate::speak_mixer::SpeakMixer) {
         self.speak_mix = Some(mixer);
     }
 
@@ -404,13 +407,16 @@ impl ConsumerPipeline {
         self.forwarded += samples.len() as u64;
         #[cfg(test)]
         self.forwarded_tap.extend_from_slice(&samples);
-        let batch = match self.speak_mix.as_mut() {
-            Some(mixer) => mixer.process(&samples, &muted),
-            None => crate::speak_mix::MixedBatch {
-                muted,
-                mixed: vec![false; samples.len()],
-                samples,
-            },
+        #[cfg(feature = "voice-clone")]
+        if let Some(mixer) = self.speak_mix.as_mut() {
+            let batch = mixer.process(&samples, &muted);
+            self.emit_batch(batch, events);
+            return;
+        }
+        let batch = crate::speak_mix::MixedBatch {
+            muted,
+            mixed: vec![false; samples.len()],
+            samples,
         };
         self.emit_batch(batch, events);
     }
@@ -447,6 +453,7 @@ impl ConsumerPipeline {
         if !tail.is_empty() {
             self.forward(tail, &mut events);
         }
+        #[cfg(feature = "voice-clone")]
         if let Some(mut mixer) = self.speak_mix.take() {
             let rest = mixer.drain();
             self.emit_batch(rest, &mut events);
@@ -944,11 +951,12 @@ mod tests {
     /// 只有混入了克隆声的帧被评分并推进分段（于是克隆声照样被转写为「我」），噪声底逐比特冻结；
     /// 没有混入的静音段照旧以静音推进、不产窗。真实麦克风信号在静音期间被置零——写进去的
     /// 只有克隆声。
+    #[cfg(feature = "voice-clone")]
     #[test]
     fn while_muted_only_the_mixed_speak_segment_is_scored_and_the_floor_stays_frozen() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
-        p.attach_speak_mix(crate::speak_mix::SpeakMixer::new(rx, 0));
+        p.attach_speak_mix(crate::speak_mixer::SpeakMixer::new(rx, 0));
         // 先 1 秒 −60 底噪把底建起来。
         let mut rng = Rng::new(0x5EA7);
         for _ in 0..10 {
@@ -1103,11 +1111,12 @@ mod tests {
         assert!(rms(&out[end + EDGE_SLACK..end + 160 + EDGE_SLACK]) > 0.1);
     }
 
+    #[cfg(feature = "voice-clone")]
     #[test]
     fn while_muted_without_a_mix_nothing_is_scored_and_the_microphone_is_zeroed() {
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
-        p.attach_speak_mix(crate::speak_mix::SpeakMixer::new(rx, 0));
+        p.attach_speak_mix(crate::speak_mixer::SpeakMixer::new(rx, 0));
         p.set_muted(true);
         let mut windows = 0;
         for k in 0..40 {

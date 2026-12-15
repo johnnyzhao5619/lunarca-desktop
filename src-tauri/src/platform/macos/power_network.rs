@@ -1,4 +1,5 @@
-//! 同步大文件的暂停条件（ADR-156 ③）：按流量计费的网络与电量低。
+//! 同步大文件的暂停条件（ADR-156 ③）：按流量计费的网络与电量低；顺带报网络路径通不通（语音克隆
+//! 断网交给本机，ADR-186 ②）。
 //!
 //! - 网络：Network.framework 的 `nw_path_monitor` 常驻监听当前路径，`is_expensive`（手机热点、
 //!   蜂窝）或 `is_constrained`（低数据模式）即按流量计费。回调在系统队列里更新一个原子量，
@@ -38,7 +39,11 @@ extern "C" {
     fn nw_path_monitor_start(monitor: *mut c_void);
     fn nw_path_is_expensive(path: *mut c_void) -> bool;
     fn nw_path_is_constrained(path: *mut c_void) -> bool;
+    fn nw_path_get_status(path: *mut c_void) -> i32;
 }
+
+/// `nw_path_status_unsatisfied`：没有可用的网络路径（只认它算断网；`satisfiable` 是按需可连）。
+const NW_PATH_STATUS_UNSATISFIED: i32 = 2;
 
 extern "C" {
     fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
@@ -64,6 +69,9 @@ pub fn start_network_monitor() {
                 let metered =
                     !path.is_null() && (nw_path_is_expensive(path) || nw_path_is_constrained(path));
                 METERED.store(metered, Ordering::Relaxed);
+                crate::platform::set_network_path(
+                    path.is_null() || nw_path_get_status(path) != NW_PATH_STATUS_UNSATISFIED,
+                );
             });
             nw_path_monitor_set_update_handler(monitor, &handler);
             nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(0, 0));

@@ -11,5 +11,6 @@ pub use budget::{plan, FitParamsEstimator, FitRequest, FitVerdict};
 pub use policy::Sentinel;
 pub use preset::{render_preset, KvType, ModelRole, Pooling, PresetModel};
 pub use supervisor::{
-    EngineState, EngineStatus as LlamaEngineStatus, Failure, LaunchSpec, LlamaServerSupervisor,
+    reap_stale, terminate_blocking, EngineState, EngineStatus as LlamaEngineStatus, Failure,
+    LaunchSpec, LlamaServerSupervisor,
 };

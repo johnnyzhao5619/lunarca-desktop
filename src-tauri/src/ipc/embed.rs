@@ -46,6 +46,14 @@ pub(crate) use luna_vault::{
 const SEMANTIC_HIT_LIMIT: usize = 40;
 /// 连续失败即中止（与 graph.rs 重扫同一阈值与理由：引擎不可用时磨完全库只是浪费）。
 const HALT_AFTER_CONSECUTIVE_FAILURES: u32 = 3;
+/// 嵌入服务不可用（`PROVIDER_UNAVAILABLE`）时同一篇的退避重试：启动早期本机引擎还没开始监听、
+/// 运行中短暂掉线都靠它扛过去。退完仍不可用就停下、等下一次触发（开库扫描 / 算力重配）再试，
+/// 不计入连败——那不是这篇笔记的错（2026-12-09 真机：启动即补建，三篇全败后整轮放弃）。
+const UNAVAILABLE_BACKOFF: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(15),
+    std::time::Duration::from_secs(45),
+];
 
 /// 模型槽只接收完成 Lunarca Profile 与分块基准的目标。“运行时能 embed”不足以进入生产索引。
 pub(crate) fn assignment_target_supported(target_id: &str) -> bool {
@@ -132,6 +140,62 @@ impl EmbeddingReadiness {
 /// **问注册表，不重算一遍落点。** 装配已经做过这个判断（[`refresh_embed_provider`]），
 /// 再算一次就是第二处判据；而这两处一旦分叉，**索引身份就会与真正产出向量的那一方对不上**
 /// ——两个向量空间被写进同一份索引，余弦从此没有意义，而症状只是"搜得不太准"。
+/// 服务端产出的向量在身份里的前缀（见 [`resolve_embedding_identity`]）。
+const SERVER_DIGEST_PREFIX: &str = "server:";
+
+/// 「按任务分配」下本机能不能接手向量（ADR-187 ⑦）：没人显式选过（显式 `service:` 时解析不出
+/// 本机条目），且默认嵌入模型已经装在随包引擎里。
+fn by_task_local_embedding(state: &AppState, settings: &luna_config::Settings) -> bool {
+    crate::ipc::models::route_strategy(settings) == luna_provider::RouteStrategy::ByTask
+        && embed_engine_entry(state).is_some()
+}
+
+/// 默认嵌入模型此刻装在随包引擎里吗（算力卡说「本机有没有这条腿」用，与装配同一事实）。
+pub(crate) fn local_embedding_installed(state: &AppState) -> bool {
+    embed_engine_entry(state).is_some()
+}
+
+/// 当前库有没有服务端建的索引。没开库、读不到都算没有。
+fn vault_has_server_index(state: &AppState) -> bool {
+    state
+        .vault
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()?
+                .has_embeddings_with_digest_prefix(SERVER_DIGEST_PREFIX)
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
+/// 向量此刻该不该由服务端产出——**装配的唯一判据**，算力卡问的也是它。
+///
+/// 没人显式选过、连着服务端、组织开放了嵌入时默认服务端（ADR-037）；「按任务分配」下本机装了
+/// 嵌入模型就改由本机，但**跟随当前库的索引身份**：库里已有服务端建的索引就继续用服务端，
+/// 不替用户发起一次全库重建（ADR-187 ⑦）。
+pub(crate) fn embedding_uses_server(
+    state: &AppState,
+    settings: &luna_config::Settings,
+    target: &crate::cloud::ComputeEndpoint,
+) -> bool {
+    crate::ipc::models::assignment_uses_native_service(settings, "default_embedding", target)
+        && state.server_serves("embed")
+        && (!by_task_local_embedding(state, settings) || vault_has_server_index(state))
+}
+
+/// 按**当前库**重新装配嵌入：落点跟随库的索引身份，所以换了库就得重判一次。
+/// 切库与启动装载都经 `spawn_background_scan` 调到这里。
+pub(crate) fn refresh_embed_provider_for_vault(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    refresh_embed_provider(
+        &state,
+        crate::cloud::evaluate_for(app),
+        Arc::new(crate::cloud_bearer::CloudBearer::new(app.clone())),
+    );
+}
+
 fn embeds_on_server(state: &AppState) -> bool {
     state
         .provider_registry
@@ -174,7 +238,7 @@ pub(crate) async fn resolve_embedding_identity(state: &AppState) -> EmbeddingRea
         // 为真，而那两档的 `ComputeEndpoint::url()` 恒等于它。故这不是第二处地址派生。
         let api_base = state.cloud_server().origin;
         format!(
-            "server:{}:{model}",
+            "{SERVER_DIGEST_PREFIX}{}:{model}",
             luna_cloud::config::server_bucket(&api_base)
         )
     } else if embed_targets_engine(state) {
@@ -333,9 +397,7 @@ pub(crate) fn refresh_embed_provider(
     let target = crate::ipc::compute_endpoint_source(availability, &state.cloud_server());
     // 组织没开放嵌入（R4b）就不装服务端那一个：嵌入没有失败回落（向量空间是索引身份），
     // 只能事先就选对。
-    let use_native_service =
-        crate::ipc::models::assignment_uses_native_service(&settings, "default_embedding", &target)
-            && state.server_serves("embed");
+    let use_native_service = embedding_uses_server(state, &settings, &target);
 
     match embed_model(state) {
         None => {
@@ -453,6 +515,7 @@ async fn embed_texts(
     priority: Priority,
     purpose: luna_core::EmbeddingPurpose,
     profile: EmbeddingProfile,
+    local_only: bool,
 ) -> Result<Vec<Vec<f32>>, String> {
     let expected = texts.len();
     if expected == 0 {
@@ -464,7 +527,7 @@ async fn embed_texts(
         JobOrigin::Embed,
     );
     job.priority = priority;
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = local_only || state.strict_local();
 
     let mut handle = state.queue.submit(job);
     while let Some(event) = handle.recv().await {
@@ -509,34 +572,92 @@ async fn embed_texts(
 
 // ── 查询侧 ──────────────────────────────────────────────────────────────────
 
-/// 问题 → 语义命中（供 `RetrieveOptions::semantic`）。
+/// 本轮语义那一半的状态（稳定码，随透明行下发；前端按码取文案，不解析人话）。
 ///
-/// **一律不报错**：语义是增值能力，任何一步不成立都返回空、让调用方走纯关键词
-/// （PRD-16-029 诚实降级）。四种"不成立"——关掉了 / 没配模型 / 库里还没有向量 /
-/// 这一次嵌入失败——对用户的可见结果都是"检索照常，只是没有语义那一半"。
-pub(crate) async fn semantic_hits(state: &AppState, question: &str) -> Vec<SemanticHit> {
-    if !semantic_enabled(state) || question.trim().is_empty() {
-        return Vec::new();
+/// 降级仍不报错（PRD-16-029），但必须**看得见**：此前几种「不成立」在界面上和「库里没有」
+/// 一模一样，用户只看到答不出（评审 2026-12-08：真机库 40 篇、向量 0 条而无任何提示）。
+/// 模型不可用的几种直接沿用 [`EmbeddingReadiness`] 的码，不另造一套。
+#[derive(Debug, Clone, Copy, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SemanticState {
+    /// 语义命中已参与本轮检索。
+    Ready,
+    /// 用户关掉了语义检索（`knowledge.semantic`）——这是选择，不是故障。
+    Disabled,
+    /// 模型就绪、库里还没有向量，补建正在跑。
+    Building,
+    /// 模型就绪、库里还没有向量，也没有补建在跑。
+    NoVectors,
+    NoModel,
+    UnsupportedModel,
+    ProfileUnverified,
+    NotInstalled,
+    ServerUnavailable,
+    /// 本次问题的嵌入失败（引擎忙 / 刚被取消 / 网络）。
+    QueryFailed,
+}
+
+impl SemanticState {
+    fn from_readiness(readiness: &EmbeddingReadiness) -> Self {
+        match readiness {
+            EmbeddingReadiness::Ready(_) => Self::Ready,
+            EmbeddingReadiness::NoModel => Self::NoModel,
+            EmbeddingReadiness::UnsupportedModel => Self::UnsupportedModel,
+            EmbeddingReadiness::ProfileUnverified => Self::ProfileUnverified,
+            EmbeddingReadiness::NotInstalled => Self::NotInstalled,
+            EmbeddingReadiness::ServerUnavailable => Self::ServerUnavailable,
+        }
+    }
+}
+
+/// 有没有一次全量建库（含自动补建）在跑。
+fn rebuild_running(state: &AppState) -> bool {
+    state
+        .embed_rebuild
+        .lock()
+        .map(|guard| guard.cancel.is_some())
+        .unwrap_or(false)
+}
+
+/// 问题 → 语义命中（供 `RetrieveOptions::semantic`）+ 本轮语义状态。
+///
+/// **一律不报错**：语义是增值能力，任何一步不成立都返回空命中、让调用方走纯关键词
+/// （PRD-16-029 诚实降级）；不成立的是哪一种由 [`SemanticState`] 如实带回透明行。
+pub(crate) async fn semantic_hits(
+    state: &AppState,
+    question: &str,
+) -> (Vec<SemanticHit>, SemanticState) {
+    if !semantic_enabled(state) {
+        return (Vec::new(), SemanticState::Disabled);
     }
     let Some(model) = embed_model(state) else {
-        return Vec::new();
+        return (Vec::new(), SemanticState::NoModel);
     };
     let Some(profile) = embedding_profile(&model) else {
-        return Vec::new();
+        return (Vec::new(), SemanticState::UnsupportedModel);
     };
-    let Some(index_identity) = prepare_embedding_identity(state).await else {
-        return Vec::new();
+    let index_identity = match resolve_embedding_identity(state).await {
+        EmbeddingReadiness::Ready(identity) => *identity,
+        not_ready => return (Vec::new(), SemanticState::from_readiness(&not_ready)),
     };
     let Some(matrix) = matrix_for(state, &index_identity) else {
-        return Vec::new();
+        return (Vec::new(), SemanticState::NoVectors);
     };
     if matrix.is_empty() {
-        return Vec::new(); // 还没建过库：不必为一次注定无果的查询去跑模型
+        // 还没建过库：不必为一次注定无果的查询去跑模型。
+        let pending = if rebuild_running(state) {
+            SemanticState::Building
+        } else {
+            SemanticState::NoVectors
+        };
+        return (Vec::new(), pending);
+    }
+    if question.trim().is_empty() {
+        return (Vec::new(), SemanticState::Ready);
     }
     // 用户正在等这一句的答案 → Interactive（见 `embed_texts` 的纪律说明）。
-    // `semantic_hits` 拿不到 `AppHandle`（它是检索路径上的纯查询），而这里的失败**本就
-    // 不上界面**（下面 `else` 分支静默降级为无语义命中）。传 `None` 是这一刻唯一诚实的选择：
-    // 假装取得到文案，只会产出一句没有任何人会读到的话。
+    // `semantic_hits` 拿不到 `AppHandle`（它是检索路径上的纯查询），失败只以
+    // `QueryFailed` 码上界面，文案由前端按码取。传 `None` 是这一刻唯一诚实的选择。
     let Ok(mut vectors) = embed_texts(
         state,
         None,
@@ -544,17 +665,21 @@ pub(crate) async fn semantic_hits(state: &AppState, question: &str) -> Vec<Seman
         Priority::Interactive,
         luna_core::EmbeddingPurpose::Query,
         profile,
+        false,
     )
     .await
     else {
         // 脱敏：不打印问题原文，也不打印向量。这里连错误码都不记——查询侧失败是高频
         // 路径（引擎正忙/刚被取消），逐次记日志只会把真问题埋掉。
-        return Vec::new();
+        return (Vec::new(), SemanticState::QueryFailed);
     };
     if vectors.len() != 1 {
-        return Vec::new();
+        return (Vec::new(), SemanticState::QueryFailed);
     }
-    matrix.search(&vectors.remove(0), SEMANTIC_HIT_LIMIT)
+    (
+        matrix.search(&vectors.remove(0), SEMANTIC_HIT_LIMIT),
+        SemanticState::Ready,
+    )
 }
 
 /// 语义能力此刻**真的可用吗**（开着 + 配了模型 + 库里已有向量）。
@@ -575,6 +700,37 @@ pub(crate) fn semantic_ready(state: &AppState) -> bool {
         return false;
     };
     matrix_for(state, &identity).is_some_and(|matrix| !matrix.is_empty())
+}
+
+/// 记忆条目两两判定的向量与候选阈值（ADR-185 ⑩ D4）：只用本机嵌入（`local_only`），只认标定过
+/// 阈值的 profile。`None` = 语义关掉、没配嵌入模型、profile 没标定或这次嵌入失败——诚实跳过，
+/// 等下一轮。
+pub(crate) async fn memory_item_vectors(
+    state: &AppState,
+    texts: Vec<String>,
+) -> Option<(f32, Vec<Vec<f32>>)> {
+    if !semantic_enabled(state) {
+        return None;
+    }
+    let profile = embedding_profile(&embed_model(state)?)?;
+    let threshold = profile.memory_pair_threshold?;
+    match embed_texts(
+        state,
+        None,
+        texts,
+        Priority::Background,
+        luna_core::EmbeddingPurpose::Document,
+        profile,
+        true,
+    )
+    .await
+    {
+        Ok(vectors) => Some((threshold, vectors)),
+        Err(code) => {
+            eprintln!("[memory] pairs embed result=failed code={code}");
+            None
+        }
+    }
 }
 
 /// 全库近重复分片对（知识体检 T1 的第三项，PRD-16-031）。
@@ -710,6 +866,7 @@ pub(crate) async fn embed_note(
             Priority::Background,
             luna_core::EmbeddingPurpose::Document,
             profile,
+            false,
         )
         .await?;
         for (slot, vector) in batch.iter().zip(got) {
@@ -805,8 +962,11 @@ pub(crate) fn spawn_embed_if_configured(app: &tauri::AppHandle, note_rel: &str) 
             inflight.remove(&rel);
         }
         if let Err(code) = outcome {
-            // 脱敏：只留错误码与路径（TDD-12）。
-            eprintln!("[embed] {rel} 嵌入跳过：{code}");
+            // 脱敏：只留错误码与路径短标识（TDD-12）。
+            eprintln!(
+                "[embed] {} 嵌入跳过：{code}",
+                crate::log_redact::path_tag(&rel)
+            );
         }
     });
 }
@@ -868,6 +1028,21 @@ pub(crate) struct EmbedPreflightDto {
     pub matrix_bytes: u32,
     /// 是否已有一次建库在跑。
     pub running: bool,
+    /// 嵌入在服务端跑（建库会把笔记正文发到服务端算向量）。此时不自动补建，只询问一次，
+    /// 面板在标准模式下也给出建库入口（B1，所有者裁决 2026-12-08）。
+    pub server_hosted: bool,
+    /// 「改用本机并重建」的代价（ADR-187 ⑦）。`None` = 不给这个入口：索引不在服务端、本机没装
+    /// 嵌入模型、用户显式选过落点，或预设不是按任务分配。
+    pub switch_to_local: Option<EmbedLocalSwitchDto>,
+}
+
+/// 把这个库的索引从服务端改到本机要付出什么：全库在本机重算一遍。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub(crate) struct EmbedLocalSwitchDto {
+    /// 要重算的篇数。
+    pub notes: u32,
+    /// 预估耗时（秒，同 `eta_seconds` 的口径）。
+    pub eta_seconds: u32,
 }
 
 /// S16 实测的单片耗时（秒/片，批 8+ 的平台值 ≈ 0.245s）。预估用它，不用乐观数。
@@ -936,18 +1111,136 @@ pub(crate) async fn embed_preflight(
         eta_seconds: ((f64::from(scan.pending_chunks) * SECONDS_PER_CHUNK).ceil()) as u32,
         matrix_bytes,
         running,
+        server_hosted: embeds_on_server(&state),
+        switch_to_local: (embeds_on_server(&state)
+            && by_task_local_embedding(&state, &state.settings_snapshot()))
+        .then(|| {
+            let chunks = scan.fresh_chunks.saturating_add(scan.pending_chunks);
+            EmbedLocalSwitchDto {
+                notes: scan.fresh.saturating_add(clamp_u32(scan.pending.len())),
+                eta_seconds: ((f64::from(chunks) * SECONDS_PER_CHUNK).ceil()) as u32,
+            }
+        }),
     })
+}
+
+/// 换嵌入模型的代价（切换前由界面如实陈述，Rust 判定，前端只渲染）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+pub(crate) struct EmbedSwitchImpactDto {
+    /// 换了之后要重新算向量的篇数（0 = 向量空间不变，或现在还没有向量）。
+    pub rebuild_notes: u32,
+    /// 换了之后笔记正文要发到服务端算向量。
+    pub leaves_device: bool,
+}
+
+/// 两个有效目标之间切换的代价（纯函数；`indexed` = 当前向量空间里已有或待建的篇数）。
+fn switch_impact(current: Option<&str>, after: Option<&str>, indexed: u32) -> EmbedSwitchImpactDto {
+    use crate::model_target::ModelTarget;
+    if current == after {
+        return EmbedSwitchImpactDto {
+            rebuild_notes: 0,
+            leaves_device: false,
+        };
+    }
+    EmbedSwitchImpactDto {
+        rebuild_notes: indexed,
+        leaves_device: after
+            .and_then(ModelTarget::parse)
+            .is_some_and(|target| matches!(target, ModelTarget::Service(_))),
+    }
+}
+
+/// 把嵌入槽改成 `target_id`（空串 = 清除显式分配、回到跟随）会付出什么。只读。
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn embed_switch_impact(
+    state: tauri::State<'_, AppState>,
+    target_id: String,
+) -> Result<EmbedSwitchImpactDto, String> {
+    let settings = state.settings_snapshot();
+    let mut next = settings.clone();
+    next.set("ai.assignment.default_embedding", target_id.as_str());
+    let current = effective_assignment_target(&settings, "default_embedding");
+    let after = effective_assignment_target(&next, "default_embedding");
+    let indexed = if current == after {
+        0
+    } else {
+        match resolve_embedding_identity(&state).await {
+            EmbeddingReadiness::Ready(identity) => embed_model(&state)
+                .as_deref()
+                .and_then(embedding_profile)
+                .and_then(|profile| profile.chunk_policy)
+                .and_then(|policy| {
+                    let guard = state.vault.lock().ok()?;
+                    let scan = guard.as_ref()?.embed_scan(&identity, policy).ok()?;
+                    Some(scan.fresh.saturating_add(clamp_u32(scan.pending.len())))
+                })
+                .unwrap_or(0),
+            _ => 0,
+        }
+    };
+    Ok(switch_impact(current.as_deref(), after.as_deref(), indexed))
 }
 
 /// 启动全量建库。返回本次总篇数；单例——已有一次在跑即拒绝第二次。
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn embed_rebuild_start(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<u32, String> {
+pub(crate) async fn embed_rebuild_start(app: tauri::AppHandle) -> Result<u32, String> {
+    start_rebuild(&app, false).await
+}
+
+/// 本机引擎此刻肯不肯加载嵌入模型：按当前内存重新编排一次，再看它在不在编排结论里
+/// （内存放不下的在 `refused`，装了也跑不起来）。
+async fn local_embed_loadable(app: &tauri::AppHandle) -> bool {
+    crate::local_engine::reconcile(app, false).await;
+    let state = app.state::<AppState>();
+    let Some(entry) = embed_engine_entry(&state) else {
+        return false;
+    };
+    let plan = state.local_engine_plan().lock().await;
+    plan.models.iter().any(|model| model.id == entry.id)
+}
+
+/// 「改用本机并重建」（ADR-187 ⑦）：丢掉这个库在服务端建的索引，落点随之回到本机，再走同一条
+/// 全量建库。条件不成立（不在服务端 / 本机没装模型 / 有一次建库在跑）时什么都不删，
+/// 由 [`start_rebuild`] 如实报原因。重建期间语义检索按关键词降级，界面在确认时说明。
+///
+/// **先确认本机加载得了再删**：删掉服务端那一批是不可逆的，而内存放不下嵌入模型时重建必然
+/// 失败——库会停在「没有索引、也建不出来」。
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn embed_switch_to_local(app: tauri::AppHandle) -> Result<u32, String> {
+    {
+        let state = app.state::<AppState>();
+        if !rebuild_running(&state)
+            && embeds_on_server(&state)
+            && by_task_local_embedding(&state, &state.settings_snapshot())
+        {
+            if !local_embed_loadable(&app).await {
+                return Err(coded_error(
+                    &app,
+                    "EMBED_LOCAL_NO_MEMORY",
+                    "embed-local-no-memory",
+                ));
+            }
+            {
+                let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
+                let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+                vault
+                    .delete_embeddings_with_digest_prefix(SERVER_DIGEST_PREFIX)
+                    .map_err(vault_err)?;
+            }
+            refresh_embed_provider_for_vault(&app);
+        }
+    }
+    start_rebuild(&app, false).await
+}
+
+/// 全量建库的唯一入口：设置页按钮（`auto = false`）与自动补建（`auto = true`）共用。
+async fn start_rebuild(app: &tauri::AppHandle, auto: bool) -> Result<u32, String> {
+    let state = app.state::<AppState>();
     let model =
-        embed_model(&state).ok_or_else(|| coded_error(&app, "EMBED_NO_MODEL", "embed-no-model"))?;
+        embed_model(&state).ok_or_else(|| coded_error(app, "EMBED_NO_MODEL", "embed-no-model"))?;
     let profile =
         embedding_profile(&model).ok_or_else(|| format!("EMBED_PROFILE_MISSING: {model}"))?;
     let policy = profile
@@ -974,7 +1267,7 @@ pub(crate) async fn embed_rebuild_start(
     };
     if targets.is_empty() {
         return Err(coded_error(
-            &app,
+            app,
             "EMBED_NOTHING_TO_DO",
             "embed-nothing-to-do",
         ));
@@ -996,17 +1289,146 @@ pub(crate) async fn embed_rebuild_start(
             .lock()
             .map_err(|_| "建库状态锁中毒".to_string())?;
         if guard.cancel.is_some() {
-            return Err(coded_error(&app, "EMBED_BUSY", "embed-busy"));
+            return Err(coded_error(app, "EMBED_BUSY", "embed-busy"));
         }
         guard.cancel = Some(Arc::clone(&cancel));
         guard.progress = Some(initial.clone());
     }
-    let _ = initial.emit(&app);
+    let _ = initial.emit(app);
     let generation = state.vault_generation();
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_rebuild(app, targets, model, generation, cancel).await;
+        run_rebuild(app, targets, model, generation, cancel, auto).await;
     });
     Ok(total)
+}
+
+/// 服务端补建问过的是哪一个向量空间（设备级；记 `runtime_digest`）。换了服务端或模型 = 新的
+/// 向量空间 = 笔记要重新上传一遍，必须再问；同一个空间只问一次。
+const SERVER_BACKFILL_ASKED_FOR: &str = "knowledge.semantic_server_asked_for";
+
+/// 这个向量空间问过没有。
+fn server_backfill_asked(
+    settings: &luna_config::Settings,
+    identity: &luna_vault::EmbeddingIndexIdentity,
+) -> bool {
+    settings.get_str(SERVER_BACKFILL_ASKED_FOR).as_deref() == Some(identity.runtime_digest.as_str())
+}
+
+/// 自动补建这一刻该做什么（判定唯一处，纯函数）。
+#[derive(Debug, PartialEq, Eq)]
+enum AutoBackfill {
+    /// 本机算力：直接在后台补建（所有者裁决：本机默认开）。
+    Start,
+    /// 服务端算力且这个向量空间没问过：问一次，不默认上传。
+    AskOnce,
+    /// 服务端算力且这个向量空间问过了：等用户在设置页自己点。
+    Leave,
+}
+
+fn auto_backfill_action(server_hosted: bool, asked: bool) -> AutoBackfill {
+    match (server_hosted, asked) {
+        (false, _) => AutoBackfill::Start,
+        (true, false) => AutoBackfill::AskOnce,
+        (true, true) => AutoBackfill::Leave,
+    }
+}
+
+/// 向量自动补建（B1）。此前全量建库只有设置页一个按钮，标准模式还藏着它，于是装好模型
+/// 之前就有的笔记永远没有向量、语义检索永远不生效（评审 2026-12-08：真机 40 篇、0 条向量）。
+///
+/// 挂在两个时机：开库扫描做完（启动装载与切库两条路径都经过那里）与算力栈重配（模型装好 /
+/// 落点变化之后身份才就绪）。重复触发无害：没有待嵌即 `EMBED_NOTHING_TO_DO`，在跑即
+/// `EMBED_BUSY`，都静默。
+pub(crate) fn spawn_auto_backfill(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        auto_backfill(&app).await;
+    });
+}
+
+async fn auto_backfill(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if !semantic_enabled(&state) || rebuild_running(&state) {
+        return;
+    }
+    let EmbeddingReadiness::Ready(identity) = resolve_embedding_identity(&state).await else {
+        return;
+    };
+    let asked = server_backfill_asked(&state.settings_snapshot(), &identity);
+    match auto_backfill_action(embeds_on_server(&state), asked) {
+        AutoBackfill::Leave => {}
+        AutoBackfill::Start => {
+            // 失败只记码：没有待嵌 / 已在跑是常态，不是故障。
+            if let Err(code) = start_rebuild(app, true).await {
+                if !code.contains("EMBED_NOTHING_TO_DO") && !code.contains("EMBED_BUSY") {
+                    eprintln!("[embed-auto] 未启动：{code}");
+                }
+            }
+        }
+        AutoBackfill::AskOnce => ask_server_backfill_once(app, &state, &identity),
+    }
+}
+
+/// 服务端落点：有待嵌的笔记时发一条带落点的提示，点开即设置页的建库入口。先记下再发
+/// （同体检提醒）：发了没记上会每次启动都问，记了没发只是这一次安静。
+fn ask_server_backfill_once(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    identity: &luna_vault::EmbeddingIndexIdentity,
+) {
+    // 启动时扫描收尾与算力重配可能同时走到这里：串行化后重读回执，才是真的只问一次。
+    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_asking) = ASKING.lock() else {
+        return;
+    };
+    if server_backfill_asked(&state.settings_snapshot(), identity) {
+        return;
+    }
+    let Some(policy) = embed_model(state)
+        .as_deref()
+        .and_then(embedding_profile)
+        .and_then(|profile| profile.chunk_policy)
+    else {
+        return;
+    };
+    let pending = {
+        let Ok(guard) = state.vault.lock() else {
+            return;
+        };
+        let Some(vault) = guard.as_ref() else {
+            return;
+        };
+        match vault.embed_scan(identity, policy) {
+            Ok(scan) => scan.pending.len(),
+            Err(_) => return,
+        }
+    };
+    if pending == 0 {
+        return;
+    }
+    if set_setting_value(
+        state.copy(),
+        &state.settings,
+        &state.settings_persistence,
+        SERVER_BACKFILL_ASKED_FOR,
+        SettingValueDto::Str(identity.runtime_digest.clone()),
+    )
+    .is_err()
+    {
+        return;
+    }
+    let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() else {
+        return;
+    };
+    nc.publish(
+        crate::notifications::NotificationEvent::info_at(
+            "semantic_server_backfill",
+            crate::notifications::NotificationTarget::Route("settings://notes".to_owned()),
+        )
+        .with_param("count", pending.to_string()),
+        app,
+    );
 }
 
 /// 请求取消进行中的建库（当前那一篇收尾后停下；幂等）。
@@ -1044,6 +1466,7 @@ async fn run_rebuild(
     model: String,
     generation: u64,
     cancel: Arc<AtomicBool>,
+    auto: bool,
 ) {
     let total = clamp_u32(targets.len());
     let mut progress = EmbedProgress {
@@ -1056,30 +1479,33 @@ async fn run_rebuild(
         halted: false,
     };
     let mut consecutive_failures: u32 = 0;
+    // 取消或切库即停：产物属于上一个库，继续跑只是白烧算力（`embed_note` 内的提交点也会拒）。
+    let stopped = || {
+        cancel.load(Ordering::Relaxed) || !app.state::<AppState>().still_current_vault(generation)
+    };
     for rel in &targets {
-        if cancel.load(Ordering::Relaxed) {
+        if stopped() {
             progress.cancelled = true;
             break;
         }
-        // 切库即停：产物属于上一个库，继续跑只是白烧算力（`embed_note` 内的提交点也会拒）。
-        if !app.state::<AppState>().still_current_vault(generation) {
-            progress.cancelled = true;
-            break;
-        }
-        match embed_note(&app, rel, &model, generation).await {
-            Ok(written) => {
+        match embed_with_backoff(|| embed_note(&app, rel, &model, generation), &stopped).await {
+            NoteOutcome::Written(written) => {
                 progress.chunks += written;
                 consecutive_failures = 0;
             }
-            // **取消不算失败**：查询侧的 Interactive 嵌入会抢占在途的建库批次，于是
-            // 「被抢占」是正常运行中的高频事件。把它计入连败，用户在建库期间问三个问题
-            // 就会让建库"连续失败中止"——而那不是故障，那篇也仍留在待办里（指纹未写）。
-            // 与 graph.rs 重扫把 `GRAPH_TAGS_BUSY` 排除在连败之外同一裁决。
-            Err(code) if code.starts_with("EMBED_CANCELLED") => {}
-            Err(code) => {
+            NoteOutcome::Skipped => {}
+            NoteOutcome::Unreachable => {
+                eprintln!("[embed-rebuild] 嵌入服务不可用，退避后仍未恢复，等下次触发");
+                progress.halted = true;
+                break;
+            }
+            NoteOutcome::Failed(code) => {
                 progress.failed += 1;
                 consecutive_failures += 1;
-                eprintln!("[embed-rebuild] {rel} 失败：{code}");
+                eprintln!(
+                    "[embed-rebuild] {} 失败：{code}",
+                    crate::log_redact::path_tag(rel)
+                );
             }
         }
         progress.done += 1;
@@ -1101,8 +1527,72 @@ async fn run_rebuild(
         }
         invalidate_matrix(&state);
     }
+    if !progress.cancelled && !progress.halted {
+        prune_other_spaces(&app).await;
+    }
     let _ = progress.clone().emit(&app);
-    notify_outcome(&app, &progress);
+    if !(auto && progress.halted) {
+        notify_outcome(&app, &progress);
+    }
+}
+
+/// 新向量空间建完后清掉其他空间的向量：检索只认当前空间，旧的留着只白占磁盘。
+/// 只在跑完（没取消、没中止）后清——中途停下时旧向量还能在切回原模型时接着用。
+async fn prune_other_spaces(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let EmbeddingReadiness::Ready(identity) = resolve_embedding_identity(&state).await else {
+        return;
+    };
+    let Ok(guard) = state.vault.lock() else {
+        return;
+    };
+    if let Some(vault) = guard.as_ref() {
+        match vault.prune_stale_embeddings(&identity) {
+            Ok(0) => {}
+            Ok(rows) => eprintln!("[embed-rebuild] 清掉旧向量空间 {rows} 段"),
+            Err(_) => eprintln!("[embed-rebuild] 清理旧向量空间失败"),
+        }
+    }
+}
+
+/// 一篇笔记在建库里的结果。
+#[derive(Debug, PartialEq, Eq)]
+enum NoteOutcome {
+    Written(u32),
+    /// 被抢占或建库已停：不算失败，那篇仍留在待办里（指纹未写）。
+    Skipped,
+    /// 嵌入服务退避后仍不可用：整轮停下，不计入连败。
+    Unreachable,
+    Failed(String),
+}
+
+/// 嵌一篇，服务不可用时按 [`UNAVAILABLE_BACKOFF`] 重试同一篇；只有真正的嵌入错误才是 `Failed`。
+async fn embed_with_backoff<F, Fut>(mut attempt: F, stopped: &impl Fn() -> bool) -> NoteOutcome
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<u32, String>>,
+{
+    let mut delays = UNAVAILABLE_BACKOFF.iter();
+    loop {
+        match attempt().await {
+            Ok(written) => return NoteOutcome::Written(written),
+            // **取消不算失败**：查询侧的 Interactive 嵌入会抢占在途的建库批次，于是
+            // 「被抢占」是正常运行中的高频事件。把它计入连败，用户在建库期间问三个问题
+            // 就会让建库"连续失败中止"——而那不是故障。
+            // 与 graph.rs 重扫把 `GRAPH_TAGS_BUSY` 排除在连败之外同一裁决。
+            Err(code) if code.starts_with("EMBED_CANCELLED") => return NoteOutcome::Skipped,
+            Err(code) if code == "PROVIDER_UNAVAILABLE" => {
+                let Some(delay) = delays.next() else {
+                    return NoteOutcome::Unreachable;
+                };
+                tokio::time::sleep(*delay).await;
+                if stopped() {
+                    return NoteOutcome::Skipped;
+                }
+            }
+            Err(code) => return NoteOutcome::Failed(code),
+        }
+    }
 }
 
 fn publish_progress(app: &tauri::AppHandle, progress: EmbedProgress) {
@@ -1147,6 +1637,118 @@ fn notify_outcome(app: &tauri::AppHandle, progress: &EmbedProgress) {
 
 #[cfg(test)]
 mod tests {
+    /// 依次回放给定的结果，记下每次尝试发生在（暂停时钟下的）第几秒。
+    async fn replay(
+        results: Vec<Result<u32, String>>,
+        stop_after: Option<usize>,
+    ) -> (NoteOutcome, Vec<u64>) {
+        let start = tokio::time::Instant::now();
+        let results = std::cell::RefCell::new(results.into_iter());
+        let calls = std::cell::RefCell::new(Vec::new());
+        let outcome = embed_with_backoff(
+            || {
+                calls.borrow_mut().push(start.elapsed().as_secs());
+                let next = results.borrow_mut().next().expect("尝试次数超出预期");
+                async move { next }
+            },
+            &|| stop_after.is_some_and(|n| calls.borrow().len() >= n),
+        )
+        .await;
+        (outcome, calls.into_inner())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unavailable_service_backs_off_then_gives_up_without_counting_as_failure() {
+        let down = || Err("PROVIDER_UNAVAILABLE".to_string());
+        // 启动早期引擎没起来：退避两次后起来了，照常写入。
+        let (outcome, at) = replay(vec![down(), down(), Ok(2)], None).await;
+        assert_eq!(outcome, NoteOutcome::Written(2));
+        assert_eq!(at, vec![0, 5, 20]);
+        // 退完 5 / 15 / 45 秒仍不可用：整轮停下等下次触发，不是这篇的失败。
+        let (outcome, at) = replay(vec![down(), down(), down(), down()], None).await;
+        assert_eq!(outcome, NoteOutcome::Unreachable);
+        assert_eq!(at, vec![0, 5, 20, 65]);
+        // 退避期间建库被取消：不再重试。
+        let (outcome, at) = replay(vec![down()], Some(1)).await;
+        assert_eq!(outcome, NoteOutcome::Skipped);
+        assert_eq!(at, vec![0]);
+        // 真正的嵌入错误照常计失败，不退避。
+        let (outcome, at) = replay(vec![Err("EMBED_VECTOR_CONTRACT: x".into())], None).await;
+        assert_eq!(
+            outcome,
+            NoteOutcome::Failed("EMBED_VECTOR_CONTRACT: x".into())
+        );
+        assert_eq!(at, vec![0]);
+        let (outcome, _) = replay(vec![Err("EMBED_CANCELLED: 被抢占".into())], None).await;
+        assert_eq!(outcome, NoteOutcome::Skipped);
+    }
+
+    #[test]
+    fn auto_backfill_starts_locally_and_asks_the_server_only_once() {
+        use super::{auto_backfill_action, AutoBackfill};
+        assert_eq!(auto_backfill_action(false, false), AutoBackfill::Start);
+        assert_eq!(auto_backfill_action(false, true), AutoBackfill::Start);
+        assert_eq!(auto_backfill_action(true, false), AutoBackfill::AskOnce);
+        assert_eq!(auto_backfill_action(true, true), AutoBackfill::Leave);
+    }
+
+    #[test]
+    fn switching_the_embedding_target_states_rebuild_and_upload_cost() {
+        use super::{switch_impact, EmbedSwitchImpactDto};
+        let none = EmbedSwitchImpactDto {
+            rebuild_notes: 0,
+            leaves_device: false,
+        };
+        // 同一个目标：向量空间不变，不必确认。
+        assert_eq!(
+            switch_impact(Some("bge-m3-q8_0-gguf"), Some("bge-m3-q8_0-gguf"), 40),
+            none
+        );
+        // 本机 → 服务端：全库重建，且正文离开本机。
+        assert_eq!(
+            switch_impact(Some("bge-m3-q8_0-gguf"), Some("service:bge-m3"), 40),
+            EmbedSwitchImpactDto {
+                rebuild_notes: 40,
+                leaves_device: true
+            }
+        );
+        // 服务端 → 本机：重建，但不外发。
+        assert_eq!(
+            switch_impact(Some("service:bge-m3"), Some("bge-m3-q8_0-gguf"), 40),
+            EmbedSwitchImpactDto {
+                rebuild_notes: 40,
+                leaves_device: false
+            }
+        );
+        // 还没有向量时第一次选服务端：没有重建，但外发仍要说。
+        assert_eq!(
+            switch_impact(None, Some("service:bge-m3"), 0),
+            EmbedSwitchImpactDto {
+                rebuild_notes: 0,
+                leaves_device: true
+            }
+        );
+    }
+
+    #[test]
+    fn the_server_backfill_question_is_asked_once_per_vector_space() {
+        use super::{server_backfill_asked, SERVER_BACKFILL_ASKED_FOR};
+        let space = |digest: &str| luna_vault::EmbeddingIndexIdentity {
+            target_id: "bge-m3".to_owned(),
+            runtime_digest: digest.to_owned(),
+            dimension: 1024,
+            profile_version: 1,
+            normalization: "l2".to_owned(),
+            chunk_policy_id: "p".to_owned(),
+        };
+        let mut settings = Settings::with_defaults();
+        assert!(!server_backfill_asked(&settings, &space("server:a:bge-m3")));
+        settings.set(SERVER_BACKFILL_ASKED_FOR, "server:a:bge-m3");
+        assert!(server_backfill_asked(&settings, &space("server:a:bge-m3")));
+        // 换了服务端（或模型）= 新的向量空间，笔记要重新上传一遍：必须再问。
+        assert!(!server_backfill_asked(&settings, &space("server:b:bge-m3")));
+    }
+
     use super::*;
 
     #[test]
@@ -1200,6 +1802,77 @@ mod tests {
                 .near_duplicate_threshold,
             Some(0.93)
         );
+    }
+
+    /// 按任务分配（ADR-187 ⑦）：连着服务端、没人显式选过时，本机装了嵌入模型就由本机生成向量；
+    /// 但落点跟随库的索引身份——库里已有服务端建的索引就继续用服务端，删掉那批之后才回本机。
+    /// 其余预设不改落点。
+    #[tokio::test]
+    async fn by_task_embeds_locally_unless_the_vault_index_was_built_on_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = build_state_with_settings_persistence(
+            Settings::with_defaults(),
+            SettingsPersistence::Writable(dir.path().join("config.toml")),
+            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
+            None,
+        );
+        state.set_cloud_server(crate::cloud::ServerRef::of("http://10.0.0.62:8090"));
+        let server = crate::ipc::compute_endpoint_source(
+            crate::cloud::CloudAvailability::Allowed,
+            &state.cloud_server(),
+        );
+        let on_server = || embedding_uses_server(&state, &state.settings_snapshot(), &server);
+        assert!(on_server(), "本机没装嵌入模型：服务端");
+
+        state.record_engine_models(vec![crate::local_engine::EngineModelRef {
+            id: "bge-m3-q8_0-gguf".into(),
+            kind: crate::local_engine::EngineModelKind::Embed,
+            digest: Some("ab".repeat(32)),
+            translation_only: false,
+            size_bytes: 0,
+        }]);
+        assert!(!on_server(), "装了、没开库：本机");
+
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let vault = luna_vault::Vault::open(&root).unwrap();
+        vault
+            .write("Notes/甲.md", "# 甲\n\n一段足够长的内容用于嵌入测试。\n")
+            .unwrap();
+        let chunks = vault
+            .chunks_of("Notes/甲.md", luna_vault::BGE_M3_CHUNK_POLICY)
+            .unwrap();
+        let identity = luna_vault::EmbeddingIndexIdentity {
+            target_id: "bge-m3".to_owned(),
+            runtime_digest: format!("{SERVER_DIGEST_PREFIX}bucket:bge-m3"),
+            dimension: 2,
+            profile_version: 1,
+            normalization: "l2".to_owned(),
+            chunk_policy_id: luna_vault::BGE_M3_CHUNK_POLICY.id.to_owned(),
+        };
+        let vectors = vec![vec![1.0_f32, 0.0]; chunks.len()];
+        vault
+            .put_embeddings("Notes/甲.md", &identity, &chunks, &vectors)
+            .unwrap();
+        *state.vault.lock().unwrap() = Some(vault);
+        assert!(on_server(), "库的索引建在服务端：继续服务端");
+
+        state
+            .vault
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .delete_embeddings_with_digest_prefix(SERVER_DIGEST_PREFIX)
+            .unwrap();
+        assert!(!on_server(), "「改用本机并重建」删掉那一批之后：本机");
+
+        state
+            .settings
+            .lock()
+            .unwrap()
+            .set("ai.route_strategy", "cloud_first");
+        assert!(on_server(), "云端优先不改向量的落点");
     }
 
     #[tokio::test]

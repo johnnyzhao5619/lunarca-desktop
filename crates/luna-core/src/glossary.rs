@@ -65,9 +65,14 @@ pub fn parse_glossary_import(text: &str) -> Vec<GlossaryEntry> {
         .collect()
 }
 
+/// `vocabulary` = 记忆「人与项目」词表（ADR-185 ⑭，只有开了开关的表面才给）：排在个人词典之后，
+/// 与它共用 [`ASR_PROMPT_BUDGET_CHARS`]。
 #[must_use]
-pub fn glossary_initial_prompt(glossary: &[GlossaryEntry]) -> Option<String> {
-    let prompt = glossary_prompt(glossary);
+pub fn glossary_initial_prompt(
+    glossary: &[GlossaryEntry],
+    vocabulary: &[String],
+) -> Option<String> {
+    let prompt = glossary_prompt(glossary, vocabulary);
     (!prompt.is_empty()).then_some(prompt)
 }
 
@@ -102,31 +107,73 @@ pub fn apply_glossary_to_segments(
         .collect()
 }
 
-/// 合成 ASR `initial_prompt`（按 [`ASR_PROMPT_BUDGET_CHARS`] 截断，整条丢弃不切半条）。
-fn glossary_prompt(glossary: &[GlossaryEntry]) -> String {
+/// 合成 ASR `initial_prompt`：个人词典在前、记忆词表在后，共用 [`ASR_PROMPT_BUDGET_CHARS`]，
+/// 整条装不下即停，不切半条。
+fn glossary_prompt(glossary: &[GlossaryEntry], vocabulary: &[String]) -> String {
     const PREFIX: &str = "Respect this personal dictionary exactly: ";
-    let mut pairs: Vec<String> = Vec::new();
+    const NAMES_PREFIX: &str = "Names and projects: ";
     let mut used = 0usize;
-    for entry in glossary {
-        let term = entry.term.trim();
-        let canonical = entry.canonical.trim();
-        if term.is_empty() || canonical.is_empty() {
-            continue;
-        }
-        let pair = format!("{term} => {canonical}");
-        // +2 为 "; " 分隔符；预算用尽即停（保留前面的条目，绝不留半条）。
-        let cost = pair.chars().count() + 2;
-        if used + cost > ASR_PROMPT_BUDGET_CHARS {
+    let pairs = take_within_budget(
+        glossary.iter().filter_map(|entry| {
+            let term = entry.term.trim();
+            let canonical = entry.canonical.trim();
+            (!term.is_empty() && !canonical.is_empty()).then(|| format!("{term} => {canonical}"))
+        }),
+        &mut used,
+    );
+    let names = take_within_budget(vocabulary_items(vocabulary), &mut used);
+    let mut parts = Vec::new();
+    if !pairs.is_empty() {
+        parts.push(format!("{PREFIX}{}.", pairs.join("; ")));
+    }
+    if !names.is_empty() {
+        parts.push(format!("{NAMES_PREFIX}{}.", names.join("; ")));
+    }
+    parts.join(" ")
+}
+
+fn vocabulary_items(vocabulary: &[String]) -> impl Iterator<Item = String> + '_ {
+    vocabulary
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+}
+
+/// 按序取条目直到预算用尽（每条另计 2 个分隔符字符）；第一条装不下就停，保留前面的。
+fn take_within_budget(items: impl Iterator<Item = String>, used: &mut usize) -> Vec<String> {
+    let mut taken = Vec::new();
+    for item in items {
+        let cost = item.chars().count() + 2;
+        if *used + cost > ASR_PROMPT_BUDGET_CHARS {
             break;
         }
-        used += cost;
-        pairs.push(pair);
+        *used += cost;
+        taken.push(item);
     }
-    if pairs.is_empty() {
-        String::new()
-    } else {
-        format!("{PREFIX}{}.", pairs.join("; "))
+    taken
+}
+
+/// 把记忆「人与项目」词表（ADR-185 ⑭）作为一段追加进 `Translate` / `Refine` 指令：与 ASR 提示
+/// 同一份条目、同一个 [`ASR_PROMPT_BUDGET_CHARS`] 预算，整条装不下即丢；措辞归注册表
+/// （`common.memory_vocabulary`）。词表为空时原样返回。
+#[must_use]
+pub fn with_memory_vocabulary(
+    registry: &PromptRegistry,
+    instruction: Option<Instruction>,
+    vocabulary: &[String],
+) -> Option<Instruction> {
+    let names = take_within_budget(vocabulary_items(vocabulary), &mut 0);
+    if names.is_empty() {
+        return instruction;
     }
+    let mut out = instruction.unwrap_or_default();
+    out.append_sentence(&registry.render(
+        PromptScope::Common,
+        "memory_vocabulary",
+        &[("terms", &names.join("; "))],
+    ));
+    Some(out)
 }
 
 fn replace_term(input: &str, term: &str, canonical: &str) -> String {
@@ -284,7 +331,7 @@ mod tests {
         let long: Vec<GlossaryEntry> = (0..200)
             .map(|i| entry(&format!("term{i:03}"), &format!("Canonical{i:03}")))
             .collect();
-        let prompt = glossary_initial_prompt(&long).expect("非空词典应产出提示");
+        let prompt = glossary_initial_prompt(&long, &[]).expect("非空词典应产出提示");
         assert!(
             prompt.chars().count() <= ASR_PROMPT_BUDGET_CHARS + 64,
             "提示超出预算：{} 字符",
@@ -293,7 +340,45 @@ mod tests {
         assert!(prompt.ends_with('.'), "以完整句号收尾，不截半条");
         assert!(prompt.contains("term000 => Canonical000"), "保留靠前的条目");
         assert!(!prompt.contains("term199"), "预算用尽后丢弃尾部条目");
-        assert!(glossary_initial_prompt(&[]).is_none(), "空词典不产出提示");
+        assert!(
+            glossary_initial_prompt(&[], &[]).is_none(),
+            "空词典不产出提示"
+        );
+    }
+
+    /// 记忆词表排在个人词典之后、与它共用同一个预算，整条装不下即停（ADR-185 ⑭）。
+    #[test]
+    fn memory_vocabulary_follows_the_dictionary_within_one_budget() {
+        let dictionary = vec![entry("luna", "Lunarca")];
+        let names = vec![
+            "林岚负责北极星的设计".to_owned(),
+            "张三是供应商联系人".to_owned(),
+        ];
+        let prompt = glossary_initial_prompt(&dictionary, &names).unwrap();
+        let at = |s: &str| {
+            prompt
+                .find(s)
+                .unwrap_or_else(|| panic!("{s} 不在 {prompt}"))
+        };
+        assert!(at("luna => Lunarca") < at("林岚负责北极星的设计"));
+        assert!(at("林岚负责北极星的设计") < at("张三是供应商联系人"));
+        assert_eq!(
+            glossary_initial_prompt(&[], &names).unwrap(),
+            "Names and projects: 林岚负责北极星的设计; 张三是供应商联系人."
+        );
+        // 共用预算：词典占去 166 字后只放得下第一条（12），第二条（11）整条丢掉。
+        let tight = vec![entry(&"甲".repeat(80), &"乙".repeat(80))];
+        let tight_prompt = glossary_initial_prompt(&tight, &names).unwrap();
+        assert!(
+            tight_prompt.contains("林岚负责北极星的设计"),
+            "{tight_prompt}"
+        );
+        assert!(!tight_prompt.contains("张三"), "{tight_prompt}");
+        // 指令段：同一份条目、同一预算；空词表原样返回。
+        let registry = PromptRegistry::bundled();
+        let instruction = with_memory_vocabulary(&registry, None, &names).unwrap();
+        assert!(instruction.contains("林岚负责北极星的设计; 张三是供应商联系人"));
+        assert!(with_memory_vocabulary(&registry, None, &[]).is_none());
     }
 
     #[test]

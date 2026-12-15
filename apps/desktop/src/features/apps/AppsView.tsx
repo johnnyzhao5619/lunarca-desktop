@@ -156,7 +156,7 @@ type UpdateCheck =
   | { kind: "idle" }
   | { kind: "checking" }
   | { kind: "checked" }
-  | { kind: "failed"; reason: "strictLocal" | "trustChanged" | "failed" };
+  | { kind: "failed"; reason: "strictLocal" | "trustChanged" | "calendarHostUpdate" | "failed" };
 
 /**
  * 「应用」页头的「检查更新」（ADR-168 ⑧ / ADR-170 ③）：整个「应用」只有这一个手动入口——用户点了才联网，一次查完所有带
@@ -197,7 +197,9 @@ function useUpdatesCheck({
                 ? "strictLocal"
                 : catalogError?.startsWith("CONTENT_TRUST_CHANGED") === true
                   ? "trustChanged"
-                  : "failed",
+                  : catalogError === "CALENDAR_REQUIRES_HOST_UPDATE"
+                    ? "calendarHostUpdate"
+                    : "failed",
           },
     );
   };
@@ -243,7 +245,7 @@ function AppsHome({ tab, apps }: { tab: AppsTab; apps: readonly AppDto[] }) {
   // 能不能查由 Rust 判（`can_check_updates`：已登录、未开严格本地，主题与模板两份目录同一个前提），不看「获取更多」那一块
   // 在不在：目录条目全被封禁时那一块消失，而查一遍正是得知解除封禁的途径（2026-10-23 Windows 真机）。页头的入口问的是
   // 整个「应用」，所以两份目录一起问，不看装没装。
-  const checkCatalogs: ContentCatalogDto[] = library.canCheckUpdates ? ["themes", "templates"] : [];
+  const checkCatalogs: ContentCatalogDto[] = library.canCheckUpdates ? ["themes", "templates", "calendar"] : [];
   const disabled = library.disabled.length + packs.filter((pack) => pack.disabled_reason !== null).length;
   const updates = useUpdatesCheck({ updatable, disabled, apps: checkApps, catalogs: checkCatalogs });
   const canCheck = checkApps || checkCatalogs.length > 0;

@@ -1,4 +1,8 @@
 {
+  "calendar_reminder": {
+    "title": "Calendar reminder",
+    "body": "Open Calendar to see your upcoming events."
+  },
   "config_recovered": {
     "title": "Config file was damaged and rebuilt",
     "body": "The device config file could not be parsed, so defaults were used for this launch. The original was archived as config.corrupt-<time>.toml if you need anything from it. Settings are editable again.",
@@ -278,6 +282,10 @@
   "knowledge_checkup_due": {
     "title": "Time for a knowledge checkup",
     "body": "It has been over two weeks since the last deep checkup. Tap to look — running it is your call."
+  },
+  "semantic_server_backfill": {
+    "title": "Build the semantic index on the server?",
+    "body": "{{count}} notes have no semantic index yet. Embeddings run on the server, so building the index sends their text there. Open settings to decide — nothing is uploaded unless you start it."
   },
   "knowledgeReceipt": {
     "hostLabel": "Knowledge processing receipts",

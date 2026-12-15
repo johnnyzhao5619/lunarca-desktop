@@ -6,7 +6,8 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+pub use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, Verifier as _};
 use serde::Deserialize;
 
 /// Lease claims（服务端 cp-api tokens::LeaseClaims 的镜像形状，客户端只读）。

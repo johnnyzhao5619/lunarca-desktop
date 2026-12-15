@@ -290,10 +290,13 @@ test.describe("网页版", () => {
 
     await b.getByRole("button", { name: zh.header.account }).click();
     const sessions = b.getByTestId("session-list").locator("li");
-    await expect(sessions).toHaveCount(2);
-    const other = sessions.filter({ hasNotText: zh.account.current });
-    await other.getByRole("button", { name: zh.account.revoke }).click();
-    await expect(sessions).toHaveCount(1);
+    const others = sessions.filter({ hasNotText: zh.account.current });
+    await expect(others.first()).toBeVisible();
+    // 同一账户可能还留着前面用例的会话：逐个吊销，直到只剩当前这一个（a 的会话必在其中）。
+    for (let left = await sessions.count(); left > 1; left -= 1) {
+      await others.first().getByRole("button", { name: zh.account.revoke }).click();
+      await expect(sessions).toHaveCount(left - 1);
+    }
 
     // 被吊销的页面不用等下一次请求：切回来就退出。
     await a.evaluate(() => window.dispatchEvent(new Event("focus")));

@@ -378,6 +378,12 @@
   padding-inline-start: var(--space-5);
 }
 
+.luna-apps__confirm-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
 /* 一节的标题行：左边标题或一句话，右边一颗按钮（如「从文件安装…」）。 */
 .luna-apps__updates {
   display: flex;

@@ -1,4 +1,7 @@
 {
+  "open_calendar": {
+    "title": "Open Calendar"
+  },
   "quick_switcher": {
     "recent": "Recently opened",
     "hint": "{{create}} create “{{name}}” · {{split}} open in split",

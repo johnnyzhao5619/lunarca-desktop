@@ -1,16 +1,15 @@
-# cargo-deny —— Official 风味（闭源官方构建）许可证门禁。
-# 状态：草案，尚未接入 CI；官方构建首个纵切交付时启用（ADR-029、TDD-12 §7、TDD-13 §2/§4）。
-# 与根 deny.toml（OSS 风味）的差异：
+# cargo-deny —— Official 风味（官方安装包：开 `voice-clone` 功能、商业授权分发，ADR-182 ③）许可证门禁。
+# CI 与 OSS 风味（deny.toml）各跑一遍；理由见 ADR-029、TDD-12 §7、TDD-13 §2/§4。
+# 与 deny.toml 的差异只有 [licenses] 一段：
 #   1) allow 列表移除 AGPL-3.0-only——闭源发行物不得包含任何第三方强 copyleft；
-#   2) 自研 luna-* crate 的 AGPL 声明经逐 crate exception 放行（版权自有，双许可自我授权，
-#      TDD-12 §7）。将来私有仓的 luna-cloud 等 crate 以其自身专有 license 字段登记，不入此例外；
-#   3) 移除当前无匹配对象的 Unicode-DFS-2016（OSS 文件里它已是 unmatched allowance）。
+#   2) 自研 workspace crate 的 AGPL 声明经逐 crate exception 放行（版权自有，双许可自我授权，
+#      TDD-12 §7）。新增 workspace crate 时这里同批登记，否则本门禁红；
+#   3) 移除当前无匹配对象的 Unicode-DFS-2016。
 # MPL-2.0（symphonia 等）为文件级弱 copyleft：闭源发行可用，义务仅为「若修改其源文件须公开
 # 那些文件」——不改则无义务；保留在 allow 列表并在 TDD-04 §5 台账登记。
 #
-# 同步纪律：除上述三点差异外，[advisories]/[bans]/[sources] 各段必须与根 deny.toml
-# 保持逐字一致——改任何一边必须双改（尤其 advisories.ignore 清单）。接入 CI 时应加一条
-# 机器比对（脚本 diff 两文件的这三段）替代人工自觉，防止静默漂移。
+# [advisories] / [bans] / [sources] 与 deny.toml 逐字一致：两份都在 CI 里跑，一边多登记或漏登记一条
+# advisory，另一边就红。
 
 [graph]
 all-features = true
@@ -35,18 +34,29 @@ confidence-threshold = 0.9
 
 # 自研 workspace crate：AGPL 声明放行（版权人对自有代码双许可，第三方 AGPL/GPL 一律无例外）。
 exceptions = [
-    { allow = ["AGPL-3.0-only"], name = "luna-core" },
-    { allow = ["AGPL-3.0-only"], name = "luna-provider" },
-    { allow = ["AGPL-3.0-only"], name = "luna-jobqueue" },
-    { allow = ["AGPL-3.0-only"], name = "luna-config" },
-    { allow = ["AGPL-3.0-only"], name = "luna-engine" },
-    { allow = ["AGPL-3.0-only"], name = "luna-fetch" },
-    { allow = ["AGPL-3.0-only"], name = "luna-audio" },
-    { allow = ["AGPL-3.0-only"], name = "luna-vault" },
-    { allow = ["AGPL-3.0-only"], name = "luna-export" },
-    { allow = ["AGPL-3.0-only"], name = "luna-metrics" },
-    { allow = ["AGPL-3.0-only"], name = "luna-cli" },
+    { allow = ["AGPL-3.0-only"], name = "luna-access-schema" },
     { allow = ["AGPL-3.0-only"], name = "luna-app" },
+    { allow = ["AGPL-3.0-only"], name = "luna-audio" },
+    { allow = ["AGPL-3.0-only"], name = "luna-cli" },
+    { allow = ["AGPL-3.0-only"], name = "luna-cloud" },
+    { allow = ["AGPL-3.0-only"], name = "luna-config" },
+    { allow = ["AGPL-3.0-only"], name = "luna-content" },
+    { allow = ["AGPL-3.0-only"], name = "luna-content-schema" },
+    { allow = ["AGPL-3.0-only"], name = "luna-core" },
+    { allow = ["AGPL-3.0-only"], name = "luna-docimport" },
+    { allow = ["AGPL-3.0-only"], name = "luna-engine" },
+    { allow = ["AGPL-3.0-only"], name = "luna-export" },
+    { allow = ["AGPL-3.0-only"], name = "luna-fetch" },
+    { allow = ["AGPL-3.0-only"], name = "luna-jobqueue" },
+    { allow = ["AGPL-3.0-only"], name = "luna-metrics" },
+    { allow = ["AGPL-3.0-only"], name = "luna-model-catalog" },
+    { allow = ["AGPL-3.0-only"], name = "luna-model-fetch" },
+    { allow = ["AGPL-3.0-only"], name = "luna-opaque" },
+    { allow = ["AGPL-3.0-only"], name = "luna-provider" },
+    { allow = ["AGPL-3.0-only"], name = "luna-sync" },
+    { allow = ["AGPL-3.0-only"], name = "luna-sync-core" },
+    { allow = ["AGPL-3.0-only"], name = "luna-vault" },
+    { allow = ["AGPL-3.0-only"], name = "luna-web" },
 ]
 
 [advisories]
@@ -55,6 +65,17 @@ yanked = "deny"
 # 这些 advisory 当前来自上游 GUI/绑定链路，暂无安全升级路径；保留显式登记，
 # 让 cargo-deny 继续阻断新增漏洞/撤包，同时避免 CI 因已知上游 unmaintained 状态漂移。
 ignore = [
+    # crypto-bigint 0.5.5（RUSTSEC-2026-0387，常数时间运算里有依赖秘密的分支）：只经 opaque-ke 4.0.1
+    # → voprf / elliptic-curve 0.13 进来，修复在 0.7.6，要 elliptic-curve 换代；opaque-ke 最新稳定版
+    # 就是 4.0.1，没有可升的版本。crypto-bigint 只服务 NIST 曲线（P-256 等）的标量运算，而本仓与
+    # 服务端的 OPAQUE 套件都是 Ristretto255（curve25519-dalek，`luna-cloud::opaque_auth::Suite`），
+    # 出问题的代码路径不会被执行。去掉条件：opaque-ke 出了依赖 elliptic-curve 0.14 的稳定版。
+    "RUSTSEC-2026-0387",
+    # webpki-roots 0.26.11（RUSTSEC-2026-0381，2026-10-20 公布）：0.26 已是兼容壳，根证书全部转引
+    # webpki-roots 1.x，而锁文件里的 1.x 已升到修好的 1.0.10；0.26 没有更新的版本可升。只经
+    # sherpa-onnx-sys 的**构建脚本**（ureq 下载预编译库）进来，不进发行物。去掉条件：sherpa-onnx-sys
+    # 换掉 ureq 2.x，或 webpki-roots 0.26 出了新版。
+    "RUSTSEC-2026-0381",
     # curve25519-dalek 4.1.3（RUSTSEC-2026-0620，AVX-512 后端的标量乘法结果可能出错）：经 opaque-ke 4.0.1 /
     # voprf 与 ed25519-dalek 2.2.0 进来。按公告判据，4.0.0–4.1.3 只有用 nightly 编译、且 CPU 带
     # avx512ifma / avx512vl 时才会选到受影响的后端；本仓 rust-toolchain.toml 钉在 stable 1.96.0，仓内没有
@@ -69,6 +90,12 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # chrono（RUSTSEC-2026-0543）是停止维护公告，无已知漏洞。客户端与现有依赖仍使用它；
+    # 下一次日期库迁移（jiff / time）去掉本项，其他 chrono 安全公告继续阻断。
+    "RUSTSEC-2026-0543",
+    # chrono-tz 0.10.4 供日历解析 IANA 时区，内置 2025b 规则。只登记停止维护公告，
+    # 随日期库迁移移除。各地时区政策变更需单独核对，其他安全公告继续阻断。
+    "RUSTSEC-2026-0555",
     # unsafe-libyaml（luna-vault 解析 frontmatter：serde_yaml_ng 的后端）2026-10 被标 unmaintained，
     # 无已知漏洞。换维护中的 YAML 库是单独一批（解析行为要逐条对齐），在那之前显式登记。
     "RUSTSEC-2024-0449",

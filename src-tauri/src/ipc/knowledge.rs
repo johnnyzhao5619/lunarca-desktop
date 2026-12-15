@@ -149,6 +149,10 @@ pub(crate) struct RetrievalInfoDto {
     pub excluded: Vec<String>,
     /// 候选触顶——结果不完整，UI 须如实提示。
     pub truncated: bool,
+    /// 本轮语义那一半的状态（PRD-16-029：降级要诚实，也要看得见）。
+    pub semantic: super::embed::SemanticState,
+    /// 库内检索本身出错（读索引失败等）：本轮按无依据回答，透明行如实标出。
+    pub failed: bool,
 }
 
 /// 回答中一段内容的依据类别。终局只由 Rust 归类，前端不从 Markdown 猜测。
@@ -980,7 +984,7 @@ pub(crate) fn prepare_knowledge_write_locked(
 pub(crate) fn abandon_knowledge_write(app: &tauri::AppHandle, write: PreparedKnowledgeWrite) {
     app.state::<AppState>()
         .processing
-        .abandon_prepared_knowledge(write.task_id);
+        .abandon_prepared_write(write.task_id);
 }
 
 /// 文件原子写成功后的唯一提交点：推进续跑档、发“已保存/维护中”回执并拉起 worker。
@@ -991,7 +995,7 @@ pub(crate) fn commit_knowledge_write(
     let result = app
         .state::<AppState>()
         .processing
-        .mark_knowledge_written(write.task_id);
+        .mark_written(write.task_id);
     // 即使第二次持久化失败，内存项也已经是 Queued，而磁盘仍保留 Prepared；两边都能安全
     // 恢复，所以继续拉 worker，不能让已经写出的用户资产永久少维护一步。
     super::transcribe::emit_processing_queue(app);
@@ -1205,33 +1209,70 @@ pub(crate) fn strip_claim_notices(text: &str, notices: &luna_vault::ClaimNotices
     out
 }
 
+/// 依据前言 + 每篇标题行的开销（字符，按最长的英文前言约 820 字再留余量）。
+const GROUNDING_OVERHEAD_CHARS: usize = 600;
+
+/// 依据摘录的字符预算跟着上下文窗走。`ChatSession::build_context` 只给依据留半个输入
+/// 预算，检索侧却按固定 6000 字打包：4K 窗的本机模型会被那道兜底按字符硬截，后几篇摘录
+/// 连同编号一起没了，模型写的 [n] 对不上出处（评审 2026-12-08）。
+/// shortcut: 按 1 字 ≈ 1 token 估（中文贴近，英文约保守 4 倍）；要更准再接 token 计数器。
+pub(crate) fn grounding_char_budget(input_limit: u32) -> usize {
+    (input_limit as usize / 2)
+        .saturating_sub(GROUNDING_OVERHEAD_CHARS)
+        .min(luna_vault::DEFAULT_CHAR_BUDGET)
+}
+
+/// `previous` = 对话里的上一条用户消息：追问检索（所有者裁决 2026-12-08 ⑥）把它确定性地拼进
+/// 关键词与语义两路，不做 LLM 改写。`input_limit` 定摘录预算（[`grounding_char_budget`]）。
 pub(crate) async fn retrieve_for_question(
     app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
     question: &str,
+    previous: Option<&str>,
+    input_limit: u32,
     overrides: &super::chat::RetrievalOverrides,
-) -> Option<(RetrievalInfoDto, String)> {
+    memory_purpose: super::memory::MemoryPurpose,
+) -> Option<(RetrievalInfoDto, String, Vec<String>)> {
     let (include_chat, excluded) = (overrides.include_chat(), overrides.excluded());
     // 「排除记录并重答」必须由 Rust 承担（PRD-16-041）：前端只能删掉它看得见的那几条，
     // 库里其余记录态会在下一轮补位——用户要的是**重新检索**，不是把清单擦干净。
     let exclude_drafts = overrides.exclude_drafts();
+    // 静默升级（PRD-16-029）：缺模型 / 关掉语义 / 库里还没向量时命中恒为空，检索退回纯
+    // 关键词且与批次 1 逐字节一致；但**是哪一种**随透明行如实下发。
+    let semantic_query = match previous {
+        Some(previous) => format!("{question}\n{previous}"),
+        None => question.to_owned(),
+    };
+    let (semantic, semantic_state) = super::embed::semantic_hits(state, &semantic_query).await;
     let options = luna_vault::RetrieveOptions {
         include_chat,
         exclude_drafts,
         excluded: excluded.to_vec(),
         scope: overrides.scope().to_vec(),
-        // 静默升级（PRD-16-029）：缺模型 / 关掉语义 / 库里还没向量时恒为空，
-        // 检索退回纯关键词且与批次 1 逐字节一致。
-        semantic: super::embed::semantic_hits(state, question).await,
+        semantic,
         // 主题页里出处已失效或有分歧说法的声明在摘录里标出来，模型不把它们当作当前已核实、无争议的事实（K4/K5）。
         claim_notices: claim_notices(app),
+        follow_up: previous.map(str::to_owned),
+        char_budget: grounding_char_budget(input_limit),
+        // 「人与项目」按需检到（ADR-185）；总开关关掉或临时对话即零注入，检索同样不带。
+        memory: memory_purpose.injects(&state.settings_snapshot()),
         ..luna_vault::RetrieveOptions::default()
     };
-    let retrieval = {
+    let retrieved = {
         let guard = state.vault.lock().ok()?;
         let vault = guard.as_ref()?;
-        vault.retrieve(question, &options).ok()?
+        vault.retrieve(question, &options).map(|mut retrieval| {
+            super::memory::mark_memory_passages(
+                vault,
+                &mut retrieval.passages,
+                &options.claim_notices,
+            );
+            retrieval
+        })
     };
+    // 检索出错不能和「关了知识库」长得一样：照常下发透明行并标出失败，回答走无依据降级。
+    let failed = retrieved.is_err();
+    let retrieval = retrieved.unwrap_or_default();
     let sources = sources_of(&retrieval);
     let prompt = if sources.is_empty() {
         String::new()
@@ -1246,8 +1287,11 @@ pub(crate) async fn retrieve_for_question(
             exclude_drafts,
             excluded: excluded.to_vec(),
             truncated: retrieval.truncated,
+            semantic: semantic_state,
+            failed,
         },
         prompt,
+        retrieval.memory_ids,
     ))
 }
 
@@ -1676,6 +1720,7 @@ pub(crate) async fn topic_directory(
             .checkup_t0(
                 settings.get_bool("vault.graph_ai_tags").unwrap_or(true),
                 super::checkup::now_ms(),
+                super::memory::resident_cap(true, crate::hardware::probe_tier()),
             )
             .map_err(vault_err)?;
         match untagged_finding(&findings).map_or(0, |finding| finding.count) {
@@ -1926,6 +1971,7 @@ pub(crate) async fn knowledge_next_action(
         .checkup_t0(
             settings.get_bool("vault.graph_ai_tags").unwrap_or(true),
             super::checkup::now_ms(),
+            super::memory::resident_cap(true, crate::hardware::probe_tier()),
         )
         .map_err(vault_err)?;
     let integrity = findings
@@ -2685,6 +2731,22 @@ fn record_citation_metric(app: &tauri::AppHandle, vault_root: &str, outcome: Cit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grounding_budget_follows_the_context_window() {
+        // 4K 窗（默认预留 512 输出）：依据只拿得到半个输入预算，再扣前言开销。
+        assert_eq!(
+            grounding_char_budget(4_096 - 512),
+            1_792 - GROUNDING_OVERHEAD_CHARS
+        );
+        // 大窗口封顶在检索侧默认预算。
+        assert_eq!(
+            grounding_char_budget(128_000),
+            luna_vault::DEFAULT_CHAR_BUDGET
+        );
+        // 窗口小到不够开销时为零（装箱仍至少放一篇，`build_context` 兜底截断）。
+        assert_eq!(grounding_char_budget(0), 0);
+    }
 
     #[test]
     fn evidence_detail_distinguishes_current_stale_legacy_and_unknown_schema() {

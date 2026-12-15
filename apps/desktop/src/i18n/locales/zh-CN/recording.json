@@ -1,4 +1,8 @@
 {
+  "countdown": {
+    "starts": "{{seconds}} 秒后开始录音",
+    "skip": "跳过本次"
+  },
   "sound_check": {
     "prepare_microphone": "设置麦克风",
     "microphone_before_meeting": "请在开会前通过会前检查开启麦克风权限。",

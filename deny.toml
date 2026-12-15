@@ -1,8 +1,8 @@
 # cargo-deny：依赖许可证合规 + 安全 advisory（CI 阻断）。
 # 事实源/理由：TDD-04 §5、TDD-13 §2、
 # TDD-12 §7（按风味分别校验：OSS 允许 AGPL 兼容）。
-# 注：本文件为 OSS 风味（AGPL v3）。Official 风味更严（拒绝 GPL/AGPL 强 copyleft），
-# 上线官方构建时另出一份 deny.official.toml。
+# 注：本文件为 OSS 风味（AGPL v3）。官方安装包（开 `voice-clone`，ADR-182 ③）另用更严的
+# deny.official.toml（拒绝 GPL/AGPL 强 copyleft），CI 两份都跑。
 
 [graph]
 all-features = true
@@ -63,6 +63,9 @@ ignore = [
     # chrono（RUSTSEC-2026-0543）是停止维护公告，无已知漏洞。客户端与现有依赖仍使用它；
     # 下一次日期库迁移（jiff / time）去掉本项，其他 chrono 安全公告继续阻断。
     "RUSTSEC-2026-0543",
+    # chrono-tz 0.10.4 供日历解析 IANA 时区，内置 2025b 规则。只登记停止维护公告，
+    # 随日期库迁移移除。各地时区政策变更需单独核对，其他安全公告继续阻断。
+    "RUSTSEC-2026-0555",
     # unsafe-libyaml（luna-vault 解析 frontmatter：serde_yaml_ng 的后端）2026-10 被标 unmaintained，
     # 无已知漏洞。换维护中的 YAML 库是单独一批（解析行为要逐条对齐），在那之前显式登记。
     "RUSTSEC-2024-0449",

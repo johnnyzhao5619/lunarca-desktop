@@ -169,12 +169,11 @@ export function useSettingsController(enabled: boolean): SettingsController {
 
   // 首次载入落到第一页；当前页消失（如关掉高级模式后「系统」整页退出标准投影）时回落，
   // 绝不停在空白页。**等注册表读回来再挑**：控制器随工作区一起挂载，早于第一次取数，
-  // 那时的页面清单不是真的清单。
+  // 那时的页面清单不是真的清单。函数式更新：子视图的深链切页先于本 effect 执行，
+  // 闭包里的 activePage 还是旧值，按它判断会把刚切好的页盖回首页。
   useEffect(() => {
     if (!loaded || pages.length === 0) return;
-    if (!pages.includes(activePage as SettingsPageId)) {
-      setActivePage(pages[0]);
-    }
+    setActivePage((current) => (pages.includes(current as SettingsPageId) ? current : pages[0]));
   }, [loaded, pages, activePage]);
 
   const selectPage = useCallback((page: SettingsPageId) => {

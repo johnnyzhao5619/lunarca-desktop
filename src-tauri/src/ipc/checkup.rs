@@ -78,6 +78,16 @@ pub(crate) struct CheckupFindingDto {
     pub backlog: bool,
     /// 「修复经预览」走哪条既有流程；`None` = 这一类没有确定性修复，只给「打开」。
     pub fix: Option<String>,
+    /// 卡上指认的记忆条目（出处已删除 / 长期没用到各一条，重复 / 冲突各两条）：「移入历史」「合并」
+    /// 按 id 走；正文由 [`checkup_report`] 从生效页补上。其余各类为空。
+    pub memory_items: Vec<CheckupMemoryItemDto>,
+}
+
+/// 体检卡上的一条记忆。
+#[derive(Debug, Clone, Serialize, Type)]
+pub(crate) struct CheckupMemoryItemDto {
+    pub id: String,
+    pub text: String,
 }
 
 /// 一次体检报告（T0 + 最近一次深度体检的留存）。仅下行。
@@ -151,12 +161,37 @@ fn fix_for(kind: luna_vault::FindingKind) -> Option<&'static str> {
         // 而那张确认卡在本轮之后还会如实列出被停用的文件夹并可就地取消）——两条修复
         // 在这里接上：体检说出"为什么建议不出现"，卡片把用户带到能解除它的那一处。
         luna_vault::FindingKind::Untagged => Some("rescan"),
+        // 出处已删除的记忆（ADR-185 ⑪）：「移入历史」就是对这一条走「忘掉」，同一条指纹写入路径。
+        // 长期没用到的常驻记忆（ADR-185 ⑬）：「移入历史」同一条路；主按钮「移到人与项目」由前端按种类给。
+        // 两条互相矛盾（ADR-185 ⑩ D4）：只标分歧，卡上每条旁一个「移入历史」，由用户忘掉其中一条。
+        luna_vault::FindingKind::MemorySourceMissing
+        | luna_vault::FindingKind::MemoryResidentStale
+        | luna_vault::FindingKind::MemoryConflict => Some("memory-forget"),
+        // 两条说的是同一件事：「合并」出预览，整句可改，确认后旧条目移进历史。
+        luna_vault::FindingKind::MemoryDuplicate => Some("memory-merge"),
         _ => None,
     }
 }
 
 impl From<luna_vault::Finding> for CheckupFindingDto {
     fn from(f: luna_vault::Finding) -> Self {
+        // id 是 `<种类>:<条目 id>…`（见 `luna_vault::checkup`）：单条两类取一段，成对两类取前两段。
+        let take = match f.kind {
+            luna_vault::FindingKind::MemorySourceMissing
+            | luna_vault::FindingKind::MemoryResidentStale => 1,
+            luna_vault::FindingKind::MemoryConflict | luna_vault::FindingKind::MemoryDuplicate => 2,
+            _ => 0,
+        };
+        let memory_items =
+            f.id.split_once(':')
+                .map(|(_, tail)| tail.split('|').take(take))
+                .into_iter()
+                .flatten()
+                .map(|id| CheckupMemoryItemDto {
+                    id: id.to_owned(),
+                    text: String::new(),
+                })
+                .collect();
         Self {
             id: f.id,
             kind: f.kind.key().to_owned(),
@@ -168,6 +203,7 @@ impl From<luna_vault::Finding> for CheckupFindingDto {
             ignorable: f.kind.ignorable(),
             backlog: f.kind.is_backlog(),
             fix: fix_for(f.kind).map(str::to_owned),
+            memory_items,
         }
     }
 }
@@ -202,16 +238,24 @@ pub(crate) async fn checkup_report(
         .settings_snapshot()
         .get_bool("vault.graph_ai_tags")
         .unwrap_or(true);
-    let (findings, ran_at) = {
+    let (findings, ran_at, memory_rows) = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         let mut all = vault.checkup_deep_findings().map_err(vault_err)?;
         all.extend(
             vault
-                .checkup_t0(ai_tags_enabled, now_ms())
+                .checkup_t0(
+                    ai_tags_enabled,
+                    now_ms(),
+                    super::memory::resident_cap(true, crate::hardware::probe_tier()),
+                )
                 .map_err(vault_err)?,
         );
-        (all, vault.checkup_last_run().map_err(vault_err)?)
+        (
+            all,
+            vault.checkup_last_run().map_err(vault_err)?,
+            vault.memory_items().map_err(vault_err)?,
+        )
     };
     // 模型判过的那一对页，顶掉同一对上的失效引用粗判卡（同一件事的两个精度）。
     let mut findings = luna_vault::suppress_superseded(findings);
@@ -238,8 +282,24 @@ pub(crate) async fn checkup_report(
         .map_err(|_| "体检状态锁中毒".to_string())?
         .cancel
         .is_some();
+    let text_of = |id: &str| {
+        memory_rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.text.clone())
+            .unwrap_or_default()
+    };
     Ok(CheckupReportDto {
-        findings: kept.into_iter().map(CheckupFindingDto::from).collect(),
+        findings: kept
+            .into_iter()
+            .map(|finding| {
+                let mut dto = CheckupFindingDto::from(finding);
+                for item in &mut dto.memory_items {
+                    item.text = text_of(&item.id);
+                }
+                dto
+            })
+            .collect(),
         truncated,
         deep_ran_at_ms: ran_at.map(|ms| ms as f64),
         deep_running,
@@ -415,25 +475,31 @@ impl Verdict {
 /// （S17 spike 的同一条结论——让模型做小判断，不做结构化编辑）。关键词用 ASCII 大写词，
 /// 于是中英两种指令下的解析口径完全一致。认不出关键词 = 判定失败，**绝不猜**。
 fn parse_verdict(raw: &str) -> Option<(Verdict, String)> {
-    /// 四个关键词与它们的取值（顺序不影响判定——命中必须唯一，见下）。
-    const KEYWORDS: [(&str, Verdict); 4] = [
-        ("CONTRADICTED", Verdict::Contradicted),
-        ("OUTDATED", Verdict::Outdated),
-        ("CONSISTENT", Verdict::Consistent),
-        ("UNCLEAR", Verdict::Unclear),
-    ];
+    parse_keyword(
+        raw,
+        &[
+            ("CONTRADICTED", Verdict::Contradicted),
+            ("OUTDATED", Verdict::Outdated),
+            ("CONSISTENT", Verdict::Consistent),
+            ("UNCLEAR", Verdict::Unclear),
+        ],
+    )
+}
+
+/// 第一条恰好命中一个关键词的行给出判定，其后第一条非空行是理由。记忆条目两两判定（D4）同一口径。
+pub(crate) fn parse_keyword<T: Copy>(raw: &str, keywords: &[(&str, T)]) -> Option<(T, String)> {
     let cleaned = strip_think_blocks(raw);
     let mut verdict = None;
     let mut reason = String::new();
     for line in cleaned.lines() {
         if verdict.is_none() {
             let upper = line.to_uppercase();
-            let hits: Vec<Verdict> = KEYWORDS
+            let hits: Vec<T> = keywords
                 .iter()
                 .filter(|(word, _)| upper.contains(word))
                 .map(|(_, v)| *v)
                 .collect();
-            // **必须唯一命中**：小模型时常把指令里的四个选项原样复述一遍
+            // **必须唯一命中**：小模型时常把指令里的几个选项原样复述一遍
             //（"CONSISTENT / CONTRADICTED / OUTDATED / UNCLEAR"），而按优先级取第一个
             // 会把这种复述判成「矛盾」——恰恰是最贵的那种误报（用户被指着去改一条
             // 本来没问题的声明）。一行里出现多个关键词 = 它不是判定行，跳过。
@@ -860,6 +926,34 @@ mod tests {
         assert_eq!(Verdict::Unclear.finding_kind(), None);
     }
 
+    /// 卡上指认的记忆条目从 id 里取：单条两类一条，重复 / 冲突两条，指纹段不算条目。
+    #[test]
+    fn memory_cards_carry_the_items_they_name() {
+        use luna_vault::{Finding, FindingKind as K};
+        let card = |kind, subjects: &[&str]| {
+            CheckupFindingDto::from(Finding {
+                id: Finding::make_id(kind, subjects),
+                kind,
+                paths: vec!["Knowledge/关于我.md".into()],
+                line: Some(3),
+                subject: String::new(),
+                reason: String::new(),
+                count: 0,
+            })
+            .memory_items
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            card(K::MemoryDuplicate, &["a", "b", "f1", "f2"]),
+            ["a", "b"]
+        );
+        assert_eq!(card(K::MemoryConflict, &["a", "b", "f1", "f2"]), ["a", "b"]);
+        assert_eq!(card(K::MemorySourceMissing, &["a"]), ["a"]);
+        assert!(card(K::MemoryResidentOverflow, &["Knowledge/关于我.md"]).is_empty());
+    }
+
     /// 每一类发现的「修复去处」**逐条登记**（穷举断言，不是"谁都可以有"）。
     ///
     /// 写成穷举表而不是"只有孤儿有"：新增一类发现、或给某一类加修复按钮时，编译器不会
@@ -872,6 +966,14 @@ mod tests {
             let expected = match kind {
                 // 「还没有标签」的正解是跑一次全库补齐 → 那张卡还能顺手解除文件夹停用。
                 K::Untagged => Some("rescan"),
+                // 出处已删除的记忆：卡上的「移入历史」是用户对这一条的显式「忘掉」。
+                K::MemorySourceMissing => Some("memory-forget"),
+                // 长期没用到的常驻记忆：「移入历史」同样是用户对这一条的显式「忘掉」。
+                K::MemoryResidentStale => Some("memory-forget"),
+                // 两条记忆互相矛盾：每条旁一个「移入历史」，忘哪一条由用户定。
+                K::MemoryConflict => Some("memory-forget"),
+                // 两条记忆说的是同一件事：合并预览里整句可改，确认才写。
+                K::MemoryDuplicate => Some("memory-merge"),
                 // 其余各类**刻意不给**：断链要么建那篇要么改链接、空页要么写要么删、
                 // 矛盾要改的是一句话、近重复要合并两页——每一种都是用户的判断。
                 //
@@ -880,7 +982,12 @@ mod tests {
                 // 它只有主按钮——把用户带到那几篇草稿跟前，沉淀与否由他点。
                 // 读不了的文件夹（V1b）：处置是改权限，在访达里做——卡片主按钮把文件夹亮出来，
                 // 不替用户改权限，也就没有「修复」。
-                K::UnreadableFolder
+                // 记忆页的两类（ADR-185）：改哪一行、留哪一页都是用户的判断，卡片只把人带到那一处。
+                // 常驻记忆过长：移哪几条、合并哪几条是用户的判断，卡片只把人带到记忆页。
+                K::MemoryItemMalformed
+                | K::MemoryResidentOverflow
+                | K::MemoryPageDuplicate
+                | K::UnreadableFolder
                 | K::Orphan
                 | K::Contradiction
                 | K::Outdated

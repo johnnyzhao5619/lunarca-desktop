@@ -38,6 +38,26 @@ pub enum FindingKind {
     /// 有文件夹读不了（T0，笔记库对标轮 V1b）：全库遍历时没有权限进入的子目录，其下的笔记
     /// 不进索引——搜不到、链接解析不到、知识库看不见，而此前没有任何地方说出来。
     UnreadableFolder,
+    /// 记忆页里有格式坏的条目（T0，ADR-185）：声明块边界不成对、重复或块内不是恰好一条
+    /// 列表项。坏条目不进注入，此前只有这里说得出它去哪了。一页一张卡，落到第一处坏块。
+    MemoryItemMalformed,
+    /// 库里不止一页记忆页（T0，ADR-185 ⑧）：只有路径最小的那页生效，其余的条目不会被用上。
+    MemoryPageDuplicate,
+    /// 记忆条目的出处笔记已不在库里（T0，ADR-185 ⑪）：条目照常注入并加注，这张卡让用户
+    /// 决定「保留」（= 忽略这条发现）还是「移入历史」（走「忘掉」）。一条一张卡。
+    MemorySourceMissing,
+    /// 同一节里两条记忆互相矛盾（T0 读本机模型判过的条目对，ADR-185 ⑩ D4）：只标分歧，由用户
+    /// 忘掉其中一条，系统不替用户判。一对一张卡。
+    MemoryConflict,
+    /// 同一节里两条记忆说的是同一件事（同上）：建议合并成一句，旧条目移进历史。一对一张卡。
+    MemoryDuplicate,
+    /// 常驻记忆过长（T0，ADR-185 ⑫）：常驻条数超过本机上限，或最近一次发出的请求里有常驻条目
+    /// 因条数上限或预算被截掉（用量信号 `last_dropped_ms` 晚于 `last_used_ms`）。一页一张卡，
+    /// 建议把细节移到「人与项目」或合并相近条目。
+    MemoryResidentOverflow,
+    /// 常驻条目长期没用到（T0，ADR-185 ⑬）：90 天没被带上，建议移到「人与项目」或「历史」。
+    /// 起点取确认时间与计数起点里较晚的那个——刚建或刚重建索引时不报。一条一张卡。
+    MemoryResidentStale,
     /// **还没有标签的知识笔记**（T0）：主题页建议要靠标签成簇（`PRD-16-016`：同标签
     /// ≥3 篇），没有标签就**永远不会有建议**——而在此之前，界面上没有任何地方说出这件事，
     /// 用户只能得出"主题页入口不明确"的结论（2026-07-30 真机第二/三轮连撞三次）。
@@ -59,13 +79,20 @@ pub enum FindingKind {
 
 impl FindingKind {
     /// 全部取值（与 [`Self::key`] 同源，供遍历与守护测试）。
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 18] = [
         Self::Contradiction,
         Self::Outdated,
         Self::StaleCitation,
         Self::NearDuplicate,
         Self::BrokenLink,
         Self::UnreadableFolder,
+        Self::MemoryItemMalformed,
+        Self::MemoryPageDuplicate,
+        Self::MemorySourceMissing,
+        Self::MemoryConflict,
+        Self::MemoryDuplicate,
+        Self::MemoryResidentOverflow,
+        Self::MemoryResidentStale,
         Self::Untagged,
         Self::Orphan,
         Self::EmptyNote,
@@ -83,6 +110,13 @@ impl FindingKind {
             Self::NearDuplicate => "near-duplicate",
             Self::BrokenLink => "broken-link",
             Self::UnreadableFolder => "unreadable-folder",
+            Self::MemoryItemMalformed => "memory-item-malformed",
+            Self::MemoryPageDuplicate => "memory-page-duplicate",
+            Self::MemorySourceMissing => "memory-source-missing",
+            Self::MemoryConflict => "memory-conflict",
+            Self::MemoryDuplicate => "memory-duplicate",
+            Self::MemoryResidentOverflow => "memory-resident-overflow",
+            Self::MemoryResidentStale => "memory-resident-stale",
             Self::Untagged => "untagged",
             Self::Orphan => "orphan",
             Self::EmptyNote => "empty-note",
@@ -147,15 +181,23 @@ impl FindingKind {
             // 与断链同属「网络完整性」：断链是一条链接落空，读不了的文件夹是一整片笔记
             // 从索引里缺席——排在断链之后、没标签之前。
             Self::UnreadableFolder => 5,
+            // 记忆坏了会悄悄改变 AI 看到的东西：排在网络完整性之后、标签入口之前。
+            Self::MemoryItemMalformed => 6,
+            Self::MemoryPageDuplicate => 7,
+            Self::MemorySourceMissing => 8,
+            Self::MemoryConflict => 9,
+            Self::MemoryDuplicate => 10,
+            Self::MemoryResidentOverflow => 11,
+            Self::MemoryResidentStale => 12,
             // 排在孤儿之前：孤儿是"这一篇没连上"，而没标签是**整条链路的入口不亮**
             // （建议永不出现 → 主题页永不诞生 → 归入/交还/深度体检全部够不着）。
-            Self::Untagged => 6,
-            Self::Orphan => 7,
-            Self::EmptyNote => 8,
-            Self::DistillBacklog => 9,
+            Self::Untagged => 13,
+            Self::Orphan => 14,
+            Self::EmptyNote => 15,
+            Self::DistillBacklog => 16,
             // 垫底：两道入库闸门里，"资料还没整理"是机器欠的活，"记录还没沉淀"是
             // 只有用户有资格做的判断（PRD-06-053），催得最轻。
-            Self::SettleBacklog => 10,
+            Self::SettleBacklog => 17,
         }
     }
 }
@@ -234,6 +276,10 @@ pub struct CheckupNote {
     pub is_topic: bool,
     /// 是不是知识地图（`luna.knowledge_map`）。
     pub is_knowledge_map: bool,
+    /// 是不是记忆页（索引 `is_memory` 列，即 [`crate::memory::is_memory_page`] 的结论）。
+    pub is_memory: bool,
+    /// 是不是实体页（索引 `is_entity` 列，即 [`crate::memory::is_entity_page`] 的结论）。
+    pub is_entity: bool,
     /// 正文字符数（trim 后）。
     pub body_chars: u32,
     /// 文件 mtime（毫秒）。
@@ -263,7 +309,10 @@ impl CheckupNote {
     /// `#cutover-迁移` 混进标签页的「共 6 篇」）。
     #[must_use]
     pub fn allows_auto_tags(&self) -> bool {
+        // 记忆页与实体页同档豁免（ADR-185）：与 `LunaMeta::allows_auto_ai_tags` 同一判据。
         !self.is_knowledge_map
+            && !self.is_memory
+            && !self.is_entity
             && NoteType::from_key(&self.note_type).is_some_and(|note_type| {
                 NoteStage::from_index_row(note_type, self.draft).allows_auto_ai_tags(note_type)
             })
@@ -304,6 +353,123 @@ pub struct CheckupRows {
     /// 而"现在几点"是环境。缺省 `0` 让所有笔记看起来来自未来，于是不报——
     /// 忘了传的后果是**少报一条**，不是凭空催用户去沉淀。
     pub now_ms: i64,
+    /// 库里全部记忆页，按路径字节序（第一页生效）。
+    pub memory_pages: Vec<String>,
+    /// 生效记忆页里坏声明块的起始行（1 起）。读文件的事归调用方：索引只投影好条目。
+    pub memory_malformed_lines: Vec<u32>,
+    /// 生效记忆页里的全部条目，含「历史」节（读文件的事同样归调用方）。
+    pub memory_items: Vec<crate::memory::MemoryItem>,
+    /// 记忆用量信号（ADR-185 ⑬）。
+    pub memory_usage: crate::memory::MemoryUsage,
+    /// 本机模型判过的记忆条目对（ADR-185 ⑩ D4），键见 [`crate::memory::pair_key`]。
+    pub memory_pairs: std::collections::HashMap<(String, String), crate::memory::PairVerdict>,
+    /// 请求落在本机时的常驻条数上限（ADR-185 ⑫，由调用方按设备档位给）；`0` 不按条数判。
+    pub memory_resident_cap: usize,
+}
+
+/// 本机模型判过的同节条目对（ADR-185 ⑩ D4）：两条都还在、正文与节都没变才出卡（指纹即节 + 正文），
+/// 改过任一条就是另一对、等下一轮重判。id 带两条的 id 与这对的指纹：按过 ✕ 的那一对改字后会重新出现。
+fn memory_pair_findings(rows: &CheckupRows, page: &str) -> Vec<Finding> {
+    use crate::memory::{pair_fingerprint, pair_key, MemorySection, PairVerdict};
+    let live: Vec<_> = rows
+        .memory_items
+        .iter()
+        .filter(|item| item.section != MemorySection::History)
+        .map(|item| (item, pair_fingerprint(item.section, &item.text)))
+        .collect();
+    let mut out = Vec::new();
+    for (i, (a, fa)) in live.iter().enumerate() {
+        for (b, fb) in &live[i + 1..] {
+            // 指纹含节，而只有同节的对会被判过，故不同节的两条查不到判定，无需另查节。
+            if fa == fb {
+                continue;
+            }
+            let key = pair_key(fa, fb);
+            let kind = match rows.memory_pairs.get(&key) {
+                Some(PairVerdict::Same) => FindingKind::MemoryDuplicate,
+                Some(PairVerdict::Conflict) => FindingKind::MemoryConflict,
+                Some(PairVerdict::Unrelated) | None => continue,
+            };
+            out.push(Finding {
+                id: Finding::make_id(kind, &[&a.id, &b.id, &key.0, &key.1]),
+                kind,
+                paths: vec![page.to_owned()],
+                line: Some(a.line),
+                subject: String::new(),
+                reason: String::new(),
+                count: 0,
+            });
+        }
+    }
+    out
+}
+
+/// 由条数与用量信号判的两类记忆卡（ADR-185 ⑫⑬）：只看常驻两节；手写条目的确认时间取页面修改时间
+/// （与 `memory_items` 投影同一口径）。
+fn memory_usage_findings(rows: &CheckupRows, page: &str) -> Vec<Finding> {
+    let usage = &rows.memory_usage;
+    let page_modified = rows
+        .notes
+        .iter()
+        .find(|note| note.path == page)
+        .map_or(0, |note| note.modified_ms);
+    let resident: Vec<_> = rows
+        .memory_items
+        .iter()
+        .filter(|item| item.section.is_resident())
+        .collect();
+    let mut out = Vec::new();
+    let truncated = resident
+        .iter()
+        .filter(|item| {
+            usage.items.get(&item.id).is_some_and(|u| {
+                u.last_dropped_ms
+                    .is_some_and(|cut| cut > u.last_used_ms.unwrap_or(i64::MIN))
+            })
+        })
+        .count();
+    let over_cap = if rows.memory_resident_cap == 0 {
+        0
+    } else {
+        resident.len().saturating_sub(rows.memory_resident_cap)
+    };
+    let truncated = truncated.max(over_cap);
+    if truncated > 0 {
+        out.push(Finding {
+            id: Finding::make_id(FindingKind::MemoryResidentOverflow, &[page]),
+            kind: FindingKind::MemoryResidentOverflow,
+            paths: vec![page.to_owned()],
+            line: None,
+            subject: String::new(),
+            reason: String::new(),
+            count: truncated as u32,
+        });
+    }
+    let Some(since) = usage.since_ms else {
+        return out;
+    };
+    for item in resident {
+        let last = item.confirmed_ms.unwrap_or(page_modified).max(since).max(
+            usage
+                .items
+                .get(&item.id)
+                .and_then(|u| u.last_used_ms)
+                .unwrap_or(i64::MIN),
+        );
+        if rows.now_ms - last < crate::memory::RESIDENT_UNUSED_AFTER_MS {
+            continue;
+        }
+        out.push(Finding {
+            id: Finding::make_id(FindingKind::MemoryResidentStale, &[&item.id]),
+            kind: FindingKind::MemoryResidentStale,
+            paths: vec![page.to_owned()],
+            line: Some(item.line),
+            subject: item.text.clone(),
+            reason: String::new(),
+            count: 0,
+        });
+    }
+    out
 }
 
 /// 积压卡上摆几个芯片（其余只报数字——摆十几个路径芯片会把卡片撑成一张清单）。
@@ -349,7 +515,8 @@ pub enum NoteConnectivity {
 /// 连通度判定（纯函数，零 IO）。`degree` 由 [`connectivity_graph`] 给出。
 #[must_use]
 pub fn classify_connectivity(note: &CheckupNote, degree: u32) -> NoteConnectivity {
-    if !note.is_knowledge() {
+    // 记忆页（ADR-185）是个人资料，不在知识网络里是它的常态，报孤儿 / 空页只是噪声。
+    if !note.is_knowledge() || note.is_memory {
         return NoteConnectivity::Skipped;
     }
     if note.body_chars == 0 {
@@ -489,15 +656,31 @@ pub fn t0_findings(rows: &CheckupRows) -> Vec<Finding> {
     }
 
     // ── 断链（幽灵节点，一个目标一张卡）───────────────────────────────────
+    // 记忆页里指向已删出处的链接归下面的记忆卡（带「保留 / 移入历史」），这里不重报；
+    // 「历史」节条目也算——否则「移入历史」刚处理完，同一个事实又换成断链卡回来。
+    let memory_page = rows.memory_pages.first();
+    let known: std::collections::HashSet<&str> =
+        rows.notes.iter().map(|n| n.path.as_str()).collect();
+    let gone_sources: std::collections::HashSet<&str> = rows
+        .memory_items
+        .iter()
+        .filter_map(|item| item.source_path.as_deref())
+        .filter(|source| !known.contains(source))
+        .collect();
     for ghost in graph
         .nodes
         .iter()
         .filter(|n| n.kind == GraphNodeKind::Ghost)
     {
+        // 幽灵节点按目标的名字键标识（与建图同一口径），出处路径照此比对。
+        let memory_card_covers = gone_sources
+            .iter()
+            .any(|source| ghost.id == format!("ghost:{}", luna_sync_core::path::name_key(source)));
         let citing: Vec<String> = graph
             .edges
             .iter()
             .filter(|e| e.kind == GraphEdgeKind::Link && e.target == ghost.id)
+            .filter(|e| !(memory_card_covers && Some(&e.source) == memory_page))
             .map(|e| e.source.clone())
             .collect();
         if citing.is_empty() {
@@ -534,6 +717,59 @@ pub fn t0_findings(rows: &CheckupRows) -> Vec<Finding> {
             reason: String::new(),
             count: 0,
         });
+    }
+
+    // ── 记忆页（ADR-185）──────────────────────────────────────────────
+    if let Some(page) = rows.memory_pages.first() {
+        if let Some(&first) = rows.memory_malformed_lines.first() {
+            out.push(Finding {
+                id: Finding::make_id(FindingKind::MemoryItemMalformed, &[page]),
+                kind: FindingKind::MemoryItemMalformed,
+                paths: vec![page.clone()],
+                line: Some(first),
+                subject: String::new(),
+                reason: String::new(),
+                count: rows.memory_malformed_lines.len() as u32,
+            });
+        }
+        // 出处笔记已不在库里：与注入时 `Missing` 同一判据（出处路径读不到），这里按索引看。
+        for item in &rows.memory_items {
+            if item.section == crate::memory::MemorySection::History
+                || !item
+                    .source_path
+                    .as_deref()
+                    .is_some_and(|source| gone_sources.contains(source))
+            {
+                continue;
+            }
+            out.push(Finding {
+                id: Finding::make_id(FindingKind::MemorySourceMissing, &[&item.id]),
+                kind: FindingKind::MemorySourceMissing,
+                paths: vec![page.clone()],
+                line: Some(item.line),
+                subject: item.text.clone(),
+                reason: String::new(),
+                count: 0,
+            });
+        }
+        out.extend(memory_pair_findings(rows, page));
+        out.extend(memory_usage_findings(rows, page));
+        let extras = &rows.memory_pages[1..];
+        if !extras.is_empty() {
+            // 芯片是多出来的那几页（用户要处置的是它们），生效页放在 subject 里说明。
+            out.push(Finding {
+                id: Finding::make_id(
+                    FindingKind::MemoryPageDuplicate,
+                    &extras.iter().map(String::as_str).collect::<Vec<_>>(),
+                ),
+                kind: FindingKind::MemoryPageDuplicate,
+                paths: extras.to_vec(),
+                line: None,
+                subject: page.clone(),
+                reason: String::new(),
+                count: extras.len() as u32,
+            });
+        }
     }
 
     // ── 积压卡 ────────────────────────────────────────────────────────
@@ -722,6 +958,8 @@ mod tests {
             note_type: kind.to_owned(),
             is_topic: false,
             is_knowledge_map: false,
+            is_memory: false,
+            is_entity: false,
             body_chars: chars,
             modified_ms: modified,
             draft: false,
@@ -1117,5 +1355,290 @@ mod tests {
         assert_eq!(a, b, "首尾空白不改变身份");
         assert_ne!(a, Finding::claim_fingerprint("限流策略尚未确认。"));
         assert_eq!(a.len(), CLAIM_FINGERPRINT_CHARS);
+    }
+
+    /// 记忆页两类发现：坏条目一页一张卡落到第一处；多余的页列成芯片，生效页放在 subject。
+    #[test]
+    fn memory_findings_point_at_the_right_page() {
+        let rows = CheckupRows {
+            memory_pages: vec!["A/关于我.md".into(), "B/关于我.md".into()],
+            memory_malformed_lines: vec![9, 14],
+            ..CheckupRows::default()
+        };
+        let findings = t0_findings(&rows);
+        let malformed = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::MemoryItemMalformed)
+            .unwrap();
+        assert_eq!(malformed.paths, vec!["A/关于我.md"]);
+        assert_eq!((malformed.line, malformed.count), (Some(9), 2));
+        let duplicate = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::MemoryPageDuplicate)
+            .unwrap();
+        assert_eq!(duplicate.paths, vec!["B/关于我.md"]);
+        assert_eq!(duplicate.subject, "A/关于我.md");
+
+        let clean = CheckupRows {
+            memory_pages: vec!["A/关于我.md".into()],
+            ..CheckupRows::default()
+        };
+        assert!(t0_findings(&clean).is_empty(), "一页且无坏块时一个字都不提");
+    }
+
+    fn usage(
+        since_ms: Option<i64>,
+        items: &[(&str, Option<i64>, Option<i64>)],
+    ) -> crate::memory::MemoryUsage {
+        crate::memory::MemoryUsage {
+            since_ms,
+            items: items
+                .iter()
+                .map(|(id, used, cut)| {
+                    (
+                        (*id).to_owned(),
+                        crate::memory::ItemUsage {
+                            last_used_ms: *used,
+                            use_count: i64::from(used.is_some()),
+                            last_dropped_ms: *cut,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn memory_item(
+        id: &str,
+        section: crate::memory::MemorySection,
+        confirmed_ms: Option<i64>,
+    ) -> crate::memory::MemoryItem {
+        crate::memory::MemoryItem {
+            id: id.into(),
+            section,
+            text: format!("条目 {id}"),
+            source_path: None,
+            source_quote: None,
+            confirmed_ms,
+            line: 5,
+        }
+    }
+
+    /// 重复与冲突卡（ADR-185 ⑩ D4）：只认本机模型判过、两条都还原样在同一节的对；改字即失效。
+    #[test]
+    fn judged_memory_pairs_raise_duplicate_and_conflict_cards() {
+        use crate::memory::{pair_fingerprint, pair_key, MemorySection as S, PairVerdict};
+        let items = vec![
+            memory_item("a", S::Preference, Some(1)),
+            memory_item("b", S::Preference, Some(2)),
+            memory_item("c", S::Preference, Some(3)),
+            memory_item("d", S::About, Some(4)),
+            memory_item("h", S::History, Some(5)),
+        ];
+        let fp = |i: usize| pair_fingerprint(items[i].section, &items[i].text);
+        let pairs = [
+            (pair_key(&fp(0), &fp(1)), PairVerdict::Same),
+            (pair_key(&fp(2), &fp(0)), PairVerdict::Conflict),
+            (pair_key(&fp(1), &fp(2)), PairVerdict::Unrelated),
+            (pair_key(&fp(0), &fp(4)), PairVerdict::Same),
+        ]
+        .into_iter()
+        .collect();
+        let rows = CheckupRows {
+            memory_pages: vec!["Knowledge/关于我.md".into()],
+            memory_items: items.clone(),
+            memory_pairs: pairs,
+            ..CheckupRows::default()
+        };
+        let mut got: Vec<_> = t0_findings(&rows)
+            .into_iter()
+            .map(|f| {
+                (
+                    f.kind,
+                    f.id.split('|').take(2).collect::<Vec<_>>().join("|"),
+                )
+            })
+            .collect();
+        got.sort_by(|x, y| x.1.cmp(&y.1));
+        assert_eq!(
+            got,
+            [
+                (
+                    FindingKind::MemoryConflict,
+                    "memory-conflict:a|c".to_owned()
+                ),
+                (
+                    FindingKind::MemoryDuplicate,
+                    "memory-duplicate:a|b".to_owned()
+                ),
+            ]
+        );
+
+        let mut edited = rows.clone();
+        edited.memory_items[1].text = "改过的一条".into();
+        assert!(
+            t0_findings(&edited)
+                .iter()
+                .all(|f| f.kind != FindingKind::MemoryDuplicate),
+            "改过字的那条要重判"
+        );
+        let mut moved = rows;
+        moved.memory_items[1].section = S::About;
+        assert!(t0_findings(&moved)
+            .iter()
+            .all(|f| f.kind != FindingKind::MemoryDuplicate));
+        assert!(
+            FindingKind::MemoryDuplicate.ignorable() && FindingKind::MemoryConflict.ignorable()
+        );
+    }
+
+    /// 常驻记忆过长（ADR-185 ⑫）：最近一次被截掉晚于最近一次被带上的常驻条目才算；
+    /// 「人与项目」不常驻，被截掉之后又被带上的也不算。一页一张卡，计数是截掉的条数。
+    #[test]
+    fn truncated_resident_entries_raise_one_too_long_card() {
+        use crate::memory::MemorySection as S;
+        let rows = |usage| CheckupRows {
+            memory_pages: vec!["Knowledge/关于我.md".into()],
+            memory_items: vec![
+                memory_item("cut", S::Preference, Some(1)),
+                memory_item("cut2", S::About, Some(1)),
+                memory_item("back", S::Preference, Some(1)),
+                memory_item("people", S::People, Some(1)),
+            ],
+            memory_usage: usage,
+            ..CheckupRows::default()
+        };
+        let cards = |usage| {
+            t0_findings(&rows(usage))
+                .into_iter()
+                .filter(|f| f.kind == FindingKind::MemoryResidentOverflow)
+                .collect::<Vec<_>>()
+        };
+        let found = cards(usage(
+            Some(0),
+            &[
+                ("cut", Some(5), Some(9)),
+                ("cut2", None, Some(9)),
+                ("back", Some(9), Some(5)),
+                ("people", None, Some(9)),
+            ],
+        ));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].id, "memory-resident-overflow:Knowledge/关于我.md");
+        assert_eq!(found[0].count, 2);
+        assert!(cards(usage(Some(0), &[("back", Some(9), Some(5))])).is_empty());
+        // 没有用量信号时按条数判：3 条常驻、本机上限 2 → 1 条装不下；恰好到上限不报，0 = 不按条数判。
+        let by_cap = |cap| {
+            t0_findings(&CheckupRows {
+                memory_resident_cap: cap,
+                ..rows(usage(Some(0), &[]))
+            })
+            .into_iter()
+            .filter(|f| f.kind == FindingKind::MemoryResidentOverflow)
+            .map(|f| f.count)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(by_cap(2), [1]);
+        assert!(by_cap(3).is_empty());
+        assert!(by_cap(0).is_empty());
+        assert!(FindingKind::MemoryResidentOverflow.ignorable());
+    }
+
+    /// 长期没用到（ADR-185 ⑬）：起点 = 确认时间、计数起点与最近一次带上三者里最晚的那个，
+    /// 满 90 天才报；还没有用量数据（刚建或刚重建索引）时一条都不报。
+    #[test]
+    fn resident_entries_unused_for_90_days_get_a_card() {
+        use crate::memory::{MemorySection as S, RESIDENT_UNUSED_AFTER_MS as DAYS90};
+        let page = "Knowledge/关于我.md";
+        let rows = |since, now_ms| CheckupRows {
+            notes: vec![note(page, "note", 1, 1_000)],
+            memory_pages: vec![page.into()],
+            memory_items: vec![
+                memory_item("old", S::Preference, Some(1_000)),
+                memory_item("hand", S::About, None),
+                memory_item("used", S::Preference, Some(1_000)),
+                memory_item("people", S::People, Some(1_000)),
+            ],
+            memory_usage: usage(since, &[("used", Some(50_000), None)]),
+            now_ms,
+            ..CheckupRows::default()
+        };
+        let unused = |since, now_ms| {
+            t0_findings(&rows(since, now_ms))
+                .into_iter()
+                .filter(|f| f.kind == FindingKind::MemoryResidentStale)
+                .map(|f| f.id)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        // 计数起点早于确认时间：从确认时间起算，差 1 毫秒不报、整 90 天报；手写条目按页面修改时间（同为 1000）。
+        assert!(unused(Some(0), 1_000 + DAYS90 - 1).is_empty());
+        assert_eq!(
+            unused(Some(0), 1_000 + DAYS90),
+            ["memory-resident-stale:hand", "memory-resident-stale:old"]
+        );
+        // 起点晚于确认时间（刚重建过）：从起点算。
+        assert!(unused(Some(20_000), 20_000 + DAYS90 - 1).is_empty());
+        assert_eq!(unused(Some(20_000), 20_000 + DAYS90).len(), 2);
+        // 被带上过的从最近一次带上算。
+        assert_eq!(
+            unused(Some(0), 50_000 + DAYS90),
+            [
+                "memory-resident-stale:hand",
+                "memory-resident-stale:old",
+                "memory-resident-stale:used"
+            ]
+        );
+        // 没有用量数据：再久也不报。
+        assert!(unused(None, i64::MAX / 2).is_empty());
+        let card = t0_findings(&rows(Some(0), 1_000 + DAYS90))
+            .into_iter()
+            .find(|f| f.id == "memory-resident-stale:old")
+            .unwrap();
+        assert_eq!(
+            (card.paths, card.line, card.subject.as_str()),
+            (vec![page.to_owned()], Some(5), "条目 old")
+        );
+    }
+
+    /// 出处笔记不在库里的条目一条一张卡，落到那一行；出处还在的、手写的都不报。
+    #[test]
+    fn a_memory_whose_source_is_gone_gets_its_own_card() {
+        let item = |id: &str, source: Option<&str>, line: u32| crate::memory::MemoryItem {
+            id: id.into(),
+            section: crate::memory::MemorySection::Preference,
+            text: format!("条目 {id}"),
+            source_path: source.map(Into::into),
+            source_quote: None,
+            confirmed_ms: None,
+            line,
+        };
+        let rows = CheckupRows {
+            notes: vec![note("Chats/还在.md", "chat", 10, 0)],
+            memory_pages: vec!["Knowledge/关于我.md".into()],
+            memory_items: vec![
+                item("gone", Some("Chats/删了.md"), 7),
+                item("kept", Some("Chats/还在.md"), 9),
+                item("hand", None, 11),
+            ],
+            ..CheckupRows::default()
+        };
+        let findings = t0_findings(&rows);
+        let missing: Vec<_> = findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::MemorySourceMissing)
+            .collect();
+        assert_eq!(missing.len(), 1, "{findings:?}");
+        assert_eq!(missing[0].id, "memory-source-missing:gone");
+        assert_eq!(missing[0].paths, vec!["Knowledge/关于我.md"]);
+        assert_eq!(
+            (missing[0].line, missing[0].subject.as_str()),
+            (Some(7), "条目 gone")
+        );
+        assert!(
+            FindingKind::MemorySourceMissing.ignorable(),
+            "「保留」就是忽略这条"
+        );
     }
 }

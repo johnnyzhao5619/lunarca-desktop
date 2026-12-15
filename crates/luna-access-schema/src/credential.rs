@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::scope::AccessScope;
-use crate::twin::TwinActivity;
 
 /// 每账户有效凭据（两种合计）上限；满额签发回 409 [`crate::codes::CREDENTIALS_FULL`]，同意页不给同意。
 pub const MAX_ACTIVE_CREDENTIALS: usize = 10;
@@ -65,6 +64,16 @@ pub struct CredentialView {
     /// 会议分身的活动列；只在带 [`AccessScope::TwinDrafts`] 的行上出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twin: Option<TwinActivity>,
+}
+
+/// 凭据行上会议分身的活动列（「已连接的应用」与连接卡片，TDD-18 §5.1）。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TwinActivity {
+    /// 最近一次送稿收下的时刻。
+    pub last_draft_at: Option<DateTime<Utc>>,
+    /// 此刻是否开着回执订阅（SSE）。
+    pub receipts_open: bool,
 }
 
 /// `GET /v1/account/credentials` 的返回。

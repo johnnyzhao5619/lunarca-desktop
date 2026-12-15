@@ -19,9 +19,14 @@
 //! ## 为什么词提取要分「探测词」与「计分词」两套
 //!
 //! 索引侧 FTS 用的是 trigram 分词器——**少于 3 字符的词命中不了 `MATCH`**，只能退 `LIKE`
-//! 全表扫描。故送进 SQL 的**探测词**恒取 ≥3 字符（CJK 取三字窗），把粗筛留在索引路径上；
+//! 全表扫描。故送进 SQL 的**探测词**以 ≥3 字符为主（CJK 取三字窗），把粗筛留在索引路径上；
 //! 而读到文件之后的**计分词**可以更细（二字窗 + 整块），因为那时已经是内存里的字符串匹配，
 //! 细粒度只提升准确度、不再有扫库代价。两套词表同源于一次切分，不是两套解析。
+//!
+//! 例外是**至多 [`MAX_BIGRAM_PROBES`] 个二字探测词**：中文实词多为两字（预算、合同、上线），
+//! 只靠三字窗时，原文里没有恰好连着的那三个字就一篇都找不到（评审 2026-12-08 复现：
+//! 「预算是多少」对「项目预算最终定为…」零召回）。二字词走 `LIKE` 兜底，代价是全表扫描，
+//! 故只给极少几个，且只取不含功能字的二字窗。
 
 use crate::frontmatter::{body_of, NoteStage, NoteType};
 use luna_sync_core::scaffold::timecode_spans;
@@ -29,6 +34,8 @@ use luna_sync_core::search::SearchableLine;
 
 /// 送进 SQL 粗筛的探测词上限（每个词一次索引查询，故这是扫库次数的天花板）。
 pub const MAX_PROBE_TERMS: usize = 8;
+/// 其中二字探测词的上限（走 `LIKE` 全表扫描，见模块文档）。
+pub const MAX_BIGRAM_PROBES: usize = 2;
 /// 读文件后用于计分的词上限（内存匹配，可比探测词细）。
 pub const MAX_SCORE_TERMS: usize = 32;
 /// 单个探测词取回的候选上限。
@@ -97,10 +104,17 @@ const MAX_WHOLE_CHUNK_CHARS: usize = 8;
 /// 含 CJK 的块取整块（≤[`MAX_WHOLE_CHUNK_CHARS`]）+ 滑动二字窗（计分）+ 滑动三字窗
 /// （探测）；纯 Latin 块取整词并去停用词。全由功能字组成的窗一律丢弃（见
 /// [`CJK_FUNCTION_CHARS`] 的纪律说明）。
+///
+/// 探测词的取舍次序（截断时从尾部丢）：整块（长者先）→ 二字词（至多
+/// [`MAX_BIGRAM_PROBES`] 个，按出现顺序）→ 三字窗（含功能字越少越先，同档按出现顺序）。
+/// 此前三字窗按码点排序后截断，与语义无关：长句里留下「三讨论」「周和张」这类跨词窗，
+/// 丢掉「项目预」，于是零召回（评审 2026-12-08 复现）。
 #[must_use]
 pub fn question_terms(question: &str) -> QueryTerms {
     let mut score: Vec<String> = Vec::new();
-    let mut probe: Vec<String> = Vec::new();
+    let mut whole: Vec<String> = Vec::new();
+    let mut bigrams: Vec<String> = Vec::new();
+    let mut windows: Vec<String> = Vec::new();
 
     for chunk in split_chunks(question) {
         let chars: Vec<char> = chunk.chars().collect();
@@ -108,20 +122,26 @@ pub fn question_terms(question: &str) -> QueryTerms {
             if (2..=MAX_WHOLE_CHUNK_CHARS).contains(&chars.len()) && !is_all_function(&chunk) {
                 push_unique(&mut score, chunk.clone());
                 if chars.len() >= 3 {
-                    push_unique(&mut probe, chunk.clone());
+                    push_unique(&mut whole, chunk.clone());
+                } else {
+                    push_unique(&mut bigrams, chunk.clone());
                 }
             }
-            // 二字窗给计分（细）、三字窗给探测（FTS trigram 可命中）。
+            // 二字窗给计分（细）；不含功能字的二字窗另作二字探测词候选。
             for window in chars.windows(2) {
                 let term: String = window.iter().collect();
                 if !is_all_function(&term) {
+                    if function_chars(&term) == 0 {
+                        push_unique(&mut bigrams, term.clone());
+                    }
                     push_unique(&mut score, term);
                 }
             }
+            // 三字窗给探测（FTS trigram 可命中）。
             for window in chars.windows(3) {
                 let term: String = window.iter().collect();
                 if !is_all_function(&term) {
-                    push_unique(&mut probe, term);
+                    push_unique(&mut windows, term);
                 }
             }
         } else {
@@ -131,17 +151,66 @@ pub fn question_terms(question: &str) -> QueryTerms {
             }
             push_unique(&mut score, lowered.clone());
             if lowered.chars().count() >= 3 {
-                push_unique(&mut probe, lowered);
+                push_unique(&mut whole, lowered);
             }
         }
     }
 
     // 长词更具体 → 优先保留（截断时先丢最泛的）。
     sort_by_specificity(&mut score);
-    sort_by_specificity(&mut probe);
     score.truncate(MAX_SCORE_TERMS);
+    // 两处都是稳定排序：同档保持出现顺序。
+    whole.sort_by_key(|term| std::cmp::Reverse(term.chars().count()));
+    windows.sort_by_key(|term| function_chars(term));
+    let mut probe: Vec<String> = Vec::new();
+    for term in whole
+        .into_iter()
+        .chain(bigrams.into_iter().take(MAX_BIGRAM_PROBES))
+        .chain(windows)
+    {
+        push_unique(&mut probe, term);
+    }
     probe.truncate(MAX_PROBE_TERMS);
     QueryTerms { probe, score }
+}
+
+/// 追问时给上一条用户消息留的探测名额。
+pub const FOLLOW_UP_PROBES: usize = 3;
+
+/// 追问检索（所有者裁决 2026-12-08 ⑥：确定性拼接「本轮 + 上一条用户消息」，不做 LLM 改写）。
+///
+/// 「那它什么时候上线？」里「它」指的是什么，只有上一问里有。本轮的词排在前面并且占住
+/// 大部分名额，上一条只补 [`FOLLOW_UP_PROBES`] 个探测词，计分词在 [`MAX_SCORE_TERMS`] 之内补齐。
+/// shortcut: 上一条的词与本轮同权计分，话题一换，上一话题的笔记也可能进摘录；
+/// 真机看到串题再给追加词降权（要改 `score_note` 的入参）。
+#[must_use]
+pub fn question_terms_with_context(question: &str, previous: Option<&str>) -> QueryTerms {
+    let mut terms = question_terms(question);
+    let Some(previous) = previous else {
+        return terms;
+    };
+    let earlier = question_terms(previous);
+    terms.probe.truncate(MAX_PROBE_TERMS - FOLLOW_UP_PROBES);
+    for term in earlier.probe {
+        if terms.probe.len() >= MAX_PROBE_TERMS {
+            break;
+        }
+        push_unique(&mut terms.probe, term);
+    }
+    for term in earlier.score {
+        if terms.score.len() >= MAX_SCORE_TERMS {
+            break;
+        }
+        push_unique(&mut terms.score, term);
+    }
+    terms
+}
+
+/// 一个 n-gram 里有几个功能字（三字窗按它排序：越少越可能落在一个实词里）。
+fn function_chars(term: &str) -> usize {
+    term.chars()
+        .filter(|c| CJK_FUNCTION_CHARS.contains(*c))
+        .count()
 }
 
 /// 整串都是功能字/数字——这种 n-gram 不可能是实词，丢弃它只减噪不减召回。
@@ -277,6 +346,8 @@ pub struct Retrieval {
     pub scanned: u32,
     /// 候选触顶——结果不完整，UI 须如实提示。
     pub truncated: bool,
+    /// 随摘录发出的「人与项目」条目 id（ADR-185 ⑬ 用量信号）。
+    pub memory_ids: Vec<String>,
 }
 
 /// 一次 `@` 提及框定的检索范围（PRD-16-009）。
@@ -326,6 +397,10 @@ pub struct RetrieveOptions {
     /// 主题页里出处已失效的声明在摘录中的行内说明（K4）；空即不加注。文案随界面语言，
     /// 由命令层给——`luna-vault` 不认识 i18n。
     pub claim_notices: ClaimNotices,
+    /// 对话里的上一条用户消息（追问检索，[`question_terms_with_context`]）；`None` = 单问。
+    pub follow_up: Option<String>,
+    /// 逐条检索记忆页「人与项目」节（ADR-185）；记忆总开关关掉时调用方给 `false`。
+    pub memory: bool,
 }
 
 /// 主题页声明的行内说明文案（每种情况一句，结尾自带分隔）：出处已失效，或本页对它有
@@ -358,6 +433,8 @@ impl Default for RetrieveOptions {
             scope: Vec::new(),
             semantic: Vec::new(),
             claim_notices: ClaimNotices::default(),
+            follow_up: None,
+            memory: false,
         }
     }
 }
@@ -487,37 +564,134 @@ pub fn score_note(
     content: &str,
     terms: &[String],
 ) -> Option<Passage> {
+    score_note_with(
+        path,
+        title,
+        note_type,
+        stage,
+        content,
+        terms,
+        &TermStats::neutral(terms.len()),
+    )
+}
+
+/// BM25 参数（业界通行默认值）。
+const BM25_K1: f64 = 1.2;
+const BM25_B: f64 = 0.75;
+
+/// 候选集上的词统计（BM25 的 idf 与平均篇长）。[`crate::Vault::retrieve`] 读完候选后算一次。
+#[derive(Clone, Debug)]
+pub struct TermStats {
+    /// 与计分词一一对应。
+    idf: Vec<f64>,
+    /// `None` = 不做篇长归一（单篇打分没有可比的集合）。
+    avg_len: Option<f64>,
+}
+
+impl TermStats {
+    /// 没有集合可比时：idf 恒 1、不做篇长归一。
+    #[must_use]
+    pub fn neutral(terms: usize) -> Self {
+        Self {
+            idf: vec![1.0; terms],
+            avg_len: None,
+        }
+    }
+
+    /// 在候选笔记上统计。idf 取 Lucene 的非负形式 `ln(1 + (N − df + 0.5) / (df + 0.5))`：
+    /// 候选里篇篇都有的词趋近于零，但不为零（命中与否照旧成立）。
+    /// shortcut: 出现与否按小写子串判，与逐行计分的折叠规则（全半角等）不完全一致；只影响权重，
+    /// 不影响命中。
+    #[must_use]
+    pub fn from_notes(terms: &[String], contents: &[&str]) -> Self {
+        let bodies: Vec<String> = contents
+            .iter()
+            .map(|content| body_of(content).to_lowercase())
+            .collect();
+        let n = bodies.len() as f64;
+        let idf = terms
+            .iter()
+            .map(|term| {
+                let term = term.to_lowercase();
+                let df = bodies.iter().filter(|body| body.contains(&term)).count() as f64;
+                (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+            })
+            .collect();
+        let total: usize = bodies.iter().map(|body| body.chars().count()).sum();
+        let avg_len = (!bodies.is_empty()).then(|| (total as f64 / n).max(1.0));
+        Self { idf, avg_len }
+    }
+
+    fn weight(&self, index: usize, term: &str) -> f64 {
+        term_weight(term) * self.idf.get(index).copied().unwrap_or(1.0)
+    }
+
+    fn bm25(&self, terms: &[String], tf: &[usize], len: usize) -> f64 {
+        let norm = self
+            .avg_len
+            .map_or(1.0, |avg| 1.0 - BM25_B + BM25_B * len as f64 / avg);
+        terms
+            .iter()
+            .zip(tf)
+            .enumerate()
+            .filter(|(_, (_, &tf))| tf > 0)
+            .map(|(i, (term, &tf))| {
+                let tf = tf as f64;
+                self.weight(i, term) * tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * norm)
+            })
+            .sum()
+    }
+}
+
+/// [`score_note`] 的检索版：整篇分数按 [`TermStats`] 算 BM25。
+///
+/// 此前整篇分 = 各行命中分之和，篇幅越长分越高：两字词探测把满篇「项目」「预算」的长周报
+/// 带进候选后，它们稳压专讲这件事的短笔记（万篇合成库复现，评审 2026-12-08）。改为业界通行
+/// 的 BM25：候选里篇篇都有的词 idf 趋零，词频饱和，按篇长归一。最佳行仍逐行挑，行内权重
+/// 也乘 idf，于是摘录落在讲得最具体的那一行。
+#[must_use]
+pub fn score_note_with(
+    path: &str,
+    title: &str,
+    note_type: NoteType,
+    stage: NoteStage,
+    content: &str,
+    terms: &[String],
+    stats: &TermStats,
+) -> Option<Passage> {
     let body = body_of(content);
     let base_line = crate::frontmatter::body_base_line(content);
 
     let title_lower = title.to_lowercase();
     let mut score = 0.0f64;
-    for term in terms {
+    for (i, term) in terms.iter().enumerate() {
         if title_lower.contains(&term.to_lowercase()) {
-            score += TITLE_HIT_WEIGHT * term_weight(term);
+            score += TITLE_HIT_WEIGHT * stats.weight(i, term);
         }
     }
 
     // 逐行计分：每行的分 = 命中词权重之和；摘录以最高分行为中心。
     let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
     let mut line_scores = vec![0.0f64; lines.len()];
+    let mut tf = vec![0usize; terms.len()];
     let mut any_hit = false;
     for (idx, line) in lines.iter().enumerate() {
         let searchable = SearchableLine::new(line, false);
         let mut line_score = 0.0;
-        for term in terms {
+        for (i, term) in terms.iter().enumerate() {
             let hits = searchable.find_all(term).count();
             if hits > 0 {
+                tf[i] += hits;
                 // 同一行内重复命中收益递减：一行说十遍不比说一遍更相关。
-                line_score += term_weight(term) * (1.0 + (hits as f64 - 1.0) * 0.25);
+                line_score += stats.weight(i, term) * (1.0 + (hits as f64 - 1.0) * 0.25);
             }
         }
         if line_score > 0.0 {
             any_hit = true;
         }
         line_scores[idx] = line_score;
-        score += line_score;
     }
+    score += stats.bm25(terms, &tf, body.chars().count());
     if !any_hit && score <= 0.0 {
         return None;
     }
@@ -833,12 +1007,57 @@ mod tests {
             "{:?}",
             terms.score
         );
-        // 探测词恒 ≥3 字符（FTS trigram 命中不了更短的）。
+        // 短于 3 字符的探测词走 LIKE 全表扫描，故至多 MAX_BIGRAM_PROBES 个。
         assert!(
-            terms.probe.iter().all(|t| t.chars().count() >= 3),
+            terms.probe.iter().filter(|t| t.chars().count() < 3).count() <= MAX_BIGRAM_PROBES,
             "{:?}",
             terms.probe
         );
+    }
+
+    /// 评审 2026-12-08 复现：两字实词只靠三字窗探测时零召回。
+    #[test]
+    fn follow_up_keeps_the_current_turn_first_and_borrows_the_previous_subject() {
+        let current = question_terms("那它什么时候上线");
+        let merged =
+            question_terms_with_context("那它什么时候上线", Some("北极星项目的预算是多少"));
+        assert!(merged.probe.len() <= MAX_PROBE_TERMS);
+        assert_eq!(merged.probe[0], current.probe[0], "本轮的词排在前面");
+        assert!(
+            merged.probe.iter().any(|t| t.contains("北极")),
+            "「它」指的东西来自上一问：{:?}",
+            merged.probe
+        );
+        assert!(merged.score.iter().any(|t| t.contains("北极")));
+        // 单问不受影响。
+        let single = question_terms_with_context("那它什么时候上线", None);
+        assert_eq!((single.probe, single.score), (current.probe, current.score));
+    }
+
+    #[test]
+    fn two_char_words_become_probes() {
+        let terms = question_terms("预算是多少");
+        assert!(terms.probe.iter().any(|t| t == "预算"), "{:?}", terms.probe);
+        // 单独一个两字词也能探测（此前探测词为空）。
+        let terms = question_terms("合同");
+        assert_eq!(terms.probe, vec!["合同".to_string()]);
+    }
+
+    /// 评审 2026-12-08 复现：长句截断按码点排序，留下跨词窗、丢掉实词窗。
+    #[test]
+    fn long_questions_keep_windows_inside_words() {
+        let terms = question_terms("我上周和张三讨论的那个项目预算最后定了多少");
+        assert!(terms.probe.len() <= MAX_PROBE_TERMS);
+        assert!(
+            terms.probe.iter().any(|t| t == "项目预" || t == "目预算"),
+            "{:?}",
+            terms.probe
+        );
+        // 含功能字的跨词窗排在不含的之后。
+        let pos = |w: &str| terms.probe.iter().position(|t| t == w);
+        if let (Some(clean), Some(dirty)) = (pos("项目预"), pos("上周和")) {
+            assert!(clean < dirty, "{:?}", terms.probe);
+        }
     }
 
     #[test]
@@ -865,6 +1084,46 @@ mod tests {
         let first = terms.score.first().unwrap().chars().count();
         let last = terms.score.last().unwrap().chars().count();
         assert!(first >= last);
+    }
+
+    #[test]
+    fn bm25_prefers_the_specific_short_note_over_long_notes_full_of_common_words() {
+        // 万篇合成库复现：长周报满篇「项目」「预算」，短笔记只一句但含罕见词。
+        let terms = vec!["项目".to_string(), "预算".to_string(), "目预".to_string()];
+        let long = format!(
+            "---\nluna:\n  schema: 1\n---\n{}",
+            "项目周会，预算排期，项目评审，预算复盘。\n".repeat(12)
+        );
+        let short = "---\nluna:\n  schema: 1\n---\n项目预算最终定为 120 万元。\n";
+        let stats = TermStats::from_notes(&terms, &[long.as_str(), short]);
+        let score = |content: &str| {
+            score_note_with(
+                "x.md",
+                "笔记",
+                NoteType::Note,
+                NoteStage::Knowledge,
+                content,
+                &terms,
+                &stats,
+            )
+            .unwrap()
+            .score
+        };
+        assert!(score(short) > score(&long));
+        // 反向：不带集合统计（旧的逐行累加口径近似）时长篇占优——这正是要修的。
+        let plain = |content: &str| {
+            score_note(
+                "x.md",
+                "笔记",
+                NoteType::Note,
+                NoteStage::Knowledge,
+                content,
+                &terms,
+            )
+            .unwrap()
+            .score
+        };
+        assert!(plain(&long) > plain(short));
     }
 
     #[test]

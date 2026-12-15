@@ -19,3 +19,5 @@ specta = { workspace = true, optional = true, features = ["uuid", "chrono"] }
 
 [features]
 specta = ["dep:specta"]
+# 会议分身的工具与使用说明只在私有开发仓（ADR-182）；官方构建与服务端开启。
+voice-clone = []

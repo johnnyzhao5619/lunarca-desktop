@@ -7,6 +7,7 @@
 //! 前端只发「首帧」「工作区就绪」两枚标记，判定与持久化都在这里（ADR-003）。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -61,6 +62,7 @@ pub struct StartupDiagnosticsDto {
 /// 进程级时间线（`app.manage`）。
 pub struct StartupTimeline {
     origin: Instant,
+    main_shown: AtomicBool,
     marks: Mutex<Vec<StartupMarkDto>>,
     /// 上一次启动的读回（启动时读一次，之后只读）。
     previous: Mutex<Option<Vec<StartupMarkDto>>>,
@@ -79,10 +81,16 @@ impl StartupTimeline {
             .and_then(|bytes| serde_json::from_slice::<Vec<StartupMarkDto>>(&bytes).ok());
         Self {
             origin,
+            main_shown: AtomicBool::new(false),
             marks: Mutex::new(Vec::new()),
             previous: Mutex::new(previous),
             file,
         }
+    }
+
+    /// 首帧与超时兜底只允许亮窗一次，避免迟到的启动信号把已收起的主窗拉回前台。
+    pub(crate) fn claim_initial_show(&self) -> bool {
+        !self.main_shown.swap(true, Ordering::Relaxed)
     }
 
     /// 记一枚里程碑（幂等：同一枚只记第一次；返回 `true` = 这次是首次记录）。
@@ -135,6 +143,14 @@ impl StartupTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_first_frame_after_tray_hide_does_not_reopen_main() {
+        let timeline = StartupTimeline::new(Instant::now(), None);
+        assert!(timeline.claim_initial_show());
+        assert!(timeline.mark(StartupMilestone::FirstFrame));
+        assert!(!timeline.claim_initial_show());
+    }
 
     #[test]
     fn marks_are_idempotent_and_monotonic() {

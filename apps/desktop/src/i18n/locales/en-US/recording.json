@@ -1,4 +1,8 @@
 {
+  "countdown": {
+    "starts": "Recording in {{seconds}}s",
+    "skip": "Skip this time"
+  },
   "sound_check": {
     "prepare_microphone": "Set up microphone",
     "microphone_before_meeting": "Allow microphone access in the audio check before your meeting.",

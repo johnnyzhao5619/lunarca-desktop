@@ -17,10 +17,15 @@ import {
   commands,
   type RetrievalInfoDto,
   type RetrievalSourceDto,
+  type SemanticState,
 } from "../../ipc/bindings";
 import { BookOpenIcon, ChevronDownIcon, CloseIcon } from "@lunarca/editor-core/Icon";
 import type { ReaskOverrides } from "./use-chat-session";
+
+/** 检索透明行发起的重答：记忆那一项由消息行补上（见 `reaskBase`）。 */
+export type RetrievalReask = Omit<ReaskOverrides, "excludedMemory">;
 import { reportCitationOutcome, type CitationOutcomeDetail } from "../../lib/app-events";
+import { goTo } from "../../lib/navigate";
 
 interface ChatSourcesProps {
   /** 本轮检索的透明信息（`null` = 本轮未检索）。 */
@@ -28,7 +33,7 @@ interface ChatSourcesProps {
   /** 回答实际引用的出处（终局后才有）。 */
   cited: RetrievalSourceDto[];
   /** 改变检索范围后重答（透明行的三个动作共用同一份覆盖快照）。 */
-  onReask: (overrides: ReaskOverrides) => void;
+  onReask: (overrides: RetrievalReask) => void;
   /** 打开一条出处。由消息行统一持有（角标与芯片共用同一条路径与同一份失效提示，
    *  两处各存一份 stale 状态会让同一次失效被提示两遍）。 */
   onOpen: (source: RetrievalSourceDto) => void;
@@ -63,6 +68,28 @@ export function chatSourcesLayout(
   return { transparency: retrieval !== null, chips: cited.length > 0 };
 }
 
+/**
+ * 语义状态码 → 透明行提示的 i18n 键（码由 Rust 判定，这里只是码到文案的对照表）。
+ * `ready` 与 `disabled` 不提示：前者正常，后者是用户自己关的。用完整 `Record`：
+ * Rust 加了新码而这里没跟上时，类型检查当场红。
+ */
+const SEMANTIC_NOTICE: Record<SemanticState, string | null> = {
+  ready: null,
+  disabled: null,
+  building: "sources.semantic.building",
+  no_vectors: "sources.semantic.no_vectors",
+  no_model: "sources.semantic.unavailable",
+  unsupported_model: "sources.semantic.unavailable",
+  profile_unverified: "sources.semantic.unavailable",
+  not_installed: "sources.semantic.not_installed",
+  server_unavailable: "sources.semantic.unavailable",
+  query_failed: "sources.semantic.query_failed",
+};
+
+export function semanticNoticeKey(state: SemanticState): string | null {
+  return SEMANTIC_NOTICE[state];
+}
+
 export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSourcesProps) {
   const { t } = useTranslation("chat");
   const [expanded, setExpanded] = useState(false);
@@ -83,10 +110,13 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
     exclude_drafts: excludeDrafts,
     excluded,
     truncated,
+    semantic,
+    failed,
   } = retrieval;
+  const semanticNotice = semanticNoticeKey(semantic);
   const empty = sources.length === 0;
   /** 本轮的覆盖快照——三个控件各自只改其中一项，其余原样带上（见 `ReaskOverrides`）。 */
-  const overrides: ReaskOverrides = { includeChat, excludeDrafts, excluded };
+  const overrides: RetrievalReask = { includeChat, excludeDrafts, excluded };
 
   return (
     <div className="luna-chat-sources">
@@ -107,6 +137,18 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
         </button>
         {truncated ? (
           <span className="luna-chat-sources__flag">{t("sources.truncated")}</span>
+        ) : null}
+        {failed ? <span className="luna-chat-sources__flag">{t("sources.failed")}</span> : null}
+        {/* 语义那一半没参与时说清是哪一种，并给到处理它的设置页（PRD-16-029）。 */}
+        {semanticNotice ? (
+          <button
+            type="button"
+            className="luna-chat-sources__flag luna-chat-sources__flag-action"
+            title={t("sources.semantic.open")}
+            onClick={() => goTo("settings://notes")}
+          >
+            {t(semanticNotice)}
+          </button>
         ) : null}
       </div>
 

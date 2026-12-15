@@ -778,6 +778,7 @@ pub fn setting_page(key: &str) -> SettingPage {
         || key.starts_with("editor.")
         || key.starts_with("chat.")
         || key.starts_with("knowledge.")
+        || key.starts_with("memory.")
     {
         SettingPage::Notes
     } else {
@@ -955,6 +956,8 @@ pub fn is_internal(key: &str) -> bool {
         || key.starts_with("voice_clone.")
         // 「启动时检查更新」问过没有：首启通知与「关于与更新」提问卡写它（PRD-09-051）。
         || key == "update.startup_check_prompt"
+        // 嵌入在服务端跑时向量补建问过哪个空间：那条通知发出时由应用写。
+        || key == "knowledge.semantic_server_asked_for"
 }
 
 /// 由**分组专属面板**承载的键：用户仍可改，只是入口在面板里而非设置列表。
@@ -1223,13 +1226,15 @@ pub static SETTINGS: &[SettingSpec] = &[
         group: SettingGroup::ProviderModel,
         section: None,
         scope: SettingScope::Device,
-        default: SettingDefault::Str("cloud_first"),
-        // 下拉而不是分段：四档里有一档是整句话（「本机优先，兜底服务端」/ "Local first,
+        // 默认「按任务分配」（ADR-187）：短的翻译与措辞先在本机，其余先交给服务端。
+        default: SettingDefault::Str("by_task"),
+        // 下拉而不是分段：几档里有一档是整句话（「本机优先，兜底服务端」/ "Local first,
         // server as fallback"），四个标签英文合计 63 个字符——分段控件按 `SelectStyle` 的
         // 判据只收「≤ 4 个**短**标签」，撑不下就会换行成两排（真机 2026-09-10 的字幕字号
         // 正是这么裂开的）。判据认标签长度，不认选项个数。
         control: SettingControl::Select {
             options: &[
+                "by_task",
                 "cloud_first",
                 "local_first",
                 "local_first_fallback",
@@ -1465,6 +1470,20 @@ pub static SETTINGS: &[SettingSpec] = &[
         },
         requires_restart: false,
         i18n_key: "settings:compute.handover_prompted_for",
+    },
+    // 「云端转写要不要开」在哪台服务端问过了（ADR-187 ⑤ / PRD-04-070）：同一条分桶规则，
+    // 换一台服务端重新问一次。专属交互面是那张一次性卡片的两个按钮。
+    SettingSpec {
+        key: "compute.handover_transcription_asked_for",
+        group: SettingGroup::ProviderModel,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str(""),
+        control: SettingControl::Text {
+            format: TextFormat::Free,
+        },
+        requires_restart: false,
+        i18n_key: "settings:compute.handover_transcription_asked_for",
     },
     // ── 语音 HUD 窗口状态（内部键，`is_internal` 前缀 `voice_input.hud_`，PRD-02-018/019）──
     // 专属交互面在 HUD 自身（「⋯」里的固定位置），设置页不渲染为可编辑行。
@@ -2395,6 +2414,40 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "settings:chat.grounding",
     },
+    // 记忆层总开关（ADR-185 ④，PRD-16 §3.14）：关掉时任何表面都不带「关于我」页里的记忆。
+    // 与「知识库」芯片分开——芯片只管检索，「回复用中文」这类偏好不检索时也该生效。
+    SettingSpec {
+        key: "memory.enabled",
+        group: SettingGroup::Notes,
+        section: Some("chat"),
+        scope: SettingScope::Device,
+        default: SettingDefault::Bool(true),
+        control: SettingControl::Toggle,
+        requires_restart: false,
+        i18n_key: "settings:memory.enabled",
+    },
+    // 翻译与 HUD 语音输入带不带记忆词表（ADR-185 ⑭）：默认关；开了也只带「人与项目」的条目，
+    // 作为专名词表排在个人词典之后，不带偏好与自述。总开关关时一并不带。
+    SettingSpec {
+        key: "memory.translate",
+        group: SettingGroup::Notes,
+        section: Some("chat"),
+        scope: SettingScope::Device,
+        default: SettingDefault::Bool(false),
+        control: SettingControl::Toggle,
+        requires_restart: false,
+        i18n_key: "settings:memory.translate",
+    },
+    SettingSpec {
+        key: "memory.voice_input",
+        group: SettingGroup::Notes,
+        section: Some("chat"),
+        scope: SettingScope::Device,
+        default: SettingDefault::Bool(false),
+        control: SettingControl::Toggle,
+        requires_restart: false,
+        i18n_key: "settings:memory.voice_input",
+    },
     // 对话终局（开新会话顶替旧的）后要不要把它整理成一篇知识笔记（PRD-03-014 / ADR-024）。
     // 触发点刻意**不是每轮归档**——持久会话每轮都写盘，逐轮整理一段还没有结论的对话毫无意义。
     SettingSpec {
@@ -3114,6 +3167,20 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "settings:knowledge.semantic",
     },
+    // 嵌入在服务端跑时，向量补建按向量空间各问一次（B1）：记问过的那个空间的 `runtime_digest`，
+    // 换服务端或模型就再问。由 Rust 在发出那条提示时写，不进设置页。
+    SettingSpec {
+        key: "knowledge.semantic_server_asked_for",
+        group: SettingGroup::System,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str(""),
+        control: SettingControl::Text {
+            format: TextFormat::Free,
+        },
+        requires_restart: false,
+        i18n_key: "settings:knowledge.semantic_server_asked_for",
+    },
     // 知识体检的周期提醒（PRD-16-032）。
     // **默认关**，且它只发一条提醒——绝不静默替用户跑深度体检：本地引擎是共享资源，
     // 抢占它去做用户没要求的事是越界（同「批量整理绝不自动开跑」的既有裁决）。
@@ -3636,6 +3703,19 @@ pub static SETTINGS: &[SettingSpec] = &[
         },
         requires_restart: false,
         i18n_key: "voice_clone.history_keep",
+    },
+    // 本机合成（ADR-186，TDD-18 §6.10）：用这台设备合成本人的声音。设备级（开关与下载的模型归这台
+    // 设备，本机参考与资格归账户），默认开——安装语音克隆时的确认框里可以关；内部键：入口在应用自己的
+    // 「我的声音」页（PRD-22-004）。
+    SettingSpec {
+        key: "voice_clone.local_fallback",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Bool(true),
+        control: SettingControl::Toggle,
+        requires_restart: false,
+        i18n_key: "voice_clone.local_fallback",
     },
     // 一方应用的启用状态（ADR-165 ③）：内部键（`is_internal` 前缀 `apps.`），只由「应用」页的
     // 启用 / 停用改；与活动栏布局同一归属层（设备）、同一种值（每个应用一位开关，默认全关）。
@@ -5036,6 +5116,15 @@ mod tests {
         }
         assert_eq!(setting_page("appearance.theme"), SettingPage::Appearance);
         assert_eq!(setting_page("storage.vault_root"), SettingPage::Notes);
+        assert_eq!(setting_page("memory.enabled"), SettingPage::Notes);
+        // 翻译与语音输入的记忆词表开关（ADR-185 ⑭）：与总开关同在「笔记库」页，默认关。
+        for key in ["memory.translate", "memory.voice_input"] {
+            assert_eq!(setting_page(key), SettingPage::Notes);
+            assert!(matches!(
+                spec(key).map(|s| &s.default),
+                Some(SettingDefault::Bool(false))
+            ));
+        }
         assert_eq!(setting_page("privacy.strict_local"), SettingPage::Privacy);
         assert_eq!(
             setting_page("transcribe.fetch_proxy"),

@@ -50,9 +50,12 @@ pub mod store;
 pub mod sync_client;
 pub mod tls_root;
 pub mod trust;
+#[cfg(feature = "voice-clone")]
 pub mod twin;
 pub mod usage;
 pub mod voice;
+#[cfg(feature = "voice-clone")]
+pub mod voice_training;
 
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -350,6 +353,9 @@ fn should_report_overlay_rejection(
 /// 2026-10-21 真机，刷新后清单已写「Lunarca 正在使用」，窗口却仍是被封的那套配色，直到重启。被封的主题
 /// 不改设置（解除后要自动回来），于是没有任何一个设置变更事件会让外观重读。
 pub type CatalogChangedObserver = Arc<dyn Fn() + Send + Sync + 'static>;
+pub type CalendarCatalogObserver = Arc<
+    dyn Fn(&std::path::Path, Option<CatalogDelivery<serde_json::Value>>) + Send + Sync + 'static,
+>;
 
 /// 宿主注入的全部钩子（装配期一次性，[`init`] 的唯一参数）。字段各自的含义见 [`init`]。
 pub struct CloudHooks {
@@ -358,6 +364,7 @@ pub struct CloudHooks {
     pub on_prompt_overlay: PromptOverlayObserver,
     pub on_themes_changed: CatalogChangedObserver,
     pub on_templates_changed: CatalogChangedObserver,
+    pub on_calendar_changed: CalendarCatalogObserver,
     pub connected: ConnectedProbe,
     pub audience: AudienceProvider,
     pub pick_export_destination: ExportDestinationPicker,
@@ -390,6 +397,7 @@ pub fn init<R: tauri::Runtime>(hooks: CloudHooks) -> tauri::plugin::TauriPlugin<
         on_prompt_overlay,
         on_themes_changed,
         on_templates_changed,
+        on_calendar_changed,
         connected,
         audience,
         pick_export_destination,
@@ -483,19 +491,32 @@ pub fn init<R: tauri::Runtime>(hooks: CloudHooks) -> tauri::plugin::TauriPlugin<
                 Arc::clone(&probe),
             )
             .with_observer(Arc::new(move |_| on_templates_changed()))
-            .with_audience(audience);
+            .with_audience(Arc::clone(&audience));
+            let mut calendar = CatalogClient::new(
+                catalog::CatalogKind::Calendar,
+                config.api_base.clone(),
+                config.catalog_pubkey,
+                Arc::clone(&probe),
+            );
+            if let Ok(profile) = app.path().app_data_dir() {
+                calendar = calendar.with_observer(Arc::new(move |delivery| {
+                    on_calendar_changed(&profile, delivery);
+                }));
+            }
             if let Ok(dir) = app.path().app_data_dir() {
                 let state_file = dir.join(catalog::CATALOG_STATE_FILE);
                 models.attach_state_path(state_file.clone());
                 prompts.attach_state_path(state_file.clone());
                 themes.attach_state_path(state_file.clone());
-                templates.attach_state_path(state_file);
+                templates.attach_state_path(state_file.clone());
+                calendar.attach_state_path(state_file);
             }
             let catalogs = commands::Catalogs {
                 models: Arc::new(models),
                 prompts: Arc::new(prompts),
                 themes: Arc::new(themes),
                 templates: Arc::new(templates),
+                calendar: Arc::new(calendar),
             };
             // 后台同步（ADR-050 修订 ③）：已连接时最多每 6 小时拉一次全部目录。
             tauri::async_runtime::spawn(auto_refresh_loop(

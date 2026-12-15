@@ -8,8 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ed25519-dalek.workspace = true
 luna-content-schema = { path = "../luna-content-schema" }
-thiserror.workspace = true
-
-[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tempfile = "3"
+thiserror.workspace = true

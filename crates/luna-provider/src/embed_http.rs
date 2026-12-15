@@ -255,6 +255,8 @@ impl AIProvider for EmbedHttpProvider {
                 });
                 return;
             };
+            // 请求在途期间计一个，引擎据此不在这时卸模型。
+            let _hold = config.engine.hold();
             let request = client
                 .post(endpoint_url(&base))
                 .json(&build_request_body(&config.model, &texts))

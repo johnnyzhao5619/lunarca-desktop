@@ -1,5 +1,5 @@
 {
-  "manifest_version": 12,
+  "manifest_version": 17,
   "scopes": [
     {
       "scope": "common",
@@ -11,6 +11,10 @@
         {
           "name": "glossary_constraint",
           "since": 2
+        },
+        {
+          "name": "memory_vocabulary",
+          "since": 15
         }
       ]
     },
@@ -314,6 +318,22 @@
         {
           "name": "grounding",
           "since": 2
+        },
+        {
+          "name": "memory",
+          "since": 13
+        },
+        {
+          "name": "memory_normalize",
+          "since": 14
+        },
+        {
+          "name": "memory_compare",
+          "since": 16
+        },
+        {
+          "name": "memory_extract",
+          "since": 17
         }
       ]
     },

@@ -37,6 +37,11 @@ pnpm-lock.yaml
 # `crates/luna-engine/src/llama/runtime.rs` 声明的 sha256 取回，约 29 MB，理由同上。
 /src-tauri/resources/llama/
 
+# 语音克隆本机兜底的合成引擎（官方安装包，ADR-186）：由 `scripts/build-speak-engine.sh` 从
+# `native/speak-engine/` 构建，约 35 MB；SwiftPM 的构建目录同样不入库。
+/src-tauri/resources/speak-engine/
+/native/speak-engine/.build/
+
 # Editor directories and files
 .vscode/
 .idea/

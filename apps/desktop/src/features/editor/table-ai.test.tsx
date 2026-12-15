@@ -70,13 +70,13 @@ describe("表格菜单打开的 AI 面板（对标方案 T6）", () => {
   it("逐行填写的进度说「第几行」，不借用分段摘要的「第几段」", () => {
     const running = (action: FloatingMenuResult["action"]): FloatingMenuResult => ({
       status: "running", output: "", message: null, action, truncatedChars: null, meta: null,
-      chunkProgress: { done: 0, total: 3 },
+      chunkProgress: { done: 0, total: 3 }, memory: null,
     });
     const panel = (result: FloatingMenuResult) => render(withI18n(
       <AiResultPanel scope="selection" result={result} originalText={TABLE} candidateIndex={0} candidateCount={1}
         onSelectCandidate={() => {}} routeLabel={null} acceptShortcut="⌘↵" onStop={() => {}} onRetry={() => {}}
         onReject={() => {}} onCopy={() => {}} onSaveNote={() => {}} onLand={() => {}} onFollowUp={() => {}}
-        onSavePreset={null} onExplain={async () => ""} onBackground={null} fitTarget={null} />,
+        onSavePreset={null} onExplain={async () => ""} onBackground={null} fitTarget={null} onSkipMemory={() => {}} />,
     ));
     expect(panel(running("table_fill_column")).container.textContent).toContain("正在填写第 1 / 3 行");
     cleanup();

@@ -4,7 +4,7 @@
 // 从仓库根的 package-lock.json（npm workspaces 的唯一 lockfile，lockfileVersion >= 2）取
 // 全部前端工作区的**生产依赖闭包**（排除 dev 标记条目——发行物只含打进 bundle 的运行时依赖；
 // 工作区自身是本仓 AGPL 代码，不在归示之列），对每个包聚合 license 字段与包内许可文本，
-// 输出单一 Markdown 归示文件。
+// 合并共享图标资产随附的许可，输出单一 Markdown 归示文件。
 //
 // 用法：
 //   node scripts/generate-frontend-licenses.mjs                  # 输出到 stdout
@@ -62,6 +62,11 @@ for (const e of [...entries.values()].sort((a, b) => a.name.localeCompare(b.name
   );
 }
 
+const iconLicense = readFileSync(join(repoRoot, "packages/editor-core/LICENSE-lucide.txt"), "utf8");
+if (!iconLicense.includes("Copyright") || !iconLicense.includes("Permission to use")) {
+  problems.push("Lucide 图标归示不完整");
+}
+
 if (checkMode) {
   if (problems.length) {
     console.error(`前端归示门禁失败，${problems.length} 个生产包许可不可识别：`);
@@ -75,6 +80,7 @@ if (checkMode) {
 const out =
   `# 前端第三方依赖许可归示（前端工作区生产依赖闭包）\n\n` +
   `> 由 scripts/generate-frontend-licenses.mjs 从 package-lock.json 生成；共 ${sections.length} 个包。\n\n` +
+  `## Lucide Icons\n\nhttps://lucide.dev\n\n${iconLicense}\n\n---\n\n` +
   sections.join("\n\n---\n\n") +
   "\n";
 if (outPath) {

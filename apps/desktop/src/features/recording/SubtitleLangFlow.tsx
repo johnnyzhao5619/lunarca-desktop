@@ -26,6 +26,7 @@ interface SubtitleLangFlowProps {
   transcribeDisabled?: boolean;
   /** 转译是否开启：决定是否渲染箭头与目标语言。 */
   translateActive: boolean;
+  targetDisabled?: boolean;
   translateTarget: string;
   onTranslateTargetChange: (lang: string) => void;
   sourceAriaLabel: string;
@@ -38,6 +39,7 @@ export function SubtitleLangFlow({
   onTranscribeLangChange,
   transcribeDisabled,
   translateActive,
+  targetDisabled,
   translateTarget,
   onTranslateTargetChange,
   sourceAriaLabel,
@@ -73,6 +75,7 @@ export function SubtitleLangFlow({
             →
           </span>
           <TranslateTargetSelect
+            disabled={targetDisabled}
             value={translateTarget}
             onChange={onTranslateTargetChange}
             ariaLabel={targetAriaLabel}

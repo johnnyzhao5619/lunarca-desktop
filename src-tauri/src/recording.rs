@@ -145,7 +145,7 @@ impl RecordingState {
 /// PRD-04-010 [P1]"实时转录流式滚动展示"的产品功能（同 voice-input `FieldInput{text}` 先例）。
 /// utterance 级低频文本不属 ADR-011 的高频数字流（那类才强制二进制 Channel）。
 /// 终稿仍经 `luna_vault::finalize_recording` 落盘为事实源。
-#[derive(Clone, Debug, Serialize, Type)]
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum RecordingEvent {
     /// 状态快照（脱敏）。
@@ -391,6 +391,7 @@ pub struct RecordingController {
     /// recording-hud 先建、live-caption 后建，字幕窗把 HUD 的订阅覆盖 → HUD 波形恒平、
     /// 计时却在走（计时走 always-live 的 `on_event`）。专用锁避免与控制流争 `inner`。
     level_channels: Mutex<HashMap<String, Channel<RawBytes>>>,
+    scheduled_events: Mutex<Option<Channel<RecordingEvent>>>,
     /// 状态**转移**观察者（B2 / H2）：`status` 或 `session_id` 一变就被叫一次，载荷是新快照。
     ///
     /// 会话的 `on_event` Channel 只通向**发起会话的那一扇窗**：录音从 HUD 开始，主窗
@@ -441,6 +442,7 @@ impl Default for RecordingController {
                 pending_control: None,
             }),
             level_channels: Mutex::new(HashMap::new()),
+            scheduled_events: Mutex::new(None),
             state_observer: Mutex::new(None),
             sound_check: Mutex::new(None),
             own_track: Mutex::new(None),
@@ -558,6 +560,16 @@ impl RecordingController {
             })
     }
 
+    /// 瞬态的忙碌回执不改变实际持有设备的会话。
+    pub(crate) fn owns_session(&self, session: &str) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner
+                .active
+                .as_ref()
+                .is_some_and(|a| a.session_id == session)
+        })
+    }
+
     /// 订阅波形电平二进制通道（ADR-011）。任一录音表面挂载即调用，按**窗口 label** 登记
     /// 一槽（同窗重挂载替换旧通道，不泄漏）；会话每帧广播到全部活订阅——多常驻窗口
     /// （recording-hud / live-caption / 主窗）互不覆盖（根治「后订阅者胜致 HUD 波形恒平」）。
@@ -572,6 +584,35 @@ impl RecordingController {
             .map_err(|_| "波形通道锁中毒".to_string())?;
         guard.insert(window_label, channel);
         Ok(())
+    }
+
+    /// 自动预约没有发起窗口，诊断和归档回执仅交给录音 HUD。
+    pub(crate) fn subscribe_scheduled_events(
+        &self,
+        window: &str,
+        events: Channel<RecordingEvent>,
+    ) -> Result<(), String> {
+        if window == "recording-hud" {
+            *self
+                .scheduled_events
+                .lock()
+                .map_err(|_| "RECORDING_CHANNEL_UNAVAILABLE")? = Some(events);
+        }
+        Ok(())
+    }
+
+    /// 开录不依赖 HUD 就绪。每次取当前订阅，允许晚挂载和窗口重建。
+    pub(crate) fn scheduled_channel(self: &Arc<Self>) -> Channel<RecordingEvent> {
+        let controller = Arc::downgrade(self);
+        Channel::new(move |body| {
+            let target = controller
+                .upgrade()
+                .and_then(|c| c.scheduled_events.lock().ok()?.clone());
+            if let Some(channel) = target {
+                channel.send(body.deserialize()?)?;
+            }
+            Ok(())
+        })
     }
 
     /// 发送停止控制到活动会话，并立即进入 `Stopping`。
@@ -881,6 +922,9 @@ impl RecordingCaptureSource {
 }
 
 pub struct RecordingStartOptions {
+    /// 预约会话打开设备前需再次核验授权与截止（ADR-189）。
+    pub automatic: bool,
+    pub meeting_shell: Option<String>,
     /// 客户端生成的会话 ID（前端 round-trip 对账）。
     pub session_id: String,
     /// 会话形态（录音归档 / 实时字幕）：决定收尾是否归档、隐藏哪个窗口。
@@ -1014,7 +1058,6 @@ impl RecordingController {
                 message_detail: None,
             };
             drop(inner);
-            self.replace_state(state.clone());
             let _ = on_event.send(RecordingEvent::State(state.clone()));
             return Ok(state);
         }
@@ -1134,7 +1177,7 @@ fn open_asr_legs(
         JobKind::Transcribe {
             audio: AudioRef::Stream(stream_id),
             lang_hint: effective_lang_hint.clone(),
-            initial_prompt: glossary_initial_prompt(&options.glossary),
+            initial_prompt: glossary_initial_prompt(&options.glossary, &[]),
         },
         JobOrigin::Recording,
     );
@@ -1162,7 +1205,7 @@ fn open_asr_legs(
             JobKind::Transcribe {
                 audio: AudioRef::Stream(sys_stream_id),
                 lang_hint: effective_lang_hint,
-                initial_prompt: glossary_initial_prompt(&options.glossary),
+                initial_prompt: glossary_initial_prompt(&options.glossary, &[]),
             },
             JobOrigin::Recording,
         );
@@ -1307,7 +1350,7 @@ impl RecordingController {
             // Both 双轨共享主机时钟原点（§3.1-I 任务④）：令 mic/sys 两会话 first_nanos 跨会话
             // 可比，part 收尾据锚点差对晚启动轨头部补零对齐（启动偏差校正）。单/非 Both = None。
             let shared_epoch = is_both.then(std::time::Instant::now);
-            let mic_clock = shared_epoch.map(luna_audio::CaptureClock::new);
+            let mut mic_clock = shared_epoch.map(luna_audio::CaptureClock::new);
             let sys_clock = shared_epoch.map(luna_audio::CaptureClock::new);
             let save = options.audio_dir.as_ref().map(|dir| SaveSpec {
                 format: options.format,
@@ -1338,6 +1381,13 @@ impl RecordingController {
                 // 采集源（PRD-04-052）：麦克风为具名设备（`recording.input_device`，未找到由
                 // capture 回退默认并发诊断）；系统音频为 SystemLoopback（平台路径见
                 // start_system_capture）。
+                unattended: options.automatic.then(|| {
+                    let app = app_handle.clone();
+                    let session = options.session_id.clone();
+                    luna_audio::capture::CapturePermit(Arc::new(move || {
+                        crate::calendar::schedule::capture_clock(&app, &session).is_some()
+                    }))
+                }),
                 source: match options.capture_source {
                     RecordingCaptureSource::Mic | RecordingCaptureSource::Both => {
                         CaptureSource::InputDevice(options.input_device.clone())
@@ -1354,6 +1404,14 @@ impl RecordingController {
             // Both mic 侧 VPIO 守卫（ADR-021 主力）+ 回退 AEC3 的 far-end 发送端。
             let mut mic_vpio_guard = MicVpioGuard::none();
             let mut aec_render_for_sys: Option<luna_audio::FarEndFeeder> = None;
+            if options.automatic {
+                mic_clock =
+                    crate::calendar::schedule::capture_clock(&app_handle, &options.session_id);
+                if mic_clock.is_none() {
+                    terminal = SessionTerminal::CaptureError("CALENDAR_CAPTURE_UNAVAILABLE".into());
+                    break 'outer;
+                }
+            }
             let capture = match options.capture_source {
                 RecordingCaptureSource::Mic | RecordingCaptureSource::Both => {
                     // Both 外放回声分层（ADR-021）：macOS 主力 = 系统级 VPIO（回声在系统层
@@ -2350,6 +2408,9 @@ impl RecordingController {
                 .last()
                 .map_or(0, |(iv, _)| iv.abs_end * 1000 / TARGET_SAMPLE_RATE as u64);
             for (iv, dual) in &intervals {
+                if options.meeting_shell.is_some() && iv.abs_end == iv.abs_start {
+                    continue;
+                }
                 committed_parts.push(part_from_interval(
                     iv,
                     base_elapsed_ms,
@@ -2454,6 +2515,22 @@ impl RecordingController {
             .map(|mut arbiter| arbiter.release(MicHolder::Recording));
 
         // 归档或报告错误。
+        let terminal = if let (Some(shell), Some(root)) = (&options.meeting_shell, &vault_root) {
+            if committed_parts.is_empty() {
+                crate::ipc::recording::discard_meeting_shell(
+                    &app_handle,
+                    root,
+                    &options.note_rel,
+                    shell,
+                );
+                SessionTerminal::CaptureError("CALENDAR_CAPTURE_UNAVAILABLE".into())
+            } else {
+                // 恢复采集失败也要保存暂停前已提交的分片。
+                SessionTerminal::Completed
+            }
+        } else {
+            terminal
+        };
         match terminal {
             SessionTerminal::CaptureError(code) => {
                 let state = RecordingState {
@@ -3583,6 +3660,45 @@ pub fn recording_event_is_log_safe(event: &RecordingEvent) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scheduled_receipts_follow_only_the_current_recording_hud() {
+        let controller = Arc::new(RecordingController::default());
+        let bridge = controller.scheduled_channel();
+        let receipt = RecordingEvent::Archived {
+            note_rel: "Meetings/test.md".into(),
+        };
+        bridge.send(receipt.clone()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let subscribe = |label, id| {
+            let tx = tx.clone();
+            controller
+                .subscribe_scheduled_events(
+                    label,
+                    Channel::new(move |body| {
+                        let RecordingEvent::Archived { note_rel } = body.deserialize()? else {
+                            panic!()
+                        };
+                        tx.send((id, note_rel)).unwrap();
+                        Ok(())
+                    }),
+                )
+                .unwrap();
+        };
+        subscribe("recording-hud", 1);
+        subscribe("live-caption", 2);
+        bridge.send(receipt.clone()).unwrap();
+        subscribe("recording-hud", 3);
+        subscribe("main", 4);
+        bridge.send(receipt).unwrap();
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                (1, "Meetings/test.md".into()),
+                (3, "Meetings/test.md".into())
+            ]
+        );
+    }
+
     /// 本人轨投递：时间轴落点为负的部分裁掉，全部早于段起点则不投。
     #[test]
     fn played_speech_is_trimmed_to_the_part_timeline() {
@@ -3760,6 +3876,8 @@ mod tests {
 
     fn dummy_options(session_id: &str) -> RecordingStartOptions {
         RecordingStartOptions {
+            automatic: false,
+            meeting_shell: None,
             tuning: luna_audio::CaptureTuning::default(),
             vad: None,
             session_id: session_id.to_string(),

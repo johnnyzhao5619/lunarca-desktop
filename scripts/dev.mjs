@@ -11,11 +11,12 @@
 //
 // CLI 取自 `resolveTauriCli()`：**优先仓库钉版本的 `@tauri-apps/cli`**，回落 `cargo tauri`。
 
+import { existsSync } from "node:fs";
 import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { clearStaleBundle } from "./dev-stale-bundle.mjs";
 
 const BASE_PORT = 1420;
@@ -100,7 +101,9 @@ function launch(cli, port, signal) {
     const configOverride = JSON.stringify({
       build: { devUrl: `http://localhost:${port}` },
     });
-    const child = spawn(cli.command, [...cli.prefix, "dev", "--config", configOverride], {
+    // 语音克隆只在官方源码树里（ADR-182 ②）：在就带上，公开源码树照常起。
+    const features = existsSync(join(REPO_ROOT, "src-tauri/src/voice_clone")) ? ["--features", "voice-clone"] : [];
+    const child = spawn(cli.command, [...cli.prefix, "dev", ...features, "--config", configOverride], {
       cwd: REPO_ROOT,
       stdio: "inherit",
       env: { ...process.env, LUNA_DEV_PORT: String(port) },

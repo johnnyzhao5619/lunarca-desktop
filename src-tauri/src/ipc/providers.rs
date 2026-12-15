@@ -57,17 +57,6 @@ impl AppState {
         let settings = self.settings_snapshot();
         let root = self.models_root(app);
         let shape = self.desired_stream_asr_shape(&settings, &root);
-        // 形状没变就不重建。重建会把**正在录的那个会话**的登记表换掉（`StreamId` 登在
-        // 旧实例里），而这只在「录音途中改了个不相干的设置」时才现形。
-        if self
-            .asr_provider
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|(current, _)| current == &shape))
-            .unwrap_or(false)
-        {
-            return Ok(());
-        }
         self.install_stream_asr(app, &settings, shape)
     }
 
@@ -118,6 +107,23 @@ impl AppState {
         settings: &Settings,
         shape: StreamAsrShape,
     ) -> Result<(), String> {
+        // 显式分配可在撤回授权后保持不变，复用已有连接前仍要检查授权。
+        if shape.to_service && !server_transcription_allowed(settings) {
+            return Err(coded_error(
+                app,
+                "REMOTE_ASR_DISABLED",
+                "remote-asr-disabled-realtime",
+            ));
+        }
+        // StreamId 属于原实例，形状相同时保留正在录音的会话。
+        if self
+            .asr_provider
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|(current, _)| current == &shape))
+        {
+            return Ok(());
+        }
         let whisper = shape
             .local
             .as_deref()
@@ -141,18 +147,11 @@ impl AppState {
             };
             return self.set_stream_asr(shape, whisper);
         }
-        if !crate::ipc::remote_asr_available(settings) {
-            return Err(coded_error(
-                app,
-                "REMOTE_ASR_DISABLED",
-                "remote-asr-disabled-realtime",
-            ));
-        }
         let remote = Arc::new(luna_provider::asr_realtime::RealtimeAsrProvider::new(
             luna_provider::asr_realtime::RealtimeAsrConfig {
                 api_base: self.cloud_server().origin,
                 bearer: Arc::new(crate::cloud_bearer::CloudBearer::new(app.clone())),
-                gate: self.outbound_gate(),
+                gate: self.asr_outbound_gate.clone(),
             },
         ));
         match whisper {
@@ -227,12 +226,7 @@ impl AppState {
         // 严格本地下**不注册**（ADR-038 ④，与实时通道同一条纪律）：不存在的 Provider
         // 比"存在但会被过滤掉"更难出错——过滤逻辑将来被改动时，不注册这条不会跟着松。
         // 组织没开放转写（R4b）也注销：离线转写因此改走本机，而不是定向打一个必拒的候选。
-        if settings.strict_local()
-            || !settings
-                .get_bool("provider.remote_asr_enabled")
-                .unwrap_or(false)
-            || !self.server_serves("transcribe")
-        {
+        if !server_transcription_allowed(&settings) || !self.server_serves("transcribe") {
             // **注销**，不是「不注册就完了」。本方法要能被反复调用并收敛到当前设置：
             // 只注册不注销的话，用户关掉开关后这条腿会一直留在注册表里，直到下次重启。
             self.provider_registry.remove(&id);
@@ -243,7 +237,7 @@ impl AppState {
                 luna_provider::asr_remote::RemoteAsrConfig {
                     api_base: self.cloud_server().origin,
                     bearer: Arc::new(crate::cloud_bearer::CloudBearer::new(app.clone())),
-                    gate: self.outbound_gate(),
+                    gate: self.asr_outbound_gate.clone(),
                 },
             ),
         ));
@@ -308,7 +302,7 @@ impl AppState {
             return RemoteBatchAsr::NotServed;
         }
         let id = ProviderId::from(luna_provider::asr_remote::REMOTE_ASR_PROVIDER_ID);
-        if self.provider_registry.get(&id).is_none() {
+        if !server_transcription_allowed(settings) || self.provider_registry.get(&id).is_none() {
             return RemoteBatchAsr::NotRegistered;
         }
         RemoteBatchAsr::Ready(id)
@@ -445,56 +439,6 @@ impl AppState {
         Ok(())
     }
 
-    /// 语音合成 Provider（`Capability::Speak` 唯一的宣告者，TDD-18 §6.3）：可用时按当前服务器注册，
-    /// 否则解除。可用性由 `voice_clone::refresh_speak_provider` 合成，这里只管装配。
-    pub(crate) fn assemble_speak_provider(
-        &self,
-        available: bool,
-        api_base: &str,
-        bearer: Arc<dyn luna_provider::asr_remote::BearerSource>,
-    ) {
-        let id = luna_core::ProviderId::from(luna_provider::speak_cloud::CLOUD_SPEAK_PROVIDER_ID);
-        let mut slot = self
-            .speak_provider
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if available {
-            // 同一台服务器上的重配（刷新权益、改设置……）沿用现有实例：会话登记在实例自己的表里，
-            // 编排层登记之后、Job 执行之前换了实例，执行时就找不到登记（TDD-18 §6.3）。换服务器才
-            // 换实例——旧会话本就作废；凭据来源按调用取当前账户，不随实例走。
-            let reusable = slot
-                .as_ref()
-                .filter(|existing| existing.api_base() == api_base)
-                .cloned();
-            let provider = reusable.unwrap_or_else(|| {
-                Arc::new(luna_provider::speak_cloud::CloudSpeakProvider::new(
-                    luna_provider::speak_cloud::CloudSpeakConfig {
-                        api_base: api_base.to_owned(),
-                        bearer,
-                        gate: self.outbound_gate(),
-                        utterance_timeout: luna_provider::speak_cloud::DEFAULT_UTTERANCE_TIMEOUT,
-                    },
-                ))
-            });
-            self.provider_registry
-                .register_or_replace(Arc::clone(&provider) as Arc<dyn luna_core::AIProvider>);
-            *slot = Some(provider);
-        } else {
-            self.provider_registry.remove(&id);
-            *slot = None;
-        }
-    }
-
-    /// 此刻注册着的语音合成 Provider（与注册表里同一个实例）。
-    pub(crate) fn speak_provider(
-        &self,
-    ) -> Option<Arc<luna_provider::speak_cloud::CloudSpeakProvider>> {
-        self.speak_provider
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
     /// 外发闸句柄（注入给外发型 Provider；事实源是隐私档，写入点唯一）。
     pub(crate) fn outbound_gate(&self) -> Arc<dyn luna_core::OutboundGate> {
         Arc::clone(&self.outbound_gate) as Arc<dyn luna_core::OutboundGate>
@@ -502,7 +446,21 @@ impl AppState {
 
     /// 按当前隐私档对齐外发闸。见 [`PrivacyOutboundGate`]。
     pub(crate) fn sync_outbound_gate(&self) {
-        self.outbound_gate.sync(self.strict_local());
+        let settings = self.settings.lock().ok();
+        self.outbound_gate
+            .sync(settings.as_deref().is_none_or(Settings::strict_local));
+        self.asr_outbound_gate.sync(
+            !settings
+                .as_deref()
+                .is_some_and(server_transcription_allowed),
+        );
+    }
+
+    /// 展示当前分配允许的音频去向，不装载模型或建立连接。
+    pub(crate) fn service_asr_assigned(&self, settings: &Settings, slot: &str) -> bool {
+        server_transcription_allowed(settings)
+            && slot_points_to_service(settings, slot)
+            && self.server_serves("transcribe")
     }
 
     /// 提词器跟读专用的流式识别器（ADR-176 ④）：只在本机、只用**已装的最小一档**（随包 tiny
@@ -708,12 +666,15 @@ impl AppState {
         availability: crate::cloud::CloudAvailability,
     ) {
         let settings = self.settings_snapshot();
-        let realtime = crate::ipc::realtime_local_llm(
-            &settings,
-            &self.engine_models_snapshot(),
-            availability,
-            &self.cloud_server(),
-        );
+        let installed = self.engine_models_snapshot();
+        let server = self.cloud_server();
+        let whole_slot =
+            crate::ipc::realtime_local_llm(&settings, &installed, availability, &server);
+        // 整个槽位没有本机定向时，「按任务分配」仍为短翻译装配专用翻译模型（ADR-187 ⑥）。
+        let local_first_only = whole_slot.is_none();
+        let realtime = whole_slot.or_else(|| {
+            crate::ipc::short_task_translator(&settings, &installed, availability, &server)
+        });
         // 先下线旧的：槽位清空后注册表里不能留一个没有槽位指向、却仍按能力可被选中的
         // 实时档 Provider。
         self.provider_registry.remove(&luna_core::ProviderId::from(
@@ -723,9 +684,10 @@ impl AppState {
             Some(llm) => {
                 self.provider_registry
                     .register_or_replace(llm.provider(self, true));
-                self.provider_registry.assign_slot(
+                self.provider_registry.assign_slot_scoped(
                     luna_core::ModelSlot::RealtimeLlm,
                     Some(llm.realtime_provider_id()),
+                    local_first_only,
                 );
             }
             None => {
@@ -909,9 +871,11 @@ pub fn build_state_with_settings_persistence(
         )),
         provider_registry: registry,
         asr_provider,
+        #[cfg(feature = "voice-clone")]
         speak_provider: Arc::new(Mutex::new(None)),
         local_asr,
         outbound_gate,
+        asr_outbound_gate: Arc::default(),
         batch_asr,
         // 语言检测器唯一装配点：此处决定注入哪个 `LanguageDetector` 实现（当前 lingua）。
         // 持有端全部依赖 `Arc<dyn LanguageDetector>` 接口，换实现只改这一行（自动 unsize）。
@@ -1022,7 +986,7 @@ pub fn models_root_from_settings(settings: &Settings, app_data_dir: Option<PathB
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cloud::CloudAvailability;
 
@@ -1044,7 +1008,7 @@ mod tests {
     /// （严格本地据此过滤）。不连真网络，只断言装配出来的 Provider 描述符。
     ///
     /// `base_url` 是记住的那台服务器（登录与否由各用例传入的门控结论决定）；空 = 内置官方后端。
-    fn state_for_endpoint(config_dir: &std::path::Path, base_url: &str) -> AppState {
+    pub(crate) fn state_for_endpoint(config_dir: &std::path::Path, base_url: &str) -> AppState {
         let state = build_state_with_settings_persistence(
             Settings::with_defaults(),
             SettingsPersistence::Writable(config_dir.join("config.toml")),
@@ -1057,23 +1021,42 @@ mod tests {
         state
     }
 
-    /// 同一台服务器上重配不换语音合成实例（编排层登记在实例上的会话不能丢）；换服务器才换，
-    /// 不可用即解除。
     #[tokio::test]
-    async fn reassembling_speak_on_the_same_server_keeps_the_instance() {
+    async fn asr_outbound_gate_tracks_consent_without_disabling_other_services() {
+        use luna_core::OutboundGate as _;
         let dir = tempfile::tempdir().unwrap();
         let state = state_for_endpoint(dir.path(), "");
-        state.assemble_speak_provider(true, "https://a.example", stub_bearer());
-        let first = state.speak_provider().expect("可用时装上");
-        state.assemble_speak_provider(true, "https://a.example", stub_bearer());
-        let second = state.speak_provider().unwrap();
-        assert!(Arc::ptr_eq(&first, &second), "同一台服务器：沿用实例");
-        state.assemble_speak_provider(true, "https://b.example", stub_bearer());
-        let third = state.speak_provider().unwrap();
-        assert!(!Arc::ptr_eq(&first, &third), "换服务器：换实例");
-        assert_eq!(third.api_base(), "https://b.example");
-        state.assemble_speak_provider(false, "https://b.example", stub_bearer());
-        assert!(state.speak_provider().is_none());
+        let audio = state.asr_outbound_gate.clone();
+        let services = state.outbound_gate();
+        let consent = |allowed| {
+            state
+                .settings
+                .lock()
+                .unwrap()
+                .set("provider.remote_asr_enabled", SettingValue::Bool(allowed));
+            state.sync_outbound_gate();
+        };
+        consent(false);
+        assert!(services.allows_outbound() && !audio.allows_outbound());
+        consent(true);
+        assert!(services.allows_outbound() && audio.allows_outbound());
+        assert!(state.service_asr_assigned(&state.settings_snapshot(), "realtime_asr"));
+        consent(false);
+        assert!(services.allows_outbound() && !audio.allows_outbound());
+        state
+            .settings
+            .lock()
+            .unwrap()
+            .set("ai.route_strategy", "local_only");
+        consent(true);
+        assert!(services.allows_outbound() && !audio.allows_outbound());
+        state
+            .settings
+            .lock()
+            .unwrap()
+            .set("privacy.strict_local", SettingValue::Bool(true));
+        state.sync_outbound_gate();
+        assert!(!services.allows_outbound() && !audio.allows_outbound());
     }
 
     /// 装配测试用的凭据桩。
@@ -1081,7 +1064,7 @@ mod tests {
     /// 装配这件事本就不该依赖「此刻有没有会话」——凭据是**执行**时的事，装配只决定
     /// 打哪一台、走哪条协议。故这些用例注入一个恒无凭据的来源，断言的也只是 Provider
     /// 的 id 与 `location`。
-    fn stub_bearer() -> Arc<dyn luna_provider::asr_remote::BearerSource> {
+    pub(crate) fn stub_bearer() -> Arc<dyn luna_provider::asr_remote::BearerSource> {
         struct NoBearer;
         #[async_trait::async_trait]
         impl luna_provider::asr_remote::BearerSource for NoBearer {

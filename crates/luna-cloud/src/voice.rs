@@ -4,8 +4,8 @@
 //!   提供」相反（TDD-18 §6.1「撤权」）。`training` 是新录制的去向（暂停录制时为 `null`）；合成模型由服务端
 //!   按声线所属供应商定，客户端不选。
 //! - 声线：每账户一条当前声线，重新录制时另有一条替换中的（带 `replaces`，新声线可用时旧的自动删除）。
-//!   列表、按操作 ID 查创建、提交训练样本（multipart，`Idempotency-Key` = 操作 ID）、删除共用一个条目
-//!   形状（[`VoiceDto`]）。没有这条声线 / 操作（含他人的）回 400 `invalid_input`，按「不存在」处理。
+//!   列表与删除（账户的数据权利，不随应用安装）共用一个条目形状（[`VoiceDto`]）；训练提交与操作查询在
+//!   `voice_training`（功能 `voice-clone`，ADR-182）。没有这条声线 / 操作（含他人的）回 400 `invalid_input`，按「不存在」处理。
 //! - 注销预览的 `voice_cleanup { state, items[], provider_residuals }`。
 //!
 //! 样本、标签、正文都不进日志；错误只带状态码与稳定码（[`CloudError::Server`]）。
@@ -17,6 +17,9 @@ use crate::error::CloudError;
 
 /// 权益键：Speak 的录制去向。
 pub const ENTITLEMENT_INFERENCE_SPEAK: &str = "inference.speak";
+
+/// 权益键：语音克隆的本机兜底（布尔，恒下发；ADR-186 ①，TDD-18 §3.6）。客户端只从已验签的租约里读它。
+pub const ENTITLEMENT_INFERENCE_SPEAK_LOCAL: &str = "inference.speak_local";
 
 /// 新录制的去向（客户端据此显示接收方、时长要求与验证步骤）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -117,13 +120,6 @@ impl VoiceDto {
     }
 }
 
-/// 训练样本的一段：内存里的 WAV（单声道 PCM s16le、44.1 kHz），不落盘。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VoiceSample {
-    /// WAV 字节。
-    pub wav: Vec<u8>,
-}
-
 /// 注销预览里一条声线的清理处境。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct VoiceCleanupItemDto {
@@ -146,7 +142,7 @@ pub struct VoiceCleanupDto {
     pub provider_residuals: String,
 }
 
-const VOICES_PATH: &str = "/inference/v1/voices";
+pub(crate) const VOICES_PATH: &str = "/inference/v1/voices";
 
 /// 给人看的声线列表：去掉已撤销的。服务端列表仍带 `revoked`（删除流程靠轮询看到它才算删完），
 /// 但对用户来说它已经不在账户里了——「你的声线」与「没有建成的记录」都不列。
@@ -160,60 +156,6 @@ pub fn without_revoked(mut voices: Vec<VoiceDto>) -> Vec<VoiceDto> {
 #[must_use]
 pub fn is_not_found(error: &CloudError) -> bool {
     matches!(error, CloudError::Server { status: 400, error_code } if error_code == "invalid_input")
-}
-
-/// 手写 multipart 的分隔串（固定、不出现在 WAV 里：WAV 是二进制，分隔串取足够长的随机 ASCII）。
-const MULTIPART_BOUNDARY: &str = "lunarca-voice-6f1c2a9e8d3b47c5a0e4b19d7c2f8e61";
-
-/// 训练提交的 multipart 正文：`provider`（用户确认的接收方）、`label`、可选 `replaces` 与按顺序的
-/// `sample` 各段。
-///
-/// 手写而不是开 reqwest 的 multipart 特性：401 后的重试要重建请求，`Form` 不可克隆；
-/// 一份字节缓冲可以。
-#[must_use]
-pub fn voice_upload_body(
-    provider: &str,
-    label: &str,
-    replaces: Option<&str>,
-    samples: &[VoiceSample],
-) -> Vec<u8> {
-    let mut body = Vec::new();
-    let mut field = |name: &str,
-                     filename: Option<&str>,
-                     content_type: Option<&str>,
-                     data: &[u8]| {
-        body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}\r\n").as_bytes());
-        match filename {
-            Some(file) => body.extend_from_slice(
-                format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\n")
-                    .as_bytes(),
-            ),
-            None => body.extend_from_slice(
-                format!("Content-Disposition: form-data; name=\"{name}\"\r\n").as_bytes(),
-            ),
-        }
-        if let Some(content_type) = content_type {
-            body.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
-        }
-        body.extend_from_slice(b"\r\n");
-        body.extend_from_slice(data);
-        body.extend_from_slice(b"\r\n");
-    };
-    field("provider", None, None, provider.as_bytes());
-    field("label", None, None, label.as_bytes());
-    if let Some(replaces) = replaces {
-        field("replaces", None, None, replaces.as_bytes());
-    }
-    for (index, sample) in samples.iter().enumerate() {
-        field(
-            "sample",
-            Some(&format!("sample-{}.wav", index + 1)),
-            Some("audio/wav"),
-            &sample.wav,
-        );
-    }
-    body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}--\r\n").as_bytes());
-    body
 }
 
 impl CloudClient {
@@ -233,53 +175,6 @@ impl CloudClient {
             .await
             .map_err(|err| CloudError::body(&err, &self.config().api_base))?;
         Ok(listed.voices)
-    }
-
-    /// 按操作 ID 查一次训练提交（重新进入、结果未知时先查，不重发样本）：回这次操作建出的声线。
-    ///
-    /// # Errors
-    /// 同 [`Self::voices`]；没有这个操作（含他人的）回 400 `invalid_input`（[`is_not_found`]）。
-    pub async fn voice_operation(&self, operation_id: &str) -> Result<VoiceDto, CloudError> {
-        let path = format!("{VOICES_PATH}/operations/{operation_id}");
-        let response = self.authed_with(reqwest::Method::GET, &path, |r| r).await?;
-        response
-            .json()
-            .await
-            .map_err(|err| CloudError::body(&err, &self.config().api_base))
-    }
-
-    /// 提交训练样本。`provider` 是用户在确认框里看到的接收方（须等于权益里的录制去向，否则 409
-    /// `training_provider_changed`）；已有声线时带 `replaces`（重新录制）。`operation_id` 由设备生成、
-    /// 账户内唯一，同时作 `Idempotency-Key`：
-    /// 超时后用它查询，不换 ID 重发。201 新建与 200 同体重放都算成功，回声线条目（`state` 可能是
-    /// `ready` / `pending_verification` / `failed` / `create_unknown`）。
-    ///
-    /// # Errors
-    /// 同 [`Self::voices`]；403 / 409（权益、`training_closed`、`training_provider_changed`、
-    /// `voice_limit_reached`）与 422 `idempotency_key_reused`（这次提交与先前
-    /// 同一操作 ID 的内容不一致）以 [`CloudError::Server`] 带稳定码返回——后者不重试。
-    pub async fn create_voice(
-        &self,
-        operation_id: &str,
-        provider: &str,
-        label: &str,
-        replaces: Option<&str>,
-        samples: &[VoiceSample],
-    ) -> Result<VoiceDto, CloudError> {
-        let body = voice_upload_body(provider, label, replaces, samples);
-        let content_type = format!("multipart/form-data; boundary={MULTIPART_BOUNDARY}");
-        let response = self
-            .authed_with(reqwest::Method::POST, VOICES_PATH, |request| {
-                request
-                    .header("Idempotency-Key", operation_id)
-                    .header(reqwest::header::CONTENT_TYPE, content_type.as_str())
-                    .body(body.clone())
-            })
-            .await?;
-        response
-            .json()
-            .await
-            .map_err(|err| CloudError::body(&err, &self.config().api_base))
     }
 
     /// 请供应商删除一条声线（202 + 声线条目，`state = deleting`；未确认不释放名额，后台续办）。
@@ -397,33 +292,5 @@ mod tests {
             status: 409,
             error_code: "voice_unavailable".into()
         }));
-    }
-
-    #[test]
-    fn the_upload_body_carries_fields_then_every_sample_in_order() {
-        let samples = [
-            VoiceSample {
-                wav: b"RIFF-one".to_vec(),
-            },
-            VoiceSample {
-                wav: b"RIFF-two".to_vec(),
-            },
-        ];
-        let body = voice_upload_body("elevenlabs", "My voice", Some("v1"), &samples);
-        let text = String::from_utf8_lossy(&body);
-        let provider = text.find("name=\"provider\"\r\n\r\nelevenlabs").unwrap();
-        let label = text.find("name=\"label\"\r\n\r\nMy voice").unwrap();
-        let replaces = text.find("name=\"replaces\"\r\n\r\nv1").unwrap();
-        let one = text.find("filename=\"sample-1.wav\"").unwrap();
-        let two = text.find("filename=\"sample-2.wav\"").unwrap();
-        assert!(provider < label && label < replaces && replaces < one && one < two);
-        assert!(text.contains("RIFF-one") && text.contains("RIFF-two"));
-        assert!(text.ends_with(&format!("--{MULTIPART_BOUNDARY}--\r\n")));
-
-        let first = voice_upload_body("elevenlabs", "My voice", None, &samples);
-        assert!(
-            !String::from_utf8_lossy(&first).contains("name=\"replaces\""),
-            "首次录制不带 replaces"
-        );
     }
 }

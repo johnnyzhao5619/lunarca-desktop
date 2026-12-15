@@ -99,9 +99,17 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
     crate::account_erasure::seed(app);
     // 语音克隆：账户身份或部署变了、进入严格本地，都要先收回正在进行的模式（TDD-18 §6.1
     // 收尾钩子）。与上面的服务器记录同一刻判定，之后的装配才按新身份走。
+    #[cfg(feature = "voice-clone")]
     if let Some(runtime) = app.try_state::<crate::voice_clone::VoiceCloneRuntime>() {
         let account_key = crate::account_scope::current_in(app)
             .map(|owner| crate::account_scope::account_key(&owner));
+        let previous = runtime.account_key();
+        // 退出、换账户：旧账户的本机参考与租约缓存一并删（ADR-186 ②）。
+        crate::voice_clone::local_fallback::on_account_switch(
+            app,
+            previous,
+            account_key.as_deref(),
+        );
         runtime.on_cloud_reconfigured(account_key, state.strict_local());
     }
     // ④⑤ 转写两条通道。外发闸先对齐再重装——重装只换新会话用的句柄，
@@ -120,9 +128,12 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
     // ⑦ 嵌入。它与对话同一台服务端、同一份会话；落点变了它必须一起走——不然用户读到
     // 「AI 由服务端提供」，而全库重建索引仍在他自己那台老机器上跑分钟级。
     crate::ipc::refresh_embed_provider(state, availability, Arc::clone(&bearer));
+    // 身份可能刚就绪（模型装好 / 落点变了）：检查一次向量补建（B1）。
+    crate::ipc::spawn_auto_backfill(app);
     // ⑦b 语音合成（TDD-18 §6.2–6.3）：只有官方云、显式宣告且获授 Speak 才注册，否则解除；从可用
     // 变为不可用即收尾正在进行的模式。
-    crate::voice_clone::refresh_speak_provider(app, state, availability, bearer);
+    #[cfg(feature = "voice-clone")]
+    crate::voice_clone::refresh_speak_provider(app, state, availability, Arc::clone(&bearer));
     // ⑧ 对话上下文窗：落点变了，「窗有多大」的答案也变了（本机问引擎、服务端问服务端）。
     // 派到后台是因为两边都要 await，而本函数在设置写入与启动装配的同步路径上。
     let app_for_catalogs = app.clone();
@@ -154,7 +165,23 @@ pub(crate) fn spawn_capabilities_refresh(app: &AppHandle) {
         if let Err(err) = luna_cloud::commands::fetch_entitlements(&cloud.0, &observer).await {
             eprintln!("[cloud] 取账户可用能力失败（按全部提供路由）：{err}");
         }
+        reconfigure_if_stale(&app);
     });
+}
+
+/// 装配层手里的部署事实落后于云客户端时重装一次。账户页、收单检查取回部署事实时不通知装配层，
+/// 之后权益刷新拿客户端缓存比、比不出变化——装配层就一直按启动时的「还不知道」跑（语音合成
+/// 只装本机腿，真机 2026-12-12）。通知是同步重装的，所以刚通知过的这里比出来相等，不会重装两次。
+pub(crate) fn reconfigure_if_stale(app: &AppHandle) {
+    let (Some(state), Some(cloud)) = (
+        app.try_state::<crate::ipc::AppState>(),
+        app.try_state::<luna_cloud::commands::CloudState>(),
+    ) else {
+        return;
+    };
+    if state.cloud_deployment() != cloud.0.deployment_facts() {
+        reconfigure_cloud_stack(app, &state);
+    }
 }
 
 /// 登录态下后台取一次用量（纵切 3 C4 启动预热）：不打开账户页也能在 80% / 95% / 用尽 / 上限时收到

@@ -6,7 +6,8 @@
 //! 内存预检是硬要求（P0-7：Metal 超额会让整机看门狗 panic，监管器根本来不及介入）：
 //! 放不下的模型**不进 preset**，并如实报给界面，而不是让引擎去硬加载。
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use luna_engine::llama::budget::{
     margin_mib, plan, Estimator, FitParamsEstimator, FitRequest, FitVerdict,
@@ -66,6 +67,8 @@ pub(crate) struct PlannedModel {
     pub preset: PresetModel,
     /// 走了退让档（KV 改 q8_0 或上下文被减）。
     pub degraded: bool,
+    /// 准入时按这组参数估出的需求（MiB）：它常驻期间占着的那份，重新编排时原数加回。
+    pub need_mib: u64,
 }
 
 /// 一个因内存没进 preset 的模型。
@@ -131,6 +134,10 @@ impl luna_provider::LocalEngineSource for SupervisorSource {
             .endpoint()
             .map(|(base_url, api_key)| luna_provider::LocalEngineEndpoint { base_url, api_key })
     }
+
+    fn hold(&self) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(self.0.hold()))
+    }
 }
 
 /// 一个可进引擎的已装模型：目录条目与导入条目（ADR-144 ③）都转成它。
@@ -185,13 +192,25 @@ impl EngineCandidate {
 /// 纯决策：已装的 GGUF 条目 + 档位 + 可用内存 → 哪些进 preset、各自参数。
 ///
 /// 顺序 = 预算优先级：对话模型先于嵌入（嵌入模型小，放不下的多半是对话）；同类按目录顺序。
+///
+/// `previous` + `resident`：上一次的编排结论与此刻已常驻在路由器里的模型（见 [`resident_models`]）。
+/// 系统报的可用内存已经扣掉了常驻模型，下面又按估算给它们记账——不加回就是同一份内存扣两次，
+/// 装完一个新模型后已常驻的嵌入模型会被自己挤掉。加回的是它准入时记下的估算（与扣账同一口径），
+/// 且只加回本次仍在评估的模型：正在删掉的模型不在 `installed` 里，没在跑的不在 `resident` 里。
 pub(crate) fn plan_engine(
     installed: &[EngineCandidate],
     tier: DeviceTier,
     available_mib: u64,
     physical_mib: u64,
+    previous: &EnginePlan,
+    resident: &HashSet<String>,
     estimator: &dyn Estimator,
 ) -> EnginePlan {
+    let available_mib = previous
+        .models
+        .iter()
+        .filter(|m| resident.contains(&m.id) && installed.iter().any(|c| c.id == m.id))
+        .fold(available_mib, |sum, m| sum.saturating_add(m.need_mib));
     let limits = tier_limits(tier);
     let mut ordered: Vec<&EngineCandidate> = installed.iter().collect();
     ordered.sort_by_key(|c| matches!(c.role, GgufRole::Embed { .. }));
@@ -220,7 +239,10 @@ pub(crate) fn plan_engine(
     for (c, verdict) in ordered.into_iter().zip(verdicts) {
         match verdict {
             FitVerdict::Fits {
-                ctx, kv, degraded, ..
+                ctx,
+                kv,
+                degraded,
+                need_mib,
             } => out.models.push(PlannedModel {
                 id: c.id.clone(),
                 name: c.name.clone(),
@@ -232,6 +254,7 @@ pub(crate) fn plan_engine(
                     kv,
                 },
                 degraded,
+                need_mib,
             }),
             FitVerdict::Refused {
                 need_mib,
@@ -251,6 +274,52 @@ pub(crate) fn plan_engine(
         }
     }
     out
+}
+
+/// 此刻已常驻在路由器里的模型 id。
+///
+/// 路由器按 pid 文件找；每个已加载的模型是它的一个子进程，可执行文件就是随包 `llama-server`、
+/// 命令行带 `--alias <id>`（路由器拉起子实例时按 preset 节名传入）。没在跑的模型没有子进程，
+/// 自然不算；路由器没在跑（没有 pid 文件或进程已不在）时返回空表。
+fn resident_models(pid_path: &Path, server_bin: &Path) -> HashSet<String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let Some(router) = std::fs::read_to_string(pid_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return HashSet::new();
+    };
+    let router = sysinfo::Pid::from_u32(router);
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+    let ours = |exe: Option<&Path>| {
+        exe.is_some_and(
+            |exe| match (exe.canonicalize(), server_bin.canonicalize()) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => exe == server_bin,
+            },
+        )
+    };
+    if !sys.process(router).is_some_and(|p| ours(p.exe())) {
+        return HashSet::new();
+    }
+    sys.processes()
+        .values()
+        .filter(|p| p.parent() == Some(router) && ours(p.exe()))
+        .filter_map(|p| model_alias(p.cmd()).map(str::to_owned))
+        .collect()
+}
+
+/// 子实例命令行里 `--alias` 后面那一项（= preset 节名 = 模型 id）。
+fn model_alias(cmd: &[std::ffi::OsString]) -> Option<&str> {
+    let at = cmd.iter().position(|arg| arg == "--alias")?;
+    cmd.get(at + 1)?.to_str()
 }
 
 /// 已装、可进引擎的模型：按**磁盘上实际装了什么**查——目录条目（模型根下每个带 `weights.gguf`
@@ -306,6 +375,7 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
     }
     let (Some(runtime), false) = (runtime, installed.is_empty()) else {
         supervisor.stop().await;
+        log_plan_changes(&plan_slot, &EnginePlan::default());
         *plan_slot = EnginePlan::default();
         emit_changed(app);
         return;
@@ -316,6 +386,9 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
 
     let tier = crate::hardware::probe_tier();
     let fit_params = runtime.fit_params.clone();
+    let server_bin = runtime.server.clone();
+    let pid_path = data_dir.join("llama").join("router.pid");
+    let previous = plan_slot.clone();
     let computed = tauri::async_runtime::spawn_blocking(move || {
         let mut estimator = FitParamsEstimator::new(fit_params);
         for c in &installed {
@@ -326,7 +399,10 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
         sys.refresh_memory();
         let total_mib = sys.total_memory() / (1024 * 1024);
         let available = available_mib(total_mib, sys.available_memory() / (1024 * 1024));
-        plan_engine(&installed, tier, available, total_mib, &estimator)
+        let resident = resident_models(&pid_path, &server_bin);
+        plan_engine(
+            &installed, tier, available, total_mib, &previous, &resident, &estimator,
+        )
     })
     .await
     .unwrap_or_default();
@@ -365,6 +441,7 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
             }
         }
     }
+    log_plan_changes(&plan_slot, &computed);
     *plan_slot = computed;
     drop(plan_slot);
     emit_changed(app);
@@ -373,6 +450,41 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
     tauri::async_runtime::spawn(async move {
         crate::ipc::refresh_chat_context_window(&app).await;
     });
+}
+
+/// 编排前后哪些模型被拒掉、被卸下：每个变化一行，只含模型 id、结果码与原因码（TDD-12）。
+fn plan_changes(before: &EnginePlan, after: &EnginePlan) -> Vec<String> {
+    let refusal_reason = |id: &str| {
+        after.refused.iter().find(|r| r.id == id).map(|r| {
+            if r.need_mib.is_some() {
+                "MEMORY"
+            } else {
+                "SIZE_UNKNOWN"
+            }
+        })
+    };
+    let mut lines = Vec::new();
+    for model in &before.models {
+        if !after.models.iter().any(|m| m.id == model.id) {
+            let reason = refusal_reason(&model.id).unwrap_or("NOT_PLANNED");
+            lines.push(format!("{} result=UNLOADED reason={reason}", model.id));
+        }
+    }
+    for refusal in &after.refused {
+        let was_known = before.models.iter().any(|m| m.id == refusal.id)
+            || before.refused.iter().any(|r| r.id == refusal.id);
+        if !was_known {
+            let reason = refusal_reason(&refusal.id).unwrap_or("MEMORY");
+            lines.push(format!("{} result=REFUSED reason={reason}", refusal.id));
+        }
+    }
+    lines
+}
+
+fn log_plan_changes(before: &EnginePlan, after: &EnginePlan) {
+    for line in plan_changes(before, after) {
+        eprintln!("[local-engine] {line}");
+    }
 }
 
 /// 「还剩多少内存」（MiB）。
@@ -386,6 +498,15 @@ fn available_mib(total_mib: u64, sysinfo_available_mib: u64) -> u64 {
     memorystatus_level()
         .map(|percent| level_to_mib(percent, total_mib))
         .unwrap_or(sysinfo_available_mib)
+}
+
+/// 此刻还能用多少内存（MiB，口径同本机文本模型的准入）：本机语音合成的准入也用它。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn free_mib_now() -> u64 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let total_mib = sys.total_memory() / (1024 * 1024);
+    available_mib(total_mib, sys.available_memory() / (1024 * 1024))
 }
 
 fn level_to_mib(percent: u64, total_mib: u64) -> u64 {
@@ -461,6 +582,57 @@ pub(crate) fn kv_label(kv: KvType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn planned(id: &str) -> PlannedModel {
+        PlannedModel {
+            id: id.into(),
+            name: id.into(),
+            preset: PresetModel {
+                id: id.into(),
+                path: std::path::PathBuf::from("/m"),
+                role: ModelRole::Chat { thinking: false },
+                ctx: 4096,
+                kv: KvType::F16,
+            },
+            degraded: false,
+            need_mib: 0,
+        }
+    }
+
+    fn refused(id: &str, need: Option<u64>) -> Refusal {
+        Refusal {
+            id: id.into(),
+            name: id.into(),
+            need_mib: need,
+            budget_mib: need.map(|_| 100),
+        }
+    }
+
+    #[test]
+    fn plan_changes_name_each_refused_or_unloaded_model_with_a_reason() {
+        let before = EnginePlan {
+            models: vec![planned("bge-m3"), planned("old")],
+            refused: vec![refused("big", Some(9_000))],
+        };
+        let after = EnginePlan {
+            models: vec![planned("qwen")],
+            refused: vec![
+                refused("bge-m3", Some(700)),
+                refused("big", Some(9_000)),
+                refused("odd", None),
+            ],
+        };
+        assert_eq!(
+            plan_changes(&before, &after),
+            vec![
+                "bge-m3 result=UNLOADED reason=MEMORY".to_owned(),
+                "old result=UNLOADED reason=NOT_PLANNED".to_owned(),
+                "odd result=REFUSED reason=SIZE_UNKNOWN".to_owned(),
+            ]
+        );
+        // 没有变化就不出声：每次编排都重报一遍的日志没人会看。
+        assert!(plan_changes(&after, &after).is_empty());
+    }
     use luna_engine::llama::budget::Projection;
 
     /// 线性假估算：每个模型 base + ctx 部分；q8_0 时 ctx 部分减半。
@@ -535,7 +707,15 @@ mod tests {
             entry("qwen3.5-4b-q4_k_m-gguf"),
             entry("hy-mt2-1.8b-q8_0-gguf"),
         ];
-        let p = plan_engine(&installed, DeviceTier::High, 12_000, 16_384, &Fake);
+        let p = plan_engine(
+            &installed,
+            DeviceTier::High,
+            12_000,
+            16_384,
+            &EnginePlan::default(),
+            &HashSet::new(),
+            &Fake,
+        );
         let ids: Vec<&str> = p.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -568,6 +748,8 @@ mod tests {
                 tier,
                 12_000,
                 16_384,
+                &EnginePlan::default(),
+                &HashSet::new(),
                 &Fake,
             )
             .models[0]
@@ -584,12 +766,144 @@ mod tests {
     fn a_model_that_does_not_fit_is_left_out_not_forced() {
         let installed = [entry("qwen3.5-4b-q4_k_m-gguf"), entry("bge-m3-q8_0-gguf")];
         // 物理 16 GB → 余量 2457；可用 5200 → 预算 2743：4B 下限 q8 也要 3128，放不下；bge 放得下
-        let p = plan_engine(&installed, DeviceTier::High, 5200, 16_384, &Fake);
+        let p = plan_engine(
+            &installed,
+            DeviceTier::High,
+            5200,
+            16_384,
+            &EnginePlan::default(),
+            &HashSet::new(),
+            &Fake,
+        );
         assert_eq!(p.models.len(), 1);
         assert_eq!(p.models[0].id, "bge-m3-q8_0-gguf");
         assert_eq!(p.refused.len(), 1);
         assert_eq!(p.refused[0].id, "qwen3.5-4b-q4_k_m-gguf");
         assert!(p.refused[0].need_mib.unwrap() > p.refused[0].budget_mib.unwrap());
+    }
+
+    /// 一次准入：上一轮只有 BGE 时的编排结论（全参数 8192 / f16，假估算 1212 MiB）。
+    fn bge_admitted() -> EnginePlan {
+        let p = plan_engine(
+            &[entry("bge-m3-q8_0-gguf")],
+            DeviceTier::Low,
+            10_000,
+            16_384,
+            &EnginePlan::default(),
+            &HashSet::new(),
+            &Fake,
+        );
+        assert_eq!(p.models[0].need_mib, 1212);
+        p
+    }
+
+    fn resident(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    /// ⑦：16 GB、系统可用约 30%（4915 MiB，余量 2457）。BGE 已常驻时系统可用已扣过它，
+    /// 加回准入估算 1212 后，对话模型 2412 与 BGE 1212 都放得下；BGE 没在跑时照旧拒掉。
+    #[test]
+    fn a_resident_model_is_not_charged_twice_when_a_new_model_arrives() {
+        let installed = [entry("qwen3.5-0.8b-q8_0-gguf"), entry("bge-m3-q8_0-gguf")];
+        let ids = |p: &EnginePlan| p.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let previous = bge_admitted();
+
+        let kept = plan_engine(
+            &installed,
+            DeviceTier::Low,
+            4915,
+            16_384,
+            &previous,
+            &resident(&["bge-m3-q8_0-gguf"]),
+            &Fake,
+        );
+        assert_eq!(ids(&kept), ["qwen3.5-0.8b-q8_0-gguf", "bge-m3-q8_0-gguf"]);
+        assert!(kept.refused.is_empty());
+
+        let cold = plan_engine(
+            &installed,
+            DeviceTier::Low,
+            4915,
+            16_384,
+            &previous,
+            &HashSet::new(),
+            &Fake,
+        );
+        assert_eq!(ids(&cold), ["qwen3.5-0.8b-q8_0-gguf"]);
+        assert_eq!(cold.refused[0].id, "bge-m3-q8_0-gguf");
+    }
+
+    /// 加回的只是常驻模型自己准入时那份：新装模型的需求照旧扣，正在删掉的模型（还在跑、
+    /// 但已不在已装清单里）不加回。可用 3500 + BGE 1212 − 余量 2457 = 2255；对话模型退到
+    /// q8_0 用掉 2156，剩 99，BGE 放不下。
+    #[test]
+    fn the_new_model_still_pays_for_itself() {
+        let installed = [entry("qwen3.5-0.8b-q8_0-gguf"), entry("bge-m3-q8_0-gguf")];
+        let mut previous = bge_admitted();
+        let mut leaving = planned("hy-mt2-1.8b-q8_0-gguf");
+        leaving.need_mib = 5000;
+        previous.models.push(leaving);
+        let p = plan_engine(
+            &installed,
+            DeviceTier::Low,
+            3500,
+            16_384,
+            &previous,
+            &resident(&["bge-m3-q8_0-gguf", "hy-mt2-1.8b-q8_0-gguf"]),
+            &Fake,
+        );
+        assert_eq!(p.models.len(), 1);
+        assert_eq!(p.models[0].id, "qwen3.5-0.8b-q8_0-gguf");
+        assert!(p.models[0].degraded);
+        assert_eq!(p.refused[0].id, "bge-m3-q8_0-gguf");
+        assert_eq!(p.refused[0].budget_mib, Some(99));
+    }
+
+    /// 同一个模型重新编排：加回量正好是它准入时记下的估算，不多不少。
+    #[test]
+    fn the_add_back_is_exactly_the_admitted_estimate() {
+        let previous = bge_admitted();
+        let admitted = previous.models[0].need_mib;
+        let p = plan_engine(
+            &[entry("qwen3.5-0.8b-q8_0-gguf"), entry("bge-m3-q8_0-gguf")],
+            DeviceTier::Low,
+            3600,
+            16_384,
+            &previous,
+            &resident(&["bge-m3-q8_0-gguf"]),
+            &Fake,
+        );
+        let chat = p.models[0].need_mib;
+        assert_eq!(
+            p.refused[0].budget_mib,
+            Some(3600 + admitted - margin_mib(16_384) - chat)
+        );
+    }
+
+    /// 子实例按 `--alias` 认模型；没有这一项的进程不认。
+    #[test]
+    fn a_child_is_identified_by_its_alias() {
+        let cmd = |args: &[&str]| {
+            args.iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            model_alias(&cmd(&[
+                "llama-server",
+                "--alias",
+                "bge-m3-q8_0-gguf",
+                "--model",
+                "/m/w"
+            ])),
+            Some("bge-m3-q8_0-gguf")
+        );
+        assert_eq!(model_alias(&cmd(&["llama-server", "--alias"])), None);
+        assert_eq!(
+            model_alias(&cmd(&["llama-server", "--models-preset", "/p"])),
+            None
+        );
     }
 
     #[test]
@@ -605,6 +919,8 @@ mod tests {
             DeviceTier::High,
             64_000,
             65_536,
+            &EnginePlan::default(),
+            &HashSet::new(),
             &Broken,
         );
         assert!(p.models.is_empty());

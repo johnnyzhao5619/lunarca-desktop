@@ -4,6 +4,7 @@
 //! `TextInjector` / NSPanel 为后续子步骤。
 
 pub mod appearance;
+#[cfg(feature = "voice-clone")]
 pub mod audio_output;
 pub mod clipboard;
 mod coreaudio_hal;

@@ -32,13 +32,17 @@ pub mod muxer;
 pub mod normalizer;
 pub mod pacer;
 pub mod pipeline;
+#[cfg(feature = "voice-clone")]
 pub mod playback;
 pub mod ring;
 pub mod segmenter;
 pub mod speak_mix;
+#[cfg(feature = "voice-clone")]
+pub mod speak_mixer;
 /// 确定性测试信号发生器（仅测试编译；夹具电平口径的唯一事实源，见模块文档）。
 #[cfg(test)]
 mod testsig;
+#[cfg(feature = "voice-clone")]
 pub mod training;
 pub mod types;
 pub mod vad;
@@ -68,6 +72,7 @@ pub use muxer::{mux_mono_to_stereo, MuxError};
 pub use normalizer::{downmix_to_mono, to_f32_interleaved, AudioNormalizer, NormalizeError};
 pub use pacer::LoopbackPacer;
 pub use pipeline::{CaptureEvent, ConsumerPipeline, PipelineConfig, PipelineMode};
+#[cfg(feature = "voice-clone")]
 pub use playback::{
     list_output_devices, playback_ring_capacity, start_playback, OutputDeviceSelection,
     OutputLatency, PlaybackCommand, PlaybackConfig, PlaybackError, PlaybackEvent, PlaybackFormat,
@@ -75,7 +80,9 @@ pub use playback::{
 };
 pub use ring::{ring_capacity, DEFAULT_BUFFER_SECS};
 pub use segmenter::{SegmenterConfig, SpeechWindow, StreamSegmenter};
-pub use speak_mix::{MixSegment, MixedBatch, SpeakMixInlet, SpeakMixer, ALIGN_WINDOW_MS};
+pub use speak_mix::{MixSegment, MixedBatch, SpeakMixInlet, ALIGN_WINDOW_MS};
+#[cfg(feature = "voice-clone")]
+pub use speak_mixer::SpeakMixer;
 pub use types::{
     CaptureDiagnostic, CaptureMode, CaptureSource, CapturedSample, MonoF32Frame, RawFrame,
     RawSamples, SampleFormat, SpeechEvent, TARGET_SAMPLE_RATE,

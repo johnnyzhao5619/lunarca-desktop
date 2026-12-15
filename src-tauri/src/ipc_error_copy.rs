@@ -428,7 +428,7 @@ mod tests {
     /// 故这里只对着 zh-CN 判一次即可——两道判据合起来才覆盖「两边都有」。
     #[test]
     fn every_backend_copy_key_used_in_ipc_exists_in_the_bundle() {
-        let declared = bundle_message_ids(include_str!("../resources/i18n/zh-CN.ftl"));
+        let declared = bundle_message_ids(&crate::i18n::ftl_sources(true).join("\n"));
         assert!(
             declared.len() > 20,
             "只解析出 {} 个消息 id——判据在空跑",
@@ -440,6 +440,13 @@ mod tests {
             .expect("读得到 ipc 目录")
             .map(|e| e.expect("目录项可读").path())
             .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
+            // 语音克隆的命令文件只在带那个功能的构建里编译，它的文案也只在那时并进来（ADR-182）。
+            .filter(|p| {
+                cfg!(feature = "voice-clone")
+                    || !p
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("voice_clone"))
+            })
             .collect();
         paths.sort();
 

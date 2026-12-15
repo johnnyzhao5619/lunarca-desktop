@@ -69,6 +69,7 @@ use checkup::*;
 mod chat;
 pub(crate) use chat::refresh_chat_context_window;
 use chat::*;
+use memory_write::*;
 mod distill;
 pub(crate) use distill::spawn_distill_if_configured;
 use distill::*;
@@ -79,14 +80,18 @@ pub(crate) use graph::spawn_graph_tag_refresh;
 use graph::*;
 mod embed;
 // 落点装配要在 `ipc` 之外用它（`cloud::reconfigure_cloud_stack`）。
-pub(crate) use embed::refresh_embed_provider;
 use embed::*;
+pub(crate) use embed::{refresh_embed_provider, spawn_auto_backfill};
 mod ingest;
 use ingest::*;
 mod knowledge;
 use knowledge::*;
 mod knowledge_curation;
+mod memory;
+mod memory_pairs;
+mod memory_write;
 use knowledge_curation::*;
+pub(crate) use memory_pairs::start_memory_pair_watch;
 mod local_engine;
 pub(crate) use local_engine::LocalEngineStatusChanged;
 use local_engine::*;
@@ -120,10 +125,11 @@ mod providers;
 use popup::*;
 mod permission_recovery;
 mod shell;
+pub(crate) use shell::open_external_url;
 use shell::*;
 mod translate;
 use translate::*;
-mod models;
+pub(crate) mod models;
 // 只这一个给 `ipc` 之外用（`lib.rs` 的启动核查）；其余留在模块内，见 models.rs。
 pub(crate) use models::compute_endpoint_source;
 pub(crate) use models::current_chat_compute_location;
@@ -162,7 +168,7 @@ pub(crate) use workspace::{close_vault_window, AppReady};
 mod rail;
 use rail::*;
 mod app_release;
-mod apps;
+pub(crate) mod apps;
 mod restart_guard;
 pub(crate) use app_release::spawn_startup_check as spawn_release_startup_check;
 pub(crate) use app_release::PendingRelease;
@@ -184,9 +190,13 @@ use creator_swipe::*;
 use doc_import::*;
 use web_clip::*;
 mod teleprompter;
+#[cfg(feature = "voice-clone")]
 mod voice_clone;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_phrases;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_preview;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_twin;
 use creator::*;
 use creator_channel::*;
@@ -197,12 +207,12 @@ use creator_sources::*;
 pub(crate) use popup::read_clipboard_text;
 use teleprompter::*;
 pub(crate) use teleprompter::{mark_from_hotkey, send_text_to_teleprompter, TELEPROMPTER_LABEL};
+#[cfg(feature = "voice-clone")]
 pub(crate) use voice_clone::training_snapshot as voice_clone_training_snapshot;
+#[cfg(feature = "voice-clone")]
 pub(crate) use voice_clone::voice_clone_external_activity;
+#[cfg(feature = "voice-clone")]
 use voice_clone::*;
-use voice_clone_phrases::*;
-use voice_clone_preview::*;
-use voice_clone_twin::*;
 mod glossary;
 use glossary::*;
 /// 信任锚：导入组织配置文件 / 确认一次变更（ADR-060、ADR-071）。
@@ -1910,6 +1920,8 @@ pub enum TranslateEvent {
     /// 分段摘要走到第几段（PRD-06-025）。长文分段是**多次**模型调用，中间没有 token
     /// 流——不报进度的话用户面对的是一个几十秒不动的转圈，与卡死无法区分。
     FloatingChunk { done: u32, total: u32 },
+    /// 笔记 AI 面板本轮带上的记忆（ADR-185 ⑥，PRD-16-071 透明行）：只有 Ask 会发，先于 token。
+    Memory(memory::MemoryInfoDto),
     /// 失败（稳定错误码）。
     Failed(TranslateFailure),
     /// 模型跑完了，但结果不能用（表格 AI 动作，对标方案 T6）：不给落地，面板说明原因。
@@ -2263,6 +2275,8 @@ pub struct FloatingMenuOptionsDto {
     pub table_column: Option<u32>,
     /// 「按时长压缩」的目标秒数（ADR-176 ⑧）；其它动作不读。
     pub target_seconds: Option<u32>,
+    /// 透明行上「这次不用」排除的记忆条目 id（ADR-185 ⑥）；只有 Ask 带记忆，其它动作不读。
+    pub excluded_memory: Vec<String>,
 }
 
 /// 笔记 AI 悬浮菜单作用域（PRD-06-020）：选区 / 光标处 / 整篇。
@@ -2482,10 +2496,8 @@ type StreamAsrCache = Arc<Mutex<Option<(StreamAsrShape, Arc<dyn luna_core::Strea
 pub(crate) struct PrivacyOutboundGate(std::sync::atomic::AtomicBool);
 
 impl PrivacyOutboundGate {
-    /// 按当前隐私档对齐。`strict_local = true` → 关闸。
-    fn sync(&self, strict_local: bool) {
-        self.0
-            .store(!strict_local, std::sync::atomic::Ordering::Release);
+    fn sync(&self, blocked: bool) {
+        self.0.store(!blocked, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -2611,11 +2623,14 @@ pub struct AppState {
     asr_provider: StreamAsrCache,
     /// 语音合成 Provider（与 `provider_registry` 内同一 `Arc`）：测试模式经 `register_speech` 拿会话
     /// 句柄再提交 Speak Job，登记与执行必须落在同一个实例上（TDD-18 §6.3）。`None` = 此刻不可用。
-    speak_provider: Arc<Mutex<Option<Arc<luna_provider::speak_cloud::CloudSpeakProvider>>>>,
+    #[cfg(feature = "voice-clone")]
+    speak_provider: Arc<Mutex<Option<Arc<crate::voice_clone::speak_router::SpeakRouter>>>>,
     /// 本机实时档 whisper（可能同时是降级组合的兜底腿）。按权重路径缓存。
     local_asr: LocalAsrCache,
     /// 外发闸：严格本地时**当场**掐断正在进行的云端会话（装配时不构造只管新会话）。
     outbound_gate: Arc<PrivacyOutboundGate>,
+    /// 转写额外受麦克风外发授权与算力策略约束，撤回授权不影响分身等其他服务。
+    asr_outbound_gate: Arc<PrivacyOutboundGate>,
     /// 批量档 ASR Provider 缓存（重转写/导入用独立模型；按模型路径缓存，避免每次重载权重）。
     /// `None` = 未加载；`Some((path, provider))` = 当前缓存的模型路径与句柄（路径变即重载）。
     batch_asr: BatchAsrCache,
@@ -2973,7 +2988,7 @@ impl AppState {
         }
     }
 
-    fn cloud_deployment(&self) -> Option<luna_cloud::protocol::DeploymentFacts> {
+    pub(crate) fn cloud_deployment(&self) -> Option<luna_cloud::protocol::DeploymentFacts> {
         self.cloud_deployment
             .lock()
             .map_or(None, |guard| guard.clone())
@@ -3003,6 +3018,7 @@ impl AppState {
 
     /// `/capabilities` **显式**宣告了这项能力吗（不知道 = 没有）。与 [`Self::server_serves`] 的
     /// 「不知道 = 肯」相反：语音合成只有显式宣告才算（TDD-18 §6.2）。
+    #[cfg(feature = "voice-clone")]
     pub(crate) fn server_declares(&self, capability: &str) -> bool {
         self.cloud_deployment()
             .is_some_and(|facts| facts.serves(capability))
@@ -3307,6 +3323,7 @@ impl AppState {
     }
 
     /// 系统朗读控制器（语音克隆的发声仲裁要先停它，TDD-18 §6.4 ⑤）。
+    #[cfg(feature = "voice-clone")]
     #[must_use]
     pub(crate) fn tts_controller(&self) -> &crate::tts::TtsController {
         &self.tts
@@ -3855,6 +3872,28 @@ pub(crate) fn realtime_local_llm(
     Some(realtime)
 }
 
+/// 「按任务分配」下**只接短翻译**的专用翻译模型（ADR-187 ⑥）。`None` = 不单独装配。
+///
+/// 与 [`realtime_local_llm`] 互补：那一个回答「整个翻译与实时档定向到谁」，默认档由服务端
+/// 执行、又没人显式选过时答 `None`；这一个只在那种情形下补一条**只对本机优先任务生效**的定向，
+/// 实时转译与二次翻译仍走服务端。
+#[must_use]
+pub(crate) fn short_task_translator(
+    settings: &Settings,
+    installed: &[crate::local_engine::EngineModelRef],
+    availability: crate::cloud::CloudAvailability,
+    server: &crate::cloud::ServerRef,
+) -> Option<LocalLlm> {
+    if models::route_strategy(settings) != luna_provider::RouteStrategy::ByTask
+        || configured_assignment(settings, "realtime_llm").is_some()
+        || !models::chat_compute_location(settings, availability, server).is_server()
+    {
+        return None;
+    }
+    let target = crate::model_store::device_policy_translation(installed)?;
+    LocalLlm::from_target(&target, installed)
+}
+
 #[must_use]
 fn vault_settings_path(root: &Path) -> PathBuf {
     root.join(LUNA_VAULT_PRIVATE_DIR).join("settings.toml")
@@ -4135,6 +4174,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             compute_status,
             compute_self_check,
             models::compute_resolve_handover,
+            models::compute_resolve_transcription_offer,
             list_models,
             model_management_snapshot,
             plan_delete_model,
@@ -4388,6 +4428,17 @@ pub fn builder() -> Builder<tauri::Wry> {
             resolve_conflict_copy,
             request_cloud_download,
             apps_list,
+            crate::calendar::calendar_snapshot,
+            crate::calendar::calendar_source_action,
+            crate::calendar::calendar_record,
+            crate::calendar::calendar_join,
+            crate::calendar::schedule::calendar_automation,
+            crate::calendar::schedule::countdown::calendar_skip_countdown,
+            crate::calendar::calendar_edit,
+            crate::calendar::calendar_save_meeting,
+            crate::calendar::calendar_preview_preset,
+            crate::calendar::calendar_open,
+            crate::calendar::calendar_window_date,
             app_install_plan,
             app_install,
             app_set_enabled,
@@ -4396,49 +4447,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             app_update,
             app_release_check,
             app_release_install,
-            voice_clone_state,
-            voice_clone_setup_complete,
-            voice_clone_training_state,
-            voice_clone_training_record_start,
-            voice_clone_training_record_stop,
-            voice_clone_training_discard,
-            voice_clone_training_keep_clipped,
-            voice_clone_training_preview,
-            voice_clone_training_preview_stop,
-            voice_clone_training_submit,
-            voice_clone_training_refresh,
-            voice_clone_training_watch,
-            voice_clone_training_remove_failed,
-            voice_clone_voice_delete,
-            voice_clone_training_clear,
-            voice_clone_training_unsubmitted,
-            voice_clone_preview_enter,
-            voice_clone_preview_leave,
-            voice_clone_preview_state,
-            voice_clone_preview_say,
-            voice_clone_preview_stop,
-            voice_clone_history_play,
-            voice_clone_history_delete,
-            voice_clone_history_save,
-            voice_clone_phrases_list,
-            voice_clone_phrases_add,
-            voice_clone_phrases_update,
-            voice_clone_phrases_remove,
-            voice_clone_phrases_move,
-            voice_clone_phrases_fill,
-            voice_clone_twin_state,
-            voice_clone_twin_open,
-            voice_clone_twin_end,
-            voice_clone_twin_select,
-            voice_clone_twin_edit,
-            voice_clone_twin_speak,
-            voice_clone_twin_discard,
-            voice_clone_twin_stop,
-            voice_clone_twin_set_auto,
-            voice_clone_twin_panel,
-            voice_clone_twin_disclosure,
-            voice_clone_twin_connect_watch,
-            voice_clone_open_install_link,
             app_release_startup_check_prompt,
             app_release_answer_startup_check,
             workspace_rail_layout,
@@ -4537,6 +4545,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             recording_state,
             subscribe_recording_levels,
             recording_start,
+            recording_start_meeting,
             recording_check_sound,
             recording_audio_preflight,
             recording_show_audio_preparation,
@@ -4677,7 +4686,9 @@ pub fn builder() -> Builder<tauri::Wry> {
             knowledge_map_resolve_conflict,
             mention_candidates,
             embed_preflight,
+            embed_switch_impact,
             embed_rebuild_start,
+            embed_switch_to_local,
             embed_rebuild_cancel,
             embed_rebuild_status,
             checkup_report,
@@ -4691,6 +4702,15 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat_set_grounding,
             chat_set_retrieval_overrides,
             chat_save_message_to_note,
+            memory_preview_remember,
+            memory_remember_apply,
+            memory_preview_forget,
+            memory_forget_apply,
+            memory_restore,
+            memory_move_to_people,
+            memory_preview_merge,
+            memory_merge_apply,
+            memory_split_apply,
             open_workspace_route,
             take_pending_navigation,
             sync_overview,
@@ -4750,6 +4770,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             KnowledgeMetricsAvailabilityChanged,
             WorkspaceMetricsAvailabilityChanged,
             SettingsChanged,
+            crate::calendar::CalendarChanged,
+            crate::calendar::MeetingRecordingRequested,
+            crate::calendar::schedule::MeetingCountdown,
+            crate::calendar::CalendarWindowOpened,
             themes::ThemeLibraryChanged,
             template_library::TemplateLibraryChanged,
             caption::CaptionWindowHidden,
@@ -4758,12 +4782,15 @@ pub fn builder() -> Builder<tauri::Wry> {
             VoiceInputHudOpened,
             crate::resource_monitor::ResourceUsage,
             crate::processing_queue::ProcessingQueueEvent,
-            crate::tts::TtsStateChanged,
-            crate::voice_clone::VoiceCloneStateChanged,
-            crate::voice_clone::training::TrainingSnapshot,
-            crate::voice_clone::preview_runtime::PreviewSnapshot,
-            crate::voice_clone::twin_runtime::TwinSnapshot
+            crate::tts::TtsStateChanged
         ])
+}
+
+/// 语音克隆的命令与事件（ADR-182）：与主构建器分开，绑定导出到语音克隆前端模块。
+#[cfg(feature = "voice-clone")]
+#[must_use]
+pub fn voice_clone_builder() -> Builder<tauri::Wry> {
+    voice_clone::builder()
 }
 
 /// 扫源码的守护测试**必须**先经过这里：把文件末尾的 `#[cfg(test)]` 整块切掉。
@@ -6405,6 +6432,57 @@ mod tests {
         );
     }
 
+    /// 「按任务分配」+ 默认档在服务端（ADR-187 ⑥）：整槽不定向（实时转译与二次翻译走服务端），
+    /// 但为短翻译单独装配专用翻译模型；切到别的预设、或用户显式选过实时档时不装。
+    #[test]
+    fn by_task_assembles_the_translator_for_short_tasks_only() {
+        use crate::local_engine::{EngineModelKind, EngineModelRef};
+        let installed = vec![EngineModelRef {
+            id: "hy-mt2-1.8b-q8_0-gguf".to_owned(),
+            kind: EngineModelKind::Chat,
+            digest: None,
+            translation_only: true,
+            size_bytes: 1_900,
+        }];
+        let server = crate::cloud::ServerRef::of("http://10.0.0.62:8090");
+        let allowed = crate::cloud::CloudAvailability::Allowed;
+        let short = |settings: &Settings, installed: &[EngineModelRef], availability| {
+            short_task_translator(settings, installed, availability, &server)
+        };
+
+        let settings = Settings::with_defaults();
+        assert_eq!(
+            realtime_local_llm(&settings, &installed, allowed, &server),
+            None
+        );
+        assert_eq!(
+            short(&settings, &installed, allowed),
+            Some(LocalLlm("hy-mt2-1.8b-q8_0-gguf".into()))
+        );
+        assert_eq!(short(&settings, &[], allowed), None, "没装专用翻译模型");
+        // 没连服务端：整槽定向已由 `realtime_local_llm` 给出，不重复装配。
+        assert_eq!(
+            short(
+                &settings,
+                &installed,
+                crate::cloud::CloudAvailability::SignedOut
+            ),
+            None
+        );
+
+        let mut cloud_first = Settings::with_defaults();
+        cloud_first.set("ai.route_strategy", "cloud_first");
+        assert_eq!(short(&cloud_first, &installed, allowed), None);
+
+        let mut explicit = Settings::with_defaults();
+        explicit.set("ai.assignment.realtime_llm", "hy-mt2-1.8b-q8_0-gguf");
+        assert_eq!(
+            short(&explicit, &installed, allowed),
+            None,
+            "显式选过的走整槽定向"
+        );
+    }
+
     #[test]
     fn legacy_service_model_target_is_rejected_without_migration_or_fallback() {
         let temp = tempfile::tempdir().unwrap();
@@ -6966,6 +7044,7 @@ mod tests {
                     summary_style: None,
                     table_column: None,
                     target_seconds: None,
+                    excluded_memory: Vec::new(),
                 },
             ),
             &settings,
@@ -6985,6 +7064,7 @@ mod tests {
                     summary_style: Some(FloatingSummaryStyle::OneLine),
                     table_column: None,
                     target_seconds: None,
+                    excluded_memory: Vec::new(),
                 },
             ),
             &settings,

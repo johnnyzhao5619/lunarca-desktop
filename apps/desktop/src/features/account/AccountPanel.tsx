@@ -21,6 +21,7 @@ import { FactRow } from "../../components/ui/FactRow";
 import { useConfirm, type ConfirmOptions } from "../../components/ConfirmHost";
 import { ArrowClockwiseIcon } from "@lunarca/editor-core/Icon";
 import { useComputeStatus } from "../../hooks/use-compute-status";
+import { TranscriptionOffer } from "../settings/TranscriptionOffer";
 import { syncIsSelected, useSyncOverviewSelector } from "../../hooks/use-sync-overview";
 import {
   commands,
@@ -568,6 +569,9 @@ export function AccountPanel() {
           {t(logoutNotice)}
         </p>
       ) : null}
+
+      {/* 登录成功后就地问一次云端转写（ADR-187 ⑤）；该不该出由 Rust 判，登出后自然不出。 */}
+      <TranscriptionOffer />
 
       {account.phase.phase === "signed_in" ? (
         <SignedInView

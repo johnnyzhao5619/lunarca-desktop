@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { EDITOR_CORE_LOCALES, EDITOR_CORE_NAMESPACE } from "@lunarca/editor-core/i18n";
 import { readBootAppearance } from "../lib/boot";
+import { withFeatureLocales } from "./feature-locales";
 import common from "./locales/zh-CN/common.json";
 import settings from "./locales/zh-CN/settings.json";
 import onboarding from "./locales/zh-CN/onboarding.json";
@@ -51,7 +52,7 @@ void i18n.use(initReactI18next).init({
   ns: ["common", "settings", "onboarding", "notifications", "workspace", "command", "usage", "popup", "voice-input", "chat", "editor", "recording", "caption", "playback", "transcribe", EDITOR_CORE_NAMESPACE],
   defaultNS: "common",
   resources: {
-    "zh-CN": {
+    "zh-CN": withFeatureLocales("zh-CN", {
       common,
       settings,
       onboarding,
@@ -72,8 +73,8 @@ void i18n.use(initReactI18next).init({
       cloud,
       // 共享渲染包自带的文案（TDD-17 §2）：资源归包，并进同一个实例。
       [EDITOR_CORE_NAMESPACE]: EDITOR_CORE_LOCALES["zh-CN"],
-    },
-    "en-US": {
+    }),
+    "en-US": withFeatureLocales("en-US", {
       common: enCommon,
       settings: enSettings,
       onboarding: enOnboarding,
@@ -91,7 +92,7 @@ void i18n.use(initReactI18next).init({
       transcribe: enTranscribe,
       cloud: enCloud,
       [EDITOR_CORE_NAMESPACE]: EDITOR_CORE_LOCALES["en-US"],
-    },
+    }),
   },
   interpolation: { escapeValue: false },
 });

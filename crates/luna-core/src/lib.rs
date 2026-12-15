@@ -61,13 +61,13 @@ pub use event::{
 };
 pub use glossary::{
     apply_glossary, apply_glossary_to_segments, glossary_constraint_for, glossary_initial_prompt,
-    parse_glossary_import, with_glossary_constraint, GlossaryEntry,
+    parse_glossary_import, with_glossary_constraint, with_memory_vocabulary, GlossaryEntry,
 };
 pub use ids::{JobId, ModelId, PresetId, ProviderId, SegmentId, StreamId, UploadId};
 pub use job::{
-    AdmissionLane, AudioRef, EmbeddingPurpose, ImageRef, Job, JobKind, JobOptions, JobOrigin,
-    ModelSlot, PcmBuffer, Priority, QualityTier, RoutingHint, ServiceClass, SummaryStyle, TextRef,
-    WindowInput,
+    AdmissionLane, AudioRef, ComputePreference, EmbeddingPurpose, ImageRef, Job, JobKind,
+    JobOptions, JobOrigin, ModelSlot, PcmBuffer, Priority, QualityTier, RoutingHint, ServiceClass,
+    SummaryStyle, TextRef, WindowInput, SHORT_TEXT_MAX_CHARS,
 };
 pub use lang::Lang;
 pub use preset::{builtin_chat_presets, builtin_preset, builtin_presets, PresetKind, PromptPreset};

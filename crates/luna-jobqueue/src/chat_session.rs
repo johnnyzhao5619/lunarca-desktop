@@ -28,6 +28,16 @@ pub enum ChatSessionError {
     NoUserTurn,
 }
 
+/// 本轮的**瞬态上下文**：随本轮请求提交，**不写入 `messages`、不进归档笔记**；每轮由调用方
+/// 重新给，不缓存（重答时换一批依据 / 去掉某条记忆，正是靠这一点成立）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransientContext<'a> {
+    /// 记忆层常驻块（ADR-185 ⑥）：调用方已按输入上限的 10% 装好。
+    pub memory: Option<&'a str>,
+    /// 库内检索摘录（PRD-16 D3 / ADR-026 ⑤）。
+    pub grounding: Option<&'a str>,
+}
+
 /// 一次提交前组装好的上下文。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatContext {
@@ -88,24 +98,29 @@ impl ChatSession {
         turn.stop();
     }
 
-    /// 最近一条用户消息（供命令层拿去做库内检索，PRD-16-005）。
+    /// 最近的 `n` 条用户消息，新的在前（命令层拿去做库内检索：本轮 + 上一条，PRD-16-005）。
     #[must_use]
-    pub fn last_user_message(&self) -> Option<&str> {
+    pub fn recent_user_messages(&self, n: usize) -> Vec<&str> {
         self.messages
             .iter()
             .rev()
-            .find(|m| m.role == ChatRole::User)
+            .filter(|m| m.role == ChatRole::User)
+            .take(n)
             .map(|m| m.content.as_str())
+            .collect()
+    }
+
+    /// 本会话的输入 token 上限（命令层据此给依据摘录定字符预算）。
+    #[must_use]
+    pub fn input_limit(&self) -> u32 {
+        self.token_budget.input_limit()
     }
 
     /// 发送一条用户消息：追加 user → 截断上下文 → 提交 `JobKind::Chat`。
-    ///
-    /// `grounding` = 本轮的**瞬态上下文**（库内检索摘录，PRD-16 D3 / ADR-026 ⑤）：
-    /// 随本轮请求提交，**不写入 `messages`、不进归档笔记**。
     pub fn send<S: JobSink>(
         &mut self,
         user_input: impl Into<String>,
-        grounding: Option<&str>,
+        transient: TransientContext<'_>,
         sink: &S,
     ) -> Result<ChatTurn, ChatSessionError> {
         let content = user_input.into();
@@ -114,7 +129,7 @@ impl ChatSession {
         }
         self.messages
             .push(ChatMessage::new(ChatRole::User, content));
-        Ok(self.submit_current_context(grounding, sink))
+        Ok(self.submit_current_context(transient, sink))
     }
 
     /// 重新生成：丢弃末条 assistant，以同一上下文重发，默认替换旧回复。
@@ -123,7 +138,7 @@ impl ChatSession {
     /// 主要用途之一（PRD-16-006 透明行里剔除某篇后重答），缓存住旧摘录会让那个动作失效。
     pub fn regenerate<S: JobSink>(
         &mut self,
-        grounding: Option<&str>,
+        transient: TransientContext<'_>,
         sink: &S,
     ) -> Result<ChatTurn, ChatSessionError> {
         if matches!(
@@ -135,11 +150,15 @@ impl ChatSession {
         if !self.messages.iter().any(|m| m.role == ChatRole::User) {
             return Err(ChatSessionError::NoUserTurn);
         }
-        Ok(self.submit_current_context(grounding, sink))
+        Ok(self.submit_current_context(transient, sink))
     }
 
-    fn submit_current_context<S: JobSink>(&self, grounding: Option<&str>, sink: &S) -> ChatTurn {
-        let context = self.build_context(grounding);
+    fn submit_current_context<S: JobSink>(
+        &self,
+        transient: TransientContext<'_>,
+        sink: &S,
+    ) -> ChatTurn {
+        let context = self.build_context(transient);
         let mut job = Job::new(
             JobKind::Chat {
                 messages: context.messages.clone(),
@@ -179,34 +198,48 @@ impl ChatSession {
     /// 预算上先给瞬态块**留位**再选历史窗口，否则会出现「历史刚好填满 → 摘录挤不进去 →
     /// 检索白做」这种静默失效。摘录本身超过半个预算时按字符截断（检索侧已有字符预算，
     /// 这里只是最后一道兜底，绝不让它把用户自己的问题挤掉）。
-    fn build_context(&self, grounding: Option<&str>) -> ChatContext {
+    ///
+    /// 记忆块排在预设之后、摘录之前（ADR-185 ⑥），同样先留位；它的 10% 预算由调用方装好，
+    /// 这里不再截。这几段在这里各是一条 System，便于分别计预算；发给引擎前由
+    /// `luna_provider::build_chat_messages` 按原顺序合成一条打头的 system。
+    fn build_context(&self, transient: TransientContext<'_>) -> ChatContext {
         let input_limit = self.token_budget.input_limit();
         let (system, rest) = split_system(&self.messages);
 
         let mut truncated = false;
-        let grounding_message = grounding.map(str::trim).filter(|g| !g.is_empty()).map(|g| {
-            let message = ChatMessage::new(ChatRole::System, g);
-            let tokens = self
-                .counter
-                .count_chat_tokens(std::slice::from_ref(&message))
-                .tokens;
-            if tokens * 2 <= input_limit {
-                return message;
-            }
-            truncated = true;
-            let keep =
-                g.chars().count() * (input_limit as usize / 2).max(1) / (tokens as usize).max(1);
-            ChatMessage::new(ChatRole::System, g.chars().take(keep).collect::<String>())
-        });
+        let memory_message = transient
+            .memory
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| ChatMessage::new(ChatRole::System, m));
+        let grounding_message = transient
+            .grounding
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(|g| {
+                let message = ChatMessage::new(ChatRole::System, g);
+                let tokens = self
+                    .counter
+                    .count_chat_tokens(std::slice::from_ref(&message))
+                    .tokens;
+                if tokens * 2 <= input_limit {
+                    return message;
+                }
+                truncated = true;
+                let keep = g.chars().count() * (input_limit as usize / 2).max(1)
+                    / (tokens as usize).max(1);
+                ChatMessage::new(ChatRole::System, g.chars().take(keep).collect::<String>())
+            });
 
-        let reserved = grounding_message
-            .as_ref()
+        let reserved: u32 = [&memory_message, &grounding_message]
+            .into_iter()
+            .flatten()
             .map(|m| {
                 self.counter
                     .count_chat_tokens(std::slice::from_ref(m))
                     .tokens
             })
-            .unwrap_or(0);
+            .sum();
         let history_limit = input_limit.saturating_sub(reserved);
 
         let mut selected_rest = Vec::new();
@@ -230,9 +263,13 @@ impl ChatSession {
         let mut messages = join_system_and_rest(system.as_ref(), &selected_rest);
         let original_len = self.messages.len();
         truncated |= messages.len() < original_len;
+        // 插在预设 system 之后（无预设时即队首）：记忆在前，摘录在后。
+        let at = usize::from(system.is_some());
         if let Some(grounding_message) = grounding_message {
-            // 插在预设 system 之后（无预设时即队首）。
-            messages.insert(usize::from(system.is_some()), grounding_message);
+            messages.insert(at, grounding_message);
+        }
+        if let Some(memory_message) = memory_message {
+            messages.insert(at, memory_message);
         }
         shrink_to_budget(
             &mut messages,

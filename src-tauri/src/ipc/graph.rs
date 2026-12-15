@@ -645,9 +645,7 @@ pub(crate) fn spawn_graph_tag_refresh(app: &tauri::AppHandle, note_rel: &str) {
             let unwritable = luna_vault::frontmatter::read_luna_checked(&doc.content).is_err();
             let meta = doc.meta;
             // 知识地图豁免与重扫盘点同一条（理由见 `generate_and_apply_once` 的看门）。
-            let ineligible = unwritable
-                || meta.knowledge_map
-                || !meta.stage().allows_auto_ai_tags(meta.note_type);
+            let ineligible = unwritable || !meta.allows_auto_ai_tags();
             let folders = vault.graph_tag_exclusions().ok()?;
             Some(ineligible || luna_vault::is_tag_excluded(note_rel, &folders))
         })
@@ -1006,8 +1004,11 @@ async fn run_rescan(
                 if !is_busy_code(code.as_str()) {
                     progress.failed += 1;
                     consecutive_failures += 1;
-                    // 脱敏纪律（TDD-12）：只留错误码与路径，绝不含正文或 LLM 输出。
-                    eprintln!("[graph-rescan] {rel} 生成失败：{code}");
+                    // 脱敏纪律（TDD-12）：只留错误码与路径短标识，绝不含正文或 LLM 输出。
+                    eprintln!(
+                        "[graph-rescan] {} 生成失败：{code}",
+                        crate::log_redact::path_tag(rel)
+                    );
                 }
             }
         }

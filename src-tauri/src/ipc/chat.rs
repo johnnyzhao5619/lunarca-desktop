@@ -182,6 +182,16 @@ pub(crate) enum ChatEvent {
     /// 本轮的库内检索结果（PRD-16-006）。**在流式开始前**下发，故引用角标不依赖
     /// 生成结束即可点击；`sources` 为空即「未找到相关内容」的诚实降级信号。
     Retrieval(RetrievalInfoDto),
+    /// 本轮带上的记忆（PRD-16-071）。与检索事件互相独立：关掉知识库芯片时记忆照带。
+    Memory(super::memory::MemoryInfoDto),
+    /// 输入框以「记住：」开头（PRD-16-069）：不进入对话，出预览卡。终局事件，不再有后续。
+    MemoryRemember(super::memory_write::MemoryRememberPreviewDto),
+    /// 输入框以「忘掉：」开头（PRD-16-070）：列出匹配的条目让用户勾选。终局事件，不再有后续。
+    MemoryForget(super::memory_write::MemoryForgetPreviewDto),
+    /// 输入框以「拆成一页：」开头（ADR-185 ⑩ D6）：列出含该名称的「人与项目」条目让用户勾选。终局事件。
+    MemorySplit(super::memory_write::MemorySplitPreviewDto),
+    /// 记忆指令被拒（临时对话不读不写记忆，ADR-185 ③④）：不进对话、不调模型。终局事件。
+    MemoryRefused(super::memory_write::MemoryRefusalDto),
     /// 流式 token 增量（PRD-03-002 [P0] 流式输出）。
     Token(String),
     /// 完成（最终 assistant 全文 + 被实际引用的出处）。
@@ -276,6 +286,8 @@ pub(crate) struct RetrievalOverrides {
     /// 与前两项同住"一次性覆盖"里而不是会话级状态：`@` 的语义就是**这一条消息**看哪儿
     /// ——它在成功走完的那一轮末尾随其余覆盖项一起复位，下一个问题重新按默认口径检索。
     scope: Vec<luna_vault::RetrieveScope>,
+    /// 本次「这次不用」的记忆条目 id（PRD-16-071）：同为一次性覆盖，不改记忆页。
+    excluded_memory: Vec<String>,
 }
 
 impl RetrievalOverrides {
@@ -293,6 +305,10 @@ impl RetrievalOverrides {
 
     pub(crate) fn scope(&self) -> &[luna_vault::RetrieveScope] {
         &self.scope
+    }
+
+    pub(crate) fn excluded_memory(&self) -> &[String] {
+        &self.excluded_memory
     }
 }
 
@@ -540,6 +556,20 @@ pub(crate) async fn chat_attach(
     })
 }
 
+/// 新会话的两项会话级选择：（是否保存，是否检索知识库）。
+///
+/// 选预设、切临时对话都经 [`chat_reset`] 顶替会话。被顶替的会话还没有来回时，它就是用户
+/// 正在配置的同一场对话，刚在芯片上做的选择要沿用；有过来回的会话被「新对话」顶替，才回到
+/// 设置默认档（PRD-16 D1：设置只是默认档）。显式给出的 `temporary` 总是优先。
+fn reset_choices(
+    unstarted: Option<(bool, bool)>,
+    temporary: Option<bool>,
+    (default_persist, default_grounding): (bool, bool),
+) -> (bool, bool) {
+    let (persist, grounding) = unstarted.unwrap_or((default_persist, default_grounding));
+    (temporary.map_or(persist, |t| !t), grounding)
+}
+
 /// 新对话：以（可选）角色预设顶替该作用域的会话；进行中的生成先取消（PRD-03-010/012）。
 ///
 /// `temporary` 决定新会话持久性（PRD-03-012「临时对话」）：`None` = 跟随设置默认
@@ -563,12 +593,14 @@ pub(crate) fn chat_reset(
         ),
         None => None,
     };
-    let persist = match temporary {
-        Some(t) => !t,
-        None => save_history_default(&state),
-    };
-    let grounding = grounding_default(&state);
+    let defaults = (save_history_default(&state), grounding_default(&state));
     let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
+    let unstarted = store
+        .slots
+        .get(&scope)
+        .filter(|slot| slot.turns == 0 && slot.note_path.is_none())
+        .map(|slot| (slot.persist, slot.grounding));
+    let (persist, grounding) = reset_choices(unstarted, temporary, defaults);
     // 会话终局 = 开新会话顶替旧的（PRD-03-014）：这是对话唯一有意义的蒸馏触发点——
     // 持久会话**每轮**都归档写盘，逐轮蒸馏既烧算力又整理了一段还没有结论的对话。
     // 只对已落盘（有笔记）且有实质来回的会话触发；临时对话没有源笔记，天然不适用。
@@ -1226,7 +1258,62 @@ pub(crate) async fn chat_send(
     message: String,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
+    // 记忆指令在这里识别（前端不判断）；临时对话里一律拦下（`memory_route`）。
+    match super::memory_write::memory_route(&message, session_persists(&state, scope)?) {
+        Some(Ok(command)) => {
+            return super::memory_write::run_memory_command(&app, &state, command, &on_event).await;
+        }
+        Some(Err(refusal)) => {
+            let _ = on_event.send(ChatEvent::MemoryRefused(refusal));
+            return Ok(());
+        }
+        None => {}
+    }
     run_chat_turn(&app, &state, scope, ChatTurnKind::Send(message), &on_event).await
+}
+
+fn session_persists(state: &tauri::State<'_, AppState>, scope: ChatScope) -> Result<bool, String> {
+    let store = state.chat.lock().map_err(|_| chat_lock_err())?;
+    Ok(store
+        .slots
+        .get(&scope)
+        .map_or_else(|| slot_defaults(state).persist, |slot| slot.persist))
+}
+
+/// 「记住这条」的原话：已归档会话里**用户**的一条消息（ADR-185 ③）。返回 (对话笔记路径, 原话)。
+pub(crate) async fn user_turn_for_memory(
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, AppState>,
+    scope: ChatScope,
+    message_index: u32,
+) -> Result<(String, String), String> {
+    let (session, note_path) = {
+        let store = state.chat.lock().map_err(|_| chat_lock_err())?;
+        let slot = store
+            .slots
+            .get(&scope)
+            .ok_or_else(|| coded_error(app, "EMPTY_SESSION", "chat-empty-session"))?;
+        if !slot.persist {
+            return Err(coded_error(app, "MEMORY_TEMPORARY", "memory-temporary"));
+        }
+        let note_path = slot
+            .note_path
+            .clone()
+            .ok_or_else(|| coded_error(app, "MEMORY_NOT_ARCHIVED", "memory-not-archived"))?;
+        (Arc::clone(&slot.session), note_path)
+    };
+    let session = session.lock().await;
+    let idx = session_index_of_projected(session.messages(), message_index as usize)
+        .ok_or_else(|| coded_error(app, "MESSAGE_NOT_FOUND", "chat-message-not-found"))?;
+    let message = &session.messages()[idx];
+    if message.role != ChatRole::User || message.content.trim().is_empty() {
+        return Err(coded_error(
+            app,
+            "MEMORY_QUOTE_NOT_USER",
+            "memory-quote-not-user",
+        ));
+    }
+    Ok((note_path, message.content.clone()))
 }
 
 /// 重新生成最后一条 assistant 回复（默认替换旧回复，PRD-03-011）。
@@ -1262,7 +1349,7 @@ async fn run_chat_turn(
 ) -> Result<(), String> {
     // 1) 占用槽位（短临界区）：并发提交直接拒绝，避免同一会话交叉写。
     let defaults = slot_defaults(state);
-    let (session, generation, grounding, overrides) = {
+    let (session, generation, grounding, overrides, memory_purpose) = {
         let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
         let slot = store.slot_mut(scope, defaults);
         if slot.busy {
@@ -1274,31 +1361,70 @@ async fn run_chat_turn(
             slot.generation,
             slot.grounding,
             slot.retrieval_overrides.clone(),
+            super::memory::MemoryPurpose::of_chat(slot.persist),
         )
     };
     let local_only = state.settings_snapshot().strict_local();
 
     // 2) 库内检索（PRD-16-005/006）：**在提交生成之前**完成并下发，故引用角标不依赖
     //    生成结束即可点击。关闭知识库时一步都不做——「零检索开销」是可验收的承诺。
-    let question = match &kind {
-        ChatTurnKind::Send(message) => Some(message.clone()),
-        // 重新生成沿用最近一条用户消息作为检索问题（PRD-16-006「剔除某篇再答一次」
-        // 正是走这条路：覆盖项已经变了，检索必须重跑而不是复用上一轮的摘录）。
-        ChatTurnKind::Regenerate => {
-            let session = session.lock().await;
-            session.last_user_message().map(str::to_owned)
-        }
+    // 检索问题 = 本轮 + 上一条用户消息（追问检索，所有者裁决 2026-12-08 ⑥）。重新生成
+    // 沿用最近一条用户消息作为本轮（PRD-16-006「剔除某篇再答一次」正是走这条路：覆盖项
+    // 已经变了，检索必须重跑而不是复用上一轮的摘录）。
+    let (question, previous, input_limit) = {
+        let session = session.lock().await;
+        let recent: Vec<String> = session
+            .recent_user_messages(2)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let (question, previous) = match &kind {
+            ChatTurnKind::Send(message) => (Some(message.clone()), recent.first().cloned()),
+            ChatTurnKind::Regenerate => (recent.first().cloned(), recent.get(1).cloned()),
+        };
+        (question, previous, session.input_limit())
     };
     let retrieval = match (grounding, question.as_deref()) {
-        (true, Some(question)) => retrieve_for_question(app, state, question, &overrides).await,
+        (true, Some(question)) => {
+            retrieve_for_question(
+                app,
+                state,
+                question,
+                previous.as_deref(),
+                input_limit,
+                &overrides,
+                memory_purpose,
+            )
+            .await
+        }
         _ => None,
     };
-    let grounding_prompt = retrieval.as_ref().map(|(_, prompt)| prompt.clone());
+    // 记忆层常驻块（ADR-185 ⑥）：与检索各占各的预算；严格本地档下会话只路由到本机，记忆随之留在本机。
+    let memory = super::memory::memory_context_for(
+        app,
+        state,
+        memory_purpose,
+        input_limit,
+        overrides.excluded_memory(),
+    );
+    if let Some(memory) = &memory {
+        let _ = on_event.send(ChatEvent::Memory(memory.info.clone()));
+    }
+    // 用量信号（ADR-185 ⑬）：常驻带上 / 截掉的与随摘录发出的「人与项目」，等请求真正提交后再记。
+    let (mut memory_used, memory_truncated) = memory
+        .as_ref()
+        .map(|m| (m.used_ids(), m.truncated_ids.clone()))
+        .unwrap_or_default();
+    if let Some((_, _, people)) = &retrieval {
+        memory_used.extend(people.iter().cloned());
+    }
+    let memory_text = memory.and_then(|m| m.system_text);
+    let grounding_prompt = retrieval.as_ref().map(|(_, prompt, _)| prompt.clone());
     let retrieved_sources = retrieval
         .as_ref()
-        .map(|(info, _)| info.sources.clone())
+        .map(|(info, _, _)| info.sources.clone())
         .unwrap_or_default();
-    if let Some((info, _)) = &retrieval {
+    if let Some((info, _, _)) = &retrieval {
         let _ = on_event.send(ChatEvent::Retrieval(info.clone()));
     }
 
@@ -1306,12 +1432,13 @@ async fn run_chat_turn(
     let turn = {
         let mut session = session.lock().await;
         session.set_local_only(local_only);
-        let grounding_prompt = grounding_prompt.as_deref().filter(|p| !p.is_empty());
+        let transient = luna_jobqueue::TransientContext {
+            memory: memory_text.as_deref(),
+            grounding: grounding_prompt.as_deref().filter(|p| !p.is_empty()),
+        };
         let result = match kind {
-            ChatTurnKind::Send(message) => {
-                session.send(message, grounding_prompt, state.queue.as_ref())
-            }
-            ChatTurnKind::Regenerate => session.regenerate(grounding_prompt, state.queue.as_ref()),
+            ChatTurnKind::Send(message) => session.send(message, transient, state.queue.as_ref()),
+            ChatTurnKind::Regenerate => session.regenerate(transient, state.queue.as_ref()),
         };
         match result {
             Ok(turn) => turn,
@@ -1329,6 +1456,7 @@ async fn run_chat_turn(
         }
     }
 
+    super::memory::record_usage(app, memory_used, memory_truncated);
     let _ = on_event.send(ChatEvent::Started);
     let context = turn.context();
     if context.truncated {
@@ -1708,6 +1836,7 @@ pub(crate) fn chat_set_retrieval_overrides(
     include_chat: bool,
     exclude_drafts: bool,
     excluded: Vec<String>,
+    excluded_memory: Vec<String>,
     mentions: Vec<MentionScopeDto>,
 ) -> Result<(), String> {
     let defaults = slot_defaults(&state);
@@ -1719,6 +1848,7 @@ pub(crate) fn chat_set_retrieval_overrides(
         // 形态解析在 Rust：前端原样回传它从 `mention_candidates` 拿到的 `kind`，
         // 认不出的一律丢弃——绝不因为一个拼错的形态就静默把范围放大成全库。
         scope: mentions.iter().filter_map(MentionScopeDto::parse).collect(),
+        excluded_memory,
     };
     Ok(())
 }
@@ -1908,6 +2038,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picking_a_preset_on_an_unstarted_chat_keeps_its_knowledge_and_temporary_choices() {
+        let defaults = (true, true);
+        // 还没开口的会话上关掉了知识库、开了临时：选 / 取消预设都沿用。
+        assert_eq!(
+            reset_choices(Some((false, false)), None, defaults),
+            (false, false)
+        );
+        // 显式切临时对话：持久性听调用方的，知识库选择照旧沿用。
+        assert_eq!(
+            reset_choices(Some((true, false)), Some(true), defaults),
+            (false, false)
+        );
+        assert_eq!(
+            reset_choices(Some((false, false)), Some(false), defaults),
+            (true, false)
+        );
+        // 有过来回的会话被「新对话」顶替：回到设置默认档。
+        assert_eq!(reset_choices(None, None, defaults), (true, true));
+        assert_eq!(reset_choices(None, None, (false, false)), (false, false));
+        assert_eq!(reset_choices(None, Some(true), defaults), (false, true));
+    }
+
+    #[test]
     fn retrieval_overrides_default_to_the_product_default_and_reset_wholesale() {
         // PRD-16-041：「排除记录并重答」是**一次查询有效**的口径翻转，与「临时纳入对话
         // 笔记」同住一次性覆盖里。两件事各锁一条：
@@ -1926,11 +2079,14 @@ mod tests {
             exclude_drafts: true,
             excluded: vec!["Notes/x.md".into()],
             scope: Vec::new(),
+            excluded_memory: vec!["m1".into()],
         };
         assert!(used.exclude_drafts() && used.include_chat() && !used.excluded().is_empty());
+        assert!(!used.excluded_memory().is_empty());
         let after_turn = RetrievalOverrides::default();
         assert!(!after_turn.exclude_drafts());
         assert!(after_turn.excluded().is_empty());
+        assert!(after_turn.excluded_memory().is_empty());
     }
 
     #[test]

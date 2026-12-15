@@ -86,6 +86,8 @@ const WORKSPACE_ROUTE_PREFIXES: &[&str] = &[
     "workspace://",
     "notifications://",
     "recording://",
+    #[cfg(feature = "voice-clone")]
+    "voice_clone://",
     "transcribe://",
     "quick-notes://",
     "chats://",

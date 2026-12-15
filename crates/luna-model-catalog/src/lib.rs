@@ -37,6 +37,8 @@ pub enum Task {
     Llm,
     /// 文本嵌入（随包 llama-server）。
     Embed,
+    /// 语音合成（随包 MLX 引擎，多文件，ADR-186）。
+    Tts,
 }
 
 impl Task {
@@ -49,6 +51,7 @@ impl Task {
             Self::Vad => "vad",
             Self::Llm => "llm",
             Self::Embed => "embed",
+            Self::Tts => "tts",
         }
     }
 }
@@ -176,6 +179,16 @@ impl Artifact {
     }
 }
 
+/// 多文件条目（`tts`）主权重之外的一个文件：配置、分词器、声码器……（ADR-186）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryFile {
+    /// 落盘相对路径（相对模型根，与 `weight_rel` 同一棵树）。
+    pub rel_path: String,
+    /// 这个文件的工件。
+    pub artifact: Artifact,
+}
+
 /// 许可登记（ADR-005 / ADR-144 ④）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,6 +283,12 @@ pub struct ModelEntry {
     /// 能用这条的最低应用版本（`x.y.z`）；更旧的客户端看不到它（ADR-145 ③）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_client_version: Option<String>,
+    /// 主权重之外要一起装的文件；只有 `tts` 条目有，且至少一个（ADR-186）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<EntryFile>,
+    /// 合成时的内存峰值（MiB），内存准入用；只有 `tts` 条目有且必填（ADR-186）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_mib: Option<u32>,
 }
 
 impl ModelEntry {
@@ -368,15 +387,14 @@ pub fn validate(entries: &[ModelEntry]) -> Vec<String> {
                 problems.push(format!("{id}: min_client_version must be x.y.z"));
             }
         }
-        if let Some(rel) = &entry.weight_rel {
-            if rel.is_empty()
-                || rel.starts_with('/')
-                || rel.split('/').any(|seg| seg == ".." || seg.is_empty())
-            {
-                problems.push(format!(
-                    "{id}: weight_rel must be a relative path without '..'"
-                ));
-            }
+        if entry
+            .weight_rel
+            .as_deref()
+            .is_some_and(|rel| !is_rel_path(rel))
+        {
+            problems.push(format!(
+                "{id}: weight_rel must be a relative path without '..'"
+            ));
         }
         check_artifact(id, "weights", &entry.weights, &mut problems);
         match (&entry.gguf, entry.task) {
@@ -419,8 +437,46 @@ pub fn validate(entries: &[ModelEntry]) -> Vec<String> {
                 problems.push(format!("{id}: coreml_encoder only applies to asr"));
             }
         }
+        if entry.task == Task::Tts {
+            check_tts(entry, &mut problems);
+        } else if !entry.files.is_empty() || entry.peak_mib.is_some() {
+            problems.push(format!("{id}: files / peak_mib only apply to tts"));
+        }
     }
     problems
+}
+
+/// 多文件条目：主权重要有落盘路径，其余文件各自是合法工件、路径彼此不撞（ADR-186）。
+fn check_tts(entry: &ModelEntry, problems: &mut Vec<String>) {
+    let id = &entry.id;
+    if entry.weight_rel.is_none()
+        || entry.peak_mib.is_none_or(|mib| mib == 0)
+        || entry.files.is_empty()
+    {
+        problems.push(format!(
+            "{id}: tts entries need weight_rel, peak_mib and files"
+        ));
+    }
+    let mut paths: HashSet<&str> = entry.weight_rel.iter().map(String::as_str).collect();
+    for file in &entry.files {
+        let which = format!("files[{}]", file.rel_path);
+        if !is_rel_path(&file.rel_path) {
+            problems.push(format!(
+                "{id}.{which}: rel_path must be a relative path without '..'"
+            ));
+        }
+        if !paths.insert(file.rel_path.as_str()) {
+            problems.push(format!("{id}.{which}: duplicate path"));
+        }
+        check_artifact(id, &which, &file.artifact, problems);
+    }
+}
+
+/// 落盘相对路径：非空、不以 `/` 开头、没有 `..` 或空段。
+fn is_rel_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.split('/').any(|seg| seg == ".." || seg.is_empty())
 }
 
 fn check_artifact(id: &str, which: &str, artifact: &Artifact, problems: &mut Vec<String>) {
@@ -745,7 +801,7 @@ mod tests {
         let good = serde_json::to_value(entry()).unwrap();
         let mut future = good.clone();
         future["id"] = "future-model".into();
-        future["task"] = "tts".into(); // 本版不认识的任务类型
+        future["task"] = "music".into(); // 本版不认识的任务类型
         let mut extra = good.clone();
         extra["id"] = "extra-field".into();
         extra["new_field"] = 1.into(); // 本版不认识的字段
@@ -857,5 +913,109 @@ mod tests {
             SourcePreference::from_setting("bogus"),
             SourcePreference::Auto
         );
+    }
+
+    fn tts() -> ModelEntry {
+        let artifact = |c: char| Artifact {
+            sources: vec![Source::HuggingFace {
+                repo: "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit".into(),
+                revision: "0".repeat(40),
+                file: "model.safetensors".into(),
+            }],
+            sha256: c.to_string().repeat(64),
+            size_bytes: 10,
+            archive_member: None,
+        };
+        ModelEntry {
+            id: "qwen3-tts-0.6b-8bit".into(),
+            name: "Qwen3-TTS 0.6B".into(),
+            task: Task::Tts,
+            weights: artifact('a'),
+            est_on_disk_bytes: 30,
+            license: License {
+                label: "Apache-2.0".into(),
+                upstream: None,
+                quantized_by: None,
+            },
+            weight_rel: Some("qwen3-tts-0.6b-8bit/model.safetensors".into()),
+            coreml_encoder: None,
+            gguf: None,
+            bundled: false,
+            min_client_version: None,
+            files: vec![
+                EntryFile {
+                    rel_path: "qwen3-tts-0.6b-8bit/config.json".into(),
+                    artifact: artifact('b'),
+                },
+                EntryFile {
+                    rel_path: "qwen3-tts-0.6b-8bit/speech_tokenizer/model.safetensors".into(),
+                    artifact: artifact('c'),
+                },
+            ],
+            peak_mib: Some(3800),
+        }
+    }
+
+    #[test]
+    fn tts_entries_need_their_files_and_peak_and_nothing_else_may_carry_them() {
+        assert!(validate(&[tts()]).is_empty(), "{:?}", validate(&[tts()]));
+        let json = serde_json::to_value(tts()).unwrap();
+        assert_eq!(json["task"], "tts");
+        assert_eq!(serde_json::from_value::<ModelEntry>(json).unwrap(), tts());
+
+        let defect = |f: fn(&mut ModelEntry), needle: &str| {
+            let mut e = tts();
+            f(&mut e);
+            let problems = validate(&[e]);
+            assert!(
+                problems.iter().any(|p| p.contains(needle)),
+                "{needle}: {problems:?}"
+            );
+        };
+        defect(|e| e.files.clear(), "need weight_rel, peak_mib and files");
+        defect(|e| e.peak_mib = None, "need weight_rel, peak_mib and files");
+        defect(
+            |e| e.peak_mib = Some(0),
+            "need weight_rel, peak_mib and files",
+        );
+        defect(
+            |e| e.weight_rel = None,
+            "need weight_rel, peak_mib and files",
+        );
+        defect(|e| e.files[0].rel_path = "../x".into(), "rel_path");
+        defect(|e| e.files[0].rel_path = "/abs".into(), "rel_path");
+        defect(
+            |e| e.files[0].rel_path = e.weight_rel.clone().unwrap(),
+            "duplicate path",
+        );
+        defect(
+            |e| e.files[1].rel_path = e.files[0].rel_path.clone(),
+            "duplicate path",
+        );
+        defect(|e| e.files[0].artifact.sha256 = "nope".into(), "sha256");
+        defect(|e| e.files[0].artifact.sources.clear(), "no sources");
+        defect(
+            |e| e.gguf = find("bge-m3-q8_0-gguf").unwrap().gguf.clone(),
+            "only applies",
+        );
+        defect(
+            |e| e.coreml_encoder = entry().coreml_encoder,
+            "coreml_encoder",
+        );
+
+        let mut asr = entry();
+        asr.peak_mib = Some(1);
+        assert!(validate(&[asr])
+            .iter()
+            .any(|p| p.contains("only apply to tts")));
+        let mut asr = entry();
+        asr.files = tts().files;
+        assert!(validate(&[asr])
+            .iter()
+            .any(|p| p.contains("only apply to tts")));
+
+        // 没有多文件的条目序列化时不带这两个键：老客户端读老条目的形状不变。
+        let plain = serde_json::to_value(entry()).unwrap();
+        assert!(plain.get("files").is_none() && plain.get("peak_mib").is_none());
     }
 }

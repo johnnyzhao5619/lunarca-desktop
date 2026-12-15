@@ -15,3 +15,27 @@ docs/agents
 # 只守上面那几个文件的门禁：公开仓里没有被守的对象。
 scripts/check-docs-context-budget.py
 scripts/check-ci-gate-coverage.py
+
+# 语音克隆：官方安装包以商业授权分发，客户端代码不公开（ADR-182）。共享文件里只留以 Cargo 功能
+# `voice-clone`（默认关）门控的挂点，公开树以默认功能构建；前端经 app/voice-clone-slot.ts 按目录在否装配。
+# 样式入口 styles/index.css 里指向下面路径的 @import 行由 scripts/public-tree.sh 一并去掉。
+apps/desktop/src/features/voice-clone
+src-tauri/src/voice_clone
+src-tauri/src/ipc/voice_clone.rs
+src-tauri/src/ipc/voice_clone_phrases.rs
+src-tauri/src/ipc/voice_clone_preview.rs
+src-tauri/src/ipc/voice_clone_twin.rs
+src-tauri/src/platform/macos/audio_output.rs
+crates/luna-access-schema/src/twin.rs
+crates/luna-audio/src/playback.rs
+crates/luna-audio/src/speak_mixer.rs
+crates/luna-audio/src/training.rs
+crates/luna-cloud/src/twin.rs
+crates/luna-cloud/src/voice_training.rs
+crates/luna-provider/src/speak_cloud.rs
+crates/luna-provider/tests/speak_cloud_session.rs
+# 本机兜底的合成引擎（ADR-186）：引擎源码、构建脚本、官方构建配置与它的接线守护。
+native/speak-engine
+scripts/build-speak-engine.sh
+scripts/check-speak-engine-wiring.py
+src-tauri/tauri.voice-clone.conf.json

@@ -17,6 +17,26 @@ use unic_langid::{langid, LanguageIdentifier};
 const ZH_CN_FTL: &str = include_str!("../resources/i18n/zh-CN.ftl");
 const EN_US_FTL: &str = include_str!("../resources/i18n/en-US.ftl");
 
+/// 一种语言的全部后端文案（装载与门禁读同一份）。带功能开关的模块把自己的那一份放在自己的目录里、
+/// 在这里并进来——公开源码树里没有那个目录，也就没有那些文案（ADR-182）。
+pub(crate) fn ftl_sources(zh: bool) -> &'static [&'static str] {
+    const ZH: &[&str] = &[
+        ZH_CN_FTL,
+        #[cfg(feature = "voice-clone")]
+        include_str!("voice_clone/i18n/zh-CN.ftl"),
+    ];
+    const EN: &[&str] = &[
+        EN_US_FTL,
+        #[cfg(feature = "voice-clone")]
+        include_str!("voice_clone/i18n/en-US.ftl"),
+    ];
+    if zh {
+        ZH
+    } else {
+        EN
+    }
+}
+
 /// 把 `appearance.language` 的**设置值**解析为具体语言标签。
 ///
 /// **`system` 是设置值，不是语言标签**。它的含义是「跟随系统」，而解析系统语言这件事
@@ -76,20 +96,19 @@ impl BackendI18n {
     fn build_inner(language: String) -> BackendI18nInner {
         // 说明：入参是**具体语言标签**（`zh-CN` / `en-US`）。设置值 `system` 不得直接送进来，
         // 先过 [`resolve_language_setting`]——理由见那里。
-        let (resolved_language, resource) = if language.starts_with("zh") {
-            ("zh-CN".to_owned(), ZH_CN_FTL)
-        } else {
-            ("en-US".to_owned(), EN_US_FTL)
-        };
+        let zh = language.starts_with("zh");
+        let resolved_language = if zh { "zh-CN" } else { "en-US" }.to_owned();
         let langid: LanguageIdentifier = resolved_language
             .parse()
             .unwrap_or_else(|_| langid!("en-US"));
         let mut bundle = FluentBundle::new_concurrent(vec![langid]);
         // 关闭 Unicode 方向隔离标记：后端文案可能进日志/通知，避免出现不可见控制符。
         bundle.set_use_isolating(false);
-        if let Ok(resource) = FluentResource::try_new(resource.to_owned()) {
-            // 资源重复添加才会出错；内置单资源此处稳定成功。
-            let _ = bundle.add_resource(resource);
+        for source in ftl_sources(zh) {
+            if let Ok(resource) = FluentResource::try_new((*source).to_owned()) {
+                // 同一个 key 写进两份才会出错（两份 key 互不相交由下面的门禁守）。
+                let _ = bundle.add_resource(resource);
+            }
         }
         BackendI18nInner {
             language: resolved_language,
@@ -220,8 +239,11 @@ mod tests {
                 .map(|(id, _)| id.trim().to_owned())
                 .collect::<std::collections::BTreeSet<_>>()
         };
-        let zh = ids(ZH_CN_FTL);
-        let en = ids(EN_US_FTL);
+        let zh = ids(&ftl_sources(true).join("\n"));
+        let en = ids(&ftl_sources(false).join("\n"));
+        // 同一个 key 不许写进两份资源：后加的那份整份装不进 bundle。
+        let declared: usize = ftl_sources(true).iter().map(|src| ids(src).len()).sum();
+        assert_eq!(declared, zh.len(), "同一个 key 出现在了两份资源里");
         // 空集会让 assert_eq 恒真——解析器写坏时这条门禁会静默失效。
         assert!(zh.len() > 20, "zh-CN.ftl 解析出的 key 太少，解析口径坏了");
         let only_zh: Vec<_> = zh.difference(&en).collect();
@@ -243,7 +265,8 @@ mod tests {
     /// 一行残留了中文排版的英文串溜过去。
     #[test]
     fn the_english_bundle_contains_no_chinese() {
-        let offenders: Vec<&str> = EN_US_FTL
+        let english = ftl_sources(false).join("\n");
+        let offenders: Vec<&str> = english
             .lines()
             .map(str::trim_end)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -260,7 +283,7 @@ mod tests {
             .collect();
         // 空跑防护：解析口径坏掉时下面那条断言会恒真。
         assert!(
-            EN_US_FTL.lines().filter(|l| l.contains(" = ")).count() > 20,
+            english.lines().filter(|l| l.contains(" = ")).count() > 20,
             "en-US.ftl 解析出的行太少，判据在空跑"
         );
         assert!(

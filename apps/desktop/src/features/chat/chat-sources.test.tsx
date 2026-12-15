@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { isValidElement } from "react";
-import { chatSourcesLayout, citationTextRenderer, sourceHoverTitle } from "./ChatSources";
+import {
+  chatSourcesLayout,
+  citationTextRenderer,
+  semanticNoticeKey,
+  sourceHoverTitle,
+} from "./ChatSources";
 import type { RetrievalSourceDto } from "../../ipc/bindings";
 
 /** 取词桩：只回声 key 与参数，断言看的是「取了哪一句」而不是具体译文。 */
@@ -78,6 +83,8 @@ describe("chatSourcesLayout（PRD-16-011：归档重载必须恢复出处芯片�
       exclude_drafts: false,
       excluded: [],
       truncated: false,
+      semantic: "ready" as const,
+      failed: false,
     };
     expect(chatSourcesLayout(retrieval, [source(1, "甲")])).toEqual({
       transparency: true,
@@ -107,5 +114,19 @@ describe("「来自记录」标注（PRD-16-041 / ADR-086）", () => {
 
   it("知识态出处原样给摘录，不多说一个字", () => {
     expect(sourceHoverTitle(source(1, "定稿"), t)).toBe("定稿 的摘录");
+  });
+});
+
+describe("语义状态提示（PRD-16-029：降级要看得见）", () => {
+  it("正常与用户自己关掉时不提示", () => {
+    expect(semanticNoticeKey("ready")).toBeNull();
+    expect(semanticNoticeKey("disabled")).toBeNull();
+  });
+
+  it("没向量 / 没装模型 / 本次失败各给一句，不并成一个「不可用」", () => {
+    expect(semanticNoticeKey("no_vectors")).toBe("sources.semantic.no_vectors");
+    expect(semanticNoticeKey("not_installed")).toBe("sources.semantic.not_installed");
+    expect(semanticNoticeKey("query_failed")).toBe("sources.semantic.query_failed");
+    expect(semanticNoticeKey("building")).toBe("sources.semantic.building");
   });
 });

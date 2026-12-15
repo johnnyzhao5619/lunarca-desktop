@@ -10,6 +10,8 @@ pub mod arbiter;
 pub mod artifact_fetcher;
 /// 应用装配（ADR-037 后：单一构建的默认装配；`run_with` 仍供测试与嵌入方定制）。
 pub mod assembly;
+pub mod calendar;
+mod calendar_market;
 /// 云客户端装配与门控（ADR-037：未登录时零云网络行为）。
 pub mod cloud;
 /// 制品面工件下载适配器（云门控允许时由 [`cloud`] 委派）。
@@ -35,6 +37,7 @@ mod ipc_error_copy;
 mod knowledge_shadow;
 mod knowledge_source_grant;
 mod local_engine;
+mod log_redact;
 mod media_server;
 mod metrics;
 mod metrics_authorization;
@@ -60,6 +63,7 @@ pub mod tts;
 pub mod usage;
 mod vault_lists;
 mod vault_location;
+#[cfg(feature = "voice-clone")]
 pub mod voice_clone;
 pub mod voice_input;
 pub mod whisper_backend;
@@ -172,11 +176,8 @@ pub(crate) fn retitle_hud_windows(app: &tauri::AppHandle) {
             "window-title-teleprompter",
             "Lunarca 提词器",
         ),
-        (
-            voice_clone::TWIN_PANEL_LABEL,
-            "window-title-voice-clone-twin",
-            "Lunarca 会议分身",
-        ),
+        #[cfg(feature = "voice-clone")]
+        voice_clone::TWIN_PANEL_TITLE,
         (
             DESKTOP_LENS_WINDOW,
             "window-title-desktop-lens",
@@ -248,15 +249,6 @@ const TELEPROMPTER_GEOMETRY: HudWindowGeometry = HudWindowGeometry {
     initial_height: 520.0,
     min_width: 420.0,
     min_height: 260.0,
-};
-
-/// 会议分身浮窗（PRD-22-032）：当前稿、编辑框、「说出」「停止」、新稿计数与自动状态；会中放在屏幕
-/// 一角，不挡会议画面。
-const VOICE_CLONE_TWIN_GEOMETRY: HudWindowGeometry = HudWindowGeometry {
-    initial_width: 420.0,
-    initial_height: 300.0,
-    min_width: 360.0,
-    min_height: 220.0,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,10 +341,17 @@ fn teleprompter_keys_active(app: &tauri::AppHandle) -> bool {
 }
 
 /// 语音克隆此刻在不在可发声的模式里（试听开着或本场进行中）。
+#[cfg(feature = "voice-clone")]
 fn voice_clone_stop_active(app: &tauri::AppHandle) -> bool {
     use tauri::Manager as _;
     app.try_state::<voice_clone::VoiceCloneRuntime>()
         .is_some_and(|runtime| runtime.can_voice())
+}
+
+/// 公开快照没有语音克隆（ADR-182）：「停止说话」从不注册。
+#[cfg(not(feature = "voice-clone"))]
+fn voice_clone_stop_active(_app: &tauri::AppHandle) -> bool {
+    false
 }
 
 /// 浮窗开合或遥控模式改了：重注册全局键（录快捷键期间不动）。
@@ -888,6 +887,7 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
             });
         }
         GlobalShortcutAction::VoiceCloneStop => {
+            #[cfg(feature = "voice-clone")]
             if let Some(runtime) = app.try_state::<voice_clone::VoiceCloneRuntime>() {
                 runtime.stop_voicing();
             }
@@ -990,6 +990,14 @@ pub fn export_bindings() -> Result<(), Box<dyn std::error::Error>> {
     ));
     std::fs::write(BINDINGS_PATH, source)?;
     normalize_bindings(BINDINGS_PATH)?;
+    #[cfg(feature = "voice-clone")]
+    {
+        ipc::voice_clone_builder().export(
+            specta_typescript::Typescript::default(),
+            voice_clone::BINDINGS_PATH,
+        )?;
+        normalize_bindings(voice_clone::BINDINGS_PATH)?;
+    }
     std::fs::write(THEMES_CSS_PATH, luna_content_schema::builtin_stylesheet())?;
     Ok(())
 }
@@ -1066,12 +1074,24 @@ pub fn default_assembly() -> AppAssembly {
             cloud::notice_usage_alerts(app);
             return;
         }
+        // 又验过一份租约：语音克隆按账户落盘，供本机合成离线判定（ADR-186 ①）。不重装、不广播。
+        if change == luna_cloud::account::AccountChange::Lease {
+            #[cfg(feature = "voice-clone")]
+            voice_clone::lease_cache::on_lease(app);
+            return;
+        }
         // 「正在注销」变了（TDD-18 §4.4）：按账户落盘或清掉标记，再广播让界面重读。
         if change == luna_cloud::account::AccountChange::Erasure {
             account_erasure::on_changed(app);
             // 语音克隆的可用性也认它（注销中 → 引向注销进度）。
+            #[cfg(feature = "voice-clone")]
             if let Some(state) = app.try_state::<ipc::AppState>() {
                 voice_clone::refresh_after_app_change(app, &state);
+                // 进入注销：这个账户的本机参考与租约缓存当场删（ADR-186 ②）。
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    voice_clone::local_fallback::on_erasure(&app).await;
+                });
             }
             ipc::account::emit_account_changed(app);
             return;
@@ -1080,6 +1100,7 @@ pub fn default_assembly() -> AppAssembly {
             return;
         };
         if change == luna_cloud::account::AccountChange::Session {
+            calendar::schedule::account_changed(app, &state);
             cloud::reconfigure_cloud_stack(app, &state);
             // 同步绑定归账户（ADR-151 修订 2026-10-15）：换了账户当场按新账户重排、重发总览。
             sync_service::SyncService::account_changed(app);
@@ -1169,6 +1190,22 @@ pub fn default_assembly() -> AppAssembly {
             let _ = tauri_specta::Event::emit(&ipc::template_library::TemplateLibraryChanged, app);
         }
     });
+    let calendar_market = Arc::new(calendar_market::CalendarMarket::default());
+    let market_observer = Arc::clone(&calendar_market);
+    let calendar_cell = Arc::clone(&handle_cell);
+    let on_calendar_changed: luna_cloud::CalendarCatalogObserver =
+        Arc::new(move |profile, delivery| {
+            if let Some(publication) = calendar_market::publication(delivery) {
+                if !market_observer.observe(profile, &publication) {
+                    if let Some(app) = calendar_cell.get() {
+                        let _ = calendar::schedule::revoke(app);
+                    }
+                }
+            }
+            if let Some(app) = calendar_cell.get() {
+                ipc::apps::emit_apps_changed(app);
+            }
+        });
 
     // 「已连接」探针给 luna-cloud 的后台目录同步：只有已登录（且不在严格本地）时才自发拉
     // 目录——ADR-037 的零云网络不变量在未登录态原样成立。
@@ -1223,6 +1260,7 @@ pub fn default_assembly() -> AppAssembly {
                 // 会话被动失效的钩子要在 setup 里挂到云客户端上，而它在这个闭包里出生：
                 // 经 state 递过去，setup 那侧按类型取。
                 .manage(SessionLostHook(on_session_lost))
+                .manage(calendar_market)
                 .manage(cloud_artifact::CloudAddress(Arc::clone(&api_base_cell)))
                 .plugin(luna_cloud::init(luna_cloud::CloudHooks {
                     probe: strict_local_probe,
@@ -1230,6 +1268,7 @@ pub fn default_assembly() -> AppAssembly {
                     on_prompt_overlay,
                     on_themes_changed,
                     on_templates_changed,
+                    on_calendar_changed,
                     connected,
                     audience,
                     pick_export_destination,
@@ -1294,6 +1333,27 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
     }
 
     let builder = ipc::builder();
+    // 语音克隆的命令另有一个构建器（ADR-182）：按命令名前缀分派，其余走主构建器。
+    #[cfg(feature = "voice-clone")]
+    let voice_clone_builder = ipc::voice_clone_builder();
+    #[cfg(feature = "voice-clone")]
+    let invoke_handler = {
+        let main = builder.invoke_handler();
+        let voice_clone = voice_clone_builder.invoke_handler();
+        move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            if invoke
+                .message
+                .command()
+                .starts_with(voice_clone::COMMAND_PREFIX)
+            {
+                voice_clone(invoke)
+            } else {
+                main(invoke)
+            }
+        }
+    };
+    #[cfg(not(feature = "voice-clone"))]
+    let invoke_handler = builder.invoke_handler();
     let AppAssembly {
         plugins,
         extra_setup,
@@ -1347,8 +1407,19 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
     }
 
     tauri_builder
-        .invoke_handler(builder.invoke_handler())
+        .invoke_handler(invoke_handler)
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            platform::macos::screen_lock::install();
+            app.manage(calendar::CalendarStore::default());
+            if app
+                .try_state::<std::sync::Arc<calendar_market::CalendarMarket>>()
+                .is_none()
+            {
+                app.manage(std::sync::Arc::new(
+                    calendar_market::CalendarMarket::default(),
+                ));
+            }
             // 冷启动时间线（ADR-114 ①）：先于一切装配托管，后续里程碑都往这里打。
             let timeline =
                 startup::StartupTimeline::new(startup_origin, app.path().app_data_dir().ok());
@@ -1372,10 +1443,18 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             }
             // 命令 + 事件集合挂载到本 app 实例。
             builder.mount_events(app);
+            #[cfg(feature = "voice-clone")]
+            voice_clone_builder.mount_events(app);
             app.manage(notifications::NotificationCenter::new());
             // 语音克隆的单一所有者（准入、发声仲裁、收尾钩子）：先于云栈装配托管——启动那次
             // `reconfigure_cloud_stack` 就要把当前账户记进去。
+            #[cfg(feature = "voice-clone")]
             app.manage(voice_clone::VoiceCloneRuntime::new());
+            // 本机兜底的合成引擎（ADR-186）：同样先于云栈装配托管，装配要据它给路由本机腿。
+            #[cfg(feature = "voice-clone")]
+            voice_clone::local_fallback::manage_engine(app.handle());
+            #[cfg(feature = "voice-clone")]
+            voice_clone::local_switch::resume_after_launch(app.handle());
             // 「正在注销」的跨重启记忆（TDD-18 §4.4）：同样先于云栈装配托管。
             // 刚完成标识迁移：系统权限（麦克风、辅助功能、屏幕与系统声音）按应用标识记，换标识后要重新授权
             // ——预告这是升级的一次性代价，不让用户以为应用坏了（TDD-13 §5 ③）。只提示一次。
@@ -1472,64 +1551,11 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                     ipc::emit_local_knowledge_metrics_availability_changed(&app_for_metrics_status);
                 }),
             ));
-            // 语音克隆训练（TDD-18 §6.6）：与麦克风仲裁共用同一把；登记成收尾监听，停用、卸载、
-            // 换账户、严格本地与撤权都收回它。锁屏或休眠即停当前段。
-            let training = std::sync::Arc::new(voice_clone::training::TrainingController::new(
-                state.mic_handle(),
-            ));
-            app.manage(std::sync::Arc::clone(&training));
-            // 试听与「说过的话」（TDD-18 §6.3–6.7）：编排线程第一次用到时才起；收尾同样经监听收回。
-            app.manage(voice_clone::preview_runtime::PreviewController::new());
-            // 会议分身（TDD-18 §6.8）：同样第一次用到时才起编排线程，收尾经监听收回。
-            app.manage(voice_clone::twin_runtime::TwinController::new());
-            if let Some(runtime) = app.try_state::<voice_clone::VoiceCloneRuntime>() {
-                let on_teardown = std::sync::Arc::clone(&training);
-                runtime
-                    .add_teardown_listener(Box::new(move |reason| on_teardown.on_teardown(reason)));
-                let handle = app.handle().clone();
-                runtime.add_teardown_listener(Box::new(move |_| {
-                    if let Some(preview) =
-                        handle.try_state::<voice_clone::preview_runtime::PreviewController>()
-                    {
-                        preview.on_teardown();
-                    }
-                    if let Some(twin) =
-                        handle.try_state::<voice_clone::twin_runtime::TwinController>()
-                    {
-                        twin.on_teardown();
-                    }
-                }));
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let handle = app.handle().clone();
-                platform::macos::screen_lock::observe(move || {
-                    // 锁屏或休眠：试听与本场正在播的一句即停，本场退回半自动（TDD-18 §6.4 ②）。
-                    if let Some(preview) =
-                        handle.try_state::<voice_clone::preview_runtime::PreviewController>()
-                    {
-                        preview.on_locked();
-                    }
-                    if let Some(twin) =
-                        handle.try_state::<voice_clone::twin_runtime::TwinController>()
-                    {
-                        twin.on_locked();
-                    }
-                    if let Some(training) = handle
-                        .try_state::<std::sync::Arc<voice_clone::training::TrainingController>>()
-                    {
-                        if training.on_screen_locked() {
-                            if let Some(runtime) =
-                                handle.try_state::<voice_clone::VoiceCloneRuntime>()
-                            {
-                                runtime.set_training(false);
-                            }
-                            let _ = ipc::voice_clone_training_snapshot(&handle);
-                        }
-                    }
-                });
-            }
+            // 语音克隆的训练、试听与会议分身控制器及锁屏监听（TDD-18 §6.3–6.8）。
+            #[cfg(feature = "voice-clone")]
+            voice_clone::setup::manage_controllers(app, &state);
             app.manage(state);
+            refresh_tray_menu(app.handle());
             // 库还在 iCloud 上、这次启动没开：后台等它取回后自动打开（同样须在 `manage` 之后）。
             ipc::open_startup_vault_when_local(app.handle());
             // 随包推理引擎（ADR-143）：状态变化转发给前端；按已装 GGUF 编排一次——
@@ -1561,6 +1587,10 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             ipc::install_quick_note_service(app.handle());
             // 录音状态转移 → 全窗事件（B2 状态栏「录音中」/ H2 面板以控制器为准）。
             ipc::recording::install_recording_state_broadcast(app.handle());
+            calendar::schedule::install(app);
+            calendar::install_reminders(app);
+            // 记忆条目的重复与冲突（ADR-185 ⑩ D4）：后台常驻，条目变了且接着电源才用本机模型判一轮。
+            ipc::start_memory_pair_watch(app.handle().clone());
             // 路由策略预设（PRD-10-008）：启动按设置投影一次，之后随设置副作用热切换。
             if let Some(state) = app.try_state::<ipc::AppState>() {
                 ipc::apply_route_strategy(&state);
@@ -1694,7 +1724,8 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             #[cfg(target_os = "macos")]
             setup_live_caption_panel(app)?;
             setup_teleprompter_panel(app)?;
-            setup_voice_clone_twin_panel(app)?;
+            #[cfg(feature = "voice-clone")]
+            voice_clone::panel::setup(app)?;
             // 全局快捷键：**设置驱动**注册（语音输入 / 快捷对话 / 录音切换 / 弹窗备用键），
             // 键位事实源 = `luna-config` 注册表/用户设置（默认 TDD-05 §3）；改键即经
             // `set_setting`→`reregister_global_shortcuts` 重注册（PRD-09-001），不再硬编码。
@@ -1850,13 +1881,7 @@ fn setup_tray_icon(app: &mut tauri::App) -> tauri::Result<()> {
     use tauri::tray::TrayIconBuilder;
     use tauri::Manager as _;
 
-    // 托盘右键菜单：各功能快捷启动 + 退出（PRD-04-043 常驻入口；native 菜单文案走后端 i18n）。
-    let tr = |key: &str, fallback: &str| -> String {
-        app.state::<std::sync::Arc<i18n::BackendI18n>>()
-            .translate(key)
-            .unwrap_or_else(|| fallback.to_owned())
-    };
-    let menu = tray_menu(app, &tr)?;
+    let menu = tray_menu(app.handle())?;
 
     let tray = TrayIconBuilder::with_id("main")
         .icon(luna_tray_icon()?)
@@ -1884,15 +1909,17 @@ fn setup_tray_icon(app: &mut tauri::App) -> tauri::Result<()> {
 }
 
 /// 构造托盘菜单（快捷启动各功能 + 退出）。id 与 [`handle_tray_menu`] 分派一一对应。
-fn tray_menu(
-    app: &tauri::App,
-    tr: &dyn Fn(&str, &str) -> String,
-) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::Manager as _;
     let item = |id: &str, key: &str, fallback: &str| -> tauri::Result<MenuItem<tauri::Wry>> {
-        MenuItem::with_id(app, id, tr(key, fallback), true, None::<&str>)
+        let title = app
+            .state::<std::sync::Arc<i18n::BackendI18n>>()
+            .translate(key)
+            .unwrap_or_else(|| fallback.to_owned());
+        MenuItem::with_id(app, id, title, true, None::<&str>)
     };
-    Menu::with_items(
+    let menu = Menu::with_items(
         app,
         &[
             &item("tray_show_main", "tray:show_main", "打开 Lunarca 主窗口")?,
@@ -1908,10 +1935,28 @@ fn tray_menu(
             &item("tray_quick_chat", "tray:quick_chat", "AI 对话")?,
             &item("tray_recording", "tray:recording", "开始录音")?,
             &item("tray_live_caption", "tray:live_caption", "实时字幕")?,
-            &PredefinedMenuItem::separator(app)?,
-            &item("tray_quit", "tray:quit", "退出 Lunarca")?,
         ],
-    )
+    )?;
+    if app
+        .try_state::<ipc::AppState>()
+        .is_some_and(|state| ipc::apps::require_app(app, &state, "calendar").is_ok())
+    {
+        menu.append(&item("tray_calendar", "tray:calendar", "日历")?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&item("tray_quit", "tray:quit", "退出 Lunarca")?)?;
+    Ok(menu)
+}
+
+pub(crate) fn refresh_tray_menu(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id("main") {
+            if let Ok(menu) = tray_menu(&handle) {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
+    });
 }
 
 /// 分派托盘菜单点击（各功能唤起走与全局热键相同的常驻面板；退出走 `AppHandle::exit`）。
@@ -1938,10 +1983,13 @@ fn handle_tray_menu(app: &tauri::AppHandle, id: &str) {
         }
         "tray_quick_chat" => show_quick_chat_panel(app),
         "tray_recording" => {
-            show_recording_hud(app);
+            let _ = ipc::recording::recording_show_hud(app.clone());
         }
         "tray_live_caption" => {
             show_live_caption(app);
+        }
+        "tray_calendar" => {
+            let _ = calendar::open_window(app, &app.state::<ipc::AppState>(), None);
         }
         // 退出：唯一的显式退出路径（红叉被拦截为 hide；托盘常驻后台）。exit 触发正常清理。
         "tray_quit" => app.exit(0),
@@ -2012,11 +2060,11 @@ fn setup_main_window(app: &mut tauri::App) -> tauri::Result<()> {
     let app_for_fallback = app.handle().clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(4));
-        if let Some(main) = app_for_fallback.get_webview_window("main") {
-            if !main.is_visible().unwrap_or(true) {
-                eprintln!("[startup] 前端 4s 内未报首帧，按兜底显示主窗");
-                show_main_window(&app_for_fallback);
-            }
+        if app_for_fallback
+            .state::<startup::StartupTimeline>()
+            .claim_initial_show()
+        {
+            show_main_window(&app_for_fallback);
         }
     });
     Ok(())
@@ -2026,6 +2074,7 @@ fn setup_main_window(app: &mut tauri::App) -> tauri::Result<()> {
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     use tauri::Manager as _;
     if let Some(main) = app.get_webview_window("main") {
+        app.state::<startup::StartupTimeline>().claim_initial_show();
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
@@ -3382,93 +3431,6 @@ fn position_teleprompter_window(win: &tauri::WebviewWindow) {
     let height = i32::try_from(m_size.height).unwrap_or(i32::MAX);
     let own_width = i32::try_from(size.width).unwrap_or(0);
     let x = m_pos.x + (width - own_width).max(0) / 2;
-    let y = m_pos.y + height / 10;
-    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-}
-
-/// 会议分身浮窗（PRD-22-032）：预热即转换、只隐藏不关闭。可输入的非激活面板——点「说出」「停止」
-/// 不抢会议软件的焦点；点进编辑框才成为 key window（`enable_input_mode_focus`），编辑期让输入法
-/// 候选窗（前端经 `panel_text_editing` 上报）。
-fn setup_voice_clone_twin_panel(app: &mut tauri::App) -> tauri::Result<()> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
-
-    let panel = WebviewWindowBuilder::new(
-        app,
-        voice_clone::TWIN_PANEL_LABEL,
-        WebviewUrl::App("index.html".into()),
-    )
-    .title(hud_window_title(
-        &*app,
-        "window-title-voice-clone-twin",
-        "Lunarca 会议分身",
-    ))
-    .inner_size(
-        VOICE_CLONE_TWIN_GEOMETRY.initial_width,
-        VOICE_CLONE_TWIN_GEOMETRY.initial_height,
-    )
-    .min_inner_size(
-        VOICE_CLONE_TWIN_GEOMETRY.min_width,
-        VOICE_CLONE_TWIN_GEOMETRY.min_height,
-    )
-    .resizable(true)
-    .hud_chrome()
-    .non_activating()
-    .visible(false)
-    .build()?;
-
-    #[cfg(target_os = "windows")]
-    install_windows_panel(&panel);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = panel;
-    #[cfg(target_os = "macos")]
-    match panel.ns_window() {
-        Ok(ns_window) => unsafe {
-            platform::macos::convert_to_nonactivating_panel(ns_window);
-            platform::macos::enable_input_mode_focus(ns_window);
-        },
-        Err(e) => eprintln!("[voice-clone] 取会议分身浮窗 ns_window 失败：{e}（无法转面板）"),
-    }
-    Ok(())
-}
-
-/// 会议分身浮窗本次运行里摆过位置没有：第一次显示放到屏幕右上角，之后留在用户拖到的地方。
-static VOICE_CLONE_TWIN_PLACED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// 显示会议分身浮窗（不夺焦）。
-pub(crate) fn show_voice_clone_twin_panel(app: &tauri::AppHandle) -> bool {
-    use tauri::Manager as _;
-    let Some(win) = app.get_webview_window(voice_clone::TWIN_PANEL_LABEL) else {
-        return false;
-    };
-    if !VOICE_CLONE_TWIN_PLACED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        position_voice_clone_twin_panel(&win);
-    }
-    win.show().is_ok()
-}
-
-/// 收起会议分身浮窗（面板绝不 close，见 `desktop_note.rs`）。
-pub(crate) fn hide_voice_clone_twin_panel(app: &tauri::AppHandle) {
-    use tauri::Manager as _;
-    if let Some(win) = app.get_webview_window(voice_clone::TWIN_PANEL_LABEL) {
-        let _ = win.hide();
-    }
-}
-
-/// 屏幕右上角，留出菜单栏下方与右边一段距离。
-fn position_voice_clone_twin_panel(win: &tauri::WebviewWindow) {
-    let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) else {
-        return;
-    };
-    let Ok(size) = win.outer_size() else {
-        return;
-    };
-    let (m_pos, m_size) = (monitor.position(), monitor.size());
-    let width = i32::try_from(m_size.width).unwrap_or(i32::MAX);
-    let height = i32::try_from(m_size.height).unwrap_or(i32::MAX);
-    let own_width = i32::try_from(size.width).unwrap_or(0);
-    let margin = width / 40;
-    let x = m_pos.x + (width - own_width - margin).max(0);
     let y = m_pos.y + height / 10;
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 }

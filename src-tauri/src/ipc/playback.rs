@@ -757,10 +757,14 @@ pub(crate) async fn export_transcripts(
                         ),
                         text,
                     )),
-                    // 无转写段 / 读取失败：跳过该篇，其余照常导出（脱敏日志仅路径与错误）。
+                    // 无转写段 / 读取失败：跳过该篇，其余照常导出（脱敏日志仅路径短标识与错误）。
                     Ok(None) => None,
                     Err(e) => {
-                        eprintln!("[export] 跳过一篇（{note_rel}）：{e}");
+                        eprintln!(
+                            "[export] 跳过一篇（{}）：{}",
+                            crate::log_redact::path_tag(note_rel),
+                            e.split(':').next().unwrap_or_default()
+                        );
                         None
                     }
                 }
@@ -783,7 +787,7 @@ pub(crate) async fn export_transcripts(
         let dest = unique_export_path(&dir, &stem, ext);
         match std::fs::write(&dest, text) {
             Ok(()) => written += 1,
-            Err(e) => eprintln!("[export] 写出失败（{}）：{e}", dest.display()),
+            Err(e) => eprintln!("[export] 写出失败：{e}"),
         }
     }
     if written == 0 {
@@ -917,7 +921,7 @@ pub(crate) async fn export_notes_text(
         let dest = unique_export_path(&dir, &stem, ext);
         match std::fs::write(&dest, text) {
             Ok(()) => written += 1,
-            Err(e) => eprintln!("[export] 写出失败（{}）：{e}", dest.display()),
+            Err(e) => eprintln!("[export] 写出失败：{e}"),
         }
     }
     if written == 0 {

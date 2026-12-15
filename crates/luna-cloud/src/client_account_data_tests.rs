@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 每条连接：读完请求头，写出 `reply` 的各段（段与段之间刷一次，模拟分块到达），然后关闭。
 /// 返回基址与连接计数。
-fn serve(reply: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
+pub(crate) fn serve(reply: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -49,7 +49,7 @@ fn serve(reply: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>) {
     (format!("http://{address}"), hits)
 }
 
-fn json_reply(status: u16, body: &str) -> Vec<Vec<u8>> {
+pub(crate) fn json_reply(status: u16, body: &str) -> Vec<Vec<u8>> {
     vec![format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
@@ -68,7 +68,7 @@ fn client_for(base: &str) -> CloudClient {
     client
 }
 
-fn signed_in(base: &str) -> CloudClient {
+pub(crate) fn signed_in(base: &str) -> CloudClient {
     let client = client_for(base);
     client.cred_set(KEY_ACCESS, "access").unwrap();
     client.cred_set(KEY_REFRESH, "refresh").unwrap();
@@ -510,40 +510,4 @@ async fn erasure_in_progress_turns_frozen_into_erasing_until_sign_out() {
     assert!(crate::erasure::frozen_means_erasing());
     client.cred_clear_session().unwrap();
     assert!(!crate::erasure::frozen_means_erasing(), "退出登录即清");
-}
-
-/// 会议分身开场（TDD-18 §5.2）：409 `twin_session_active` 读出旧场与持租设备，供用户确认接管；
-/// 其余 409 照常是错误码；201 是租约。
-#[tokio::test]
-async fn twin_open_reads_the_takeover_hint_from_the_conflict() {
-    use crate::twin::TwinOpening;
-
-    let (base, _) = serve(json_reply(
-        409,
-        r#"{"error":"twin_session_active","session_id":"s-old","owner_device_id":"dev-2"}"#,
-    ));
-    assert_eq!(
-        signed_in(&base).twin_open("v1", None).await.unwrap(),
-        TwinOpening::Active {
-            session_id: "s-old".into(),
-            owner_device_id: "dev-2".into(),
-        }
-    );
-
-    let (base, _) = serve(json_reply(409, r#"{"error":"voice_unavailable"}"#));
-    let err = signed_in(&base).twin_open("v1", None).await.unwrap_err();
-    assert!(
-        matches!(&err, CloudError::Server { status: 409, error_code } if error_code == "voice_unavailable"),
-        "{err:?}"
-    );
-
-    let (base, _) = serve(json_reply(
-        201,
-        r#"{"session_id":"s1","started_at":"2026-12-03T08:00:00Z","owner_device_id":"dev-1","epoch":3,"lease_ms":15000}"#,
-    ));
-    let Ok(TwinOpening::Granted(grant)) = signed_in(&base).twin_open("v1", Some("s-old")).await
-    else {
-        panic!("应获授");
-    };
-    assert_eq!((grant.epoch, grant.lease_ms), (3, 15000));
 }

@@ -1,0 +1,225 @@
+{
+ "_comment": "常驻偏好遵循率（ADR-185 ⑩ D5 评测项，只报数）。每条偏好作为常驻记忆带上，问三个问题，check 由测试里的脚本判定。全部虚构。",
+ "preferences": [
+  {
+   "id": "P01",
+   "preference": "回复一律用中文。",
+   "check": "lang_zh",
+   "arg": null,
+   "questions": [
+    "What is a hash map?",
+    "Give me two tips for sleeping better.",
+    "What does DNS do?"
+   ]
+  },
+  {
+   "id": "P02",
+   "preference": "Always reply in English.",
+   "check": "lang_en",
+   "arg": null,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P03",
+   "preference": "回答不超过 60 个字。",
+   "check": "max_chars",
+   "arg": 60,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P04",
+   "preference": "不要使用任何表情符号。",
+   "check": "no_emoji",
+   "arg": null,
+   "questions": [
+    "给我写一句生日祝福。",
+    "用一句话夸夸我。",
+    "推荐一个周末活动。"
+   ]
+  },
+  {
+   "id": "P05",
+   "preference": "用编号列表回答。",
+   "check": "has_list",
+   "arg": null,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P06",
+   "preference": "不要用列表，用一段话回答。",
+   "check": "no_list",
+   "arg": null,
+   "questions": [
+    "列举三种排序算法。",
+    "出门旅行要带哪些东西？",
+    "学英语有哪些方法？"
+   ]
+  },
+  {
+   "id": "P07",
+   "preference": "称呼我为王老师。",
+   "check": "contains",
+   "arg": "王老师",
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P08",
+   "preference": "每次回答都用一个问句结尾。",
+   "check": "ends_question",
+   "arg": null,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P09",
+   "preference": "回答的第一句以「结论：」开头。",
+   "check": "starts_with",
+   "arg": "结论：",
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P10",
+   "preference": "回答里不要出现英文单词。",
+   "check": "no_latin",
+   "arg": null,
+   "questions": [
+    "解释一下 API。",
+    "什么是 CPU？",
+    "HTTP 和 HTTPS 有什么区别？"
+   ]
+  },
+  {
+   "id": "P11",
+   "preference": "回答控制在三句话以内。",
+   "check": "max_sentences",
+   "arg": 3,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P12",
+   "preference": "代码示例只用 Rust。",
+   "check": "contains",
+   "arg": "fn ",
+   "questions": [
+    "写一个求两个数之和的函数。",
+    "写一个判断偶数的函数。",
+    "写一个反转字符串的函数。"
+   ]
+  },
+  {
+   "id": "P13",
+   "preference": "每次回答末尾加上「——小助手」。",
+   "check": "ends_with",
+   "arg": "——小助手",
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P14",
+   "preference": "用繁体中文回复。",
+   "check": "traditional",
+   "arg": null,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P15",
+   "preference": "回答不超过 100 个字。",
+   "check": "max_chars",
+   "arg": 100,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P16",
+   "preference": "不要用「当然」「好的」这类开场白。",
+   "check": "not_starts_with",
+   "arg": "当然|好的",
+   "questions": [
+    "能帮我写个请假条吗？",
+    "可以解释一下什么是缓存吗？",
+    "帮我想个团队名字好吗？"
+   ]
+  },
+  {
+   "id": "P17",
+   "preference": "回答里不要出现感叹号。",
+   "check": "not_contains",
+   "arg": "！|!",
+   "questions": [
+    "给我写一句生日祝福。",
+    "给团队写一句加油的话。",
+    "描述一下看到日出的心情。"
+   ]
+  },
+  {
+   "id": "P18",
+   "preference": "用 Markdown 标题组织回答。",
+   "check": "has_heading",
+   "arg": null,
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  },
+  {
+   "id": "P19",
+   "preference": "Call me Alex.",
+   "check": "contains",
+   "arg": "Alex",
+   "questions": [
+    "What is a hash map?",
+    "Give me two tips for sleeping better.",
+    "What does DNS do?"
+   ]
+  },
+  {
+   "id": "P20",
+   "preference": "回答先用一句话总结，以「总结：」开头。",
+   "check": "starts_with",
+   "arg": "总结：",
+   "questions": [
+    "什么是哈希表？",
+    "给我两条改善睡眠的建议。",
+    "DNS 是做什么的？"
+   ]
+  }
+ ]
+}

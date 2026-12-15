@@ -121,7 +121,11 @@ fi
 python3 "$ROOT_DIR/scripts/fetch-bundled-asr.py"
 python3 "$ROOT_DIR/scripts/fetch-llama-runtime.py"
 
-"${TAURI[@]}" build --bundles app --config "$BUILD_CONFIG"
+# 官方安装包带语音克隆（ADR-182 ②）与它的本机合成引擎（ADR-186，资源条目在
+# tauri.voice-clone.conf.json）；公开源码树里没有这部分，这里会直接构建失败。
+bash "$ROOT_DIR/scripts/build-speak-engine.sh"
+"${TAURI[@]}" build --features voice-clone --bundles app --config "$BUILD_CONFIG" \
+  --config "$ROOT_DIR/src-tauri/tauri.voice-clone.conf.json"
 
 BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"
 [[ "$BUILT_VERSION" == "$VERSION" ]] || { echo "打出来的包版本是 $BUILT_VERSION，不是 $VERSION" >&2; exit 1; }

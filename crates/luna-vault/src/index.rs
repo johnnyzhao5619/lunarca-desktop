@@ -23,7 +23,7 @@ use rusqlite::{
 /// 连接级 SQLite 函数调用 [`crate::is_ingest_candidate`]；各查询只保留这一段调用。
 /// 要求表别名为 `n`，并传入派生索引已有的类型、成熟度、产物身份和正文长度事实。
 pub(crate) const INGEST_CANDIDATE_SQL: &str =
-    "luna_ingest_candidate(n.path, n.type, n.stage, n.is_topic, n.is_knowledge_map, n.body_chars) = 1";
+    "luna_ingest_candidate(n.path, n.type, n.stage, n.is_topic, n.is_knowledge_map, n.is_memory, n.is_entity, n.body_chars) = 1";
 use serde::Serialize;
 
 /// 内置 schema 版本：变更即触发全库重建（派生可重建，无迁移链，§3）。
@@ -54,7 +54,14 @@ use serde::Serialize;
 //     UNINDEXED 列，此前按它删除是全表扫描——重索引一篇就扫一遍整个全文索引，首次接入、
 //     改名改写引用方、重建索引都随篇数平方增长（5 万篇改名 27.7 s）。改按行号删。升版本会
 //     整库重建并清掉语义向量（万片约 40 分钟后台重算），用户 2026-10-05 裁决接受。
-const SCHEMA_VERSION: i64 = 16;
+// v17：记忆页（ADR-185）。`notes.is_memory` 标出记忆页，`memory_items` 是它的条目投影；
+//     页面文件是唯一事实源，删表重建结果相同。
+// v18：记忆用量信号（ADR-185 ⑬）`memory_usage` + 计数起点 `memory_usage_since`。不从文件算得出，
+//     但只是体检建议的时机：随重建清零正是约定。
+// v19：记忆条目两两判定（ADR-185 ⑩ D4）`memory_pairs`：本机模型判过的同节条目对，按两条的指纹
+//     记，判过的不再判；随重建清零只是多判一轮。
+// v20：实体页（ADR-185 ⑩ D6）`notes.is_entity`：从记忆页拆出的人物 / 项目页不作主题来源、不打标。
+const SCHEMA_VERSION: i64 = 20;
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE notes (
@@ -71,6 +78,10 @@ CREATE TABLE notes (
     is_topic INTEGER NOT NULL DEFAULT 0,
     -- 这是不是知识地图（`luna.knowledge_map`）。独立列保证唯一性检查与文件树标识 O(1)。
     is_knowledge_map INTEGER NOT NULL DEFAULT 0,
+    -- 这是不是记忆页（`luna.memory`，与主题页 / 知识地图互斥）。多页时只认路径最小的那一页。
+    is_memory INTEGER NOT NULL DEFAULT 0,
+    -- 这是不是实体页（`luna.entity`，从记忆页「人与项目」拆出）：不作主题来源、不打 AI 标签。
+    is_entity INTEGER NOT NULL DEFAULT 0,
     -- **正文**字符数（不含 frontmatter）。空页体检按它判定——否则要么读全文（几千篇即秒级，
     -- 而 T0 承诺毫秒级），要么去扫 fts 的内容列（拿全文检索索引当长度统计用）。
     body_chars INTEGER NOT NULL DEFAULT 0,
@@ -124,6 +135,33 @@ CREATE TABLE topic_citation_dependencies (
     PRIMARY KEY (topic_path, citation_id)
 );
 CREATE INDEX idx_topic_citation_source ON topic_citation_dependencies(source_path, topic_path, citation_id);
+-- 记忆页条目（ADR-185，TDD-06 §3.10.2）；格式坏的声明块不进这里。
+CREATE TABLE memory_items (
+    id           TEXT NOT NULL,
+    note_path    TEXT NOT NULL,
+    section      TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    source_path  TEXT,
+    confirmed_ms INTEGER NOT NULL,
+    ordinal      INTEGER NOT NULL,
+    PRIMARY KEY (note_path, id)
+);
+-- 记忆用量信号（ADR-185 ⑬，TDD-06 §3.10.4）：只在真正发出请求时记，不同步、随重建清零。
+CREATE TABLE memory_usage (
+    id                TEXT PRIMARY KEY,
+    last_used_ms      INTEGER,
+    use_count        INTEGER NOT NULL DEFAULT 0,
+    last_dropped_ms INTEGER
+);
+-- 计数起点：建表或清零的时刻（恒一行，由 `rebuild_schema` / `clear` 写入）。「长期没用到」从它与确认时间里较晚的那个算起。
+CREATE TABLE memory_usage_since (started_ms INTEGER NOT NULL);
+-- 记忆条目两两判定（ADR-185 ⑩ D4，TDD-06 §3.10.5）：a < b 是两条的 `pair_fingerprint`，verdict 为 same | conflict | unrelated。
+CREATE TABLE memory_pairs (
+    a       TEXT NOT NULL,
+    b       TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    PRIMARY KEY (a, b)
+);
 CREATE TABLE tags (
     note_path TEXT NOT NULL,
     tag       TEXT NOT NULL,
@@ -816,6 +854,16 @@ pub struct TopicCitationDependency {
 }
 
 impl Index {
+    pub(crate) fn recording_fingerprints(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, hash FROM notes WHERE type='recording' ORDER BY coalesce(created_ms,modified),path"
+        ).map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(map_sqlite)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_sqlite)
+    }
+
     /// 打开（或新建）磁盘索引；`user_version` 落后于内置版本则整库重建（自愈）。
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let conn = Connection::open(path).map_err(map_sqlite)?;
@@ -881,7 +929,7 @@ impl Index {
     fn register_functions(conn: &Connection) -> Result<()> {
         conn.create_scalar_function(
             "luna_ingest_candidate",
-            6,
+            8,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
             |ctx| {
                 let path: String = ctx.get(0)?;
@@ -889,13 +937,17 @@ impl Index {
                 let stage: Option<String> = ctx.get(2)?;
                 let is_topic: i64 = ctx.get(3)?;
                 let is_knowledge_map: i64 = ctx.get(4)?;
-                let body_chars: i64 = ctx.get(5)?;
+                // 记忆页（ADR-185）与主题页、地图同属聚合页：它是用户的个人资料，不作主题来源。
+                let is_memory: i64 = ctx.get(5)?;
+                // 从记忆页拆出的实体页同属个人资料（ADR-185 ⑩ D6）。
+                let is_entity: i64 = ctx.get(6)?;
+                let body_chars: i64 = ctx.get(7)?;
                 let eligible = NoteType::from_key(&note_type).is_some_and(|note_type| {
                     crate::is_ingest_candidate(
                         path.to_ascii_lowercase().ends_with(".md"),
                         note_type,
                         NoteStage::from_index_row(note_type, stage.is_some()),
-                        is_topic != 0 || is_knowledge_map != 0,
+                        is_topic != 0 || is_knowledge_map != 0 || is_memory != 0 || is_entity != 0,
                         body_chars > 0,
                     )
                 });
@@ -943,6 +995,7 @@ impl Index {
                 drop(&name)?;
             }
             conn.execute_batch(SCHEMA_SQL).map_err(map_sqlite)?;
+            Self::restart_memory_usage(conn)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(map_sqlite)
         })();
@@ -1017,10 +1070,24 @@ impl Index {
         self.conn
             .execute_batch(
                 "DELETE FROM notes; DELETE FROM media; DELETE FROM segments;
-                 DELETE FROM links; DELETE FROM topic_citation_dependencies;
+                 DELETE FROM links; DELETE FROM topic_citation_dependencies; DELETE FROM memory_items;
+                 DELETE FROM memory_usage; DELETE FROM memory_pairs;
                  DELETE FROM tags; DELETE FROM aliases; DELETE FROM ai_tags_suppressed; DELETE FROM fts;",
             )
-            .map_err(map_sqlite)
+            .map_err(map_sqlite)?;
+        Self::restart_memory_usage(&self.conn)
+    }
+
+    /// 用量信号的计数起点重设为此刻（ADR-185 ⑬）：重建与清缓存后的条目在 90 天内不算「长期没用到」。
+    fn restart_memory_usage(conn: &Connection) -> Result<()> {
+        conn.execute_batch("DELETE FROM memory_usage_since")
+            .map_err(map_sqlite)?;
+        conn.execute(
+            "INSERT INTO memory_usage_since(started_ms) VALUES (?1)",
+            params![chrono::Utc::now().timestamp_millis()],
+        )
+        .map(|_| ())
+        .map_err(map_sqlite)
     }
 
     /// 用随库权威清单覆盖忽略副本，并双向搬行：新忽略的 AI 标签从 `tags` 压下，恢复的从压下表
@@ -1132,6 +1199,8 @@ impl Index {
 
     fn index_note_inner(&self, rel_path: &str, content: &str, modified_ms: i64) -> Result<()> {
         let meta = read_luna(content);
+        let is_memory = crate::memory::is_memory_page(&meta);
+        let is_entity = crate::memory::is_entity_page(&meta);
         let title = title_of(rel_path);
         let hash = ContentHash::of(content.as_bytes());
         let cleaned = clean_for_fts(content);
@@ -1152,8 +1221,8 @@ impl Index {
             .execute(
                 "INSERT INTO notes(path, title, type, created, modified, hash, topic_src,
                                    is_topic, is_knowledge_map, body_chars, distill_note, stage,
-                                   refined_at, created_ms, fts_rowid)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                   refined_at, created_ms, fts_rowid, is_memory, is_entity)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     rel_path,
                     title,
@@ -1171,6 +1240,8 @@ impl Index {
                     meta.refined_at,
                     created_ms_of(meta.created.as_deref()),
                     fts_rowid,
+                    i64::from(is_memory),
+                    i64::from(is_entity),
                 ],
             )
             .map_err(map_sqlite)?;
@@ -1247,6 +1318,29 @@ impl Index {
             }
         }
 
+        if is_memory {
+            let page = crate::memory::parse_memory_page(rel_path, content);
+            for (ordinal, item) in page.items.iter().enumerate() {
+                self.conn
+                    .execute(
+                        "INSERT INTO memory_items(id, note_path, section, text, source_path,
+                                                  confirmed_ms, ordinal)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            item.id,
+                            rel_path,
+                            item.section.key(),
+                            item.text,
+                            item.source_path,
+                            // 手写条目没有自己的时刻，以页面修改时间计「最近确认」。
+                            item.confirmed_ms.unwrap_or(modified_ms),
+                            ordinal as i64,
+                        ],
+                    )
+                    .map_err(map_sqlite)?;
+            }
+        }
+
         for m in &meta.media {
             self.conn
                 .execute(
@@ -1282,6 +1376,7 @@ impl Index {
         tx("DELETE FROM ai_tags_suppressed WHERE note_path = ?1")?;
         tx("DELETE FROM links WHERE src_path = ?1")?;
         tx("DELETE FROM topic_citation_dependencies WHERE topic_path = ?1")?;
+        tx("DELETE FROM memory_items WHERE note_path = ?1")?;
         // 该笔记的 media → 其 segments 一并清。
         self.conn
             .execute(
@@ -1588,6 +1683,28 @@ impl Index {
             .map_err(map_sqlite)
     }
 
+    /// 库里有没有运行时身份以 `prefix` 开头的向量（按产出方分辨向量空间，如服务端建的那一批）。
+    pub fn has_embeddings_with_digest_prefix(&self, prefix: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM embeddings
+                               WHERE substr(runtime_digest, 1, length(?1)) = ?1)",
+                params![prefix],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(map_sqlite)
+    }
+
+    /// 删掉运行时身份以 `prefix` 开头的全部向量。返回删掉的行数。
+    pub fn delete_embeddings_with_digest_prefix(&self, prefix: &str) -> Result<usize> {
+        self.conn
+            .execute(
+                "DELETE FROM embeddings WHERE substr(runtime_digest, 1, length(?1)) = ?1",
+                params![prefix],
+            )
+            .map_err(map_sqlite)
+    }
+
     /// 一篇笔记**真的不在了**（删除或移动走）：连同不属于投影的派生物一起忘掉。
     ///
     /// 与 [`Index::remove_note`] 分开的理由见后者的注释——重索引也走 `remove_note`，
@@ -1624,6 +1741,10 @@ impl Index {
             under("topic_path")
         ))?;
         tx(format!(
+            "DELETE FROM memory_items WHERE {}",
+            under("note_path")
+        ))?;
+        tx(format!(
             "DELETE FROM segments WHERE media_path IN (SELECT path FROM media WHERE {})",
             under("note_path")
         ))?;
@@ -1646,7 +1767,7 @@ impl Index {
                 .conn
                 .prepare(
                     "SELECT path, title, type, is_topic, is_knowledge_map, body_chars, modified,
-                            stage
+                            stage, is_memory, is_entity
                      FROM notes
                      ORDER BY path",
                 )
@@ -1662,6 +1783,8 @@ impl Index {
                         body_chars: u32::try_from(r.get::<_, i64>(5)?).unwrap_or(u32::MAX),
                         modified_ms: r.get(6)?,
                         draft: row_draft(r.get(7)?),
+                        is_memory: r.get::<_, i64>(8)? != 0,
+                        is_entity: r.get::<_, i64>(9)? != 0,
                     })
                 })
                 .map_err(map_sqlite)?;
@@ -1730,6 +1853,14 @@ impl Index {
             // 「现在几点」同理不属于索引层：`0` 让所有笔记看起来来自未来，于是待沉淀
             // 积压不报——忘了覆盖的后果是少报一条，不是凭空催人。
             now_ms: 0,
+            memory_pages: self.memory_pages()?,
+            // 坏块的行号要读文件，由 `Vault::checkup_t0` 补上。
+            memory_malformed_lines: Vec::new(),
+            memory_items: Vec::new(),
+            memory_usage: self.memory_usage()?,
+            memory_pairs: self.memory_pairs()?,
+            // 设备档位在应用层探测，由 `Vault::checkup_t0` 的调用方给。
+            memory_resident_cap: 0,
         })
     }
 
@@ -2018,9 +2149,32 @@ impl Index {
         query: &luna_sync_core::search::SearchQuery,
         limit: usize,
     ) -> Result<Vec<NoteListEntry>> {
+        self.candidates(query, limit, false)
+    }
+
+    /// 问答 / 对话取材的候选：同一粗筛，但 trigram 命中按 bm25 相关度排。每个探测词封顶
+    /// [`crate::retrieve::CANDIDATES_PER_TERM`] 篇，按修改时间排会让「词出现得最多、但不是
+    /// 最近改过」的那篇排不进来（评审 2026-12-08）。搜索视图要的是时间序，仍走
+    /// [`Self::search_candidates`]。两字词的 LIKE 兜底没有 bm25，照旧按修改时间。
+    pub fn relevance_candidates(
+        &self,
+        query: &luna_sync_core::search::SearchQuery,
+        limit: usize,
+    ) -> Result<Vec<NoteListEntry>> {
+        self.candidates(query, limit, true)
+    }
+
+    fn candidates(
+        &self,
+        query: &luna_sync_core::search::SearchQuery,
+        limit: usize,
+        by_relevance: bool,
+    ) -> Result<Vec<NoteListEntry>> {
         let mut binds: Vec<String> = Vec::new();
+        let mut ranked = false;
         let mut sql = match query.narrowing_term() {
             Some(term) if term.chars().count() >= 3 => {
+                ranked = by_relevance;
                 binds.push(format!("\"{}\"", term.replace('"', "")));
                 String::from(
                     "SELECT n.path, n.title, n.modified, n.type, n.stage FROM fts \
@@ -2044,7 +2198,11 @@ impl Index {
         for filter in &query.filters {
             append_search_filter(&mut sql, &mut binds, filter);
         }
-        sql.push_str(" ORDER BY n.modified DESC LIMIT ?");
+        sql.push_str(if ranked {
+            " ORDER BY bm25(fts), n.modified DESC LIMIT ?"
+        } else {
+            " ORDER BY n.modified DESC LIMIT ?"
+        });
         sql.push_str(&(binds.len() + 1).to_string());
         binds.push(limit.to_string());
 
@@ -2206,11 +2364,11 @@ impl Index {
     /// 只回**原始分组**，不在这里合成「知识 vs 资料」两个数——那条线的判据是
     /// [`crate::NoteType::is_source_material`]，它已经存在且被四五个面共用；在 SQL 里
     /// 再写一次 `type IN (…)` 就是把同一条线画到第二个地方，而它必然会漏掉将来新增的
-    /// 类型。分组交给调用方按那个判据折叠。
+    /// 类型。分组交给调用方按那个判据折叠。记忆页（ADR-185）是个人资料，不计入任何一组。
     pub fn note_counts_by_type(&self) -> Result<Vec<(String, u32)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT type, COUNT(*) FROM notes GROUP BY type")
+            .prepare("SELECT type, COUNT(*) FROM notes WHERE is_memory = 0 GROUP BY type")
             .map_err(map_sqlite)?;
         let rows = stmt
             .query_map([], |row| {
@@ -2441,6 +2599,166 @@ impl Index {
                     path,
                     note_type,
                     cited,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// 库里全部记忆页，按路径字节序；第一页是生效的那一页，其余由体检报出（ADR-185 ⑧）。
+    pub fn memory_pages(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM notes WHERE is_memory = 1 ORDER BY path")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(map_sqlite)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(map_sqlite)
+    }
+
+    /// 记一次真正发出的请求里记忆的去留（ADR-185 ⑬）：`used` 带上、`truncated` 超出上限没带上。一个事务。
+    pub fn record_memory_usage(
+        &self,
+        used: &[String],
+        truncated: &[String],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.in_transaction(|| {
+            let exec = |sql: &str, params: &[&dyn rusqlite::ToSql]| {
+                self.conn
+                    .execute(sql, params)
+                    .map(|_| ())
+                    .map_err(map_sqlite)
+            };
+            for id in used {
+                exec(
+                    "INSERT INTO memory_usage(id, last_used_ms, use_count) VALUES (?1, ?2, 1)
+                     ON CONFLICT(id) DO UPDATE SET last_used_ms = ?2, use_count = use_count + 1",
+                    &[id, &now_ms],
+                )?;
+            }
+            for id in truncated {
+                exec(
+                    "INSERT INTO memory_usage(id, last_dropped_ms) VALUES (?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET last_dropped_ms = ?2",
+                    &[id, &now_ms],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// 记下一对记忆条目的判定（ADR-185 ⑩ D4）；同一对再判即覆盖。
+    pub fn record_memory_pair(
+        &self,
+        a: &str,
+        b: &str,
+        verdict: crate::memory::PairVerdict,
+    ) -> Result<()> {
+        let (a, b) = crate::memory::pair_key(a, b);
+        self.conn
+            .execute(
+                "INSERT INTO memory_pairs(a, b, verdict) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(a, b) DO UPDATE SET verdict = ?3",
+                params![a, b, verdict.key()],
+            )
+            .map(|_| ())
+            .map_err(map_sqlite)
+    }
+
+    /// 全部判过的记忆条目对；认不出的判定值整行丢弃。
+    pub fn memory_pairs(
+        &self,
+    ) -> Result<std::collections::HashMap<(String, String), crate::memory::PairVerdict>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT a, b, verdict FROM memory_pairs")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (key, verdict) = row.map_err(map_sqlite)?;
+            if let Some(verdict) = crate::memory::PairVerdict::from_key(&verdict) {
+                out.insert(key, verdict);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 记忆用量信号的全部读数。
+    pub fn memory_usage(&self) -> Result<crate::memory::MemoryUsage> {
+        let since_ms = self
+            .conn
+            .query_row("SELECT started_ms FROM memory_usage_since", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(map_sqlite)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, last_used_ms, use_count, last_dropped_ms FROM memory_usage")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::memory::ItemUsage {
+                        last_used_ms: r.get(1)?,
+                        use_count: r.get(2)?,
+                        last_dropped_ms: r.get(3)?,
+                    },
+                ))
+            })
+            .map_err(map_sqlite)?;
+        Ok(crate::memory::MemoryUsage {
+            since_ms,
+            items: rows
+                .collect::<std::result::Result<_, _>>()
+                .map_err(map_sqlite)?,
+        })
+    }
+
+    /// 生效记忆页的全部条目（含历史节），按页内顺序。多余的记忆页不贡献条目。
+    pub fn memory_items(&self) -> Result<Vec<crate::memory::MemoryRow>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, section, text, source_path, confirmed_ms FROM memory_items
+                 WHERE note_path = (SELECT MIN(path) FROM notes WHERE is_memory = 1)
+                 ORDER BY ordinal",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, section, text, source_path, confirmed_ms) = row.map_err(map_sqlite)?;
+            // 未知节键只可能来自更新版本写的索引，而版本不符会整库重建；读到就跳过那一行。
+            if let Some(section) = crate::memory::MemorySection::from_key(&section) {
+                out.push(crate::memory::MemoryRow {
+                    id,
+                    section,
+                    text,
+                    source_path,
+                    confirmed_ms,
                 });
             }
         }
@@ -4503,5 +4821,214 @@ mod tests {
         i.index_note("a.md", "[跑出去了](../../外面.md)", 0)
             .unwrap();
         assert_eq!(i.outgoing_links("a.md").unwrap(), vec!["../../外面.md"]);
+    }
+
+    const MEMORY_ID: &str = "019d1a08-7cf3-72d7-90fa-382ef03524ad";
+
+    fn memory_page(body: &str) -> String {
+        format!("---\nluna:\n  memory: true\n---\n{body}")
+    }
+
+    fn memory_texts(i: &Index) -> Vec<(String, String)> {
+        i.memory_items()
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.section.key().to_owned(), row.text))
+            .collect()
+    }
+
+    /// 记忆页（ADR-185）：页面改一行，派生表随之改；坏块不进表；删除即清。
+    #[test]
+    fn memory_items_follow_the_page() {
+        let i = idx();
+        let page = format!(
+            "## 偏好\n<!-- luna:claim:{MEMORY_ID} -->\n- 回复用中文（[对话](../Chats/c.md)）\n<!-- /luna:claim -->\n- 手写一条\n## 关于我\n<!-- luna:claim:oops -->\n- 坏块\n<!-- /luna:claim -->\n"
+        );
+        i.index_note("Knowledge/关于我.md", &memory_page(&page), 7)
+            .unwrap();
+        assert_eq!(
+            memory_texts(&i),
+            vec![
+                ("preference".into(), "回复用中文".into()),
+                ("preference".into(), "手写一条".into())
+            ]
+        );
+        let rows = i.memory_items().unwrap();
+        assert_eq!(rows[0].source_path.as_deref(), Some("Chats/c.md"));
+        assert_eq!(rows[1].confirmed_ms, 7, "手写条目以页面修改时间计");
+
+        let edited = page.replace("- 手写一条", "- 手写改过");
+        i.index_note("Knowledge/关于我.md", &memory_page(&edited), 8)
+            .unwrap();
+        assert_eq!(memory_texts(&i)[1].1, "手写改过");
+
+        i.remove_note("Knowledge/关于我.md").unwrap();
+        assert!(memory_texts(&i).is_empty());
+        let mut stale = i.conn.prepare("SELECT COUNT(*) FROM memory_items").unwrap();
+        assert_eq!(stale.query_row([], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// 身份由 `luna.memory` 判定：没标的页、标了却同时是主题页的页，都不产出条目。
+    #[test]
+    fn memory_identity_comes_from_frontmatter() {
+        let i = idx();
+        i.index_note("Knowledge/关于我.md", "## 偏好\n- 没标身份\n", 0)
+            .unwrap();
+        i.index_note(
+            "Knowledge/主题.md",
+            "---\nluna:\n  memory: true\n  topic: true\n---\n## 偏好\n- 主题页不是记忆页\n",
+            0,
+        )
+        .unwrap();
+        assert!(i.memory_pages().unwrap().is_empty());
+        assert!(memory_texts(&i).is_empty());
+    }
+
+    /// 多页记忆页只认路径最小的那页；目录整体删除同样清掉条目。
+    #[test]
+    fn only_the_first_memory_page_contributes() {
+        let i = idx();
+        i.index_note("Z/关于我.md", &memory_page("## 偏好\n- 后一页\n"), 0)
+            .unwrap();
+        i.index_note("A/关于我.md", &memory_page("## 偏好\n- 前一页\n"), 0)
+            .unwrap();
+        assert_eq!(
+            i.memory_pages().unwrap(),
+            vec!["A/关于我.md", "Z/关于我.md"]
+        );
+        assert_eq!(
+            memory_texts(&i),
+            vec![("preference".into(), "前一页".into())]
+        );
+        i.remove_directory("A").unwrap();
+        assert_eq!(
+            memory_texts(&i),
+            vec![("preference".into(), "后一页".into())]
+        );
+        let rows: i64 = i
+            .conn
+            .query_row("SELECT COUNT(*) FROM memory_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "删掉的目录不留条目");
+    }
+
+    /// v16 的旧索引没有 `memory_items`：升版本必须整库重建，否则第一篇记忆页就写不进去。
+    #[test]
+    fn a_v16_index_is_rebuilt_with_memory_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let i = Index::open(&path).unwrap();
+            i.conn
+                .execute_batch("DROP TABLE memory_items; PRAGMA user_version = 16;")
+                .unwrap();
+        }
+        let i = Index::open(&path).unwrap();
+        i.index_note("关于我.md", &memory_page("## 偏好\n- 一条\n"), 0)
+            .unwrap();
+        assert_eq!(memory_texts(&i).len(), 1);
+    }
+
+    /// 用量信号（ADR-185 ⑬）：带上的记次数与时间，截掉的只记时间；计数起点是建表时刻、记用量不动它。
+    /// 记忆条目对的判定（ADR-185 ⑩ D4）：键无向、再判覆盖、认不出的判定值丢弃、清缓存即清空。
+    #[test]
+    fn memory_pair_verdicts_are_unordered_and_cleared() {
+        use crate::memory::PairVerdict;
+        let dir = tempfile::tempdir().unwrap();
+        let i = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        i.record_memory_pair("y", "x", PairVerdict::Same).unwrap();
+        i.record_memory_pair("x", "y", PairVerdict::Conflict)
+            .unwrap();
+        i.record_memory_pair("p", "q", PairVerdict::Unrelated)
+            .unwrap();
+        i.conn
+            .execute_batch("INSERT INTO memory_pairs(a, b, verdict) VALUES ('m', 'n', 'maybe')")
+            .unwrap();
+        let pairs = i.memory_pairs().unwrap();
+        assert_eq!(pairs.len(), 2, "{pairs:?}");
+        assert_eq!(pairs[&("x".into(), "y".into())], PairVerdict::Conflict);
+        assert_eq!(pairs[&("p".into(), "q".into())], PairVerdict::Unrelated);
+        i.clear().unwrap();
+        assert!(i.memory_pairs().unwrap().is_empty());
+    }
+
+    /// 重建索引（升版本、库坏了自愈）与清缓存都清零并重设起点。
+    #[test]
+    fn memory_usage_counts_and_is_cleared_by_a_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let fresh = |i: &Index, after: i64| {
+            let usage = i.memory_usage().unwrap();
+            assert!(usage.items.is_empty(), "{usage:?}");
+            assert!(
+                usage.since_ms.is_some_and(|since| since >= after),
+                "{usage:?}"
+            );
+            usage.since_ms.unwrap()
+        };
+        let before = chrono::Utc::now().timestamp_millis();
+        let created = {
+            let i = Index::open(&path).unwrap();
+            let created = fresh(&i, before);
+            i.record_memory_usage(&ids(&["a", "b"]), &ids(&["c"]), 100)
+                .unwrap();
+            i.record_memory_usage(&ids(&["a"]), &ids(&["b"]), 200)
+                .unwrap();
+            let usage = i.memory_usage().unwrap();
+            assert_eq!(usage.since_ms, Some(created), "记用量不动起点");
+            let item = |id: &str| usage.items[id].clone();
+            assert_eq!(
+                (item("a").use_count, item("a").last_used_ms),
+                (2, Some(200))
+            );
+            assert_eq!(
+                (
+                    item("b").use_count,
+                    item("b").last_used_ms,
+                    item("b").last_dropped_ms
+                ),
+                (1, Some(100), Some(200))
+            );
+            assert_eq!((item("c").use_count, item("c").last_used_ms), (0, None));
+            i.conn
+                .execute_batch(&format!("PRAGMA user_version = {};", SCHEMA_VERSION - 1))
+                .unwrap();
+            created
+        };
+        let i = Index::open(&path).unwrap();
+        let rebuilt = fresh(&i, created);
+        i.record_memory_usage(&ids(&["a"]), &[], 300).unwrap();
+        i.conn
+            .execute_batch("UPDATE memory_usage_since SET started_ms = 1")
+            .unwrap();
+        i.clear().unwrap();
+        fresh(&i, rebuilt);
+    }
+
+    /// 记忆页三处豁免之三：它不是主题来源（候选判据与主题页、地图同属聚合页）。
+    #[test]
+    fn the_memory_page_is_not_a_topic_candidate() {
+        let i = idx();
+        i.index_note(
+            "Notes/会议.md",
+            "---\nluna:\n  type: note\n---\n周会正文",
+            0,
+        )
+        .unwrap();
+        i.index_note("关于我.md", &memory_page("## 偏好\n- 回复用中文\n"), 0)
+            .unwrap();
+        let mut stmt = i
+            .conn
+            .prepare(&format!(
+                "SELECT n.path FROM notes n WHERE {INGEST_CANDIDATE_SQL} ORDER BY n.path"
+            ))
+            .unwrap();
+        let candidates: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(candidates, vec!["Notes/会议.md"]);
     }
 }

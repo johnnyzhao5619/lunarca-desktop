@@ -36,7 +36,15 @@ import { requestGraphRescan } from "./graph-scope-menu";
 import { requestDistillBatch } from "../distill/distill-actions";
 import { noteStem } from "../../lib/note-path";
 import { formatRelativeTime } from "../../lib/format-relative-time";
-import { fixAction, primaryAction, primaryActionKey, type CheckupAction } from "./checkup-actions";
+import {
+  fixAction,
+  fixActionKey,
+  isMemoryPair,
+  pairForgetActions,
+  primaryAction,
+  primaryActionKey,
+  type CheckupAction,
+} from "./checkup-actions";
 import { vaultErrorText } from "../../lib/vault-error";
 import { IndexingNotice } from "../../components/ui/IndexingNotice";
 import { useVaultReload } from "../../hooks/use-vault-reload";
@@ -68,6 +76,12 @@ function runAction(action: CheckupAction, close: () => void): void {
       // 改完回来看一眼这张卡还在不在（下一次扫描后才会消失）。
       void commands.revealVaultPath(action.path);
       break;
+    case "keep":
+    case "memory-forget":
+    case "memory-move":
+    case "memory-merge":
+      // 这几类要刷新报告或出预览，由对话框自己接（见 `act`）。
+      break;
     case "show-drafts":
       // 待沉淀积压（PRD-06-055）→ 掀开文件树的「隐藏记录」，并把最旧的那一篇打开
       // （页头的「记录」徽标 = 一键沉淀，「生成知识笔记」徽标 = AI 辅助沉淀）。
@@ -94,6 +108,8 @@ export function CheckupDialog() {
   /** 「针对本页体检」的视角（PRD-07-059a / TDD-07 §4.1d）：只过滤**既有**发现，
       不改变体检命令的作用域——报告本身仍是全库的那一份。 */
   const [focusPath, setFocusPath] = useState<string | null>(null);
+  // 正在合并的那张卡（ADR-185 ⑩ D4）：预览给出的初始句与指纹，用户改完再确认。
+  const [merging, setMerging] = useState<MergeDraft | null>(null);
 
   const refresh = useCallback(async () => {
     // 预检**随报告一起取**（2026-07-30 的 D9）：深度体检能不能跑，是一个由数字回答的
@@ -155,6 +171,79 @@ export function CheckupDialog() {
       });
     },
     [refresh],
+  );
+
+  // 出处已删除的记忆移入历史（ADR-185 ⑪）：卡上点这一下就是用户对这一条的「忘掉」，
+  // 写入照走预览给出的指纹（页面在这之间被改过就不写，提示后重取报告）。
+  const moveToHistory = useCallback(
+    async (id: string) => {
+      const preview = await commands.memoryPreviewForget(id, null);
+      const fingerprint = preview.status === "ok" ? preview.data.fingerprint : null;
+      const result =
+        fingerprint !== null && preview.status === "ok" && preview.data.items.some((item) => item.id === id)
+          ? await commands.memoryForgetApply([id], fingerprint)
+          : null;
+      if (result === null || result.status !== "ok" || result.data.kind !== "saved") {
+        setError(t("checkup.memoryForgetFailed"));
+      }
+      void refresh();
+    },
+    [refresh, t],
+  );
+
+  // 长期没用到的常驻记忆移到「人与项目」（ADR-185 ⑬）：Rust 持锁读页、按指纹条件写。
+  const moveToPeople = useCallback(
+    async (id: string) => {
+      const result = await commands.memoryMoveToPeople(id);
+      if (result.status !== "ok" || result.data.kind !== "saved") {
+        setError(t("checkup.memoryMoveFailed"));
+      }
+      void refresh();
+    },
+    [refresh, t],
+  );
+
+  // 合并两条说的是同一件事的记忆：先取预览（初始句是较新确认的那条原文），卡上改完再确认。
+  const startMerge = useCallback(
+    async (ids: string[], findingId: string) => {
+      const preview = await commands.memoryPreviewMerge(ids);
+      if (preview.status !== "ok" || preview.data.fingerprint === null || preview.data.items.length < 2) {
+        setError(t("checkup.memoryMergeFailed"));
+        void refresh();
+        return;
+      }
+      setMerging({ findingId, ids, text: preview.data.text, fingerprint: preview.data.fingerprint });
+    },
+    [refresh, t],
+  );
+
+  const confirmMerge = useCallback(
+    async (draft: MergeDraft) => {
+      const result = await commands.memoryMergeApply(draft.ids, draft.text, draft.fingerprint);
+      if (result.status !== "ok" || result.data.kind !== "saved") {
+        setError(t("checkup.memoryMergeFailed"));
+      }
+      setMerging(null);
+      void refresh();
+    },
+    [refresh, t],
+  );
+
+  const act = useCallback(
+    (action: CheckupAction, findingId: string) => {
+      if (action.kind === "keep") {
+        ignore(findingId);
+      } else if (action.kind === "memory-forget") {
+        void moveToHistory(action.id);
+      } else if (action.kind === "memory-move") {
+        void moveToPeople(action.id);
+      } else if (action.kind === "memory-merge") {
+        void startMerge(action.ids, findingId);
+      } else {
+        runAction(action, close);
+      }
+    },
+    [ignore, moveToHistory, moveToPeople, startMerge, close],
   );
 
   // 模态行为（Esc / 焦点圈定 / 焦点归还）统一走共享 hook——本卡此前**完全没有 Esc**。
@@ -321,8 +410,12 @@ export function CheckupDialog() {
               <CheckupCard
                 key={finding.id}
                 finding={finding}
-                onAct={(action) => runAction(action, close)}
+                onAct={(action) => act(action, finding.id)}
                 onIgnore={() => ignore(finding.id)}
+                merge={merging?.findingId === finding.id ? merging : null}
+                onMergeText={(text) => setMerging((draft) => (draft ? { ...draft, text } : draft))}
+                onMergeConfirm={() => merging && void confirmMerge(merging)}
+                onMergeCancel={() => setMerging(null)}
               />
             ))}
           </ul>
@@ -343,18 +436,35 @@ export function CheckupDialog() {
   );
 }
 
+/** 一张重复卡上正在编辑的合并句。 */
+interface MergeDraft {
+  findingId: string;
+  ids: string[];
+  text: string;
+  fingerprint: string;
+}
+
 function CheckupCard({
   finding,
   onAct,
   onIgnore,
+  merge,
+  onMergeText,
+  onMergeConfirm,
+  onMergeCancel,
 }: {
   finding: CheckupFindingDto;
   onAct: (action: CheckupAction) => void;
   onIgnore: () => void;
+  merge: MergeDraft | null;
+  onMergeText: (text: string) => void;
+  onMergeConfirm: () => void;
+  onMergeCancel: () => void;
 }) {
   const { t } = useTranslation("workspace");
   const primary = primaryAction(finding);
-  const fix = fixAction(finding);
+  const fix = merge ? null : fixAction(finding);
+  const forgetOne = pairForgetActions(finding);
   return (
     <li className="luna-checkup__card" data-kind={finding.kind}>
       <div className="luna-checkup__card-main">
@@ -374,6 +484,52 @@ function CheckupCard({
         {finding.subject && finding.kind !== "broken-link" ? (
           // 摘录是从笔记正文原样取的一行，常带链接语法——压成可读文本再摆出来。
           <p className="luna-checkup__quote">{inlineMarkdownToText(finding.subject)}</p>
+        ) : null}
+        {isMemoryPair(finding) ? (
+          // 重复 / 冲突卡逐条摆出两条原文；冲突卡每条旁一个「移入历史」，忘哪一条由用户定。
+          <ul className="luna-checkup__pair">
+            {finding.memory_items.map((item, index) => (
+              <li key={item.id} className="luna-checkup__pair-item">
+                <p className="luna-checkup__quote">{inlineMarkdownToText(item.text)}</p>
+                {forgetOne[index] ? (
+                  <button
+                    type="button"
+                    className="luna-btn luna-btn--secondary luna-btn--sm"
+                    onClick={() => onAct(forgetOne[index])}
+                  >
+                    {t("checkup.action.moveToHistory")}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {merge ? (
+          <div className="luna-checkup__merge">
+            <label className="luna-checkup__merge-field">
+              <span className="luna-checkup__hint">{t("checkup.merge.label")}</span>
+              <textarea
+                className="luna-input"
+                value={merge.text}
+                rows={2}
+                onChange={(event) => onMergeText(event.target.value)}
+              />
+            </label>
+            <p className="luna-checkup__hint">{t("checkup.merge.hint")}</p>
+            <div className="luna-checkup__card-actions">
+              <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={onMergeCancel}>
+                {t("checkup.merge.cancel")}
+              </button>
+              <button
+                type="button"
+                className="luna-btn luna-btn--primary luna-btn--sm"
+                disabled={merge.text.trim().length === 0}
+                onClick={onMergeConfirm}
+              >
+                {t("checkup.merge.confirm")}
+              </button>
+            </div>
+          </div>
         ) : null}
         {finding.paths.length > 0 ? (
           <p className="luna-checkup__chips">
@@ -397,10 +553,10 @@ function CheckupCard({
         ) : null}
         {fix ? (
           <button type="button" className="luna-btn luna-btn--primary" onClick={() => onAct(fix)}>
-            {t("checkup.action.fix")}
+            {t(fixActionKey(finding))}
           </button>
         ) : null}
-        {finding.ignorable ? (
+        {finding.ignorable && primary?.kind !== "keep" ? (
           <button
             type="button"
             className="luna-checkup__ignore"

@@ -44,6 +44,27 @@ pub(crate) fn floating_input_limit(ctx_window: u32) -> usize {
     usable.clamp(1, FLOATING_MENU_INPUT_MAX_CHARS)
 }
 
+/// 这个悬浮菜单动作此刻是不是交给服务端跑（面板上「本机 · 不联网 / 云」标记的唯一来源）。
+///
+/// 与路由读同一份偏好（`ComputePreference::of`，ADR-187 ⑤）：`input_chars` 是 Job 正文的
+/// 字符数——前后文进的是指令而不是正文，不计入。
+fn floating_on_server(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    action: FloatingMenuAction,
+    input_chars: usize,
+) -> bool {
+    let capability = action.server_capability();
+    let preference = luna_core::Capability::ALL
+        .into_iter()
+        .find(|candidate| candidate.name() == capability)
+        .map_or(luna_core::ComputePreference::CloudFirst, |capability| {
+            luna_core::ComputePreference::of(capability, JobOrigin::FloatingMenu, input_chars)
+        });
+    !state.settings_snapshot().strict_local()
+        && super::models::llm_capability_on_server(app, state, capability, preference)
+}
+
 /// 按字符边界截断悬浮菜单输入；返回（截断后文本, 保留字符数——未截断为 `None`）。
 pub(crate) fn truncate_floating_input(text: String, limit: usize) -> (String, Option<u32>) {
     if text.chars().count() <= limit {
@@ -743,15 +764,15 @@ pub(crate) async fn submit_floating_menu(
     instruction: Option<String>,
     note_rel: Option<String>,
     context: Option<FloatingMenuContextDto>,
-    options: FloatingMenuOptionsDto,
+    mut options: FloatingMenuOptionsDto,
     on_event: Channel<TranslateEvent>,
 ) -> Result<(), String> {
+    let excluded_memory = std::mem::take(&mut options.excluded_memory);
     let settings = state.settings_snapshot();
     if action == FloatingMenuAction::TableFillColumn {
         return run_table_fill(
             &app,
             &state,
-            &settings,
             &text,
             instruction.as_deref(),
             &options,
@@ -806,11 +827,7 @@ pub(crate) async fn submit_floating_menu(
     } else {
         FloatingMenuContext::default()
     };
-    let availability = crate::cloud::evaluate_for(&app);
-    let endpoint = compute_endpoint_source(availability, &state.cloud_server());
-    let on_server = !settings.strict_local()
-        && chat_runs_on_server(&settings, &endpoint)
-        && state.server_serves(action.server_capability());
+    let on_server = floating_on_server(&app, &state, action, text.chars().count());
     #[allow(clippy::cast_possible_truncation)]
     let meta = FloatingMenuMeta {
         suggested_landing: suggested_landing(action, scope),
@@ -859,7 +876,7 @@ pub(crate) async fn submit_floating_menu(
     };
     let sent_text = text.clone();
     let glossary = load_glossary_entries(&state);
-    let job = floating_menu_job(
+    let mut job = floating_menu_job(
         state.copy(),
         FloatingMenuRequest {
             text,
@@ -888,6 +905,23 @@ pub(crate) async fn submit_floating_menu(
             .send(TranslateEvent::FloatingMenu(meta))
             .map_err(|e| e.to_string())?;
     }
+    // 记忆（ADR-185 ⑥）：带不带由用途表按动作定（只有 Ask），带上了先把透明行发给面板。
+    let mut memory_usage = (Vec::new(), Vec::new());
+    if let Some(memory) = super::memory::MemoryPurpose::of_note_action(action).and_then(|purpose| {
+        super::memory::memory_context_for(
+            &app,
+            &state,
+            purpose,
+            u32::try_from(limit).unwrap_or(u32::MAX),
+            &excluded_memory,
+        )
+    }) {
+        memory_usage = (memory.used_ids(), memory.truncated_ids.clone());
+        job.options.memory = memory.system_text;
+        on_event
+            .send(TranslateEvent::Memory(memory.info))
+            .map_err(|e| e.to_string())?;
+    }
     if let Some(kept_chars) = truncated {
         on_event
             .send(TranslateEvent::Truncated(kept_chars))
@@ -909,6 +943,7 @@ pub(crate) async fn submit_floating_menu(
         return on_event.send(event).map_err(|e| e.to_string());
     }
     let handle = state.queue.submit(job);
+    super::memory::record_usage(&app, memory_usage.0, memory_usage.1);
     let my_generation = register_floating_run(&state, handle.cancel_token())?;
     // 光标处生成（续写 / 起草）：定稿前剥掉与光标前文尾部重复的开头行。
     let finalize_input = if scope == FloatingMenuScope::Cursor {
@@ -969,7 +1004,6 @@ pub(crate) enum ReduceOutcome {
 async fn run_table_fill(
     app: &tauri::AppHandle,
     state: &AppState,
-    settings: &Settings,
     source: &str,
     instruction: Option<&str>,
     options: &FloatingMenuOptionsDto,
@@ -990,16 +1024,31 @@ async fn run_table_fill(
             .map_err(|e| e.to_string());
     };
     let header = &rows[0];
-    let availability = crate::cloud::evaluate_for(app);
-    let endpoint = compute_endpoint_source(availability, &state.cloud_server());
+    // 每一趟的正文：这一行的「列名: 值」逐行。
+    let row_text = |row: &Vec<String>| {
+        header
+            .iter()
+            .enumerate()
+            .map(|(c, name)| format!("{name}: {}", row.get(c).map_or("", String::as_str)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     #[allow(clippy::cast_possible_truncation)]
     let total = (rows.len() - 1) as u32;
     #[allow(clippy::cast_possible_truncation)]
     let meta = FloatingMenuMeta {
         suggested_landing: FloatingMenuLanding::Replace,
-        on_server: !settings.strict_local()
-            && chat_runs_on_server(settings, &endpoint)
-            && state.server_serves(FloatingMenuAction::TableFillColumn.server_capability()),
+        // 逐行各发一趟，每趟的输入是一行：按最长的那一行问，标记不比任何一趟乐观。
+        on_server: floating_on_server(
+            app,
+            state,
+            FloatingMenuAction::TableFillColumn,
+            rows[1..]
+                .iter()
+                .map(|row| row_text(row).chars().count())
+                .max()
+                .unwrap_or(0),
+        ),
         sent_chars: source.chars().count() as u32,
         context_chars: 0,
         chunks: total,
@@ -1022,12 +1071,7 @@ async fn run_table_fill(
             done: index as u32,
             total,
         });
-        let row_text = header
-            .iter()
-            .enumerate()
-            .map(|(c, name)| format!("{name}: {}", row.get(c).map_or("", String::as_str)))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let row_text = row_text(row);
         let kind = with_job_glossary(
             JobKind::Refine {
                 text: TextRef::Inline(row_text.clone()),
@@ -1351,10 +1395,7 @@ pub(crate) async fn run_note_ai(
     );
     #[allow(clippy::cast_possible_truncation)]
     let sent_chars = text.chars().count() as u32;
-    let endpoint = compute_endpoint_source(crate::cloud::evaluate_for(app), &state.cloud_server());
-    let on_server = !settings.strict_local()
-        && chat_runs_on_server(&settings, &endpoint)
-        && state.server_serves(action.server_capability());
+    let on_server = floating_on_server(app, &state, action, text.chars().count());
     reporter.bail_if_cancelled()?;
     let text = match strategy {
         FloatingMenuStrategy::Chunked => {
@@ -1374,9 +1415,10 @@ pub(crate) async fn run_note_ai(
         summary_style: summary_style
             .as_deref()
             .map(FloatingSummaryStyle::from_setting),
-        // 后台只跑整篇动作，没有「哪一列」，也没有「压到几秒」。
+        // 后台只跑整篇动作，没有「哪一列」，也没有「压到几秒」；Ask 不进后台，也就没有记忆可排除。
         table_column: None,
         target_seconds: None,
+        excluded_memory: Vec::new(),
     };
     let glossary = load_glossary_entries(&state);
     let job = floating_menu_job(

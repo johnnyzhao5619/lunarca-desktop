@@ -24,6 +24,7 @@ pub struct TemplateVars {
     pub media: Vec<MediaRef>,
     /// 正文（转录正文 / 对话存档 / 用户初始内容的插入点）。
     pub body: String,
+    pub meeting_id: Option<String>,
 }
 
 /// 用户模板在实例化时可使用的公开变量。
@@ -146,6 +147,7 @@ pub fn render(kind: NoteType, vars: &TemplateVars) -> Result<String> {
         note_type: kind,
         created: vars.created.clone(),
         media: vars.media.clone(),
+        meeting_id: vars.meeting_id.clone(),
         bookmarks: Vec::new(),
         speakers: std::collections::BTreeMap::new(),
         ai_tags: Vec::new(),
@@ -244,6 +246,9 @@ mod tests {
     fn recording_template_carries_luna_and_media() {
         let vars = TemplateVars {
             created: Some("2026-05-28T10:00:00+08:00".into()),
+            meeting_id: Some(
+                "b9a50149cf93dd23389a4f61301f22553002d06be00e36fa07166b9c7c21f187b".into(),
+            ),
             media: vec![MediaRef {
                 path: "Recordings/会议-2026-05-28.wav".into(),
                 duration: Some(3600.0),
@@ -257,6 +262,7 @@ mod tests {
         let meta = read_luna(&out);
         assert_eq!(meta.note_type, NoteType::Recording);
         assert_eq!(meta.created.as_deref(), Some("2026-05-28T10:00:00+08:00"));
+        assert_eq!(meta.meeting_id, vars.meeting_id);
         assert_eq!(meta.media.len(), 1);
         assert!(meta.media[0].transcript);
         assert!(
@@ -291,6 +297,7 @@ mod tests {
                 },
             ],
             body: "# 录音\n\n[00:00:01.000] 第一段".into(),
+            ..Default::default()
         };
         let out = render(NoteType::Recording, &vars).unwrap();
         let meta = read_luna(&out);

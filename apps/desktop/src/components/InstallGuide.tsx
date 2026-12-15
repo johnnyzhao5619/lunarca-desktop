@@ -49,7 +49,7 @@ export function InstallGuide({ guide }: InstallGuideProps) {
             {t("tools.install_with", { manager: guide.manager })}
           </p>
           <div className="luna-install-guide__command">
-            <code>{guide.command}</code>
+            <code className="luna-selectable">{guide.command}</code>
             <button
               type="button"
               className="luna-install-guide__copy"

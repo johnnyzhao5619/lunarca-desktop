@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { CheckupFindingDto } from "../../ipc/bindings";
-import { fixAction, primaryAction, primaryActionKey } from "./checkup-actions";
+import {
+  fixAction,
+  fixActionKey,
+  pairForgetActions,
+  primaryAction,
+  primaryActionKey,
+} from "./checkup-actions";
 import zhWorkspace from "../../i18n/locales/zh-CN/workspace.json";
 import enWorkspace from "../../i18n/locales/en-US/workspace.json";
 
@@ -20,6 +26,13 @@ const KINDS = [
   "near-duplicate",
   "broken-link",
   "unreadable-folder",
+  "memory-item-malformed",
+  "memory-page-duplicate",
+  "memory-source-missing",
+  "memory-conflict",
+  "memory-duplicate",
+  "memory-resident-overflow",
+  "memory-resident-stale",
   "untagged",
   "orphan",
   "empty-note",
@@ -39,6 +52,7 @@ function finding(patch: Partial<CheckupFindingDto>): CheckupFindingDto {
     ignorable: true,
     backlog: false,
     fix: null,
+    memory_items: [],
     ...patch,
   };
 }
@@ -96,6 +110,102 @@ describe("体检卡的动作映射", () => {
     expect(action).toEqual({ kind: "reveal", path: "锁住" });
     expect(primaryActionKey(finding({ kind: "unreadable-folder", paths: ["锁住"] }))).toBe("checkup.action.reveal");
     expect(fixAction(finding({ kind: "unreadable-folder", paths: ["锁住"] }))).toBeNull();
+  });
+
+  it("出处已删除的记忆：主按钮是「保留」（= 忽略），修复按钮按 Rust 给的条目 id 移入历史", () => {
+    const missing = finding({
+      id: "memory-source-missing:019d",
+      kind: "memory-source-missing",
+      paths: ["Knowledge/关于我.md"],
+      fix: "memory-forget",
+      memory_items: [{ id: "019d", text: "回复用中文" }],
+    });
+    expect(primaryAction(missing)).toEqual({ kind: "keep" });
+    expect(primaryActionKey(missing)).toBe("checkup.action.keep");
+    expect(fixAction(missing)).toEqual({ kind: "memory-forget", id: "019d" });
+    expect(fixActionKey(missing)).toBe("checkup.action.moveToHistory");
+    expect(pairForgetActions(missing)).toEqual([]);
+    // 没有条目 id 就没有移入历史按钮——不给一个点了不知道动哪条的按钮。
+    expect(fixAction({ ...missing, memory_items: [] })).toBeNull();
+    for (const bundle of [zhWorkspace, enWorkspace] as unknown as Dict[]) {
+      expect(lookup(bundle, "checkup.action.moveToHistory")).toBeTruthy();
+      expect(lookup(bundle, "checkup.memoryForgetFailed")).toBeTruthy();
+    }
+  });
+
+  it("长期没用到的常驻记忆：主按钮移到人与项目，修复按钮移入历史；过长卡只把人带到记忆页", () => {
+    const unused = finding({
+      id: "memory-resident-stale:019e",
+      kind: "memory-resident-stale",
+      paths: ["Knowledge/关于我.md"],
+      line: 6,
+      fix: "memory-forget",
+      memory_items: [{ id: "019e", text: "我在做北极星" }],
+    });
+    expect(primaryAction(unused)).toEqual({ kind: "memory-move", id: "019e" });
+    expect(primaryActionKey(unused)).toBe("checkup.action.moveToPeople");
+    expect(fixAction(unused)).toEqual({ kind: "memory-forget", id: "019e" });
+    expect(fixActionKey(unused)).toBe("checkup.action.moveToHistory");
+    expect(primaryAction({ ...unused, memory_items: [] })).toBeNull();
+    const tooLong = finding({
+      id: "memory-resident-overflow:Knowledge/关于我.md",
+      kind: "memory-resident-overflow",
+      paths: ["Knowledge/关于我.md"],
+      count: 3,
+    });
+    expect(primaryAction(tooLong)).toEqual({ kind: "note", path: "Knowledge/关于我.md", line: null });
+    expect(fixAction(tooLong)).toBeNull();
+    for (const bundle of [zhWorkspace, enWorkspace] as unknown as Dict[]) {
+      expect(lookup(bundle, "checkup.action.moveToPeople")).toBeTruthy();
+      expect(lookup(bundle, "checkup.memoryMoveFailed")).toBeTruthy();
+    }
+  });
+
+  it("重复卡：主按钮保留，修复按钮按两条 id 出合并预览；冲突卡：每条一个移入历史、没有整卡修复", () => {
+    const items = [
+      { id: "019a", text: "回复用中文" },
+      { id: "019b", text: "请用中文回答" },
+    ];
+    const duplicate = finding({
+      id: "memory-duplicate:019a|019b|f1|f2",
+      kind: "memory-duplicate",
+      paths: ["Knowledge/关于我.md"],
+      fix: "memory-merge",
+      memory_items: items,
+    });
+    expect(primaryAction(duplicate)).toEqual({ kind: "keep" });
+    expect(primaryActionKey(duplicate)).toBe("checkup.action.keep");
+    expect(fixAction(duplicate)).toEqual({ kind: "memory-merge", ids: ["019a", "019b"] });
+    expect(fixActionKey(duplicate)).toBe("checkup.action.merge");
+    expect(pairForgetActions(duplicate)).toEqual([]);
+    expect(fixAction({ ...duplicate, memory_items: items.slice(0, 1) })).toBeNull();
+
+    const conflict = finding({
+      id: "memory-conflict:019a|019b|f1|f2",
+      kind: "memory-conflict",
+      paths: ["Knowledge/关于我.md"],
+      fix: "memory-forget",
+      memory_items: items,
+    });
+    expect(primaryAction(conflict)).toEqual({ kind: "keep" });
+    // 整卡没有「移入历史」：忘哪一条由用户在那一条旁边点，系统不替用户判。
+    expect(fixAction(conflict)).toBeNull();
+    expect(pairForgetActions(conflict)).toEqual([
+      { kind: "memory-forget", id: "019a" },
+      { kind: "memory-forget", id: "019b" },
+    ]);
+    for (const bundle of [zhWorkspace, enWorkspace] as unknown as Dict[]) {
+      for (const key of [
+        "checkup.action.merge",
+        "checkup.memoryMergeFailed",
+        "checkup.merge.label",
+        "checkup.merge.hint",
+        "checkup.merge.confirm",
+        "checkup.merge.cancel",
+      ]) {
+        expect(lookup(bundle, key), `缺 ${key}`).toBeTruthy();
+      }
+    }
   });
 
   it("没有涉及页的发现不给主按钮（绝不给一个点了什么都不发生的按钮）", () => {

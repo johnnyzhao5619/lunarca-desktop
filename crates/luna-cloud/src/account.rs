@@ -362,6 +362,9 @@ pub enum AccountChange {
     /// 「这个账户正在注销」变了（[`crate::erasure`]；新值读 [`crate::erasure::frozen_means_erasing`]）：
     /// 宿主据此按账户落盘或清掉标记，跨重启仍认得出注销中的冻结。不重装。
     Erasure,
+    /// 取权益时又验过一份租约（新值读 [`crate::client::CloudClient::verified_lease`]）：宿主据此按账户
+    /// 落盘，供离线判定（ADR-186 ①）。不重装、不广播。
+    Lease,
 }
 
 #[cfg(test)]

@@ -138,6 +138,8 @@ pub enum CatalogKind {
     /// `TemplateCatalogEntry`（包的摘要、能力、包体 sha256 与大小），由宿主逐条解析；包体按 sha256 另取
     /// （[`template_package_path`]）。
     Templates,
+    /// Official, declarative calendar application releases (ADR-188).
+    Calendar,
 }
 
 /// 模板包包体的下载路径（相对服务端根，内容寻址）：目录签名覆盖 sha256，下回来的字节由宿主重算比对，
@@ -157,6 +159,7 @@ impl CatalogKind {
             Self::Prompts => "/v1/catalog/prompts",
             Self::Themes => "/v1/catalog/themes",
             Self::Templates => "/v1/catalog/templates",
+            Self::Calendar => "/v1/catalog/calendar",
         }
     }
 
@@ -168,6 +171,7 @@ impl CatalogKind {
             Self::Prompts => "prompts",
             Self::Themes => "themes",
             Self::Templates => "templates",
+            Self::Calendar => "calendar",
         }
     }
 }
@@ -354,6 +358,8 @@ struct PersistedCatalog {
     /// 「上次刷新被拒了，原因是签名不对」这句话重启后消失，用户就再也查不到了。
     #[serde(default)]
     last_error: Option<String>,
+    #[serde(default)]
+    retracted: bool,
 }
 
 // ---- 状态机 ----
@@ -434,6 +440,7 @@ pub fn verify_signed_catalog<T: DeserializeOwned>(
 
 #[derive(Default)]
 struct Inner {
+    target_generation: u64,
     state: CatalogClientState,
     /// 防回滚水位（持久化镜像）。
     floor_version: u64,
@@ -455,6 +462,7 @@ struct Inner {
     last_signed: Option<(SignedCatalog, i64)>,
     last_refresh_at: Option<i64>,
     last_error: Option<String>,
+    retracted: bool,
     /// 当前生效目录里这台设备选中的灰度变体；`None` = 对照组。
     variant: Option<String>,
 }
@@ -576,12 +584,13 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
     /// 防回滚的语义本来就是"同一台服务端不得倒退"，跨服务端比大小从一开始就是错的。
     pub fn reconfigure(&self, api_base: String, pubkey: Option<VerifyingKey>) {
         {
+            let mut inner = self.inner.lock().expect("catalog inner mutex poisoned");
             let mut guard = self.target.write().expect("catalog target rwlock poisoned");
             *guard = Target { api_base, pubkey };
-        }
-        {
-            let mut inner = self.inner.lock().expect("catalog inner mutex poisoned");
-            *inner = Inner::default();
+            *inner = Inner {
+                target_generation: inner.target_generation.wrapping_add(1),
+                ..Inner::default()
+            };
         }
         // 先撤销旧服务端那一份，再装载新桶。反过来（或干脆不撤销）的话，新桶没有缓存
         // 时上一台服务端的条目会静默继续生效——见 [`CatalogObserver`] 的 `None` 那条注释。
@@ -623,6 +632,7 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
         // 不恢复它正是三行自相矛盾的来源（见 `PersistedCatalog::last_refresh_at`）。
         inner.last_refresh_at = persisted.last_refresh_at;
         inner.last_error = persisted.last_error;
+        inner.retracted = persisted.retracted;
         // 缓存目录重验：通过 → Verified；不通过（过期/公钥换了）→ 保持 Bundled。
         if let Some(pubkey) = &target.pubkey {
             let signed = SignedCatalog {
@@ -635,9 +645,13 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
                 inner.last_signed = Some((signed.clone(), persisted.verified_at));
             }
             // 密钥清单的水位照用：被吊销的那一版清单配的缓存，重启后同样不认。
-            if let Ok((envelope, _)) =
-                verify_signed_catalog::<T>(&signed, pubkey, now_unix(), 0, inner.keys_floor)
-            {
+            let verified = (!inner.retracted)
+                .then(|| {
+                    verify_signed_catalog::<T>(&signed, pubkey, now_unix(), 0, inner.keys_floor)
+                        .ok()
+                })
+                .flatten();
+            if let Some((envelope, _)) = verified {
                 let version = envelope.catalog_version;
                 inner.verified = Some((version, persisted.verified_at));
                 inner.state = CatalogClientState::Verified;
@@ -708,6 +722,48 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
         })
     }
 
+    /// Read the last authenticated control publication, including after catalog expiry.
+    /// This projection is for durable publisher decisions, never for offering an update.
+    pub fn last_calendar_publication(&self) -> Option<T> {
+        if self.kind != CatalogKind::Calendar {
+            return None;
+        }
+        let target = self.target();
+        let pubkey = target.pubkey.as_ref()?;
+        let inner = self.inner.lock().expect("catalog inner mutex poisoned");
+        let (signed, verified_at) = inner.last_signed.as_ref()?;
+        let (mut envelope, _) =
+            verify_signed_catalog::<T>(signed, pubkey, *verified_at, 0, inner.keys_floor).ok()?;
+        if !envelope.variants.is_empty() || envelope.entries.len() != 1 {
+            return None;
+        }
+        envelope.entries.pop()
+    }
+
+    /// Hold the current catalogue stable for the synchronous package activation.
+    /// The callback must not reenter this catalog.
+    pub fn with_calendar_offer<R>(&self, activate: impl FnOnce(T) -> R) -> Option<R> {
+        if self.kind != CatalogKind::Calendar || (self.probe)() {
+            return None;
+        }
+        let inner = self.inner.lock().expect("catalog inner mutex poisoned");
+        let target = self.target();
+        let pubkey = target.pubkey.as_ref()?;
+        let signed = inner.cached.as_ref()?;
+        let (mut envelope, _) = verify_signed_catalog::<T>(
+            signed,
+            pubkey,
+            now_unix(),
+            inner.floor_version,
+            inner.keys_floor,
+        )
+        .ok()?;
+        if !envelope.variants.is_empty() || envelope.entries.len() != 1 {
+            return None;
+        }
+        Some(activate(envelope.entries.pop()?))
+    }
+
     /// 这台服务端最近一次签给我们的安全封禁（**零网络**，**不随目录过期失效**）：按当时验签的那一刻重验
     /// [`Inner::last_signed`]——签名、密钥清单与它的防回滚水位照验，只是「此刻是否已过期」不再作为条件。
     /// 没有验过任何一份、或换了服务端 / 换钥重钉之后为空。
@@ -743,7 +799,10 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
     pub fn reset_for_repin(&self) {
         {
             let mut inner = self.inner.lock().expect("catalog inner mutex poisoned");
-            *inner = Inner::default();
+            *inner = Inner {
+                target_generation: inner.target_generation.wrapping_add(1),
+                ..Inner::default()
+            };
         }
         // 先撤销旧身份验过的那一份条目，理由同 `reconfigure`：不撤销的话，上一份用旧钥
         // 验过的提示词会静默继续生效。
@@ -776,16 +835,28 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
         if (self.probe)() {
             return Err(CloudError::StrictLocalBlocked);
         }
-        {
+        let generation = {
             let mut inner = self.inner.lock().expect("catalog inner mutex poisoned");
             inner.state = CatalogClientState::Refreshing;
-        }
+            inner.target_generation
+        };
 
         let outcome = self.fetch_and_verify().await;
         let now = now_unix();
         let mut inner = self.inner.lock().expect("catalog inner mutex poisoned");
+        if inner.target_generation != generation {
+            drop(inner);
+            return Ok(self.status());
+        }
         inner.last_refresh_at = Some(now);
         match outcome {
+            Ok((ref envelope, keys_version, _))
+                if envelope.catalog_version < inner.floor_version
+                    || keys_version < inner.keys_floor =>
+            {
+                inner.state = CatalogClientState::Rejected;
+                inner.last_error = Some("rollback".to_owned());
+            }
             Ok((envelope, keys_version, signed)) => {
                 let version = envelope.catalog_version;
                 inner.floor_version = version;
@@ -793,6 +864,7 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
                 inner.verified = Some((version, now));
                 inner.state = CatalogClientState::Verified;
                 inner.last_error = None;
+                inner.retracted = false;
                 inner.last_signed = Some((signed.clone(), now));
                 inner.cached = Some(signed);
                 let (entries, variant) = select_variant(envelope, &(self.audience)());
@@ -804,6 +876,12 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
                 }));
             }
             Err(reason) => {
+                if self.kind == CatalogKind::Calendar && reason == "no_active_catalog" {
+                    inner.cached = None;
+                    inner.verified = None;
+                    inner.retracted = true;
+                    self.notify(None);
+                }
                 inner.state = CatalogClientState::Rejected;
                 inner.last_error = Some(reason);
                 // 缓存副本与水位不动：沿用最近一份有效目录（TDD-14 §3.1 fallback）。
@@ -911,7 +989,21 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
         if !response.status().is_success() {
             return Err("server_error".to_owned());
         }
-        let signed: SignedCatalog = response.json().await.map_err(|_| "malformed".to_owned())?;
+        let signed: SignedCatalog = if self.kind == CatalogKind::Calendar {
+            // Two layers of escaped JSON plus signatures fit within this response budget.
+            const MAX_BYTES: usize = 512 * 1024;
+            let mut response = response;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| "network".to_owned())? {
+                if chunk.len() > MAX_BYTES.saturating_sub(bytes.len()) {
+                    return Err("malformed".to_owned());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&bytes).map_err(|_| "malformed".to_owned())?
+        } else {
+            response.json().await.map_err(|_| "malformed".to_owned())?
+        };
         let (floor, keys_floor) = {
             let inner = self.inner.lock().expect("catalog inner mutex poisoned");
             (inner.floor_version, inner.keys_floor)
@@ -919,6 +1011,11 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
         let (envelope, keys_version) =
             verify_signed_catalog::<T>(&signed, pubkey, now_unix(), floor, keys_floor)
                 .map_err(|reason| reason.to_owned())?;
+        if self.kind == CatalogKind::Calendar
+            && (!envelope.variants.is_empty() || envelope.entries.len() != 1)
+        {
+            return Err("malformed".to_owned());
+        }
         Ok((envelope, keys_version, signed))
     }
 
@@ -954,6 +1051,7 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
             verified_at: inner.last_signed.as_ref().map_or(0, |(_, at)| *at),
             last_refresh_at: inner.last_refresh_at,
             last_error: inner.last_error.clone(),
+            retracted: inner.retracted,
         };
         // 读-改-写：只替换当前服务端那一桶，别的服务端的水位与缓存原样留着
         // （切回去时仍是"已验签 v3"，而不是从零开始又被判一次回滚）。
@@ -1448,6 +1546,7 @@ mod tests {
                     verified_at: 1000,
                     last_refresh_at: None,
                     last_error: None,
+                    retracted: false,
                 },
             );
             std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -1512,6 +1611,7 @@ mod tests {
                 verified_at: 1500,
                 last_refresh_at: None,
                 last_error: None,
+                retracted: false,
             },
         );
         std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -1567,6 +1667,7 @@ mod tests {
                     verified_at: 1000,
                     last_refresh_at: None,
                     last_error: None,
+                    retracted: false,
                 },
             );
             std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -1619,7 +1720,8 @@ mod tests {
         listener.set_nonblocking(true).expect("nonblocking");
         let address = listener.local_addr().expect("addr");
         let handle = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+            // 3 s：nextest 满载时首个请求（建运行时 + 客户端）会晚于 600 ms 才连上；严格本地那步靠这段等满来证明没人连。
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while std::time::Instant::now() < deadline {
                 if let Ok((mut stream, _)) = listener.accept() {
                     stream.set_nonblocking(false).ok();
@@ -1646,6 +1748,66 @@ mod tests {
             .build()
             .unwrap()
             .block_on(future)
+    }
+
+    #[test]
+    fn calendar_withdrawal_stops_offers_and_preserves_verified_control_data() {
+        let (base, server) = one_shot_http("404 Not Found", Vec::new());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(CATALOG_STATE_FILE);
+        let now = now_unix();
+        let online = SigningKey::from_bytes(&[12; 32]);
+        let root = test_root();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "catalog_version": 11,
+            "issued_at": now - 10,
+            "expires_at": now + 300,
+            "entries": [{"payload": "official publication", "signature": []}],
+        }))
+        .unwrap();
+        let target = Target {
+            api_base: base.clone(),
+            pubkey: Some(root.verifying_key()),
+        };
+        let saved = PersistedCatalog {
+            last_verified_version: 11,
+            payload: B64.encode(&bytes),
+            signature: B64.encode(online.sign(&bytes).to_bytes()),
+            keys: keys_signed(&root, &[&online], 1, now + 600),
+            keys_floor: 1,
+            verified_at: now,
+            last_refresh_at: Some(now),
+            last_error: None,
+            retracted: false,
+        };
+        let file = std::collections::HashMap::from([(target.bucket(CatalogKind::Calendar), saved)]);
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let load = || {
+            let catalog = CatalogClient::<serde_json::Value>::new(
+                CatalogKind::Calendar,
+                base.clone(),
+                Some(root.verifying_key()),
+                Arc::new(|| false),
+            );
+            catalog.attach_state_path(path.clone());
+            catalog
+        };
+        let catalog = load();
+        assert!(catalog.current().is_some());
+        assert_eq!(
+            run(catalog.refresh()).unwrap().last_error.as_deref(),
+            Some("no_active_catalog")
+        );
+        assert!(server.join().unwrap());
+        assert!(catalog.current().is_none());
+        assert!(catalog.last_calendar_publication().is_some());
+        assert_eq!(
+            run(catalog.refresh()).unwrap().last_error.as_deref(),
+            Some("network")
+        );
+        let restarted = load();
+        assert!(restarted.current().is_none());
+        assert!(restarted.last_calendar_publication().is_some());
     }
 
     /// 模板包包体（纵切 7b）：2xx 的正文原样交回；非 2xx（含 404：不在生效目录里）是服务端错误；超过上限即停；

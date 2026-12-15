@@ -150,7 +150,7 @@ struct BundledPrompts {
 /// `prompts/manifest.json` 必须与代码一致）。它回答的是「客户端这一版要哪些模板」——
 /// 服务端发布校验按它要求齐备，客户端装载覆盖时按它判「这份目录齐备到第几版」
 /// （[`PromptRegistry::install_overlay`]）。
-pub const PROMPT_MANIFEST_VERSION: u32 = 12;
+pub const PROMPT_MANIFEST_VERSION: u32 = 17;
 
 /// 每个域**必须**齐备的模板名，以及各自**自哪一版 manifest 起成为必备**（`since`）。
 ///
@@ -170,6 +170,8 @@ pub const REQUIRED_TEMPLATES: &[(PromptScope, &[(&str, u32)])] = &[
             ("structure", 1),
             // 术语约束句（PRD-01-017）：四条翻译 / 润色路径共用的那一句。
             ("glossary_constraint", 2),
+            // v15：翻译与语音输入带上的记忆「人与项目」词表（ADR-185 ⑭）。
+            ("memory_vocabulary", 15),
         ],
     ),
     (
@@ -270,7 +272,20 @@ pub const REQUIRED_TEMPLATES: &[(PromptScope, &[(&str, u32)])] = &[
             ("merge", 2),
         ],
     ),
-    (PromptScope::Knowledge, &[("grounding", 2)]),
+    (
+        PromptScope::Knowledge,
+        &[
+            ("grounding", 2),
+            // v13：记忆层常驻消息的说明头（ADR-185 ⑥）。
+            ("memory", 13),
+            // v14：「记住」把原话规整成 {section, text}（ADR-185 ②）。
+            ("memory_normalize", 14),
+            // v16：同一节两条记忆是同义、矛盾还是无关（ADR-185 ⑩ D4，本机模型判）。
+            ("memory_compare", 16),
+            // v17：从存档对话与速记里用户自己的话提炼候选记忆（ADR-185 ⑩ D5，放行前只跑离线评测）。
+            ("memory_extract", 17),
+        ],
+    ),
     (
         PromptScope::Tags,
         &[("system", 2), ("vocabulary", 2), ("language", 2)],

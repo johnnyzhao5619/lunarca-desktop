@@ -96,6 +96,7 @@ function status(overrides: Partial<ComputeStatusDto> = {}): ComputeStatusDto {
     pending_handover: [],
     chat_route_kind: "on_device",
     transcription_server_blocker: null,
+    transcription_offer: false,
     outbound_blocked_by_strategy: false,
     server_setup_incomplete: false,
     ...overrides,
@@ -152,12 +153,12 @@ const STRATEGY_SPEC = createSettingSpecFixture({
   section: null,
   surface: { kind: "panel", route: "settings://ai_services/ai.route_strategy" },
   current_value: { kind: "str", value: "cloud_first" },
-  default_value: { kind: "str", value: "cloud_first" },
+  default_value: { kind: "str", value: "by_task" },
   i18n_key: "settings:ai.route_strategy",
   desc_i18n_key: "settings:ai.route_strategy_desc",
   control: {
     kind: "select",
-    options: ["cloud_first", "local_first", "local_first_fallback", "local_only"],
+    options: ["by_task", "cloud_first", "local_first", "local_first_fallback", "local_only"],
     style: "dropdown",
   },
 });
@@ -235,6 +236,27 @@ describe("算力落点卡片", () => {
     expect(html).toContain(translateForTest("settings:compute_card.route.embedding"));
     expect(html.match(/data-location="local"/g)).toHaveLength(2);
     expect(html.match(/data-location="server"/g)).toHaveLength(1);
+  });
+
+  it("按任务分配下多出「短的翻译与措辞」一格，位置与理由各说各的（ADR-187）", () => {
+    const html = renderAdvanced(
+      status({
+        location: "organization",
+        routes: [
+          route("chat", "server", "server_default"),
+          route("short_text", "device", "task_local"),
+          route("embedding", "server", "server_default"),
+          route("transcription", "device", "needs_consent"),
+        ],
+      }),
+    );
+    expectRealCopy(html, "settings:compute_card.route.short_text");
+    expectRealCopy(html, "settings:compute_card.reason.task_local");
+    expect(html.match(/luna-compute-card__route-switch/g)).toHaveLength(4);
+    // 另一种理由与摘要句里的句中形态也得译得出来，否则屏幕上是一行裸 key。
+    for (const key of ["reason.task_local_unavailable", "route.inline.short_text"]) {
+      expect(translateForTest(`settings:compute_card.${key}`)).not.toContain("compute_card");
+    }
   });
 
   /**

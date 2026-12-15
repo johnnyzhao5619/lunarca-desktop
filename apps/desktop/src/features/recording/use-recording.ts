@@ -12,6 +12,7 @@ import {
   commands,
   events,
   type AudioInputDeviceDto,
+  type MeetingLaunch,
   type RawBytes,
   type RecordingEvent,
   type RecordingState,
@@ -172,6 +173,7 @@ export interface UseRecordingResult {
   microphoneFallback: boolean;
   /** 刚归档的那一篇的相对路径（HUD「已保存 · 打开」回执）；新会话开始即清。 */
   archivedNote: string | null;
+  meetingSession: boolean;
   clearArchivedNote: () => void;
   /** 实时转写选择（录音形态镜像持久设置；字幕形态恒为 true）。 */
   transcribeEnabled: boolean;
@@ -240,6 +242,9 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
    */
   const [archivedNote, setArchivedNote] = useState<string | null>(null);
   const [transcribeEnabled, setTranscribeEnabled] = useState(true);
+  const pendingMeeting = useRef<MeetingLaunch | null>(null);
+  const meetingLanguage = useRef<string | null>(null);
+  const [meeting, setMeeting] = useState<MeetingLaunch | null>(null);
   // 字幕形态转译默认开（核心价值即跨语言）；录音形态默认关（设置初值会覆盖）。
   const [translateEnabled, setTranslateEnabled] = useState(mode === "caption");
   const [translateTarget, setTranslateTargetState] = useState("en");
@@ -270,6 +275,11 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
   // 显示时重播的快照都从这里进。跨过会话边界（结束 / 换场）即清横幅与降级档——它们绑定
   // 在会话实例上，此前只在 `start()` 清，于是「实时字幕已停」在空闲态常驻、关窗重开还挂着。
   function adoptState(next: RecordingState) {
+    const endedCaption = mode === "caption" && isRecordingSessionOpen(stateRef.current.status);
+    if ((pendingMeeting.current?.automatic || endedCaption) && !isRecordingSessionOpen(next.status)) {
+      pendingMeeting.current = null;
+      setMeeting(null);
+    }
     if (crossesSessionBoundary(stateRef.current, next)) {
       setTranscribeStopped(null);
       setTranslateStopped(null);
@@ -286,9 +296,8 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
     void commands.recordingState().then((next) => {
       if (acceptsBroadcastState(mode, next)) adoptState(next);
     });
-    // 控制器状态转移的全窗广播（H2）：会话 Channel 只通向发起会话的那一扇窗，且面板隐藏
-    // /锁屏期间丢掉的终态没有第二条路——此前 HUD 会永远停在「正在停止…」。录音 HUD 是常驻
-    // webview（React 只挂载一次），Rust 在每次显示面板时重播一次快照，也从这里进。
+    // 控制器向所有窗口广播状态转移，面板重开时重播快照。
+    // 计时和归档回执走会话 Channel，预约由录音 HUD 订阅。
     const unlistenState = events.recordingStateChanged.listen((event) => {
       if (acceptsBroadcastState(mode, event.payload)) adoptState(event.payload);
     });
@@ -367,7 +376,7 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
             setTranslateEnabled(enabled);
             // 设置中心与 HUD 是同一事实源：从任一入口切换都应同步当前字幕会话，
             // 而不是让界面显示与后端闸门分叉。ref 去重 HUD 自身写设置产生的回流事件。
-            if (changed && isRecordingActive(stateRef.current.status)) {
+            if (changed && !pendingMeeting.current && isRecordingActive(stateRef.current.status)) {
               void commands.recordingSetTranslate(stateRef.current.session_id, enabled);
             }
           }
@@ -403,7 +412,7 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
         }
       });
     };
-    void commands.subscribeRecordingLevels(levelChannel as unknown as Channel<RawBytes>);
+    void commands.subscribeRecordingLevels(levelChannel as unknown as Channel<RawBytes>, recordingEvents());
 
     // 全局热键：toggle 空闲则开始、活动中则停止；bookmark 只在录音会话中转交 HUD 打点。
     const hotkey = (cmd: RecordingHotkeyCommand) => {
@@ -416,9 +425,22 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
       if (isRecordingActive(stateRef.current.status)) {
         void stop();
       } else {
+        pendingMeeting.current = null;
+        setMeeting(null);
         void start();
       }
     };
+    const unlistenMeeting = events.meetingRecordingRequested.listen(({ payload }) => {
+      if (!payload?.automatic && (startingRef.current || isRecordingSessionOpen(stateRef.current.status))) return;
+      if (payload?.automatic) {
+        setArchivedNote(null);
+        resetSession();
+      }
+      meetingLanguage.current = payload?.target ?? null;
+      pendingMeeting.current = payload;
+      setMeeting(payload);
+      if (payload && !payload.automatic) void start();
+    });
     if (mode === "caption") {
       window.__lunaCaptionHotkey = hotkey;
     } else {
@@ -436,58 +458,13 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
       }
       void unlistenSettings.then((unlisten) => unlisten());
       void unlistenState.then((unlisten) => unlisten());
+      void unlistenMeeting.then((unlisten) => unlisten());
     };
   }, []);
 
   // ── 命令 ──────────────────────────────────────────────────────────────────
 
-  async function start(confirmMicrophoneFallback = false) {
-    if (options.startBlocked?.current || startingRef.current || isRecordingSessionOpen(stateRef.current.status)) return;
-    startingRef.current = true;
-    setArchivedNote(null);
-    if (mode === "record") {
-      const preflight = await commands.recordingAudioPreflight().catch(() => null);
-      const blocked = preflight?.microphone_required ? "microphone_permission" :
-        preflight?.fallback_requires_confirmation && !confirmMicrophoneFallback
-          ? "system_audio_preparation" : null;
-      if (blocked) {
-        setState((cur) => ({ ...cur, status: "error", message_key: `recording:error.${blocked}`, message_detail: null }));
-        startingRef.current = false;
-        return;
-      }
-    } else if (captureSourceRef.current !== "system_loopback") {
-      const permission = await commands.checkPermission("microphone").catch(() => null);
-      if (permission?.status === "not_determined" || permission?.status === "denied") {
-        setState((cur) => ({
-          ...cur, status: "error", message_key: "recording:error.microphone_permission", message_detail: null,
-        }));
-        try {
-          if (permission.status === "not_determined") await commands.requestPermission("microphone");
-        } finally {
-          startingRef.current = false;
-        }
-        return;
-      }
-    }
-
-    // 录音形态先创建归档笔记（后端 finalize 时写入转写内容）；字幕形态不建笔记（不归档）。
-    let noteRel = "";
-    if (mode === "record") {
-      const noteResult = await commands.createNote("recording").catch(() => null);
-      if (!noteResult || noteResult.status === "error") {
-        setState((cur) => ({
-          ...cur,
-          status: "error",
-          message_key: "recording:error.note_create_failed",
-          message_detail: noteResult?.error ?? null,
-        }));
-        startingRef.current = false;
-        return;
-      }
-      noteRel = noteResult.data.path;
-    }
-
-    const sessionId = crypto.randomUUID();
+  function resetSession() {
     // 新会话：清空上一会话的实时转录/转译显示、静音位、降级横幅与电平缓冲
     //（副轨电平尤须清——上一场 Both 的残留会让单源新会话误显第二条电平）。
     setTranscript([]);
@@ -507,7 +484,9 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
     setTranscribeStopped(null);
     setTranslateStopped(null);
     setTranscribeReconnecting(false);
+  }
 
+  function recordingEvents() {
     const eventChannel = new Channel<RecordingEvent>();
     eventChannel.onmessage = (event) => {
       switch (event.kind) {
@@ -596,6 +575,8 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
           setDetectedLang(event.data.lang);
           break;
         case "archived":
+          pendingMeeting.current = null;
+          setMeeting(null);
           setArchivedNote(event.data.note_rel);
           // 通知 WorkspaceShell 刷新录音列表
           window.dispatchEvent(
@@ -618,6 +599,59 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
           break;
       }
     };
+    return eventChannel;
+  }
+
+  async function start(confirmMicrophoneFallback = false) {
+    if (options.startBlocked?.current || startingRef.current || isRecordingSessionOpen(stateRef.current.status)) return;
+    startingRef.current = true;
+    const meeting = pendingMeeting.current;
+    setArchivedNote(null);
+    if (mode === "record") {
+      const preflight = await commands.recordingAudioPreflight().catch(() => null);
+      const blocked = preflight?.microphone_required ? "microphone_permission" :
+        preflight?.fallback_requires_confirmation && !confirmMicrophoneFallback
+          ? "system_audio_preparation" : null;
+      if (blocked) {
+        setState((cur) => ({ ...cur, status: "error", message_key: `recording:error.${blocked}`, message_detail: null }));
+        startingRef.current = false;
+        return;
+      }
+    } else if (captureSourceRef.current !== "system_loopback") {
+      const permission = await commands.checkPermission("microphone").catch(() => null);
+      if (permission?.status === "not_determined" || permission?.status === "denied") {
+        setState((cur) => ({
+          ...cur, status: "error", message_key: "recording:error.microphone_permission", message_detail: null,
+        }));
+        try {
+          if (permission.status === "not_determined") await commands.requestPermission("microphone");
+        } finally {
+          startingRef.current = false;
+        }
+        return;
+      }
+    }
+
+    // 录音形态先创建归档笔记（后端 finalize 时写入转写内容）；字幕形态不建笔记（不归档）。
+    let noteRel = "";
+    if (mode === "record" && !meeting) {
+      const noteResult = await commands.createNote("recording").catch(() => null);
+      if (!noteResult || noteResult.status === "error") {
+        setState((cur) => ({
+          ...cur,
+          status: "error",
+          message_key: "recording:error.note_create_failed",
+          message_detail: noteResult?.error ?? null,
+        }));
+        startingRef.current = false;
+        return;
+      }
+      noteRel = noteResult.data.path;
+    }
+
+    const sessionId = crypto.randomUUID();
+    resetSession();
+    const eventChannel = recordingEvents();
 
     let result: Awaited<ReturnType<typeof commands.captionStart>>;
     try {
@@ -625,9 +659,12 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
         mode === "caption"
           ? await commands.captionStart(
               sessionId,
+              meeting?.request ?? null,
               eventChannel,
             )
-          : await commands.recordingStart(sessionId, noteRel, confirmMicrophoneFallback, eventChannel);
+          : meeting
+            ? await commands.recordingStartMeeting(sessionId, meeting.request, confirmMicrophoneFallback, eventChannel)
+            : await commands.recordingStart(sessionId, noteRel, confirmMicrophoneFallback, eventChannel);
     } catch (error) {
       setState((cur) => ({
         ...cur,
@@ -736,12 +773,18 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
   }
 
   function setTranslate(enabled: boolean) {
-    translateEnabledRef.current = enabled;
-    setTranslateEnabled(enabled);
-    void commands.setSetting(
-      mode === "caption" ? "caption.translation_enabled" : "realtime.translate_enabled",
-      { kind: "bool", value: enabled },
-    );
+    if (pendingMeeting.current) {
+      const updated = { ...pendingMeeting.current, target: enabled ? meetingLanguage.current ?? translateTarget : null };
+      pendingMeeting.current = updated;
+      setMeeting(updated);
+    } else {
+      translateEnabledRef.current = enabled;
+      setTranslateEnabled(enabled);
+      void commands.setSetting(
+        mode === "caption" ? "caption.translation_enabled" : "realtime.translate_enabled",
+        { kind: "bool", value: enabled },
+      );
+    }
     if (isRecordingActive(stateRef.current.status)) {
       void commands.recordingSetTranslate(stateRef.current.session_id, enabled);
     }
@@ -761,9 +804,15 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
   }
 
   function setTranslateTarget(lang: string) {
-    setTranslateTargetState(lang);
-    // 持久默认（下次会话）+ 当前会话热切（下一句界即按新目标解析，PRD-04-041）。
-    void commands.setSetting("realtime.translate_target_lang", { kind: "str", value: lang });
+    if (pendingMeeting.current) {
+      meetingLanguage.current = lang;
+      const updated = { ...pendingMeeting.current, target: lang };
+      pendingMeeting.current = updated;
+      setMeeting(updated);
+    } else {
+      setTranslateTargetState(lang);
+      void commands.setSetting("realtime.translate_target_lang", { kind: "str", value: lang });
+    }
     if (isRecordingActive(stateRef.current.status)) {
       void commands.recordingSetTranslateTarget(stateRef.current.session_id, lang);
     }
@@ -824,6 +873,8 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
     setTranscript([]);
     setHypotheses([]);
     setTranslations([]);
+    pendingMeeting.current = null;
+    setMeeting(null);
     startingRef.current = false;
     if (mode === "caption") {
       await commands.captionDismiss();
@@ -848,10 +899,11 @@ export function useRecording(options: UseRecordingOptions = {}): UseRecordingRes
     microphoneMuted,
     microphoneFallback,
     archivedNote,
+    meetingSession: meeting !== null,
     clearArchivedNote: () => setArchivedNote(null),
-    transcribeEnabled,
-    translateEnabled,
-    translateTarget,
+    transcribeEnabled: meeting?.live ?? transcribeEnabled,
+    translateEnabled: meeting ? meeting.target !== null : translateEnabled,
+    translateTarget: meeting?.target ?? translateTarget,
     transcribeLang,
     detectedLang,
     devices,

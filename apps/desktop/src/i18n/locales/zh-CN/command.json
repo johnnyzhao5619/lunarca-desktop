@@ -1,4 +1,7 @@
 {
+  "open_calendar": {
+    "title": "打开日历"
+  },
   "quick_switcher": {
     "recent": "最近打开",
     "hint": "{{create}} 新建「{{name}}」 · {{split}} 在分屏打开",

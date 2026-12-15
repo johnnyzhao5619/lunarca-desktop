@@ -21,6 +21,7 @@ import {
 } from "@lunarca/editor-core/Icon";
 import { applyChanges, diffChanges, diffSegments, type DiffChange } from "./ai-diff";
 import type { FloatingMenuResult } from "./use-floating-menu";
+import { MemoryTransparency } from "../../components/MemoryTransparency";
 import { isImeKeyEvent } from "../../lib/ime-key-event";
 
 /** 各作用域可选的落地方式（顺序即次级按钮顺序；建议方式会被提到最前）。 */
@@ -72,6 +73,8 @@ interface AiResultPanelProps {
    * 超了多出几秒。`null` = 这一轮不是按时长压缩。
    */
   fitTarget: { seconds: number; estimate: (text: string) => Promise<number | null> } | null;
+  /** 记忆透明行上「这次不用」某条：排除它重新生成（ADR-185 ⑥）。 */
+  onSkipMemory: (id: string) => void;
 }
 
 /** 结果以逐条差异审阅、而不是整段替换的动作（作用域须为选区）。 */
@@ -106,6 +109,7 @@ export function AiResultPanel({
   onExplain,
   onBackground,
   fitTarget,
+  onSkipMemory,
 }: AiResultPanelProps) {
   const { t } = useTranslation("editor");
   const outputRef = useRef<HTMLDivElement | null>(null);
@@ -247,6 +251,9 @@ export function AiResultPanel({
           </button>
         ) : null}
       </div>
+      {result.memory ? (
+        <MemoryTransparency memory={result.memory} onSkip={onSkipMemory} busy={running} />
+      ) : null}
       {result.truncatedChars !== null ? (
         <p className="luna-floating-menu__notice" role="status">
           {t("floating.truncated", { count: result.truncatedChars })}

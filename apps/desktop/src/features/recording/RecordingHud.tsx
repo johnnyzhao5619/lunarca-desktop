@@ -24,7 +24,7 @@ import {
 } from "./use-recording";
 import { formatClock } from "../../lib/format-duration";
 import { compactVoiceLevels, voiceLevelBucket } from "../voice-input/voice-waveform";
-import { commands, events, type RecordingAudioPreflight, type RecordingStatus } from "../../ipc/bindings";
+import { commands, events, type MeetingCountdown, type RecordingAudioPreflight, type RecordingStatus } from "../../ipc/bindings";
 import {
   BookmarkIcon,
   CheckSquareIcon,
@@ -50,6 +50,7 @@ import { SubtitleLangFlow } from "./SubtitleLangFlow";
 import { RecordingSoundCheck } from "./RecordingSoundCheck";
 import { useTranslationMirror } from "./use-translation-mirror";
 import { pickRecordingBanner } from "./recording-banner";
+import { TranscriptionOffer } from "../settings/TranscriptionOffer";
 import { bookmarkAutoDismissMs } from "./bookmark-toast-policy";
 import { vaultErrorText } from "../../lib/vault-error";
 import { isImeKeyEvent } from "../../lib/ime-key-event";
@@ -111,8 +112,9 @@ export function RecordingHud() {
     microphoneMuted,
     microphoneFallback,
     archivedNote,
+    meetingSession,
     clearArchivedNote,
-    transcribeEnabled,
+    transcribeEnabled: sessionTranscription,
     translateEnabled,
     translateTarget,
     transcribeLang,
@@ -136,8 +138,11 @@ export function RecordingHud() {
     [transcript, hypotheses, translations],
   );
 
+  const [pending, setPending] = useState<MeetingCountdown>(null);
   const active = isRecordingActive(state.status);
   const sessionOpen = isRecordingSessionOpen(state.status);
+  const countdown = sessionOpen ? null : pending;
+  const transcribeEnabled = !countdown && sessionTranscription;
   const elapsed = formatClock(state.elapsed_ms ?? 0);
   const message = statusMessage(state.message_key, state.status, t);
   const translateActive = translateEnabled && transcribeEnabled;
@@ -172,6 +177,7 @@ export function RecordingHud() {
     refreshPreflight();
     window.addEventListener("focus", refreshPreflight);
     const unlisten = [
+      events.meetingCountdown.listen(({ payload }) => setPending(payload)),
       events.recordingPrepareAudio.listen(() => {
         setSoundCheckOpen(true);
         refreshPreflight();
@@ -230,7 +236,7 @@ export function RecordingHud() {
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const bookmarkPendingRef = useRef(false);
   const [bookmarkError, setBookmarkError] = useState<string | null>(null);
-  const [controlBusy, setControlBusy] = useState<"mute" | "pause" | "resume" | null>(null);
+  const [controlBusy, setControlBusy] = useState<"mute" | "pause" | "resume" | "skip" | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const bookmarkTimerRef = useRef<number | null>(null);
   const bookmarkInputRef = useRef<HTMLInputElement>(null);
@@ -315,7 +321,7 @@ export function RecordingHud() {
   }
 
   async function runControl(
-    control: "mute" | "pause" | "resume",
+    control: NonNullable<typeof controlBusy>,
     action: () => Promise<{ ok: true } | { error: string }>,
   ) {
     if (controlBusy !== null) return;
@@ -333,8 +339,7 @@ export function RecordingHud() {
     }
   }
 
-  // 状态行身份位（ADR-137 V2）：会话开着时是「● 计时」（录音中脉冲红点 / 暂停竖条）——红点是
-  // 这扇窗唯一的红色（V3）；空闲时是唯一的主动作「开始录音」。
+  // 同一状态位按会话显示计时、预约倒计时或手动开始。红点仅在实际录音时出现。
   const clock = sessionOpen ? (
     <span className="luna-rec-hud__clock">
       {state.status === "recording" && (
@@ -354,7 +359,9 @@ export function RecordingHud() {
   ) : null;
 
   const lead =
-    clock ?? (
+    clock ?? (countdown ? (
+      <span className="luna-rec-hud__clock">{t("countdown.starts", { seconds: countdown.seconds })}</span>
+    ) : (
       <button
         type="button"
         className="luna-btn luna-btn--primary luna-rec-hud__start"
@@ -368,7 +375,7 @@ export function RecordingHud() {
         {t(needsMicrophone ? "sound_check.prepare_microphone" :
           microphoneFallbackAvailable ? "sound_check.start_microphone_only" : "action.start")}
       </button>
-    );
+    ));
 
   const meterBars = (levelBars: typeof bars) =>
     levelBars.map((level, index) => (
@@ -430,7 +437,15 @@ export function RecordingHud() {
 
   // 会话中的控制：每个状态一个主动作 + 至多两个次要动作（ADR-137 V3）。
   const controls =
-    state.status === "recording" ? (
+    countdown ? (
+      <button type="button" className="luna-btn luna-btn--secondary" disabled={controlBusy !== null}
+        onClick={() => void runControl("skip", async () => {
+          const reply = await commands.calendarSkipCountdown(countdown.session);
+          return reply.status === "ok" ? { ok: true } : { error: reply.error };
+        })}>
+        {t("countdown.skip")}
+      </button>
+    ) : state.status === "recording" ? (
       <>
         <IconButton
           density="hud"
@@ -502,9 +517,8 @@ export function RecordingHud() {
       aria-label={t("title")}
       data-status={state.status}
       autoGrow
-      // 档位（ADR-112 ③ / PRD-04-003 修订）：纯录音 = 控制条；开实时转写 = 带最近两条字幕；
-      // 设置展开 = 面板。收起设置或关掉实时转写时窗口缩回该档（真机 D 反馈：此前只涨不缩）。
-      tier={settingsOpen || soundCheckOpen ? "panel" : transcribeEnabled ? "card" : "bar"}
+      // 倒计时和纯录音复用控制条，实时转写显示字幕，设置展开时使用面板。
+      tier={countdown ? "bar" : settingsOpen || soundCheckOpen ? "panel" : transcribeEnabled ? "card" : "bar"}
       // Esc 逃生通道（ADR-111 ⑤⑵）：dismiss 经 stateRef 自守卫，录音/暂停中只藏窗不中断
       // （「关闭恒在、关窗不停会话」，ADR-111 已知代价 ③）。设置开着先收设置（V8 退一层）。
       onDismiss={() => {
@@ -530,7 +544,7 @@ export function RecordingHud() {
         lead={lead}
         title={t("title")}
         uplink={executor ? { ...executor, active: sessionOpen } : null}
-        lane={lane}
+        lane={countdown ? null : lane}
         actions={
           <>
             {controls}
@@ -585,7 +599,10 @@ export function RecordingHud() {
         </aside>
       )}
 
-      {!sessionOpen && (
+      {/* 会议按本场授权执行，普通录音沿用首次云端转写提示。 */}
+      {sessionOpen && !meetingSession && !settingsOpen ? <TranscriptionOffer /> : null}
+
+      {!sessionOpen && !countdown && (
         <section className="luna-rec-hud__sound-check" data-no-drag>
           <button type="button" className="luna-btn luna-btn--secondary luna-rec-hud__sound-check-toggle"
             aria-expanded={soundCheckOpen}
@@ -615,7 +632,7 @@ export function RecordingHud() {
 
       {/* 设置（面板档，ADR-137 H5）：采集源、麦克风只在空闲可改；转写 / 转译 / 语言可录音中
           现场切换（PRD-04-041）。由空闲行的配置摘要或「⋯ → 录音设置」打开，Esc 先收它。 */}
-      {settingsOpen && (
+      {settingsOpen && !countdown && (
         <div className="luna-rec-hud__options" role="group" aria-label={t("aria.settings")}>
           <p className="luna-rec-hud__options-summary">{configSummary}</p>
           {!active && (
@@ -660,6 +677,7 @@ export function RecordingHud() {
             type="button"
             className="luna-hud-toggle"
             aria-pressed={transcribeEnabled}
+            disabled={meetingSession}
             onClick={() => actions.setTranscribe(!transcribeEnabled)}
           >
             {transcribeEnabled ? <CheckSquareIcon size={14} /> : <SquareIcon size={14} />}
@@ -670,7 +688,7 @@ export function RecordingHud() {
             type="button"
             className="luna-hud-toggle"
             aria-pressed={translateEnabled}
-            disabled={!transcribeEnabled}
+            disabled={meetingSession || !transcribeEnabled}
             title={transcribeEnabled ? undefined : t("option.translateNeedsTranscribe")}
             onClick={() => actions.setTranslate(!translateEnabled)}
           >
@@ -685,7 +703,8 @@ export function RecordingHud() {
               transcribeLang={captureSource === "both" ? "auto" : transcribeLang}
               detectedLang={detectedLang}
               onTranscribeLangChange={actions.setTranscribeLang}
-              transcribeDisabled={!transcribeEnabled || captureSource === "both"}
+              targetDisabled={meetingSession}
+              transcribeDisabled={meetingSession || !transcribeEnabled || captureSource === "both"}
               translateActive={translateActive}
               translateTarget={translateTarget}
               onTranslateTargetChange={actions.setTranslateTarget}
@@ -781,7 +800,7 @@ export function RecordingHud() {
         </div>
       )}
 
-      <HudReceipt receipt={receipt} onExpire={clearArchivedNote} />
+      <HudReceipt receipt={countdown && !controlError ? null : receipt} onExpire={clearArchivedNote} />
     </HudSurface>
   );
 }

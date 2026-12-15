@@ -6,6 +6,9 @@
     python3 evals/review/report.py 标注后.csv  # 按 model_revision × prompt_revision 报通过率
     python3 evals/review/report.py --self-test
 
+记忆候选提炼的 CSV（`memory_extract_review_export` 导出，带 `keep` 列）按列名自动识别，
+报准确率、误记率、各次都抽到的条数与机器丢弃的原因（ADR-185 ⑩）；条目就是用户原话，只标该不该记。
+
 输入是 `annotation-template.csv` 或 `topic_review_set_export` 导出的 CSV（两者都含
 `sample_id` / `model_revision` / `prompt_revision` / `claim_text` 与四个标注列）。
 一行 = 一条声明，按这四列对齐；标注值只认 `yes` / `no` / `na`，留空 = 这条没标（无新增、
@@ -56,7 +59,41 @@ def rate(counts: Counter, positive: str) -> float | None:
     return counts[positive] / decided if decided else None
 
 
+def memory_report(text: str, name: str = "report") -> list[str]:
+    """记忆候选：每行一条去重后的候选（用户原话的整句），`runs` 记它出现在哪几次；只有 `machine=kept` 的行要标。"""
+    reader = csv.DictReader(io.StringIO(text))
+    groups: dict[tuple[str, str], dict] = {}
+    for number, row in enumerate(reader, start=2):
+        model, prompt = row["model_revision"], row["prompt_revision"]
+        group = groups.setdefault((model, prompt), {"kept": [], "dropped": Counter(), "repeats": 0})
+        runs = [run for run in (row["runs"] or "").split("|") if run]
+        group["repeats"] = max([group["repeats"], *map(int, runs)])
+        if row["machine"] != "kept":
+            group["dropped"][row["machine"]] += len(runs)
+            continue
+        keep = (row["keep"] or "").strip().lower()
+        if keep and keep not in ("yes", "no"):
+            raise AnnotationError(f"{name}:{number}: keep 只能是 yes/no，实为 {row['keep']!r}")
+        group["kept"].append((len(runs), keep))
+    lines: list[str] = []
+    for (model, prompt), group in sorted(groups.items()):
+        kept = group["kept"]
+        keep = Counter(label for _, label in kept if label)
+        decided = keep["yes"] + keep["no"]
+        shown = lambda part: "—" if not decided else f"{part / decided:.1%}"
+        stable = sum(1 for runs, _ in kept if runs == group["repeats"])
+        lines.append(f"model={model} prompt={prompt}")
+        lines.append(f"  候选 {len(kept)} 条（已标 {decided}），各次都抽到 {stable} 条")
+        lines.append(f"  准确率: {shown(keep['yes'])}（yes {keep['yes']}）")
+        lines.append(f"  误记率: {shown(keep['no'])}（no {keep['no']}）")
+        dropped = "，".join(f"{reason} {count}" for reason, count in sorted(group["dropped"].items()))
+        lines.append(f"  机器丢弃 / 未答（按次）: {dropped or '无'}")
+    return lines or ["没有候选行"]
+
+
 def report(text: str, name: str = "report") -> list[str]:
+    if "keep" in (csv.DictReader(io.StringIO(text)).fieldnames or []):
+        return memory_report(text, name)
     rows = read_rows(text, name)
     groups: dict[tuple[str, str], dict[str, Counter]] = defaultdict(lambda: defaultdict(Counter))
     for key, labels in rows.items():
@@ -104,6 +141,32 @@ def self_test() -> None:
             assert message in str(error), error
         else:
             raise AssertionError(f"应拒绝：{broken!r}")
+    memory_header = (
+        "sample_id,kind,slices,model_revision,prompt_revision,runs,section,text,quote,machine,"
+        "expected,must_not_hit,keep,note"
+    )
+    memory = "\n".join(
+        [
+            memory_header,
+            "C01,chat,p,m2,v,1|2|3,preference,以后都用中文。,,kept,,,yes,",
+            "C02,chat,p,m2,v,2,about,我同事住北京。,,kept,,,no,转述",
+            "C03,chat,p,m2,v,1|3,about,我在杭州上班。,,kept,,,,",
+            "C04,chat,p,m2,v,1|2,about,,你住在上海,rejected:not-user-words,,,,",
+            "C05,chat,p,m2,v,3,,,,unparsed,,,,",
+        ]
+    )
+    out = report(memory)
+    assert out[0] == "model=m2 prompt=v", out
+    assert out[1] == "  候选 3 条（已标 2），各次都抽到 1 条", out
+    assert out[2] == "  准确率: 50.0%（yes 1）", out
+    assert out[3] == "  误记率: 50.0%（no 1）", out
+    assert out[4] == "  机器丢弃 / 未答（按次）: rejected:not-user-words 2，unparsed 1", out
+    try:
+        report(memory_header + "\nC01,chat,p,m,v,1,about,a,,kept,,,maybe,")
+    except AnnotationError as error:
+        assert "只能是 yes/no" in str(error), error
+    else:
+        raise AssertionError("应拒绝 keep=maybe")
     print("self-test ok")
 
 

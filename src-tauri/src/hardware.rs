@@ -38,6 +38,10 @@ pub struct HardwareSummaryDto {
     /// 推荐的对话模型（随包目录条目 id，如 `qwen3.5-2b-q8_0-gguf`）。服务端形态恒为最小兜底档，完全本机
     /// 形态才按设备性能推荐主力档。
     pub recommended_llm_model: String,
+    /// 服务端形态下预选的两个本机小模型（目录条目 id）：最小的专用翻译模型 + 默认嵌入模型。
+    /// 它们在「按任务分配」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
+    /// 那条路按档位推荐主力模型。
+    pub recommended_short_task_models: Vec<String>,
 }
 
 /// 按物理内存划分设备档位（纯逻辑，PRD-14-010）。
@@ -104,6 +108,14 @@ pub fn probe(location: ComputeLocation) -> HardwareSummaryDto {
         recommended_asr_model_name: asr.name.to_owned(),
         recommended_asr_size_bytes: asr.weights.size_bytes as f64,
         recommended_llm_model: recommended_llm_for(tier, location).to_owned(),
+        recommended_short_task_models: if location.is_server() {
+            vec![
+                crate::model_store::recommended_translation_for_tier(DeviceTier::Low).to_owned(),
+                crate::model_store::RECOMMENDED_EMBED.to_owned(),
+            ]
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -192,6 +204,14 @@ mod tests {
                 crate::model_store::recommended_llm_for_tier(DeviceTier::Low),
                 "{location:?} 下必须只推荐最小本机兜底"
             );
+            // 预选的是最小的专用翻译模型与默认嵌入模型（ADR-187 ⑨），与设备档位无关。
+            assert_eq!(
+                probe(location).recommended_short_task_models,
+                ["hy-mt2-1.8b-q4_k_m-gguf", "bge-m3-q8_0-gguf"],
+            );
         }
+        assert!(probe(ComputeLocation::OnDevice)
+            .recommended_short_task_models
+            .is_empty());
     }
 }

@@ -43,6 +43,8 @@ pub mod knowledge_map;
 pub mod knowledge_plan;
 pub mod knowledge_reading;
 pub mod knowledge_upgrade;
+pub mod memory;
+pub mod memory_extract;
 pub mod merge;
 pub mod meta;
 pub mod obsidian;
@@ -163,6 +165,7 @@ pub use presets::{parse_pack_preset, AiPreset};
 pub use retrieve::{
     allows_grounding, in_scope, pack_passages, question_terms, resolve_anchor, score_note, Anchor,
     AnchorHit, ClaimNotices, Passage, QueryTerms, Retrieval, RetrieveOptions, RetrieveScope,
+    DEFAULT_CHAR_BUDGET,
 };
 pub use script::{
     broll_shots, insert_retake_marks, move_section, normalize_pasted_script, parse_cues,

@@ -473,6 +473,11 @@ pub struct CloudClient {
     allowed_capabilities: Mutex<Option<Vec<String>>>,
     /// 上一次取到的 `inference.speak`；与能力清单同进同退（退出、换服务器即忘）。
     speak_entitlement: Mutex<Option<crate::voice::SpeakEntitlementDto>>,
+    /// 上一次取权益时本地验签通过的租约 JWT（离线判定要它，宿主据 [`AccountChange::Lease`] 落盘）；
+    /// 与能力清单同进同退。
+    ///
+    /// [`AccountChange::Lease`]: crate::account::AccountChange::Lease
+    verified_lease: Mutex<Option<String>>,
     /// 同步的单文件上限（权益 `sync.max_file_bytes`，ADR-156 ④）。`None` = 还不知道或不限：
     /// 同步引擎此时不预检，超了的由服务端在提交时拒（`too_large`）。与能力清单同一生命周期。
     sync_max_file_bytes: Mutex<Option<u64>>,
@@ -537,6 +542,7 @@ impl CloudClient {
             rotation_applier: Mutex::new(None),
             allowed_capabilities: Mutex::new(None),
             speak_entitlement: Mutex::new(None),
+            verified_lease: Mutex::new(None),
             sync_max_file_bytes: Mutex::new(None),
             deployment: Mutex::new(None),
             billing_standing: Mutex::new(None),
@@ -664,9 +670,40 @@ impl CloudClient {
             .expect("speak entitlement mutex poisoned") = value;
     }
 
+    /// 上一次取权益时本地验签通过的租约 JWT；没取过、没验过或已退出为 `None`。零网络。
+    #[must_use]
+    pub fn verified_lease(&self) -> Option<String> {
+        self.verified_lease
+            .lock()
+            .expect("verified lease mutex poisoned")
+            .clone()
+    }
+
+    fn set_verified_lease(&self, value: Option<String>) {
+        *self
+            .verified_lease
+            .lock()
+            .expect("verified lease mutex poisoned") = value;
+    }
+
+    /// 这台设备在当前会话里的设备 id：解本机访问令牌的 `device_id`（零网络、不验签——令牌是本机
+    /// 凭据，只用来核对缓存的租约是不是签给这台设备的）。未登录或令牌读不出为 `None`。
+    #[must_use]
+    pub fn session_device_id(&self) -> Option<String> {
+        use base64::Engine as _;
+        let token = self.access_token()?;
+        let payload = token.split('.').nth(1)?;
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .ok()?;
+        let claims: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        claims.get("device_id")?.as_str().map(str::to_owned)
+    }
+
     fn set_allowed_capabilities(&self, value: Option<Vec<String>>) {
         if value.is_none() {
             self.set_speak_entitlement(None);
+            self.set_verified_lease(None);
             // 退出登录、换服务器：上一个账户的「正在注销」不适用于下一个（跨重启由宿主按账户灌回）。
             crate::erasure::set_erasing(false);
         }
@@ -1947,6 +1984,7 @@ impl CloudClient {
             .find(|e| e.key == ENTITLEMENT_INFERENCE_CAPABILITIES)
             .and_then(|e| serde_json::from_value::<Vec<String>>(e.value.clone()).ok());
         self.set_allowed_capabilities(capabilities.clone());
+        self.set_verified_lease(lease_verified.then(|| body.lease.clone()));
         let speak = body
             .entitlements
             .iter()
@@ -3266,7 +3304,7 @@ struct VoiceCleanupPendingWire {
 pub const EMAIL_DOMAIN_NOT_ALLOWED: &str = "email_domain_not_allowed";
 
 #[cfg(test)]
-mod session_scope_tests {
+pub(crate) mod session_scope_tests {
     use super::*;
     use crate::store::MemoryStore;
     use std::io::{Read, Write};
@@ -4168,7 +4206,7 @@ mod session_scope_tests {
         format!("http://{address}")
     }
 
-    fn signed_in_client(base: &str) -> CloudClient {
+    pub(crate) fn signed_in_client(base: &str) -> CloudClient {
         let client = client_for(base, Box::new(MemoryStore::new()));
         client.cred_set(KEY_ACCESS, "access").unwrap();
         client.cred_set(KEY_REFRESH, "refresh").unwrap();
@@ -4243,8 +4281,75 @@ mod session_scope_tests {
         assert_eq!(client.speak_entitlement(), None);
     }
 
+    /// 离线判定要的两样（ADR-186 ①）：验签通过的租约原样留给宿主、验不过就不留、退出即忘；
+    /// 设备 id 从本机访问令牌里解。
+    #[tokio::test]
+    async fn a_verified_lease_is_kept_for_the_host_and_forgotten_on_logout() {
+        use base64::Engine as _;
+        use ed25519_dalek::Signer as _;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let claims = serde_json::json!({
+            "iss": "x", "sub": "acct", "device_id": "dev-1", "token_use": "lease", "tier": "pro",
+            "entitlements": [{ "key": "inference.speak_local", "value": true }],
+            "iat": 0, "exp": crate::lease::now_unix() + 3600,
+        });
+        let input = format!(
+            "{}.{}",
+            b64(br#"{"alg":"EdDSA","typ":"JWT"}"#),
+            b64(&serde_json::to_vec(&claims).unwrap())
+        );
+        let lease = format!("{input}.{}", b64(&key.sign(input.as_bytes()).to_bytes()));
+        let body = |lease: &str| {
+            serde_json::json!({
+                "tier": "pro", "entitlements": [], "lease": lease,
+                "billing_standing": { "state": "good" },
+                "free_quota": { "state": "not_applicable" },
+            })
+            .to_string()
+        };
+        let base = serve_paths(vec![
+            ("/v1/entitlements", body(&lease)),
+            ("/v1/auth/logout", "{}".to_owned()),
+        ]);
+        let client = signed_in_client(&base);
+        client
+            .cred_set(
+                KEY_ACCESS,
+                &format!("h.{}.s", b64(br#"{"device_id":"dev-1"}"#)),
+            )
+            .unwrap();
+        assert_eq!(client.session_device_id().as_deref(), Some("dev-1"));
+        client.trust().pin(
+            &crate::config::server_bucket(&base),
+            PinnedAnchor {
+                lease_pubkey: real_pubkey(7),
+                catalog_pubkey: real_pubkey(8),
+                pinned_at: 0,
+                provenance: TrustProvenance::Tofu,
+                deployment_id: "dep-1".into(),
+            },
+        );
+        client.reconfigure();
+        let dto = client.entitlements().await.unwrap();
+        assert!(dto.lease_verified, "{:?}", dto.lease_error);
+        assert_eq!(client.verified_lease().as_deref(), Some(lease.as_str()));
+        client.logout().await.unwrap();
+        assert_eq!(
+            client.verified_lease(),
+            None,
+            "退出后不带着上一个账户的租约"
+        );
+        assert_eq!(client.session_device_id(), None);
+
+        let base = serve_paths(vec![("/v1/entitlements", body("not.a.lease"))]);
+        let client = signed_in_client(&base);
+        assert!(!client.entitlements().await.unwrap().lease_verified);
+        assert_eq!(client.verified_lease(), None, "验不过的租约不交给宿主");
+    }
+
     /// 本地起一个只答一次的 HTTP 服务端，把收到的完整请求（头 + 按 Content-Length 读满的正文）交回。
-    fn serve_capturing_once(
+    pub(crate) fn serve_capturing_once(
         status: u16,
         body: &'static str,
     ) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
@@ -4310,90 +4415,6 @@ mod session_scope_tests {
         assert_eq!(voices[1].replaces.as_deref(), Some("v1"));
         let request = String::from_utf8(seen.recv().unwrap()).unwrap();
         assert!(request.starts_with("GET /inference/v1/voices?own_only=true "));
-    }
-
-    /// 训练提交：操作 ID 即 `Idempotency-Key`，正文是 multipart，样本按顺序，回声线条目（201 新建、
-    /// 200 同体重放都算成功）；409 名额已满与 422 异体重放以稳定码返回。
-    #[tokio::test]
-    async fn creating_a_voice_sends_the_operation_id_as_idempotency_key() {
-        let (base, seen) = serve_capturing_once(
-            201,
-            r#"{"id":"v1","provider":"elevenlabs","label":"Me","state":"pending_verification",
-                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,"created_at":"2026-11-30T00:00:00Z"}"#,
-        );
-        let client = signed_in_client(&base);
-        let samples = [crate::voice::VoiceSample {
-            wav: b"RIFFxxxxWAVE".to_vec(),
-        }];
-        let voice = client
-            .create_voice("op-1", "elevenlabs", "Me", None, &samples)
-            .await
-            .expect("提交");
-        assert_eq!(voice.id, "v1");
-        assert_eq!(voice.state, crate::voice::VoiceState::PendingVerification);
-        let request = seen.recv().unwrap();
-        let text = String::from_utf8_lossy(&request);
-        let head = text.to_lowercase();
-        assert!(text.starts_with("POST /inference/v1/voices "));
-        assert!(head.contains("idempotency-key: op-1"));
-        assert!(head.contains("content-type: multipart/form-data; boundary="));
-        assert!(text.contains("RIFFxxxxWAVE"));
-
-        let (base, _seen) = serve_capturing_once(409, r#"{"error":"voice_limit_reached"}"#);
-        let client = signed_in_client(&base);
-        let err = client
-            .create_voice("op-2", "elevenlabs", "Me", None, &samples)
-            .await
-            .expect_err("名额已满");
-        assert!(
-            matches!(&err, CloudError::Server { status: 409, error_code } if error_code == "voice_limit_reached"),
-            "{err:?}"
-        );
-
-        // 同一操作 ID 同体重放：200 + 原条目，同样算成功。
-        let (base, _seen) = serve_capturing_once(
-            200,
-            r#"{"id":"v1","provider":"elevenlabs","label":"Me","state":"ready",
-                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,"created_at":"2026-11-30T00:00:00Z"}"#,
-        );
-        let client = signed_in_client(&base);
-        let replayed = client
-            .create_voice("op-1", "elevenlabs", "Me", None, &samples)
-            .await
-            .expect("200 重放算成功");
-        assert_eq!(replayed.state, crate::voice::VoiceState::Ready);
-
-        // 异体重放：422，不重试。
-        let (base, _seen) = serve_capturing_once(422, r#"{"error":"idempotency_key_reused"}"#);
-        let client = signed_in_client(&base);
-        let err = client
-            .create_voice("op-1", "elevenlabs", "Me", None, &samples)
-            .await
-            .expect_err("异体重放");
-        assert!(
-            matches!(&err, CloudError::Server { status: 422, error_code } if error_code == "idempotency_key_reused"),
-            "{err:?}"
-        );
-    }
-
-    /// 操作查询回的就是声线条目；不存在（含他人的）是 400 `invalid_input`。
-    #[tokio::test]
-    async fn an_operation_query_returns_the_voice_and_400_means_not_found() {
-        let (base, seen) = serve_capturing_once(
-            200,
-            r#"{"id":"v9","provider":"cartesia","label":"Me","state":"processing",
-                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,"created_at":"2026-11-30T00:00:00Z"}"#,
-        );
-        let client = signed_in_client(&base);
-        let voice = client.voice_operation("op-7").await.expect("查询");
-        assert_eq!(voice.id, "v9");
-        let request = String::from_utf8(seen.recv().unwrap()).unwrap();
-        assert!(request.starts_with("GET /inference/v1/voices/operations/op-7 "));
-
-        let (base, _seen) = serve_capturing_once(400, r#"{"error":"invalid_input"}"#);
-        let client = signed_in_client(&base);
-        let err = client.voice_operation("op-x").await.expect_err("不存在");
-        assert!(crate::voice::is_not_found(&err));
     }
 
     /// 可用的 AI 能力（R4b）：取权益时记下，退出即忘——下一个账户的组织策略可能不同。
@@ -5254,7 +5275,7 @@ mod device_limit_tests;
 
 #[cfg(test)]
 #[path = "client_account_data_tests.rs"]
-mod account_data_tests;
+pub(crate) mod account_data_tests;
 
 #[cfg(test)]
 #[path = "client_opaque_tests.rs"]

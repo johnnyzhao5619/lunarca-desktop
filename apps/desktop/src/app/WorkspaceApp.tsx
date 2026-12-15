@@ -30,7 +30,7 @@ import {
 import { ChatView } from "../features/chat/ChatView";
 import { AppsView } from "../features/apps/AppsView";
 import { TeleprompterHome } from "../features/teleprompter/TeleprompterHome";
-import { VoiceCloneSpace } from "../features/voice-clone/VoiceCloneSpace";
+import { voiceCloneModule } from "./voice-clone-slot";
 import { createTeleprompterDraft, openInTeleprompter } from "../features/teleprompter/teleprompter-actions";
 import { CreatorBoard } from "../features/creator/CreatorBoard";
 import { CreatorNotePage } from "../features/creator/CreatorNotePage";
@@ -146,6 +146,7 @@ import { KnowledgeWorkbench } from "../features/knowledge/KnowledgeWorkbench";
 import { KnowledgeReadingView } from "../features/workspace/KnowledgeReadingView";
 import { TopicsView } from "../features/knowledge/TopicsView";
 import { AddContentPopover } from "../features/capture/AddContentPopover";
+import { CalendarEntry } from "../features/calendar/CalendarSurface";
 import type { CreateActionContext } from "../features/capture/create-actions";
 import { useSurfaceMetrics } from "../features/workspace/use-workspace-metrics";
 import {
@@ -165,6 +166,7 @@ import {
   SettingsIcon,
   SidebarCloseIcon,
   SidebarOpenIcon,
+  StickyNoteIcon,
 } from "@lunarca/editor-core/Icon";
 import { EmptyState } from "../components/ui/EmptyState";
 import { useDialogBehavior } from "../hooks/use-dialog-behavior";
@@ -206,7 +208,6 @@ import {
 import { ArchiveRowMeta } from "./ArchiveRowMeta";
 import { deleteNotesWithConfirm, useNoteMenu } from "../features/workspace/note-menu";
 import { useConfirm, type ConfirmOptions } from "../components/ConfirmHost";
-import { confirmLeavingVoiceClone } from "../features/voice-clone/leave-guard";
 import { isTaskActive } from "../features/processing/processing-labels";
 import { ArchiveListFilters } from "../features/transcribe/ArchiveListFilters";
 import { withoutErrorCode } from "../lib/task-failure";
@@ -357,7 +358,7 @@ export function WorkspaceApp({
     // 只拿目标空间做判定；更新本身原样交给 React，函数式更新照旧按顺序串联。
     const current = locationRef.current;
     const next = typeof update === "function" ? update(current) : update;
-    void confirmLeavingVoiceClone(current.space, next.space, askLeaveRef.current, leaveTRef.current)
+    void (voiceCloneModule?.confirmLeaving(current.space, next.space, askLeaveRef.current, leaveTRef.current) ?? Promise.resolve(true))
       .then((proceed) => {
         if (proceed) void withEditorSaveGuard(() => setLocationRaw(update));
       });
@@ -639,6 +640,7 @@ export function WorkspaceApp({
   /** 「应用」目的地此刻看的是哪个应用的详情（ADR-165 ⑤）；`null` = 列表。 */
   const [appsSelection, setAppsSelection] = useState<string | null>(null);
   const firstPartyApps = useApps();
+  const calendarEnabled = firstPartyApps.some((app) => app.id === ("calendar" satisfies AppId) && app.enabled);
   /** 「从链接导入」应用开着没有：入口随它出现与收回（ADR-167 ⑤）。 */
   const linkImportEnabled = firstPartyApps.some((app) => app.id === ("link_import" satisfies AppId) && app.enabled);
   /** 此刻到不了的空间 → 它所属的应用 id（应用未启用，ADR-165 ③ ④）。清单取回前为空。 */
@@ -1473,6 +1475,11 @@ export function WorkspaceApp({
         setPanesState((state) => reopenClosedTab(state));
       },
       openOverview: () => setDashboardOpen(true),
+      openCalendar: calendarEnabled ? () => {
+        void commands.calendarOpen(null).then((result) => {
+          if (result.status === "error") setStatus(t("calendar.unavailable"));
+        });
+      } : undefined,
       // 创作命令组（ADR-165 ⑤）：与侧栏、看板同一条实现，经 ref 取此刻的那一份。
       createCreatorProject: () => {
         void creatorActionsRef.current.createProject();
@@ -1518,7 +1525,7 @@ export function WorkspaceApp({
         });
       },
     }),
-    [],
+    [calendarEnabled, t],
   );
 
   // 工作区快捷键只挂一个监听：命中哪条有键的命令由注册表判（`workspaceCommandForKey`），
@@ -2857,13 +2864,7 @@ export function WorkspaceApp({
             }}
           />
           <div className="luna-workspace__topbar-tools" aria-label={t("tools.label")}>
-            {/* 「添加内容」常驻顶栏工具区最左（PRD-07-067 ②、ADR-095）：唯一跨空间创建
-                入口，与一级空间正交、在任何目的地都在场，**不随侧栏收起/展开或空间切换
-                迁移位置**。此前它有两个落点（侧栏页头 + 侧栏收起时的顶栏），于是同一个
-                动作长期维护着两套位置与两种形态——本处即那两套合并后的唯一一份。
-                **形态是带文字的紧凑按钮，不是实色横幅**：它打开的是五选一菜单而非单一
-                动作，实色主按钮的层级留给各空间的上下文主动作（开始录音 / 导入文件 /
-                新对话）。与右侧纯图标工具组靠**形态**区分，不靠间距。 */}
+            {/* 完整创建菜单固定在功能区最左，速记、录音和日历是直接入口（PRD-07-067/073）。 */}
             <div className="luna-workspace__create">
               <button
                 type="button"
@@ -2882,6 +2883,19 @@ export function WorkspaceApp({
                 />
               )}
             </div>
+            <IconButton
+              className="luna-workspace__tool-button"
+              label={t("create.textQuickNote")}
+              icon={<StickyNoteIcon />}
+              onClick={() => void captureTextQuickNote()}
+            />
+            <IconButton
+              className="luna-workspace__tool-button"
+              label={t("create.startRecording")}
+              icon={<MicIcon />}
+              onClick={() => void showRecordingHud()}
+            />
+            <CalendarEntry enabled={calendarEnabled} />
             <IconButton
               className="luna-workspace__tool-button"
               label={t("tools.translate")}
@@ -2930,6 +2944,7 @@ export function WorkspaceApp({
           <LunaLogo size={22} className="luna-workspace__rail-logo" />
         </div>
         <WorkspacePrimaryRail
+          onOpenCalendar={commandContext.openCalendar}
           activeSpace={space}
           layout={railLayout.items}
           forceVisible={railForceVisible}
@@ -3467,7 +3482,7 @@ export function WorkspaceApp({
 
         {isAt("teleprompter") && vaultOpen !== false && <TeleprompterHome />}
 
-        {isAt("voice_clone") && <VoiceCloneSpace />}
+        {isAt("voice_clone") && voiceCloneModule && <voiceCloneModule.Space />}
 
         {isAt("apps") && <AppsView selected={appsSelection} />}
 

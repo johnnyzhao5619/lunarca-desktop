@@ -8,6 +8,7 @@ import {
   type FloatingMenuOptionsDto,
   type FloatingMenuPendingDto,
   type FloatingMenuScope,
+  type MemoryInfoDto,
   type SearchHitDto,
   type TranslateEvent,
 } from "../../ipc/bindings";
@@ -27,6 +28,8 @@ export interface FloatingMenuResult {
   meta: FloatingMenuMeta | null;
   /** 分段摘要走到第几段；`null` = 不是分段任务。 */
   chunkProgress: { done: number; total: number } | null;
+  /** 本轮带上的记忆（只有 Ask 会带，ADR-185 ⑥）；`null` = 这一轮没带。 */
+  memory: MemoryInfoDto | null;
 }
 
 export interface FloatingMenuSearchState {
@@ -70,6 +73,16 @@ export const INITIAL_RESULT: FloatingMenuResult = {
   truncatedChars: null,
   meta: null,
   chunkProgress: null,
+  memory: null,
+};
+
+/** 无子菜单选择（跟随设置）。 */
+export const NO_OPTIONS: FloatingMenuOptionsDto = {
+  target_lang: null,
+  summary_style: null,
+  table_column: null,
+  target_seconds: null,
+  excluded_memory: [],
 };
 
 const INITIAL_CANDIDATES: FloatingMenuCandidates = { items: [], index: 0 };
@@ -147,6 +160,12 @@ export function applyFloatingMenuEvent(
         status: "failed",
         message: i18n.t(`editor:floating.rejected.${event.data}`),
       };
+    // 本轮带上的记忆（ADR-185 ⑥）：只有 Ask 会发，透明行据此渲染。
+    case "memory":
+      return {
+        ...current,
+        memory: event.data,
+      };
     case "meta":
       return current;
     // auto_copied 是弹窗翻译的剪贴板回执（PRD-01-032），悬浮菜单结果区无此动作。
@@ -219,6 +238,7 @@ export function useFloatingMenu() {
       truncatedChars: null,
       meta: null,
       chunkProgress: null,
+      memory: null,
     };
     // 这一轮候选的下标在提交那一刻定下来，流事件只改它自己那一份。
     let slot = -1;
@@ -240,12 +260,7 @@ export function useFloatingMenu() {
       instruction,
       options.noteRel ?? null,
       options.context ? { before: options.context.before, after: options.context.after } : null,
-      options.options ?? {
-        target_lang: null,
-        summary_style: null,
-        table_column: null,
-        target_seconds: null,
-      },
+      options.options ?? NO_OPTIONS,
       channel,
     );
     if (outcome.status === "error") {
@@ -271,6 +286,23 @@ export function useFloatingMenu() {
       return;
     }
     await submit(result.output, "ask", { scope: lastRequest.options.scope, instruction }, false);
+  }
+
+  /** 「这次不用」某条记忆：同一请求排除它再跑一次，追加为新候选（与重新生成同一形状）。 */
+  function skipMemory(id: string) {
+    if (!lastRequest || !result.memory) {
+      return;
+    }
+    const options = lastRequest.options.options ?? NO_OPTIONS;
+    void submit(
+      lastRequest.text,
+      lastRequest.action,
+      {
+        ...lastRequest.options,
+        options: { ...options, excluded_memory: [...result.memory.excluded, id] },
+      },
+      false,
+    );
   }
 
   /** 停止当前生成（保留已产 token，后端回 `cancelled` 终态）。 */
@@ -362,6 +394,7 @@ export function useFloatingMenu() {
           truncatedChars: null,
           meta: pending.meta,
           chunkProgress: null,
+          memory: null,
         },
       ],
       index: 0,
@@ -390,6 +423,7 @@ export function useFloatingMenu() {
     stop,
     search,
     retry,
+    skipMemory,
     land,
     seed,
     reset,

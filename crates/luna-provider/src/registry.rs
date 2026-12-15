@@ -16,7 +16,10 @@ pub struct ProviderRegistry {
     /// 变（模型分配页保存即生效），而 Router 是 `JobQueue` 起来时就建好的一个长命对象。
     /// 把它做成构造参数就得为「改了分配」再造一遍 Router 与队列，而分配与「哪些 Provider
     /// 在注册表里」本来就是同一次刷新的两半（见 `refresh_realtime_llm_provider`）。
-    slots: Arc<RwLock<BTreeMap<ModelSlot, ProviderId>>>,
+    ///
+    /// 值里的布尔 = 这条登记**只服务本机优先的任务**（ADR-187 ⑥）：默认档由服务端执行时为
+    /// 短翻译装配的专用翻译模型是这一种；用户显式分配的、以及本机形态下的仍对整个槽位生效。
+    slots: Arc<RwLock<BTreeMap<ModelSlot, (ProviderId, bool)>>>,
 }
 
 impl ProviderRegistry {
@@ -84,10 +87,20 @@ impl ProviderRegistry {
     /// 的确定性排序给出）。给它钉一个 id 等于把兜底链压成一条腿——那正是「配了服务端
     /// 却每次重启都打回本机」那一类缺陷的形状。
     pub fn assign_slot(&self, slot: ModelSlot, provider: Option<ProviderId>) {
+        self.assign_slot_scoped(slot, provider, false);
+    }
+
+    /// 同 [`Self::assign_slot`]，`local_first_only` 为真时这条定向只对本机优先的任务生效。
+    pub fn assign_slot_scoped(
+        &self,
+        slot: ModelSlot,
+        provider: Option<ProviderId>,
+        local_first_only: bool,
+    ) {
         if let Ok(mut slots) = self.slots.write() {
             match provider {
                 Some(id) => {
-                    slots.insert(slot, id);
+                    slots.insert(slot, (id, local_first_only));
                 }
                 None => {
                     slots.remove(&slot);
@@ -99,6 +112,12 @@ impl ProviderRegistry {
     /// 某槽位当前由谁承接（`None` = 未登记 = 走默认候选链）。
     #[must_use]
     pub fn slot_provider(&self, slot: ModelSlot) -> Option<ProviderId> {
+        self.slot_assignment(slot).map(|(id, _)| id)
+    }
+
+    /// 某槽位的承接者，以及这条定向是不是只对本机优先的任务生效。
+    #[must_use]
+    pub fn slot_assignment(&self, slot: ModelSlot) -> Option<(ProviderId, bool)> {
         self.slots.read().ok()?.get(&slot).cloned()
     }
 

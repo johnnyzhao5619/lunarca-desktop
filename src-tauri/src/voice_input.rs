@@ -9,7 +9,7 @@ use luna_core::{
 // 事实源在 `luna_core::glossary`；本模块只做语音输入侧的编排，不再自持一份实现。
 pub use luna_core::glossary::{
     apply_glossary, apply_glossary_to_segments, glossary_initial_prompt, parse_glossary_import,
-    with_glossary_constraint, GlossaryEntry,
+    with_glossary_constraint, with_memory_vocabulary, GlossaryEntry,
 };
 use luna_jobqueue::{JobHandle, JobQueue, JobSink};
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,7 @@ pub fn voice_refine_instruction(
     refine_mode: VoiceRefineMode,
     text: &str,
     glossary: &[GlossaryEntry],
+    vocabulary: &[String],
 ) -> Option<Instruction> {
     if matches!(refine_mode, VoiceRefineMode::Raw) {
         return None;
@@ -135,7 +136,8 @@ pub fn voice_refine_instruction(
         "voice_instruction",
         &[("style", &style)],
     );
-    with_glossary_constraint(registry, Some(instruction), text, glossary)
+    let instruction = with_glossary_constraint(registry, Some(instruction), text, glossary);
+    with_memory_vocabulary(registry, instruction, vocabulary)
 }
 
 #[must_use]
@@ -144,6 +146,7 @@ pub fn voice_translate_instruction(
     target_lang: Lang,
     text: &str,
     glossary: &[GlossaryEntry],
+    vocabulary: &[String],
 ) -> Option<Instruction> {
     // 语言全称而非代码（TDD-03 §3.3）：`into en` 对小模型几乎不起作用，与翻译 system
     // 模板同一策略。
@@ -152,7 +155,8 @@ pub fn voice_translate_instruction(
         "voice_instruction",
         &[("target_lang", target_lang.display_name())],
     );
-    with_glossary_constraint(registry, Some(instruction), text, glossary)
+    let instruction = with_glossary_constraint(registry, Some(instruction), text, glossary);
+    with_memory_vocabulary(registry, instruction, vocabulary)
 }
 
 #[must_use]
@@ -337,6 +341,8 @@ pub struct VoiceInputStartOptions {
     pub translate_enabled: bool,
     pub translate_target_lang: Lang,
     pub glossary: Vec<GlossaryEntry>,
+    /// 记忆「人与项目」词表（ADR-185 ⑭）：只有 HUD 语音输入且开关 `memory.voice_input` 开着时非空。
+    pub memory_vocabulary: Vec<String>,
     pub lang_hint: Option<Lang>,
     pub sink: VoiceInputSink,
     pub mic_holder: MicHolder,
@@ -1096,7 +1102,10 @@ impl VoiceInputController {
             JobKind::Transcribe {
                 audio: AudioRef::Stream(stream_id),
                 lang_hint: options.lang_hint.clone(),
-                initial_prompt: glossary_initial_prompt(&options.glossary),
+                initial_prompt: glossary_initial_prompt(
+                    &options.glossary,
+                    &options.memory_vocabulary,
+                ),
             },
             JobOrigin::VoiceInput,
         );
@@ -1625,6 +1634,7 @@ async fn refine_or_translate(
                     options.translate_target_lang.clone(),
                     &raw,
                     &options.glossary,
+                    &options.memory_vocabulary,
                 ),
                 template: None,
             },
@@ -1669,6 +1679,7 @@ async fn refine_or_translate(
                 options.refine_mode,
                 &raw,
                 &options.glossary,
+                &options.memory_vocabulary,
             ),
         },
         JobOrigin::VoiceInput,
@@ -2103,11 +2114,16 @@ mod tests {
                 term: "luna".into(),
                 canonical: "Lunarca".into(),
             }],
+            &["林岚负责北极星的设计".to_owned()],
         )
         .expect("slack mode should refine");
         assert!(instruction.contains("team chat"));
         assert!(instruction.contains("luna => Lunarca"));
         assert!(instruction.contains("Do not add or remove facts"));
+        // 记忆词表排在个人词典之后（ADR-185 ⑭）。
+        let dictionary = instruction.as_str().find("luna => Lunarca").unwrap();
+        let vocabulary = instruction.as_str().find("林岚负责北极星的设计").unwrap();
+        assert!(dictionary < vocabulary, "{}", instruction.as_str());
     }
 
     #[test]
@@ -2116,6 +2132,7 @@ mod tests {
             &PromptRegistry::bundled(),
             VoiceRefineMode::General,
             "hello",
+            &[],
             &[],
         )
         .expect("general mode refines");
@@ -2128,8 +2145,9 @@ mod tests {
     #[test]
     fn voice_translate_instruction_names_target_language() {
         let registry = PromptRegistry::bundled();
-        let instruction = voice_translate_instruction(&registry, Lang::from("en"), "hello", &[])
-            .expect("voice translation should provide a translation instruction");
+        let instruction =
+            voice_translate_instruction(&registry, Lang::from("en"), "hello", &[], &[])
+                .expect("voice translation should provide a translation instruction");
         // 期望值从注册表现取（同 preset 用例的判据）：目标语言必须被真的代进模板。
         let expected = registry.render(
             PromptScope::Translate,
@@ -2200,6 +2218,7 @@ mod tests {
             translate_enabled: false,
             translate_target_lang: Lang::from("en"),
             glossary: Vec::new(),
+            memory_vocabulary: Vec::new(),
             lang_hint: None,
             sink: VoiceInputSink::PopupTranslateInput,
             mic_holder: MicHolder::PopupVoiceButton,
@@ -2298,6 +2317,7 @@ mod tests {
             translate_enabled: false,
             translate_target_lang: Lang::from("en"),
             glossary: Vec::new(),
+            memory_vocabulary: Vec::new(),
             lang_hint: None,
             sink: VoiceInputSink::CursorOrClipboard,
             mic_holder: MicHolder::VoiceInput,
@@ -2369,6 +2389,7 @@ mod tests {
             translate_enabled: true,
             translate_target_lang: Lang::from("en"),
             glossary: Vec::new(),
+            memory_vocabulary: Vec::new(),
             lang_hint: None,
             sink: VoiceInputSink::CursorOrClipboard,
             mic_holder: MicHolder::VoiceInput,

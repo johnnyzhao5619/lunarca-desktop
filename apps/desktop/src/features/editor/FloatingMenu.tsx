@@ -56,7 +56,7 @@ import {
   type EditorBox,
   type SelectionBox,
 } from "./floating-menu-position";
-import { useFloatingMenu, type FloatingMenuContext } from "./use-floating-menu";
+import { NO_OPTIONS, useFloatingMenu, type FloatingMenuContext } from "./use-floating-menu";
 
 /** 宿主键位（⌘↩ 接受 / Esc 停止或关闭）经此 ref 转进面板——结果态只有面板知道。 */
 export interface FloatingMenuControls {
@@ -110,13 +110,6 @@ type GraphTagsState =
   | { status: "done"; tags: string[] }
   | { status: "failed"; message: string };
 
-/** 无子菜单选择（跟随设置）。 */
-const NO_OPTIONS: FloatingMenuOptionsDto = {
-  target_lang: null,
-  summary_style: null,
-  table_column: null,
-  target_seconds: null,
-};
 
 /** 「压到 N 秒」的几档目标时长（ADR-176 ⑧；Shorts 60 秒以内、口播开场常见 30 / 90 秒）。 */
 const PROMPTER_FIT_SECONDS = [30, 60, 90] as const;
@@ -165,6 +158,7 @@ export function FloatingMenu({
     stop,
     search,
     retry,
+    skipMemory,
     land,
     seed,
     reset,
@@ -814,6 +808,7 @@ export function FloatingMenu({
           onExplain={explainChange}
           onBackground={scope === "doc" && notePath ? moveToBackground : null}
           fitTarget={fitTarget}
+          onSkipMemory={skipMemory}
         />
       ) : searchActive ? null : (
         <AiComposer

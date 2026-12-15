@@ -27,7 +27,20 @@ export type CheckupAction =
    * 在访达里显示一个文件夹（读不了的文件夹的处置，V1b）：改权限是用户在系统里做的事，
    * 体检只把他带到那个文件夹跟前。
    */
-  | { kind: "reveal"; path: string };
+  | { kind: "reveal"; path: string }
+  /** 保留一条出处已删除的记忆（ADR-185 ⑪）：就是忽略这条发现，不改记忆页。 */
+  | { kind: "keep" }
+  /** 把一条出处已删除的记忆移入历史：走「忘掉」的同一条指纹写入路径。 */
+  | { kind: "memory-forget"; id: string }
+  /** 把一条长期没用到的常驻记忆移到「人与项目」（ADR-185 ⑬）：只在相关时被检到。 */
+  | { kind: "memory-move"; id: string }
+  /** 把说的是同一件事的几条记忆合并成一句（ADR-185 ⑩ D4）：先出预览，整句可改，确认才写。 */
+  | { kind: "memory-merge"; ids: string[] };
+
+/** 成对的两类记忆卡（重复 / 冲突）：卡上逐条摆出两条原文。 */
+export function isMemoryPair(finding: CheckupFindingDto): boolean {
+  return finding.kind === "memory-duplicate" || finding.kind === "memory-conflict";
+}
 
 /**
  * 卡片主按钮的去处。
@@ -41,6 +54,15 @@ export function primaryAction(finding: CheckupFindingDto): CheckupAction | null 
   }
   if (finding.kind === "untagged") {
     return { kind: "rescan" };
+  }
+  if (finding.kind === "memory-source-missing" || isMemoryPair(finding)) {
+    // 两个去处都是用户的决定：还算数就保留（= 忽略这张卡），不算数就移入历史（修复按钮）。
+    return { kind: "keep" };
+  }
+  if (finding.kind === "memory-resident-stale") {
+    // 主按钮移到「人与项目」，修复按钮移入历史；还要常驻就按 ✕。
+    const item = finding.memory_items[0];
+    return item ? { kind: "memory-move", id: item.id } : null;
   }
   if (finding.kind === "settle-backlog") {
     // 芯片按「最旧在前」由 Rust 排好（`settle_backlog`），第一项就是该先看的那一篇；
@@ -64,7 +86,34 @@ export function fixAction(finding: CheckupFindingDto): CheckupAction | null {
   if (finding.fix === "rescan") {
     return { kind: "rescan" };
   }
+  // 冲突卡的「移入历史」是逐条的（由用户挑忘哪一条），见 [`pairForgetActions`]；这里只给单条的。
+  if (finding.fix === "memory-forget" && finding.memory_items.length === 1) {
+    return { kind: "memory-forget", id: finding.memory_items[0].id };
+  }
+  if (finding.fix === "memory-merge" && finding.memory_items.length >= 2) {
+    return { kind: "memory-merge", ids: finding.memory_items.map((item) => item.id) };
+  }
   return null;
+}
+
+/** 冲突卡上每条记忆旁的「移入历史」（ADR-185 ⑩ D4）：只标分歧，忘哪一条由用户定。 */
+export function pairForgetActions(finding: CheckupFindingDto): CheckupAction[] {
+  if (finding.kind !== "memory-conflict" || finding.fix !== "memory-forget") {
+    return [];
+  }
+  return finding.memory_items.map((item) => ({ kind: "memory-forget", id: item.id }));
+}
+
+/** 修复按钮的文案 key：按去处给，而不是统一一个「修复」。 */
+export function fixActionKey(finding: CheckupFindingDto): string {
+  switch (finding.fix) {
+    case "memory-forget":
+      return "checkup.action.moveToHistory";
+    case "memory-merge":
+      return "checkup.action.merge";
+    default:
+      return "checkup.action.fix";
+  }
 }
 
 /**
@@ -87,6 +136,12 @@ export function primaryActionKey(finding: CheckupFindingDto): string {
       return "checkup.action.openCiting";
     case "unreadable-folder":
       return "checkup.action.reveal";
+    case "memory-source-missing":
+    case "memory-duplicate":
+    case "memory-conflict":
+      return "checkup.action.keep";
+    case "memory-resident-stale":
+      return "checkup.action.moveToPeople";
     default:
       return "checkup.action.open";
   }

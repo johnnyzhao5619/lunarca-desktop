@@ -301,6 +301,7 @@ fn handover_and_bind(
 /// 预设（TDD-07 §2.3）——那份结果的落点是"存为速记"，而速记要落进**哪个库**已经变了，留着它就是
 /// 让一次采集的产物落进用户没打算放它的库里；再按交接表收尾。录音护栏由调用方先判。
 fn hand_over_current(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
+    crate::calendar::schedule::revoke(app)?;
     state.voice_input.clear_session_preset();
     let _ = state
         .voice_input
@@ -1120,6 +1121,8 @@ fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
     let generation = state.vault_generation.clone();
     let seq = control.seq.fetch_add(1, Ordering::SeqCst) + 1;
     control.cancel.store(false, Ordering::SeqCst);
+    // 向量的落点跟随库的索引身份（ADR-187 ⑦）：启动装载与切库都经过这里，换了库就重判一次。
+    super::embed::refresh_embed_provider_for_vault(&app);
     std::thread::spawn(move || {
         let gen0 = generation.load(Ordering::SeqCst);
         let stopped = || {
@@ -1274,6 +1277,8 @@ fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
         // 距上次体检多久，且**只发通知、绝不代跑**。挂在扫描做完之后（V1b）：此前在扫描开始前
         // 就看，数的是上一次（或半截）的索引。启动与切库两条开库路径都经过这里。
         checkup::maybe_remind(&app);
+        // 向量自动补建（B1）：同样等索引就绪，且两条开库路径都经过这里。
+        embed::spawn_auto_backfill(&app);
     });
 }
 
@@ -1350,6 +1355,28 @@ mod tests {
             .find("checkup::maybe_remind(&app)")
             .expect("体检提醒挂在扫描里");
         assert!(terminal < remind, "体检提醒跑到扫描做完之前去了");
+        let embed_placement = scan
+            .find("embed::refresh_embed_provider_for_vault(&app)")
+            .expect("嵌入落点按当前库重判挂在扫描入口（两条开库路径都经过）");
+        assert!(
+            embed_placement < terminal,
+            "嵌入落点要在扫描与补建之前按库重判"
+        );
+        let backfill = scan
+            .find("embed::spawn_auto_backfill(&app)")
+            .expect("向量自动补建挂在扫描里（两条开库路径都经过）");
+        assert!(terminal < backfill, "向量补建跑到扫描做完之前去了");
+        let cloud = crate::ipc::source_without_tests(include_str!("../cloud.rs"));
+        let embed_refresh = cloud
+            .find("refresh_embed_provider(state")
+            .expect("算力重配装配嵌入");
+        let cloud_backfill = cloud
+            .find("spawn_auto_backfill(app)")
+            .expect("算力重配之后也要检查补建（模型装好、身份才就绪）");
+        assert!(
+            embed_refresh < cloud_backfill,
+            "补建检查跑到嵌入装配之前去了"
+        );
         let startup = crate::ipc::source_without_tests(include_str!("../lib.rs"));
         assert!(
             !startup.contains("maybe_remind"),

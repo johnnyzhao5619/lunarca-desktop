@@ -5,8 +5,9 @@ export default tseslint.config(
   // 共用治理底座（TDD-15 §5：hooks 结构、禁内联样式、禁写死文案、禁拼接译文），桌面只追加独有的几条。
   ...governanceConfig,
   // tauri-specta 生成物：不手改，故不受 lint 规则约束（改的是生成器或 Rust 侧类型）。
-  // cloud-bindings.ts 同源同管线（`cargo run -p luna-cloud --bin export-cloud-bindings`）。
-  { ignores: ["src/ipc/bindings.ts", "src/ipc/cloud-bindings.ts"] },
+  // cloud-bindings.ts 同源同管线（`cargo run -p luna-cloud --bin export-cloud-bindings`）；
+  // 语音克隆自己的那份随 `export-bindings --features voice-clone` 一起生成（ADR-182 ②）。
+  { ignores: ["src/ipc/bindings.ts", "src/ipc/cloud-bindings.ts", "src/features/voice-clone/bindings.ts"] },
   {
     rules: {
       // 一切 IPC 走生成的 bindings，不手写 `invoke("cmd_name")`（ADR-003 前端零业务、
@@ -18,9 +19,9 @@ export default tseslint.config(
       // （features/media/media-src.ts）都是**该用的东西**。禁整模块会误伤它们，逼出一排
       // eslint-disable 注释——而一条到处挂着豁免的规则，读的人只会学会怎么再挂一个。
       //
-      // 两份生成物（src/ipc/bindings.ts、src/ipc/cloud-bindings.ts）不需要单独豁免：
+      // 三份生成物（src/ipc/bindings.ts、src/ipc/cloud-bindings.ts、features/voice-clone/bindings.ts）不需要单独豁免：
       // 上面的 `ignores` 已经整体排除它们（生成物不手改）。不在源文件里撒
-      // eslint-disable —— 那两个文件由 `export-bindings` / `export-cloud-bindings` 重新
+      // eslint-disable —— 这几个文件由 `export-bindings` / `export-cloud-bindings` 重新
       // 生成，注释会被覆盖掉。这条豁免由 eslint-config-tests.js 断言钉住（既断言两份
       // 生成物确实被忽略，也断言它们确实 import 了 invoke，免得豁免变成空转）。
       // 「去某个地方」只有一扇门（`lib/navigate.ts` 的 `goTo` / `openNote`）。手写

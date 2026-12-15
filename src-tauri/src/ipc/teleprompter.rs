@@ -735,6 +735,8 @@ pub(crate) fn teleprompter_follow_start(
     });
 
     let options = RecordingStartOptions {
+        automatic: false,
+        meeting_shell: None,
         session_id,
         purpose: crate::recording::SessionPurpose::Teleprompter,
         note_rel: String::new(),

@@ -31,6 +31,7 @@ import {
 } from "../../ipc/bindings";
 import {
   ArrowClockwiseIcon,
+  BookmarkIcon,
   CheckIcon,
   ChevronDownIcon,
   ClockIcon,
@@ -48,6 +49,9 @@ import {
 } from "@lunarca/editor-core/Icon";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatSources, citationTextRenderer, useSourceOpener } from "./ChatSources";
+import { reaskBase, skipMemoryOverrides } from "./ChatMemory";
+import { MemoryTransparency } from "../../components/MemoryTransparency";
+import { ChatMemoryCard } from "./ChatMemoryCard";
 import { DistillBadge } from "../distill/DistillBadge";
 import { ChatHistoryList } from "./ChatHistoryList";
 import { ListLoadMore } from "../workspace/ListLoadMore";
@@ -343,6 +347,25 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
         path ? t("notice.saved_knowledge", { title: noteStem(path) }) : t("notice.save_failed"),
         path ? "success" : "error",
       );
+    },
+    [session, showNotice, t],
+  );
+
+  /** 「记住这条」/「忘掉」（PRD-16-069/070）：先出预览卡，确认才写。 */
+  const rememberMessage = useCallback(
+    async (messageIndex: number) => {
+      if (!(await session.rememberMessage(messageIndex))) {
+        showNotice(t("memory.card.previewFailed"), "error");
+      }
+    },
+    [session, showNotice, t],
+  );
+
+  const forgetMemory = useCallback(
+    async (id: string) => {
+      if (!(await session.forgetMemory(id))) {
+        showNotice(t("memory.card.previewFailed"), "error");
+      }
     },
     [session, showNotice, t],
   );
@@ -770,6 +793,11 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                 onCopy={copyText}
                 onSave={saveMessage}
                 onSaveAsKnowledge={() => saveAsKnowledge(index)}
+                onRemember={
+                  // 临时对话没有落盘的原话可作出处（ADR-185 ③），不给入口。
+                  session.temporary ? undefined : () => void rememberMessage(index)
+                }
+                onForgetMemory={(id) => void forgetMemory(id)}
                 onReask={(overrides) => void session.reask(overrides)}
                 onQuote={quoteMessage}
                 onRegenerate={() => void session.regenerate()}
@@ -791,6 +819,30 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
         <HudReceipt
           receipt={notice ? { kind: notice.kind, message: notice.text } : null}
           onExpire={() => setNotice(null)}
+        />
+      ) : null}
+      {session.memoryCard ? (
+        <ChatMemoryCard
+          card={session.memoryCard}
+          onConfirmRemember={(section, text) => {
+            if (session.memoryCard?.kind === "remember") {
+              void session.confirmRemember({ ...session.memoryCard.preview, section, text });
+            }
+          }}
+          onConfirmForget={(ids) => {
+            if (session.memoryCard?.kind === "forget" && session.memoryCard.preview.fingerprint) {
+              void session.confirmForget(ids, session.memoryCard.preview.fingerprint);
+            }
+          }}
+          onConfirmSplit={(ids) => {
+            if (session.memoryCard?.kind === "split" && session.memoryCard.preview.fingerprint) {
+              const { name, fingerprint } = session.memoryCard.preview;
+              void session.confirmSplit(name, ids, fingerprint);
+            }
+          }}
+          onRestore={(id) => void session.restoreMemory(id)}
+          onOpenPage={openNoteByPath}
+          onDismiss={session.dismissMemoryCard}
         />
       ) : null}
       <form
@@ -957,6 +1009,10 @@ interface ChatMessageRowProps {
   onSave: (text: string) => Promise<void>;
   /** 洞见回流（PRD-16-010）：整条存为知识笔记，来源区由 Rust 拼。 */
   onSaveAsKnowledge: () => Promise<void>;
+  /** 「记住这条」（只在用户消息上；临时对话不给）。 */
+  onRemember?: () => void;
+  /** 透明行条目旁的「忘掉」。 */
+  onForgetMemory: (id: string) => void;
   /** 换一批检索依据重答（PRD-16-006）。 */
   onReask: (overrides: ReaskOverrides) => void;
   /** 引用这条消息到输入框（右键菜单，PRD-03）。 */
@@ -971,6 +1027,8 @@ function ChatMessageRow({
   onCopy,
   onSave,
   onSaveAsKnowledge,
+  onRemember,
+  onForgetMemory,
   onReask,
   onQuote,
   onRegenerate,
@@ -1059,6 +1117,15 @@ function ChatMessageRow({
         onSelect: () => onQuote(message.content),
       },
       separator("edit"),
+      message.role === "user" &&
+        onRemember && {
+          kind: "action",
+          id: "remember",
+          label: t("memory.remember"),
+          icon: <BookmarkIcon size={13} />,
+          disabled: isRunning,
+          onSelect: onRemember,
+        },
       message.role === "assistant" &&
         isLast && {
           kind: "action",
@@ -1100,6 +1167,15 @@ function ChatMessageRow({
             icon={copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
             onClick={() => void copy()}
           />
+          {onRemember ? (
+            <IconButton
+              density="sm"
+              label={t("memory.remember")}
+              icon={<BookmarkIcon size={12} />}
+              disabled={isRunning}
+              onClick={onRemember}
+            />
+          ) : null}
         </div>
       </article>
     );
@@ -1126,11 +1202,24 @@ function ChatMessageRow({
       ) : null}
       {/* 条件不能只看 `retrieval`：透明信息是本轮运行态、从不入档，而出处芯片是
           `PRD-16-011` 要求「重新载入后恢复」的事实。只看它，历史会话里芯片永远挂不上。 */}
+      {message.memory ? (
+        <MemoryTransparency
+          memory={message.memory}
+          busy={isRunning}
+          onForget={onForgetMemory}
+          onSkip={(id) =>
+            message.memory &&
+            onReask(skipMemoryOverrides(message.retrieval ?? null, message.memory, id))
+          }
+        />
+      ) : null}
       {message.retrieval || cited.length > 0 ? (
         <ChatSources
           retrieval={message.retrieval ?? null}
           cited={cited}
-          onReask={onReask}
+          onReask={(overrides) =>
+            onReask({ ...reaskBase(null, message.memory ?? null), ...overrides })
+          }
           onOpen={openSource}
           busy={isRunning}
         />

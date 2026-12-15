@@ -7,7 +7,7 @@
 //! 晚启动轨头部补零对齐（§3.1-I）。
 //!
 //! **ADR-009 铁律**：[`CaptureClock::mark_captured`] 在 cpal 实时回调 / `FrameInjector` 内调用，
-//! 只做 `Instant::now` + 无锁原子写（禁分配/锁/IO/日志）。`Instant::now` 是单调时钟读取，
+//! 只做 `Instant::now` + 无锁原子操作（禁分配/锁/IO/日志）。`Instant::now` 是单调时钟读取，
 //! 无分配、无锁，是回调内**唯一**许可的重操作（本批已知约束）。
 //!
 //! **pacer 补零不计入**：Windows loopback 静音期由 [`crate::pacer::LoopbackPacer`] 在消费线程
@@ -55,6 +55,10 @@ pub struct CaptureClock {
     epoch: Instant,
     /// 首个真实采集批次的主机纳秒（相对 `epoch`）；`UNSET_NANOS` = 尚无数据。
     first_nanos: AtomicU64,
+    /// 相对 epoch 的接收截止。普通录音和手动接管没有截止。
+    deadline_nanos: AtomicU64,
+    sleep_generation: Option<&'static AtomicU64>,
+    verified_generation: AtomicU64,
     /// 最近一次真实采集批次的主机纳秒（相对 `epoch`）。
     last_nanos: AtomicU64,
     /// 真实采集的**交错**样本累计（不含 pacer 补零）。
@@ -65,24 +69,68 @@ impl CaptureClock {
     /// 以给定主机时钟原点构造。Both 双轨传入**同一 `epoch`**；单轨可用 `Instant::now()`。
     #[must_use]
     pub fn new(epoch: Instant) -> Arc<Self> {
+        Self::with_sleep_generation(epoch, None)
+    }
+
+    /// 自动采集在系统休眠世代变化时暂停接收，等待控制线程核对截止。
+    #[must_use]
+    pub fn with_sleep_generation(
+        epoch: Instant,
+        sleep_generation: Option<&'static AtomicU64>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             epoch,
+            sleep_generation,
+            verified_generation: AtomicU64::new(
+                sleep_generation.map_or(0, |g| g.load(Ordering::Acquire)),
+            ),
             first_nanos: AtomicU64::new(UNSET_NANOS),
+            deadline_nanos: AtomicU64::new(u64::MAX),
             last_nanos: AtomicU64::new(0),
             produced_samples: AtomicU64::new(0),
         })
     }
 
+    /// 从控制线程更新接收窗口，截止后的回调不得进入环形缓冲。
+    pub fn set_deadline(&self, limit: Option<std::time::Duration>) {
+        let nanos = limit
+            .and_then(|d| u64::try_from(d.as_nanos()).ok())
+            .unwrap_or(u64::MAX);
+        self.deadline_nanos.store(nanos, Ordering::Release);
+    }
+
+    /// 先缩短截止，再放行本次唤醒。旧回执不能放行下一轮休眠。
+    pub fn resume_until(&self, generation: u64, limit: std::time::Duration) {
+        if generation & 1 != 0 || self.verified_generation.load(Ordering::Acquire) == generation {
+            return;
+        }
+        self.deadline_nanos.fetch_min(
+            limit.as_nanos().min(u64::MAX as u128) as u64,
+            Ordering::Release,
+        );
+        self.verified_generation
+            .store(generation, Ordering::Release);
+    }
+
     /// **实时采集侧**为一批交错样本打主机锚点（**wait-free**，ADR-009）。
     ///
     /// 仅 `Instant::now` + 无锁原子写：首批次经一次 CAS 记 `first_nanos`（后续 no-op），
-    /// 累加样本数、更新 `last_nanos`。禁分配/锁/IO/日志。空批次直接返回。
+    /// 累加样本数、更新 `last_nanos`。禁分配/锁/IO/日志。空批次或到达截止时返回 false，调用方丢弃整批。
     #[inline]
-    pub fn mark_captured(&self, interleaved_len: usize) {
-        if interleaved_len == 0 {
-            return;
-        }
+    pub fn mark_captured(&self, interleaved_len: usize) -> bool {
         let t = self.epoch.elapsed().as_nanos() as u64;
+        if let Some(generation) = self.sleep_generation {
+            let verified = self.verified_generation.load(Ordering::Acquire);
+            if (verified & 1 != 0 || generation.load(Ordering::Acquire) != verified)
+                && self.deadline_nanos.load(Ordering::Acquire) != UNSET_NANOS
+            {
+                return false;
+            }
+        }
+        let deadline = self.deadline_nanos.load(Ordering::Acquire);
+        if interleaved_len == 0 || t >= deadline {
+            return false;
+        }
         // 首批次记锚点（CAS 从哨兵切换；已设置则失败即忽略——单生产者，无竞态语义损失）。
         let _ =
             self.first_nanos
@@ -90,6 +138,7 @@ impl CaptureClock {
         self.produced_samples
             .fetch_add(interleaved_len as u64, Ordering::Relaxed);
         self.last_nanos.store(t, Ordering::Release);
+        true
     }
 
     /// 会话主机时钟原点。
@@ -274,6 +323,41 @@ impl DriftMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_requires_a_new_deadline_before_the_next_batch() {
+        static POWER: AtomicU64 = AtomicU64::new(0);
+        let clock = CaptureClock::with_sleep_generation(Instant::now(), Some(&POWER));
+        clock.set_deadline(Some(std::time::Duration::from_secs(60)));
+        assert!(clock.mark_captured(10));
+        POWER.store(1, Ordering::Release);
+        assert!(!clock.mark_captured(10));
+        POWER.store(2, Ordering::Release);
+        assert!(!clock.mark_captured(10));
+        clock.resume_until(2, std::time::Duration::from_secs(5));
+        assert!(clock.mark_captured(10));
+        POWER.store(4, Ordering::Release);
+        clock.resume_until(2, std::time::Duration::from_secs(10));
+        assert!(!clock.mark_captured(10));
+        clock.resume_until(4, std::time::Duration::ZERO);
+        assert!(!clock.mark_captured(10));
+        clock.set_deadline(None);
+        assert!(clock.mark_captured(10));
+    }
+
+    #[test]
+    fn deadline_rejects_batches_before_the_scheduler_stops_the_stream() {
+        let clock = CaptureClock::new(Instant::now());
+        clock.set_deadline(Some(std::time::Duration::ZERO));
+        assert!(!clock.mark_captured(320));
+        assert!(clock.snapshot().is_none());
+        clock.set_deadline(None);
+        assert!(clock.mark_captured(160));
+        let last = clock.snapshot().unwrap().last_nanos;
+        clock.set_deadline(Some(std::time::Duration::ZERO));
+        assert!(!clock.mark_captured(320));
+        assert_eq!(clock.snapshot().unwrap().last_nanos, last);
+    }
 
     #[test]
     fn host_instants_map_onto_the_16k_output_timeline_from_the_first_batch() {

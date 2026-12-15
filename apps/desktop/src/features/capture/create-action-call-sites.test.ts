@@ -28,7 +28,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 vi.mock("../../ipc/cloud-bindings", () => import("../../ipc/bindings-test-double"));
 
-// 录音 hook 用 Tauri 的 `Channel` 收事件与电平；本文件只看它发了哪几条命令。
+// 录音 hook 用 Tauri 的 `Channel` 收事件与电平。
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
     onmessage: ((message: unknown) => void) | null = null;
@@ -37,6 +37,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
   commandMock,
+  emitEvent,
   resetBindingsDouble,
   setCommandReply,
 } from "../../ipc/bindings-test-double";
@@ -66,6 +67,73 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("start_recording：先建 `recording` 归档笔记，再启动会话", () => {
+  it("会议录音使用现有 HUD，归档由宿主持有且不写全局设置", async () => {
+    const meeting = { revision: 1, id: "meeting", occurrence_date: "2026-12-12" };
+    setCommandReply("recordingStartMeeting", {
+      status: "ok", data: { status: "recording", session_id: "meeting-session" },
+    });
+    const { result } = renderHook(() => useRecording());
+    await act(async () => emitEvent("meetingRecordingRequested", { request: meeting, live: false, target: null }));
+
+    expect(commandMock("recordingStartMeeting")).toHaveBeenCalledWith(
+      expect.any(String), meeting, false, expect.anything(),
+    );
+    expect(commandMock("recordingStart")).not.toHaveBeenCalled();
+    expect(commandMock("createNote")).not.toHaveBeenCalled();
+    expect(commandMock("setSetting")).not.toHaveBeenCalled();
+    expect(result.current.transcribeEnabled).toBe(false);
+    expect(result.current.translateEnabled).toBe(false);
+  });
+
+  it("预约复用同一 HUD 通道，下一场只接收本场字幕、译文与归档回执", async () => {
+    const { result } = renderHook(() => useRecording());
+    const channel = commandMock("subscribeRecordingLevels").mock.calls[0][1] as {
+      onmessage: (event: unknown) => void;
+    };
+    const meeting = {
+      request: { revision: 1, id: "meeting", occurrence_date: "2026-12-12" },
+      automatic: true, live: false, target: null,
+    };
+    await act(async () => emitEvent("meetingRecordingRequested", meeting));
+    act(() => channel.onmessage({
+      kind: "state", data: { status: "recording", session_id: "scheduled", elapsed_ms: 1250 },
+    }));
+    expect(result.current.state.elapsed_ms).toBe(1250);
+    const note = "Recordings/Meetings/one.md";
+    act(() => channel.onmessage({ kind: "archived", data: { note_rel: note } }));
+    expect(result.current.archivedNote).toBe(note);
+    await act(async () => emitEvent("meetingRecordingRequested", {
+      ...meeting, live: true, target: "zh", request: { ...meeting.request, id: "next" },
+    }));
+    expect(result.current.archivedNote).toBeNull();
+    expect(result.current.transcribeEnabled).toBe(true);
+    expect(result.current.translateTarget).toBe("zh");
+    expect(result.current.translateEnabled).toBe(true);
+    const segment = { start_ms: 100, end_ms: 900, track: null };
+    act(() => {
+      channel.onmessage({ kind: "partial", data: { ...segment, text: "Hello" } });
+      channel.onmessage({ kind: "translation", data: { ...segment, text: "你好" } });
+    });
+    expect(result.current.transcript[0]?.text).toBe("Hello");
+    expect(result.current.translations[0]?.text).toBe("你好");
+    expect(commandMock("recordingStartMeeting")).not.toHaveBeenCalled();
+    expect(commandMock("recordingStart")).not.toHaveBeenCalled();
+    expect(commandMock("createNote")).not.toHaveBeenCalled();
+  });
+
+  it("双语会议按本场目标显示，普通录音偏好保持不变", async () => {
+    const request = { revision: 2, id: "meeting", occurrence_date: "2026-12-12" };
+    setCommandReply("recordingStartMeeting", {
+      status: "ok", data: { status: "recording", session_id: "meeting-session" },
+    });
+    const { result } = renderHook(() => useRecording());
+    await act(async () => emitEvent("meetingRecordingRequested", { request, live: true, target: "zh" }));
+    expect(result.current.transcribeEnabled).toBe(true);
+    expect(result.current.translateEnabled).toBe(true);
+    expect(result.current.translateTarget).toBe("zh");
+    expect(commandMock("setSetting")).not.toHaveBeenCalled();
+  });
+
   it("顺序不能反——先有归档笔记，`recording_start` 才有地方写", async () => {
     setCommandReply("createNote", { status: "ok", data: { path: "资料/录音/2026-08-26.md" } });
     setCommandReply("recordingStart", { status: "ok", data: null });
@@ -292,4 +360,18 @@ describe("HUD 落点预设没有缺省值（TDD-07 §2.3）", () => {
       .map(([path]) => path);
     expect(offenders, "空参唤起 = 落点由缺省值决定，入口标注随即成为一句空话").toEqual([]);
   });
+});
+
+it("会议只看字幕走现有面板，不创建录音或改写默认翻译", async () => {
+  const request = { revision: 1, id: "meeting", occurrence_date: "2026-12-12" };
+  setCommandReply("checkPermission", { status: "granted" });
+  setCommandReply("captionStart", { status: "ok", data: { status: "recording", session_id: "captions" } });
+  const { result } = renderHook(() => useRecording({ mode: "caption" }));
+  await act(async () => emitEvent("meetingRecordingRequested", { request, live: true, automatic: false, target: "en" }));
+  expect(commandMock("captionStart")).toHaveBeenCalledWith(expect.any(String), request, expect.anything());
+  expect(commandMock("createNote")).not.toHaveBeenCalled();
+  expect(commandMock("recordingStartMeeting")).not.toHaveBeenCalled();
+  act(() => result.current.actions.setTranslate(false));
+  expect(result.current.translateEnabled).toBe(false);
+  expect(commandMock("setSetting")).not.toHaveBeenCalled();
 });

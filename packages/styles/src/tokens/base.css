@@ -26,6 +26,12 @@
      一直按继承的字重渲染，作者想要的半粗从来没出现过。补齐定义即同时修好那五处。 */
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
+  --calendar-panel-size: 24rem;
+  --calendar-window-size: 54rem;
+  --calendar-month-size: 19rem;
+  --calendar-form-size: 30rem;
+  --calendar-field-label: 6rem;
+  --calendar-panel-height: 80vh;
   /* ── 笔记正文排版（PRD-06-017 三态视图）───────────────────────────────────
    * **编辑面（CM6）与阅读面（React 只读渲染）共用这一组定义**。两面各自生长出
    * 一套数值正是「同一篇笔记 ⌘E 切换、字号与纵向节奏跳变」的成因：编辑面从未声明过

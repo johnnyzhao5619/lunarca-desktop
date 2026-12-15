@@ -108,6 +108,8 @@ describe("全库重扫的动态文案（PRD-06-035）", () => {
       // 建库是十分钟级的后台任务（S16：万片约 40 分钟），终局必须能把用户带回来。
       "semantic_index_built",
       "semantic_index_halted",
+      // 嵌入在服务端跑时，向量补建只问一次（`embed.rs::ask_server_backfill_once`）。
+      "semantic_server_backfill",
       // 知识体检（PRD-16-031/032）：深度体检的两个终局分支（`checkup.rs::notify_outcome`）
       // 与周期提醒（`maybe_remind`）。提醒那条尤其容易漏——它默认关，开发期几乎不会自然
       // 触发一次，于是"文案没写"要等到某个真实用户开了开关两周后才暴露。

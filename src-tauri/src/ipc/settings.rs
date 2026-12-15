@@ -344,6 +344,8 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
     // 路由策略预设（PRD-10-008）：改一次即热生效，下一个 Job 就按新顺序排候选。
     if key == "ai.route_strategy" {
         apply_route_strategy(state);
+        // 「按任务分配」会为短翻译单独装配专用翻译模型（ADR-187 ⑥），装卸跟着预设走。
+        state.refresh_realtime_llm_provider(crate::cloud::evaluate_for(app));
     }
     // 工作区观测的开关：关掉只停止新增，**不删历史**（删除是另一颗按钮，且要二次确认）。
     if key == "privacy.local_workspace_metrics" {
@@ -411,9 +413,8 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
     if key == "privacy.strict_local" {
         crate::cloud::reconfigure_cloud_stack(app, state);
     }
-    // 服务端转写开关只改「音频要不要外发」，不改任何端点——故只对齐外发闸与 ASR 两条通道，
-    // 不惊动账户/目录/制品/对话。
-    if key == "provider.remote_asr_enabled" {
+    // 授权和算力策略同时约束正在发送的音频与后续转写。
+    if key == "provider.remote_asr_enabled" || key == "ai.route_strategy" {
         state.sync_outbound_gate();
         if let Err(e) = state.refresh_asr_assembly(app) {
             // 重装失败不改变闸已经生效的事实；下次任务会如实报原因。
@@ -1005,7 +1006,7 @@ mod tests {
             .collect();
         assert_eq!(
             fields,
-            ["models", "prompts", "themes", "templates"],
+            ["models", "prompts", "themes", "templates", "calendar"],
             "目录份数变了：本条与各成组动作一起改"
         );
         let group = commands_src

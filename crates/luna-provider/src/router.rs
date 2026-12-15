@@ -1,7 +1,9 @@
 //! 路由（TDD-01 §4）：Job → 有序候选 Provider 列表（首选→兜底）。
 
 use crate::registry::ProviderRegistry;
-use luna_core::{AudioRef, Capability, Job, JobKind, ProviderId, ProviderLocation};
+use luna_core::{
+    AudioRef, Capability, ComputePreference, Job, JobKind, ProviderId, ProviderLocation,
+};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -10,8 +12,7 @@ use std::sync::Arc;
 /// 改写成静默本地兜底，也不能让本地失败外发到云。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RouteStrategy {
-    /// 云端 / 组织服务端优先（质量优先；默认，等于既有行为）。
-    #[default]
+    /// 云端 / 组织服务端优先（质量优先）。
     CloudFirst,
     /// 本机优先（延迟 / 成本优先：省一次网络往返与云端计量；定价表落地前成本优先并入此档）。
     LocalFirst,
@@ -22,6 +23,11 @@ pub enum RouteStrategy {
     /// 区别是放开「本地失败 → 外部」这一条处置；它是用户显式选的一档，说明文案写明内容会
     /// 在本机不可用时发往服务端——Apple 私有云计算同一形态：本机优先、越界须一次明示同意。
     LocalFirstFallback,
+    /// 按任务分配（ADR-187）：短的交互式文本任务本机优先，其余云端优先；每个任务的偏好由
+    /// [`Job::compute_preference`] 给出。本机优先的任务在本机不可达时**允许**交给服务端——
+    /// 它外发的每一类内容，云端优先那一档都已在外发，所以不需要新的同意。默认。
+    #[default]
+    ByTask,
 }
 
 impl RouteStrategy {
@@ -32,20 +38,28 @@ impl RouteStrategy {
             Self::LocalFirst => "local_first",
             Self::LocalOnly => "local_only",
             Self::LocalFirstFallback => "local_first_fallback",
+            Self::ByTask => "by_task",
         }
     }
 
     /// 本机候选不可达时，是否允许调度器把同一个任务交给外部候选。
-    /// 只有 [`Self::LocalFirstFallback`] 为真——其余三档保持「本地失败绝不自动外发」。
+    /// 这一档有没有放开这条处置。[`Self::LocalFirstFallback`] 对全部任务放开；[`Self::ByTask`]
+    /// 只对一部分任务放开，逐任务的答案问 [`Router::allows_local_to_cloud`]；其余三档保持
+    /// 「本地失败绝不自动外发」。
     #[must_use]
     pub const fn allows_local_to_cloud(self) -> bool {
-        matches!(self, Self::LocalFirstFallback)
+        matches!(self, Self::LocalFirstFallback | Self::ByTask)
     }
 
-    /// 本机候选排在外部候选前面——本机优先的三档都是，只有云端优先不是。
+    /// 这项任务的本机候选排在外部候选前面吗。本机优先的三档恒是、云端优先恒不是，
+    /// 「按任务分配」看任务自己的偏好。
     #[must_use]
-    pub const fn prefers_local(self) -> bool {
-        !matches!(self, Self::CloudFirst)
+    pub const fn prefers_local(self, preference: ComputePreference) -> bool {
+        match self {
+            Self::CloudFirst => false,
+            Self::LocalFirst | Self::LocalOnly | Self::LocalFirstFallback => true,
+            Self::ByTask => matches!(preference, ComputePreference::LocalFirst),
+        }
     }
 
     #[must_use]
@@ -55,6 +69,7 @@ impl RouteStrategy {
             "local_first" => Some(Self::LocalFirst),
             "local_only" => Some(Self::LocalOnly),
             "local_first_fallback" => Some(Self::LocalFirstFallback),
+            "by_task" => Some(Self::ByTask),
             _ => None,
         }
     }
@@ -65,6 +80,7 @@ impl RouteStrategy {
             Self::LocalFirst => 1,
             Self::LocalOnly => 2,
             Self::LocalFirstFallback => 3,
+            Self::ByTask => 4,
         }
     }
 
@@ -73,14 +89,22 @@ impl RouteStrategy {
             1 => Self::LocalFirst,
             2 => Self::LocalOnly,
             3 => Self::LocalFirstFallback,
+            4 => Self::ByTask,
             _ => Self::CloudFirst,
         }
     }
 }
 
 /// 可从设置侧热切换的策略句柄（`Router` 与设置副作用共享同一个原子）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RouteStrategyHandle(Arc<AtomicU8>);
+
+/// 初值跟 [`RouteStrategy`] 的默认走：派生出来的 0 是「云端优先」，会与设置的默认值分叉。
+impl Default for RouteStrategyHandle {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU8::new(RouteStrategy::default().to_u8())))
+    }
+}
 
 impl RouteStrategyHandle {
     #[must_use]
@@ -200,10 +224,12 @@ impl Router {
             };
         }
 
+        // 预设只改这一档的正负：云端优先 = 外部排前；本机优先 / 仅本机 = 本机排前；
+        // 按任务分配 = 看这项任务自己的偏好（ADR-187 ②）。
+        let local_first = strategy.prefers_local(job.compute_preference());
         candidates.sort_by(|(left_id, left_location), (right_id, right_location)| {
-            // 预设只改这一档的正负：云端优先 = 外部排前；本机优先 / 仅本机 = 本机排前。
             let rank = |location: ProviderLocation| {
-                if strategy.prefers_local() {
+                if local_first {
                     u8::from(location.is_external())
                 } else {
                     u8::from(!location.is_external())
@@ -233,10 +259,35 @@ impl Router {
     /// 仍然保留「调用点显式钉」这条通路：它表达的是**实例绑定**（流式会话钉在
     /// `register_stream` 的那一个实例上、批量 ASR 钉在 `explicit_only` 的批量档 whisper 上），
     /// 与「这次调用要哪一档服务」是两个问题。
+    /// 这项任务在本机不可达、尚无可见输出时，可否交给外部候选（ADR-117、ADR-187 ③）。
+    ///
+    /// 「按任务分配」只对**预设排到本机前面**的任务放开。云端优先的任务、被钉在某个 Provider
+    /// 上的任务（调用点定向，或整槽分配——用户选的本机模型）不放开：本机失败就停下，
+    /// 显式的本机选择不因为换了默认预设就开始外发。
+    #[must_use]
+    pub fn allows_local_to_cloud(&self, job: &Job) -> bool {
+        match self.strategy.get() {
+            RouteStrategy::ByTask => {
+                let pinned = job.routing.preferred_provider.is_some()
+                    || job
+                        .model_slot()
+                        .and_then(|slot| self.registry.slot_assignment(slot))
+                        .is_some_and(|(_, local_first_only)| !local_first_only);
+                job.compute_preference() == ComputePreference::LocalFirst && !pinned
+            }
+            strategy => strategy.allows_local_to_cloud(),
+        }
+    }
+
     fn preferred_for(&self, job: &Job) -> Option<ProviderId> {
         job.routing.preferred_provider.clone().or_else(|| {
-            job.model_slot()
-                .and_then(|slot| self.registry.slot_provider(slot))
+            let (provider, local_first_only) = self.registry.slot_assignment(job.model_slot()?)?;
+            // 只服务本机优先任务的定向（ADR-187 ⑥）：否则为短翻译装配的专用翻译模型会把二次
+            // 翻译与实时转译也排到云端前面。判据与排序同一句，策略被切走而装配还没刷新时也不越界。
+            let applies = !local_first_only
+                || (self.strategy.get() == RouteStrategy::ByTask
+                    && job.compute_preference() == ComputePreference::LocalFirst);
+            applies.then_some(provider)
         })
     }
 }
@@ -322,7 +373,9 @@ mod tests {
             ("cloud", ProviderLocation::Cloud, Capability::Translate),
             ("asr", ProviderLocation::Device, Capability::Transcribe),
         ]);
-        let got = Router::new(reg)
+        let router = Router::new(reg);
+        router.strategy_handle().set(RouteStrategy::CloudFirst);
+        let got = router
             .resolve(&translate_job(RoutingHint::default()))
             .unwrap();
         assert_eq!(
@@ -425,7 +478,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // 默认 = 云端优先，等于既有行为。
+        // 默认 = 按任务分配（ADR-187）：这是一条短的弹窗翻译，先去本机。
+        assert_eq!(router.strategy_handle().get(), RouteStrategy::ByTask);
+        assert_eq!(ids(router.resolve(&job).unwrap()), ["local", "cloud"]);
+        router.strategy_handle().set(RouteStrategy::CloudFirst);
         assert_eq!(ids(router.resolve(&job).unwrap()), ["cloud", "local"]);
         router.strategy_handle().set(RouteStrategy::LocalFirst);
         assert_eq!(ids(router.resolve(&job).unwrap()), ["local", "cloud"]);
@@ -455,6 +511,156 @@ mod tests {
             RouteStrategy::parse("local_first_fallback"),
             Some(RouteStrategy::LocalFirstFallback)
         );
+    }
+
+    /// 按任务分配（ADR-187）：同一份注册表，短的翻译先本机、长的与对话先云端；
+    /// 显式定向仍压过预设；严格本地仍把外部候选拿掉。
+    #[test]
+    fn by_task_orders_candidates_by_each_jobs_own_preference() {
+        use luna_core::{ChatMessage, ChatRole, SHORT_TEXT_MAX_CHARS};
+        let reg = ProviderRegistry::new();
+        for (id, location) in [
+            ("cloud", ProviderLocation::Cloud),
+            ("local", ProviderLocation::LocalService),
+        ] {
+            reg.register(Arc::new(MockProvider::new(
+                id,
+                capability_set(&[Capability::Translate, Capability::Chat], location),
+                MockScript::TextResult("x".into()),
+            )));
+        }
+        let router = Router::new(Arc::new(reg));
+        router.strategy_handle().set(RouteStrategy::ByTask);
+        let ids = |job: &Job| {
+            router
+                .resolve(job)
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let translate = |chars: usize, origin, routing| {
+            let mut job = Job::new(
+                JobKind::Translate {
+                    text: TextRef::Inline("a".repeat(chars)),
+                    source: None,
+                    target: Lang::from("zh"),
+                    instruction: None,
+                    template: None,
+                },
+                origin,
+            );
+            job.routing = routing;
+            job
+        };
+
+        let short = translate(20, JobOrigin::PopupTranslate, RoutingHint::default());
+        assert_eq!(ids(&short), ["local", "cloud"]);
+        let long = translate(
+            SHORT_TEXT_MAX_CHARS + 1,
+            JobOrigin::PopupTranslate,
+            RoutingHint::default(),
+        );
+        assert_eq!(ids(&long), ["cloud", "local"]);
+        let second_pass = translate(20, JobOrigin::SecondPass, RoutingHint::default());
+        assert_eq!(ids(&second_pass), ["cloud", "local"]);
+        let chat = Job::new(
+            JobKind::Chat {
+                messages: vec![ChatMessage::new(ChatRole::User, "hi")],
+                tools: Vec::new(),
+            },
+            JobOrigin::Chat,
+        );
+        assert_eq!(ids(&chat), ["cloud", "local"]);
+
+        let pinned = translate(
+            20,
+            JobOrigin::PopupTranslate,
+            RoutingHint {
+                preferred_provider: Some(ProviderId::from("cloud")),
+                ..RoutingHint::default()
+            },
+        );
+        assert_eq!(ids(&pinned), ["cloud", "local"], "显式定向压过预设");
+        let strict = translate(
+            SHORT_TEXT_MAX_CHARS + 1,
+            JobOrigin::PopupTranslate,
+            RoutingHint {
+                local_only: true,
+                ..RoutingHint::default()
+            },
+        );
+        assert_eq!(ids(&strict), ["local"], "严格本地下长文本也只有本机");
+
+        assert!(RouteStrategy::ByTask.allows_local_to_cloud());
+        assert_eq!(RouteStrategy::parse("by_task"), Some(RouteStrategy::ByTask));
+        assert_eq!(RouteStrategy::ByTask.as_str(), "by_task");
+        // 句柄往返：原子里存的值要认得回这一档，否则热切换后静默变回云端优先。
+        assert_eq!(router.strategy_handle().get(), RouteStrategy::ByTask);
+    }
+
+    /// 专用翻译模型的定向（ADR-187 ⑥）：为短翻译装配的只接短翻译，显式分配的接全部翻译。
+    #[test]
+    fn by_task_applies_a_scoped_slot_only_to_local_first_jobs() {
+        use luna_core::ModelSlot;
+        let reg = ProviderRegistry::new();
+        reg.register(Arc::new(MockProvider::new(
+            "cloud",
+            capability_set(&[Capability::Translate], ProviderLocation::Cloud),
+            MockScript::TextResult("c".into()),
+        )));
+        let mut dedicated =
+            capability_set(&[Capability::Translate], ProviderLocation::LocalService);
+        dedicated.explicit_only = true;
+        reg.register(Arc::new(MockProvider::new(
+            "translator",
+            dedicated,
+            MockScript::TextResult("t".into()),
+        )));
+        let reg = Arc::new(reg);
+        let router = Router::new(Arc::clone(&reg));
+        router.strategy_handle().set(RouteStrategy::ByTask);
+        let first = |origin| {
+            let mut job = translate_job(RoutingHint::default());
+            job.origin = origin;
+            router.resolve(&job).unwrap()[0].as_str().to_owned()
+        };
+
+        reg.assign_slot_scoped(ModelSlot::RealtimeLlm, Some("translator".into()), true);
+        assert_eq!(first(JobOrigin::PopupTranslate), "translator");
+        assert_eq!(first(JobOrigin::SecondPass), "cloud");
+        assert_eq!(first(JobOrigin::Recording), "cloud");
+
+        reg.assign_slot(ModelSlot::RealtimeLlm, Some("translator".into()));
+        assert_eq!(
+            first(JobOrigin::SecondPass),
+            "translator",
+            "显式分配压过预设"
+        );
+
+        // 回落许可跟着同一份事实走：没被钉住的短翻译可以交给云端，云端优先的任务与
+        // 被整槽钉在本机模型上的翻译不可以。
+        let allows = |origin| {
+            let mut job = translate_job(RoutingHint::default());
+            job.origin = origin;
+            router.allows_local_to_cloud(&job)
+        };
+        assert!(
+            !allows(JobOrigin::PopupTranslate),
+            "整槽分配 = 用户选的本机模型"
+        );
+        reg.assign_slot_scoped(ModelSlot::RealtimeLlm, Some("translator".into()), true);
+        assert!(allows(JobOrigin::PopupTranslate));
+        assert!(!allows(JobOrigin::SecondPass));
+        assert!(!router.allows_local_to_cloud(&translate_job(RoutingHint {
+            preferred_provider: Some(ProviderId::from("translator")),
+            ..RoutingHint::default()
+        })));
+
+        // 策略被切走、装配还没刷新的那一瞬：这条定向对谁都不生效，而不是对所有翻译生效。
+        reg.assign_slot_scoped(ModelSlot::RealtimeLlm, Some("translator".into()), true);
+        router.strategy_handle().set(RouteStrategy::CloudFirst);
+        assert_eq!(first(JobOrigin::PopupTranslate), "cloud");
     }
 
     #[test]

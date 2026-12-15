@@ -27,6 +27,7 @@
 //!   "Summarize … concisely" 的前缀，与改写指令正面相冲）。
 
 use super::*;
+use crate::processing_queue::{MeetingIntent, MinutesIntent};
 use crate::processing_queue::{MergeOrigin, ProcPhase, ProcTaskKind, TaskCancel};
 use luna_core::{KnownFacts, SourceShape, TemplateId, TemplateRef};
 use luna_vault::DistillState;
@@ -1107,6 +1108,7 @@ pub(crate) fn enqueue_distill(
     template: Option<String>,
     full_text: Option<bool>,
     ledger: &mut QuotaLedger,
+    meeting: Option<&MeetingIntent>,
 ) -> Result<bool, String> {
     let state = app.state::<AppState>();
     if state.processing.has_active(&note_rel, "distill") {
@@ -1150,14 +1152,34 @@ pub(crate) fn enqueue_distill(
         }
     }
     let label = super::transcribe::note_task_label(&note_rel);
-    state.processing.enqueue(
-        ProcTaskKind::Distill {
-            note_rel,
-            template,
-            full_text,
-        },
-        label,
-    );
+    let task = |meeting| ProcTaskKind::Distill {
+        note_rel: note_rel.clone(),
+        template,
+        full_text,
+        meeting,
+    };
+    if let Some(intent) = meeting {
+        let guard = state.vault.lock().map_err(|_| "CALENDAR_STORAGE")?;
+        let vault = guard.as_ref().ok_or("CALENDAR_VAULT_CHANGED")?;
+        verify_minutes_source(app, vault, &note_rel, intent)?;
+        let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+        let target = unique_distill_path(
+            vault,
+            &dir,
+            &luna_sync_core::links::title_of(&note_rel),
+            TemplateRef::Builtin(TemplateId::Meeting),
+        );
+        let kind = task(Some(MinutesIntent {
+            source: intent.clone(),
+            target,
+        }));
+        let id = state
+            .processing
+            .prepare_meeting(vault.root(), kind, label)?;
+        state.processing.mark_written(id)?;
+    } else {
+        state.processing.enqueue(task(None), label);
+    }
     // 入队后**立即**广播队列快照（与 `enqueue_diarize` 等既有入队命令同一纪律）：
     // worker 忙着时（正在跑另一件、或正在等一条取消落定）`start_processing_worker_if_idle`
     // 什么都不做，而 worker 只在自己的循环节点才广播——漏掉这一步，新任务要等上一件
@@ -1175,6 +1197,7 @@ pub(crate) async fn run_distill(
     explicit_template: Option<String>,
     explicit_full_text: Option<bool>,
     reporter: &DistillReporter<'_>,
+    meeting: Option<&MinutesIntent>,
 ) -> Result<DistillStateDto, String> {
     let state = app.state::<AppState>();
 
@@ -1187,6 +1210,22 @@ pub(crate) async fn run_distill(
     let (existing, title) = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+        if let Some(minutes) = meeting {
+            reporter.bail_if_cancelled()?;
+            verify_minutes_source(app, vault, note_rel, &minutes.source)?;
+            if vault
+                .recover_meeting_minutes(note_rel, &minutes.target)
+                .map_err(vault_err)?
+            {
+                drop(guard);
+                emit_vault_changed(app, note_rel, false);
+                return current_distill_state(
+                    &state,
+                    note_rel,
+                    is_source_material(&state, note_rel),
+                );
+            }
+        }
         let doc = vault.read(note_rel).map_err(vault_err)?;
         // 资料 ∪ 记录（PRD-06-054）。判据是 `NoteStage::allows_distill` 那一处，
         // 三道门（入队前置 / worker 门槛 / 预览）与输入装配问的是同一个函数。
@@ -1220,9 +1259,10 @@ pub(crate) async fn run_distill(
     );
     let template = resolved_ref(&resolution, &templates);
     let full_text = resolution.full_text;
-    let target_rel = match &existing {
-        DistillState::Present { path, .. } => path.clone(),
-        DistillState::Absent => {
+    let target_rel = match (&existing, meeting) {
+        (_, Some(minutes)) => minutes.target.clone(),
+        (DistillState::Present { path, .. }, None) => path.clone(),
+        (DistillState::Absent, None) => {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
             let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
             let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
@@ -1251,6 +1291,7 @@ pub(crate) async fn run_distill(
         input,
         generation,
         reporter,
+        meeting.map(|minutes| &minutes.source),
     )
     .await;
     if let Ok(mut inflight) = state.distill_inflight.lock() {
@@ -1348,6 +1389,7 @@ async fn distill_job(
     input: DistillInput,
     generation: u64,
     reporter: &DistillReporter<'_>,
+    meeting: Option<&MeetingIntent>,
 ) -> Result<(), String> {
     let built = build_distill_body(
         state, app, note_rel, target_rel, title, template, full_text, input, reporter,
@@ -1368,6 +1410,20 @@ async fn distill_job(
     let write_result = (|| -> Result<(), String> {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+        if let Some(intent) = meeting {
+            reporter.bail_if_cancelled()?;
+            verify_minutes_source(app, vault, note_rel, intent)?;
+            if !vault.path_is_free(target_rel)
+                || vault
+                    .read(note_rel)
+                    .map_err(vault_err)?
+                    .meta
+                    .distill_note
+                    .is_some()
+            {
+                return Err(coded_error(app, "DISTILL_EDITED", "distill-edited"));
+            }
+        }
         vault
             .write_distilled(
                 note_rel,
@@ -2166,7 +2222,14 @@ async fn enqueue_distill_all(
         //
         // 单篇入队失败（如刚被删/刚被编辑/余量装不下）不中断整批：那是这一篇的事，
         // 不是这一批的事——但它必须被**说出来**，而不是消失在一个布尔比较里。
-        match enqueue_distill(app, rel.clone(), template.clone(), full_text, &mut ledger) {
+        match enqueue_distill(
+            app,
+            rel.clone(),
+            template.clone(),
+            full_text,
+            &mut ledger,
+            None,
+        ) {
             Ok(true) => queued += 1,
             // 幂等去重：这一篇已经在队列里了，既不是新入队也不是被拒。
             Ok(false) => {}
@@ -2927,21 +2990,72 @@ pub(crate) fn spawn_distill_if_configured(app: &tauri::AppHandle, note_rel: &str
             .unwrap_or_else(|| "prompt".into()),
     );
     if mode == DistillMode::Auto {
-        // 同批量：自动档不做模板决策（沿用已记录的、没有则按规则建议），且**入队而非直接
-        // 跑**——转写刚完成时队列里往往还有别的活，插队直接跑会两个 LLM 任务抢引擎。
-        // 自动档同样过预检：它花的是同一份额度，而且没有人在等着看结果——跑到一半
-        // 炸掉的话，用户只会在队列面板里看到一条来历不明的红。取余量要发网络请求，
-        // 故挪进一个 spawn：本函数挂在转写完成 / 会话终局这类边界事件上，是同步的。
+        // 自动整理进入队列，避免与其他模型任务抢占引擎。
+        // 额度预检涉及异步请求。
         let app = app.clone();
         let note_rel = note_rel.to_owned();
         tauri::async_runtime::spawn(async move {
             let mut ledger = QuotaLedger::new(cloud_output_headroom(&app).await);
-            if let Err(code) = enqueue_distill(&app, note_rel, None, None, &mut ledger) {
+            if let Err(code) = enqueue_distill(&app, note_rel, None, None, &mut ledger, None) {
                 // 脱敏：只留错误码，不含正文/输出（TDD-12）。
                 eprintln!("[distill] 自动生成入队跳过：{code}");
             }
         });
     }
+}
+
+fn verify_minutes_source(
+    app: &tauri::AppHandle,
+    vault: &Vault,
+    rel: &str,
+    intent: &MeetingIntent,
+) -> Result<(), String> {
+    let doc = intent.verify(vault, rel, &MeetingIntent::scope(app, vault.root())?)?;
+    if !doc.meta.transcript_authoritative
+        || intent.organize != crate::calendar::Organizer::MeetingMinutes
+    {
+        return Err("CALENDAR_CHANGED".into());
+    }
+    Ok(())
+}
+
+/// 在转写任务结束前交接给同一队列，避免中途退出丢失整理意图。
+pub(crate) async fn queue_meeting_minutes(
+    app: &tauri::AppHandle,
+    rel: &str,
+    intent: &MeetingIntent,
+    cancel: &TaskCancel,
+) -> Result<(), String> {
+    if intent.organize != crate::calendar::Organizer::MeetingMinutes {
+        return Ok(());
+    }
+    cancel.bail_if_cancelled()?;
+    let state = app.state::<AppState>();
+    {
+        let guard = state.vault.lock().map_err(|_| "CALENDAR_STORAGE")?;
+        let vault = guard.as_ref().ok_or("CALENDAR_VAULT_CHANGED")?;
+        verify_minutes_source(app, vault, rel, intent)?;
+        if matches!(
+            vault.distill_state(rel).map_err(vault_err)?,
+            DistillState::Present { .. }
+        ) {
+            return Ok(());
+        }
+    }
+    if state.processing.has_active(rel, "distill") {
+        return Ok(());
+    }
+    let mut ledger = QuotaLedger::new(cloud_output_headroom(app).await);
+    cancel.bail_if_cancelled()?;
+    enqueue_distill(
+        app,
+        rel.to_owned(),
+        Some(TemplateId::Meeting.key().to_owned()),
+        None,
+        &mut ledger,
+        Some(intent),
+    )?;
+    Ok(())
 }
 
 /// 对话终局的「完成后提示」（PRD-03-014）。
@@ -2951,7 +3065,7 @@ pub(crate) fn spawn_distill_if_configured(app: &tauri::AppHandle, note_rel: &str
 /// 通知（深链到那篇对话笔记），否则该档对对话就是一句空话；`Auto`/`Off` 档不发
 /// （前者结果自己会来，后者用户明说了不要）。
 pub(crate) fn notify_chat_distill_hint(app: &tauri::AppHandle, note_rel: &str) {
-    if !distill_hint_for(app, note_rel) {
+    if !distill_hint_for(app, note_rel, None) {
         return;
     }
     let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() else {
@@ -2973,7 +3087,11 @@ pub(crate) fn notify_chat_distill_hint(app: &tauri::AppHandle, note_rel: &str) {
 ///
 /// 只对**还没有**蒸馏笔记、或源已更新且用户没编辑过的情形提示——已经是最新的、
 /// 或用户已自己接手编辑的，再提一次就是骚扰。
-pub(crate) fn distill_hint_for(app: &tauri::AppHandle, note_rel: &str) -> bool {
+pub(crate) fn distill_hint_for(
+    app: &tauri::AppHandle,
+    note_rel: &str,
+    organizer: Option<crate::calendar::Organizer>,
+) -> bool {
     let state = app.state::<AppState>();
     let Ok(guard) = state.vault.lock() else {
         return false;
@@ -2993,6 +3111,9 @@ pub(crate) fn distill_hint_for(app: &tauri::AppHandle, note_rel: &str) -> bool {
         Err(_) => false,
     };
     drop(guard);
+    if let Some(choice) = organizer {
+        return worth_prompting && choice == crate::calendar::Organizer::Prompt;
+    }
     worth_prompting
         && DistillMode::parse(
             &state
