@@ -174,7 +174,7 @@ async fn deletion_preview_is_converted_to_credits() {
     let (base, _) = serve(json_reply(
         200,
         r#"{"deletion":{"state":"allowed"},"subscription":{"state":"active","tier":"max"},
-            "prepaid_micro_credits":600000000,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
+            "prepaid_micro_credits":600000000,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#,
     ));
     let preview = signed_in(&base).deletion_preview().await.unwrap();
     assert_eq!(preview.deletion, AccountDeletionDto::Allowed);
@@ -194,7 +194,7 @@ async fn deletion_preview_says_when_deletion_is_blocked() {
     let (base, _) = serve(json_reply(
         200,
         r#"{"deletion":{"state":"blocked","reason":"last_org_owner"},"subscription":{"state":"none"},
-            "prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
+            "prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#,
     ));
     let preview = signed_in(&base).deletion_preview().await.unwrap();
     assert_eq!(
@@ -503,7 +503,7 @@ async fn erasure_in_progress_turns_frozen_into_erasing_until_sign_out() {
         200,
         r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,
             "billing_retention_years":7,
-            "voice_cleanup":{"state":"in_progress","items":[],"provider_residuals":""}}"#,
+            "voice_cleanup":{"state":"in_progress","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#,
     ));
     let client = signed_in(&base);
     client.deletion_preview().await.unwrap();

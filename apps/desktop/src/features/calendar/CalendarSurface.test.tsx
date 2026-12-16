@@ -64,6 +64,9 @@ it("方向键跨年，今天与选中日期独立，展开保留日期", async (
   expect(next.getAttribute("aria-pressed")).toBe("true");
   expect(next.hasAttribute("aria-current")).toBe(false);
   await waitFor(() => expect(document.activeElement).toBe(next));
+  // 小面板只有 `__body` 滚动：标题行（含「完整日历」）须在它外面，自动滚到下一场时才不会被带走。
+  expect(view.getByText(t("workspace:calendar.full")).closest(".luna-calendar__body")).toBeNull();
+  expect(next.closest(".luna-calendar-popover > .luna-calendar--overview > .luna-calendar__body")).not.toBeNull();
   setCommandReply("calendarOpen", { status: "ok", data: null });
   fireEvent.click(view.getByText(t("workspace:calendar.full")));
   await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
@@ -268,4 +271,59 @@ it("本地会议按需加入、开字幕并从已有导航回看录音与纪要"
   fireEvent.click(view.getByText(t("workspace:calendar.play")));
   fireEvent.click(view.getByText(t("workspace:calendar.minutes")));
   expect(commandMock("openWorkspaceRoute").mock.calls).toEqual([[entry.results[0].recording], [entry.results[0].minutes]]);
+});
+
+it.each([
+  ["available", false, ["schedule"]],
+  ["available", true, []],
+  ["armed", false, ["skip"]],
+  ["claimed", false, ["extend", "takeOver"]],
+  ["missed", false, []],
+  ["skipped", false, []],
+  [null, false, []],
+] as const)("预约状态 %s（暂停 %s）的操作排在同一行最前，说明不夹在中间", async (status, paused, first) => {
+  const fields = { ...snapshot.draft, title: "Review" };
+  const entry = {
+    id: "event", source: null, twin: "arm" as const, fields, series: fields, occurrence_date: today,
+    settings: { ...snapshot.defaults, mode: "audio_only" as const }, settings_inherited: false,
+    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: false,
+    automation: status && { audio_to_server: false, status, start: today + "T14:30:00Z", stop: today + "T15:30:00Z" },
+  };
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, automation_paused: paused, events: [entry] } });
+  const view = render(withI18n(<CalendarWindow />));
+  const row = (await view.findByText(t("workspace:calendar.edit"))).parentElement!;
+  const labels = () => [...row.children].map((node) => node.textContent);
+  expect(labels().slice(0, first.length + 1)).toEqual([...first, "twin.arm"].map((key) => t(`workspace:calendar.${key}`)));
+  expect(row.parentElement!.lastElementChild).toBe(row);
+  if (first[0] !== "schedule") return;
+  fireEvent.click(view.getByText(t("workspace:calendar.schedule")));
+  expect(labels().slice(0, 2)).toEqual([t("workspace:calendar.arm"), t("workspace:calendar.cancel")]);
+  expect(row.previousElementSibling?.textContent).toBe(t("workspace:calendar.scopeNotice"));
+});
+
+it.each([
+  ["view", "twin.view", "voice_clone://"],
+  ["setup", "twin.setup", "voice_clone://"],
+  ["install", "twin.install", "apps://voice_clone"],
+  [null, "play", "recording://Custom/session.md"],
+  [null, "minutes", "notes://Notes/review.md"],
+] as const)("小面板里跳走的按钮（%s / %s）跳成才收起，没跳成留着说明", async (twin, label, route) => {
+  const fields = { ...snapshot.draft, title: "Review" };
+  const entry = {
+    id: "event", source: null, twin, fields, series: fields, occurrence_date: today,
+    settings: snapshot.defaults, settings_inherited: false,
+    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: false, automation: null, next: false,
+    results: [{ recording: "recording://Custom/session.md", minutes: "notes://Notes/review.md", processing: false }],
+  };
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
+  setCommandReply("openWorkspaceRoute", { status: "error", error: "x" });
+  const view = render(withI18n(<CalendarEntry enabled />));
+  fireEvent.click(view.getByRole("button", { name: t("workspace:calendar.quick") }));
+  const button = await view.findByText(t(`workspace:calendar.${label}`));
+  fireEvent.click(button);
+  expect(await view.findByText(t("workspace:calendar.unavailable"))).toBeTruthy();
+  setCommandReply("openWorkspaceRoute", { status: "ok", data: null });
+  fireEvent.click(button);
+  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  expect(commandMock("openWorkspaceRoute")).toHaveBeenLastCalledWith(route);
 });

@@ -2329,6 +2329,7 @@
   "apps": {
     "lede": "按需添加功能。卸载或暂时停用只收起它的入口，库里的内容不受影响。",
     "byline": "{{developer}} 官方 · 开源（{{license}}）",
+    "bylineClosedSource": "{{developer}} 官方 · 闭源",
     "highlights": {
       "label": "亮点"
     },
@@ -2346,6 +2347,7 @@
       "size": "大小",
       "developer": "开发者",
       "license": "许可证",
+      "licenseProprietary": "专有",
       "platforms": "平台",
       "platformsValue": "macOS · Windows",
       "sizeIncluded": "包含在 Lunarca 中",
@@ -2771,10 +2773,6 @@
           "label": "结果待确认",
           "next": "服务端会继续核对，不会重复创建。"
         },
-        "pending_verification": {
-          "label": "没能通过本人验证",
-          "next": "应用里完成不了本人验证：删除后重新录制。"
-        },
         "processing": {
           "label": "处理中",
           "next": "录音已交给接收方，稍后刷新即可。"
@@ -2798,6 +2796,10 @@
         "disabled": {
           "label": "被停用",
           "next": "录音仍在接收方处，可以在这里删除。"
+        },
+        "no_cloud": {
+          "label": "还没做出来",
+          "next": "原因与下一步见「语音克隆」里的「我的声音」。"
         },
         "revoked": {
           "label": "已失效",

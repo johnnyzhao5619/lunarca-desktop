@@ -22,6 +22,7 @@ scripts/check-ci-gate-coverage.py
 apps/desktop/src/features/voice-clone
 src-tauri/src/voice_clone
 src-tauri/src/ipc/voice_clone.rs
+src-tauri/src/ipc/voice_clone_bank.rs
 src-tauri/src/ipc/voice_clone_phrases.rs
 src-tauri/src/ipc/voice_clone_preview.rs
 src-tauri/src/ipc/voice_clone_twin.rs
@@ -31,7 +32,9 @@ crates/luna-audio/src/playback.rs
 crates/luna-audio/src/speak_mixer.rs
 crates/luna-audio/src/training.rs
 crates/luna-cloud/src/twin.rs
+crates/luna-cloud/src/voice_bank.rs
 crates/luna-cloud/src/voice_training.rs
+crates/luna-content-schema/src/voice_script.rs
 crates/luna-provider/src/speak_cloud.rs
 crates/luna-provider/tests/speak_cloud_session.rs
 # 本机兜底的合成引擎（ADR-186）：引擎源码、构建脚本、官方构建配置与它的接线守护。

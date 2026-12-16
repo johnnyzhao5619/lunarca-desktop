@@ -41,6 +41,12 @@ body:has(.luna-hud-surface),
   line-height: var(--line-height-base);
 }
 
+/* 单行档（语音胶囊、录音控制条、文字速记）：窗口比这一行高几像素，余量上下均分。 */
+.luna-hud-surface[data-tier="pill"],
+.luna-hud-surface[data-tier="bar"] {
+  justify-content: safe center;
+}
+
 /* 整面可拖的窗（翻译/语音/录音/字幕）：外壳不可选（TDD-15 §3.6b，内容区显式放开）。
    不再画顶部拖动指示条（ADR-137 V2）：整面本来就可拖，那根条只是在占一行。
    快捷对话只由头部拖动，正文保持可选中——不带本变体。 */

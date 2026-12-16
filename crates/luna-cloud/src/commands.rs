@@ -43,6 +43,8 @@ pub struct ExportPickerState(pub ExportDestinationPicker);
 /// - `themes`：主题目录（ADR-159 ③，纵切 7a）。宿主在用户打开「获取更多」时经 [`CatalogClient::current`]
 ///   取条目、按 `luna-content-schema` 逐条解析；观察者只通知宿主「交付变了，重读」（封禁要在运行中生效）；
 /// - `templates`：模板目录（ADR-159 ③ ⑥，纵切 7b），同主题目录的取法与观察者。
+/// - `voice_scripts`：朗读稿目录（ADR-190 ⑩，语音克隆专属）。宿主开录前经 [`CatalogClient::current`] 取、
+///   按 `luna-content-schema` 逐条解析，没有可用的就用内置稿；没有观察者——录到一半不换稿。
 ///
 /// 字段都是共享句柄，克隆一份给后台循环与宿主用，指向的是同一组目录客户端。
 #[derive(Clone)]
@@ -52,6 +54,8 @@ pub struct Catalogs {
     pub themes: Arc<CatalogClient<serde_json::Value>>,
     pub templates: Arc<CatalogClient<serde_json::Value>>,
     pub calendar: Arc<CatalogClient<serde_json::Value>>,
+    #[cfg(feature = "voice-clone")]
+    pub voice_scripts: Arc<CatalogClient<serde_json::Value>>,
 }
 
 impl Catalogs {
@@ -62,6 +66,8 @@ impl Catalogs {
         self.themes.reconfigure(api_base.to_owned(), pubkey);
         self.templates.reconfigure(api_base.to_owned(), pubkey);
         self.calendar.reconfigure(api_base.to_owned(), pubkey);
+        #[cfg(feature = "voice-clone")]
+        self.voice_scripts.reconfigure(api_base.to_owned(), pubkey);
     }
 
     /// 同一台服务端换了身份（本桶就地清零），见 [`CatalogClient::reset_for_repin`]。
@@ -71,6 +77,8 @@ impl Catalogs {
         self.themes.reset_for_repin();
         self.templates.reset_for_repin();
         self.calendar.reset_for_repin();
+        #[cfg(feature = "voice-clone")]
+        self.voice_scripts.reset_for_repin();
     }
 
     /// 受众变了（界面语言），对缓存重选一次变体，见 [`CatalogClient::reselect`]。
@@ -80,6 +88,8 @@ impl Catalogs {
         self.themes.reselect();
         self.templates.reselect();
         self.calendar.reselect();
+        #[cfg(feature = "voice-clone")]
+        self.voice_scripts.reselect();
     }
 
     /// 自发的那条：超龄才真的拉，失败只留状态。
@@ -89,6 +99,8 @@ impl Catalogs {
         let _ = self.themes.refresh_if_stale(max_age_secs).await;
         let _ = self.templates.refresh_if_stale(max_age_secs).await;
         let _ = self.calendar.refresh_if_stale(max_age_secs).await;
+        #[cfg(feature = "voice-clone")]
+        let _ = self.voice_scripts.refresh_if_stale(max_age_secs).await;
     }
 
     /// 无条件拉全部，返回**模型目录**的状态（调用方再按自己关心的那几份各自判）。
@@ -101,6 +113,8 @@ impl Catalogs {
         let _ = self.themes.refresh().await;
         let _ = self.templates.refresh().await;
         let _ = self.calendar.refresh().await;
+        #[cfg(feature = "voice-clone")]
+        let _ = self.voice_scripts.refresh().await;
         models
     }
 
@@ -117,15 +131,21 @@ impl Catalogs {
     /// 同 [`Self::refresh`]。
     pub async fn refresh_checking_trust(&self, cloud: &CloudClient) -> Result<bool, CloudError> {
         self.refresh().await?;
-        let rejected_signature = [
-            &self.models.status(),
-            &self.prompts.status(),
-            &self.themes.status(),
-            &self.templates.status(),
-            &self.calendar.status(),
-        ]
-        .iter()
-        .any(|status| rejected_signature(status.last_error.as_deref()));
+        let shared = [
+            self.models.status(),
+            self.prompts.status(),
+            self.themes.status(),
+            self.templates.status(),
+            self.calendar.status(),
+        ];
+        #[cfg(feature = "voice-clone")]
+        let gated = [self.voice_scripts.status()];
+        #[cfg(not(feature = "voice-clone"))]
+        let gated: [CatalogStatusDto; 0] = [];
+        let rejected_signature = shared
+            .iter()
+            .chain(&gated)
+            .any(|status| rejected_signature(status.last_error.as_deref()));
         if !rejected_signature {
             return Ok(false);
         }
@@ -486,11 +506,7 @@ pub async fn account_revoke_all_web_sessions(
 pub async fn account_voices(
     state: State<'_, CloudState>,
 ) -> Result<Vec<crate::voice::VoiceDto>, CloudError> {
-    state
-        .0
-        .voices(true)
-        .await
-        .map(crate::voice::without_revoked)
+    state.0.voices(true).await
 }
 
 /// 请供应商删除一条本人声线（不可恢复）：回 202 与当前处境，未确认的由服务端后台续办，

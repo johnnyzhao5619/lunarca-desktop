@@ -140,6 +140,10 @@ pub enum CatalogKind {
     Templates,
     /// Official, declarative calendar application releases (ADR-188).
     Calendar,
+    /// 朗读稿目录（`GET /v1/catalog/voice-scripts`，ADR-190 ⑩）。条目是 `luna-content-schema` 的
+    /// `VoiceScriptSet`，由宿主逐条解析。
+    #[cfg(feature = "voice-clone")]
+    VoiceScripts,
 }
 
 /// 模板包包体的下载路径（相对服务端根，内容寻址）：目录签名覆盖 sha256，下回来的字节由宿主重算比对，
@@ -160,6 +164,8 @@ impl CatalogKind {
             Self::Themes => "/v1/catalog/themes",
             Self::Templates => "/v1/catalog/templates",
             Self::Calendar => "/v1/catalog/calendar",
+            #[cfg(feature = "voice-clone")]
+            Self::VoiceScripts => "/v1/catalog/voice-scripts",
         }
     }
 
@@ -172,6 +178,8 @@ impl CatalogKind {
             Self::Themes => "themes",
             Self::Templates => "templates",
             Self::Calendar => "calendar",
+            #[cfg(feature = "voice-clone")]
+            Self::VoiceScripts => "voice_scripts",
         }
     }
 }

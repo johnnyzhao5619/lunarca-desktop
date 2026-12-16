@@ -286,6 +286,7 @@
     "consequence_subscription": "你的 {{tier}} 订阅会立即取消，本期已付的费用不退。",
     "consequence_credits": "剩余的 {{credits}} credits 会作废。14 天内购买且还没用过的流量包可以退款：请在删除之前联系支持。",
     "consequence_retention": "计费与用量记录按法律要求保留 {{count}} 年，不含你的邮箱。",
+    "consequence_voice_bank": "删除账户时，「我的录音」里的 {{count}} 段录音会立即删除，不可恢复。",
     "consequence_local": "这台设备上的笔记与录音不受影响。",
     "blocked": {
       "last_org_owner": "你是组织里唯一的所有者，组织还有其他成员。请先把所有者转给其他成员，或请管理员处理后再删除账户。"
@@ -312,6 +313,7 @@
   },
   "error": {
     "voice_cleanup_pending": "接收方那边的声音清理还没全部确认。",
+    "bank_insufficient": "这种语言的录音还不够，这次没有做成声音：再录几段后再做。",
     "web_access_unavailable": "这台服务器暂不提供网页访问设置。",
     "not_logged_in": "尚未登录。",
     "needs_relogin": "会话已失效，请重新登录。",

@@ -3705,7 +3705,7 @@ pub static SETTINGS: &[SettingSpec] = &[
         i18n_key: "voice_clone.history_keep",
     },
     // 本机合成（ADR-186，TDD-18 §6.10）：用这台设备合成本人的声音。设备级（开关与下载的模型归这台
-    // 设备，本机参考与资格归账户），默认开——安装语音克隆时的确认框里可以关；内部键：入口在应用自己的
+    // 设备，本机参考与资格归账户），默认开（要本机组件）——安装语音克隆时的确认框里可以关，「删除本机组件」写成关、「下载本机组件」写成开；内部键：入口在应用自己的
     // 「我的声音」页（PRD-22-004）。
     SettingSpec {
         key: "voice_clone.local_fallback",
@@ -3716,6 +3716,36 @@ pub static SETTINGS: &[SettingSpec] = &[
         control: SettingControl::Toggle,
         requires_restart: false,
         i18n_key: "voice_clone.local_fallback",
+    },
+    // 合成方式（ADR-186 ③）：自动（默认，先走盲听比较选中的一边，没比较过本机优先）/ 本机（严格不走云端）。
+    // 设备级：取舍看这台设备的内存；内部键，入口同上。
+    SettingSpec {
+        key: "voice_clone.synthesis",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("auto"),
+        control: SettingControl::Select {
+            options: &["auto", "local"],
+            style: SelectStyle::Dropdown,
+        },
+        requires_restart: false,
+        i18n_key: "voice_clone.synthesis",
+    },
+    // 盲听选出的偏好（ADR-186 ③）：「自动」先走哪边——没比较过 / 本机 / 云端。设备级、不同步；
+    // 内部键，只由「我的声音」页的盲听比较写入。
+    SettingSpec {
+        key: "voice_clone.preferred_leg",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("unset"),
+        control: SettingControl::Select {
+            options: &["unset", "local", "cloud"],
+            style: SelectStyle::Dropdown,
+        },
+        requires_restart: false,
+        i18n_key: "voice_clone.preferred_leg",
     },
     // 一方应用的启用状态（ADR-165 ③）：内部键（`is_internal` 前缀 `apps.`），只由「应用」页的
     // 启用 / 停用改；与活动栏布局同一归属层（设备）、同一种值（每个应用一位开关，默认全关）。

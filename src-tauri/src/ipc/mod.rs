@@ -193,6 +193,8 @@ mod teleprompter;
 #[cfg(feature = "voice-clone")]
 mod voice_clone;
 #[cfg(feature = "voice-clone")]
+mod voice_clone_bank;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_phrases;
 #[cfg(feature = "voice-clone")]
 mod voice_clone_preview;
@@ -213,6 +215,10 @@ pub(crate) use voice_clone::training_snapshot as voice_clone_training_snapshot;
 pub(crate) use voice_clone::voice_clone_external_activity;
 #[cfg(feature = "voice-clone")]
 use voice_clone::*;
+#[cfg(feature = "voice-clone")]
+pub(crate) use voice_clone::{
+    after_flush as voice_clone_after_flush, save_error_code as voice_clone_save_error_code,
+};
 mod glossary;
 use glossary::*;
 /// 信任锚：导入组织配置文件 / 确认一次变更（ADR-060、ADR-071）。

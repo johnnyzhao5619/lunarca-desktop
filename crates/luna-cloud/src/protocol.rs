@@ -136,7 +136,9 @@ use serde::{Deserialize, Serialize};
 /// 草稿带 `sender`、播放回执带 `origin`、续租带 `mode`（[`crate::twin`]）；「已连接的应用」
 /// `GET/POST /v1/account/credentials`、`DELETE /v1/account/credentials/{id}`（[`crate::connected_apps`]，形状取
 /// 共享契约 `luna_access_schema`）。与服务端 `MIN_CLIENT_PROTOCOL` 同升到 23，新字段读成必填。
-pub const CLIENT_PROTOCOL: u32 = 23;
+/// **v24（ADR-190，声音素材库，破坏性）**：声音与云端声线分开、声音按语言且只从素材库做，登记改 JSON、新增
+/// 重做与素材库端点，权益 `training` 可为 `null`（[`crate::voice`]），Speak 上行帧加可选的正文 `language`。与服务端 `MIN_CLIENT_PROTOCOL` 同升到 24。
+pub const CLIENT_PROTOCOL: u32 = 24;
 
 /// 协商结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,17 +342,17 @@ mod tests {
         assert_eq!(negotiate(5, 1, 2), Compatibility::Ok);
     }
 
-    /// v23 双向检查（TDD-18 §7）：本客户端连 v22 服务端判服务端太旧（会议分身、单声线与接入层的
-    /// 线上形状它都没有）；v23 服务端最低要求 23 时 v22 客户端判太旧；同为 23 才通过。
+    /// v24 双向检查（TDD-18 §7）：本客户端连 v23 服务端判服务端太旧（拆开的声音与素材库它都没有）；
+    /// v24 服务端最低要求 24 时 v23 客户端判太旧；同为 24 才通过。
     #[test]
-    fn v23_is_checked_in_both_directions() {
-        assert_eq!(CLIENT_PROTOCOL, 23);
+    fn v24_is_checked_in_both_directions() {
+        assert_eq!(CLIENT_PROTOCOL, 24);
         assert_eq!(
-            negotiate(22, 22, CLIENT_PROTOCOL),
+            negotiate(23, 23, CLIENT_PROTOCOL),
             Compatibility::ServerTooOld
         );
-        assert_eq!(negotiate(23, 23, 22), Compatibility::ClientTooOld);
-        assert_eq!(negotiate(23, 23, CLIENT_PROTOCOL), Compatibility::Ok);
+        assert_eq!(negotiate(24, 24, 23), Compatibility::ClientTooOld);
+        assert_eq!(negotiate(24, 24, CLIENT_PROTOCOL), Compatibility::Ok);
     }
 
     /// 边界：恰好等于最低要求即通过（`<` 而非 `<=`）。

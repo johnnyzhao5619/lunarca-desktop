@@ -1006,7 +1006,14 @@ mod tests {
             .collect();
         assert_eq!(
             fields,
-            ["models", "prompts", "themes", "templates", "calendar"],
+            [
+                "models",
+                "prompts",
+                "themes",
+                "templates",
+                "calendar",
+                "voice_scripts"
+            ],
             "目录份数变了：本条与各成组动作一起改"
         );
         let group = commands_src

@@ -69,6 +69,8 @@ pub struct AccountDeletionPreviewDto {
     pub billing_retention_years: u32,
     /// 声线清理的逐项处境与供应商残留说明（协议 v22，TDD-18 §4.4）。
     pub voice_cleanup: crate::voice::VoiceCleanupDto,
+    /// 「我的录音」随注销立即删除（协议 v24）。
+    pub voice_bank: crate::voice::VoiceBankPreviewDto,
 }
 
 /// `GET /v1/account/deletion-preview` 的线上形状。
@@ -79,6 +81,7 @@ pub(crate) struct DeletionPreviewWire {
     prepaid_micro_credits: i64,
     billing_retention_years: u32,
     voice_cleanup: crate::voice::VoiceCleanupDto,
+    voice_bank: crate::voice::VoiceBankPreviewDto,
 }
 
 impl DeletionPreviewWire {
@@ -89,6 +92,7 @@ impl DeletionPreviewWire {
             prepaid_credits: micro_to_credits(self.prepaid_micro_credits),
             billing_retention_years: self.billing_retention_years,
             voice_cleanup: self.voice_cleanup,
+            voice_bank: self.voice_bank,
         }
     }
 }
@@ -244,11 +248,15 @@ pub(crate) async fn stream_to_file(
 mod tests {
     use super::*;
 
-    /// v22 起 `voice_cleanup` 必填（ADR-046：不留可选字段过渡）。
+    /// v22 起 `voice_cleanup`、v24 起 `voice_bank` 必填（ADR-046：不留可选字段过渡）。
     #[test]
-    fn a_preview_without_voice_cleanup_is_rejected() {
+    fn a_preview_without_voice_cleanup_or_voice_bank_is_rejected() {
         assert!(serde_json::from_str::<DeletionPreviewWire>(
-            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7}"#,
+            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_bank":{"takes":0}}"#,
+        )
+        .is_err());
+        assert!(serde_json::from_str::<DeletionPreviewWire>(
+            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
         )
         .is_err());
     }
@@ -259,7 +267,7 @@ mod tests {
             r#"{"deletion":{"state":"allowed"},"subscription":{"state":"active","tier":"pro"},
                 "prepaid_micro_credits":12500000,"billing_retention_years":7,
                 "voice_cleanup":{"state":"in_progress","items":[{"voice_id":"v1","label":"Me","state":"unconfirmed"}],
-                "provider_residuals":"residuals"}}"#,
+                "provider_residuals":"residuals"},"voice_bank":{"takes":3}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -280,10 +288,11 @@ mod tests {
                     }],
                     provider_residuals: "residuals".to_owned(),
                 },
+                voice_bank: crate::voice::VoiceBankPreviewDto { takes: 3 },
             }
         );
         let none: DeletionPreviewWire = serde_json::from_str(
-            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":10,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
+            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":10,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#,
         )
         .unwrap();
         let dto = none.into_dto();
@@ -296,7 +305,7 @@ mod tests {
     fn preview_carries_a_blocked_deletion_and_its_reason() {
         let wire: DeletionPreviewWire = serde_json::from_str(
             r#"{"deletion":{"state":"blocked","reason":"last_org_owner"},
-                "subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#,
+                "subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -311,16 +320,16 @@ mod tests {
     /// 拦下却没说成因、成因或状态认不出，都是读不懂——不猜成「可以删」。
     #[test]
     fn preview_fields_are_required() {
-        let rest = r#""subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}"#;
+        let rest = r#""subscription":{"state":"none"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}"#;
         for body in [
             format!("{{{rest}}}"),
             format!(r#"{{"deletion":{{"state":"blocked"}},{rest}}}"#),
             format!(r#"{{"deletion":{{"state":"blocked","reason":"unpaid_invoice"}},{rest}}}"#),
             format!(r#"{{"deletion":{{"state":"pending"}},{rest}}}"#),
-            r#"{"deletion":{"state":"allowed"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#.to_owned(),
-            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#.to_owned(),
-            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#.to_owned(),
-            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"active"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""}}"#.to_owned(),
+            r#"{"deletion":{"state":"allowed"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#.to_owned(),
+            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#.to_owned(),
+            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"none"},"prepaid_micro_credits":0,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#.to_owned(),
+            r#"{"deletion":{"state":"allowed"},"subscription":{"state":"active"},"prepaid_micro_credits":0,"billing_retention_years":7,"voice_cleanup":{"state":"not_started","items":[],"provider_residuals":""},"voice_bank":{"takes":0}}"#.to_owned(),
         ] {
             assert!(
                 serde_json::from_str::<DeletionPreviewWire>(&body).is_err(),

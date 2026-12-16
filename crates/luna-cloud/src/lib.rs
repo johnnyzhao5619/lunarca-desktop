@@ -55,6 +55,8 @@ pub mod twin;
 pub mod usage;
 pub mod voice;
 #[cfg(feature = "voice-clone")]
+pub mod voice_bank;
+#[cfg(feature = "voice-clone")]
 pub mod voice_training;
 
 use std::collections::HashSet;
@@ -503,12 +505,22 @@ pub fn init<R: tauri::Runtime>(hooks: CloudHooks) -> tauri::plugin::TauriPlugin<
                     on_calendar_changed(&profile, delivery);
                 }));
             }
+            #[cfg(feature = "voice-clone")]
+            let voice_scripts = CatalogClient::new(
+                catalog::CatalogKind::VoiceScripts,
+                config.api_base.clone(),
+                config.catalog_pubkey,
+                Arc::clone(&probe),
+            )
+            .with_audience(Arc::clone(&audience));
             if let Ok(dir) = app.path().app_data_dir() {
                 let state_file = dir.join(catalog::CATALOG_STATE_FILE);
                 models.attach_state_path(state_file.clone());
                 prompts.attach_state_path(state_file.clone());
                 themes.attach_state_path(state_file.clone());
                 templates.attach_state_path(state_file.clone());
+                #[cfg(feature = "voice-clone")]
+                voice_scripts.attach_state_path(state_file.clone());
                 calendar.attach_state_path(state_file);
             }
             let catalogs = commands::Catalogs {
@@ -517,6 +529,8 @@ pub fn init<R: tauri::Runtime>(hooks: CloudHooks) -> tauri::plugin::TauriPlugin<
                 themes: Arc::new(themes),
                 templates: Arc::new(templates),
                 calendar: Arc::new(calendar),
+                #[cfg(feature = "voice-clone")]
+                voice_scripts: Arc::new(voice_scripts),
             };
             // 后台同步（ADR-050 修订 ③）：已连接时最多每 6 小时拉一次全部目录。
             tauri::async_runtime::spawn(auto_refresh_loop(

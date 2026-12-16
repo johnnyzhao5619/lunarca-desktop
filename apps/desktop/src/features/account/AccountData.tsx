@@ -134,6 +134,7 @@ export function DeletionConsequences({ preview }: { preview: DeletionPreviewStat
     prepaid_credits: credits,
     billing_retention_years: years,
     voice_cleanup: voices,
+    voice_bank: voiceBank,
   } = preview.preview;
   const hasCredits = (credits ?? 0) > 0;
   const blocked = deletionBlockedReason(preview);
@@ -162,6 +163,9 @@ export function DeletionConsequences({ preview }: { preview: DeletionPreviewStat
           <li>{t("delete.consequence_credits", { credits: formatCount(credits, i18n.language) })}</li>
         ) : null}
         <li>{t("delete.consequence_retention", { count: years })}</li>
+        {voiceBank.takes > 0 ? (
+          <li>{t("delete.consequence_voice_bank", { count: voiceBank.takes })}</li>
+        ) : null}
         {local}
       </ul>
       <VoiceCleanupItems cleanup={voices} />

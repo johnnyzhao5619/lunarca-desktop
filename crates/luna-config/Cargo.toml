@@ -31,6 +31,15 @@ dirs = "6"
 # 读内容，读即弹授权框）。3.x 已随 native-tls 进入依赖树，零新增 crate（MIT OR Apache-2.0）。
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# 交接时取本应用的签名要求（`handoff`）；与工作区里其他 crate 同一版本，零新增依赖。
+core-foundation = "0.10"
+
+# 更新交接的真实钥匙串测试用的小程序（`tests/vault_handoff.rs`），不进任何发行产物。
+[[bin]]
+name = "handoff-probe"
+path = "tests/support/handoff_probe.rs"
+test = false
+doc = false
 
 [features]
 # 官方构建才带语音克隆应用（ADR-182 ②）；公开构建里它装不上、不生效。

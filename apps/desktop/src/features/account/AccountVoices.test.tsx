@@ -10,8 +10,20 @@ import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { commandMock, resetBindingsDouble } from "../../ipc/bindings-test-double";
 import { AccountVoices } from "./AccountVoices";
 
-const ready = { id: "v1", provider: "elevenlabs", label: "Me", state: "ready", failure_code: null, replaces: null, supports_speed: true, needs_rerecord: false, created_at: null };
-const deleting = { id: "v2", provider: "cartesia", label: "Me too", state: "deleting", failure_code: null, replaces: null, supports_speed: true, needs_rerecord: false, created_at: null };
+const print = (state: string, failure_code: string | null = null) => ({ state, failure_code });
+const ready = {
+  id: "v1",
+  label: "Me",
+  language: "en-US",
+  deleting: false,
+  usable_since: "2026-12-01T00:00:00Z",
+  cloud: print("ready"),
+  replacing: null,
+  supports_speed: true,
+  cloud_blocked: null,
+  created_at: "2026-12-01T00:00:00Z",
+};
+const deleting = { ...ready, id: "v2", label: "Me too", deleting: true };
 
 beforeEach(resetBindingsDouble);
 afterEach(cleanup);
@@ -33,10 +45,10 @@ it("列出本人声线：供应商与状态如实显示，删除中的不再给�
 it("删除我的声音：确认框写明不可恢复，删除后重取列表显示当前处境（不重发）", async () => {
   commandMock("accountVoices")
     .mockResolvedValueOnce({ status: "ok", data: [ready] })
-    .mockResolvedValue({ status: "ok", data: [{ ...ready, state: "delete_unknown" }] });
+    .mockResolvedValue({ status: "ok", data: [{ ...ready, deleting: true }] });
   const remove = commandMock("accountDeleteVoice").mockResolvedValue({
     status: "ok",
-    data: { ...ready, state: "delete_unknown" },
+    data: { ...ready, deleting: true },
   });
   renderVoices();
   fireEvent.click(await screen.findByRole("button", { name: t("cloud:voices.delete") }));
@@ -44,7 +56,7 @@ it("删除我的声音：确认框写明不可恢复，删除后重取列表显�
   expect(dialog.getByText(t("cloud:voices.delete_description"))).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: t("cloud:voices.delete") }));
   await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
-  expect(await screen.findByText((text) => text.includes(t("workspace:voiceClone.voice.status.delete_unknown.next")))).toBeTruthy();
+  expect(await screen.findByText((text) => text.includes(t("workspace:voiceClone.voice.status.deleting.next")))).toBeTruthy();
   expect(screen.queryByRole("button", { name: t("cloud:voices.delete") })).toBeNull();
 });
 
@@ -56,7 +68,7 @@ it("严格本地：Rust 在发请求前拦下，界面显示原因", async () =>
 });
 
 it("创建结果还在核对时删除被拒（409 voice_unavailable）：说明稍后再删，不显示通用错误", async () => {
-  commandMock("accountVoices").mockResolvedValue({ status: "ok", data: [{ ...ready, state: "create_unknown" }] });
+  commandMock("accountVoices").mockResolvedValue({ status: "ok", data: [{ ...ready, cloud: print("create_unknown") }] });
   commandMock("accountDeleteVoice").mockResolvedValue({
     status: "error",
     error: { code: "server", status: 409, error_code: "voice_unavailable" },
@@ -70,15 +82,22 @@ it("创建结果还在核对时删除被拒（409 voice_unavailable）：说明�
 });
 
 it("删完即撤销的声线不再列出：删除成功后按 Rust 重取的列表显示", async () => {
-  const failed = { ...ready, state: "failed", failure_code: "sample_quality" };
+  const failed = { ...ready, cloud: print("failed", "sample_rejected") };
   commandMock("accountVoices")
     .mockResolvedValueOnce({ status: "ok", data: [failed] })
     .mockResolvedValue({ status: "ok", data: [] });
-  commandMock("accountDeleteVoice").mockResolvedValue({ status: "ok", data: { ...failed, state: "revoked" } });
+  commandMock("accountDeleteVoice").mockResolvedValue({ status: "ok", data: { ...failed, deleting: true } });
   renderVoices();
   fireEvent.click(await screen.findByRole("button", { name: t("cloud:voices.delete") }));
   const dialog = within(await screen.findByRole("alertdialog", { name: t("cloud:voices.delete_title", { name: "Me" }) }));
   fireEvent.click(dialog.getByRole("button", { name: t("cloud:voices.delete") }));
   await vi.waitFor(() => expect(commandMock("accountVoices")).toHaveBeenCalledTimes(2));
   await vi.waitFor(() => expect(screen.queryByText("Me")).toBeNull());
+});
+
+it("还没有云端声线的声音：写明还没做出来、去哪看原因，照常可删", async () => {
+  commandMock("accountVoices").mockResolvedValue({ status: "ok", data: [{ ...ready, cloud: null }] });
+  renderVoices();
+  expect(await screen.findByText((text) => text.includes(t("workspace:voiceClone.voice.status.no_cloud.next")))).toBeTruthy();
+  expect(screen.getByRole("button", { name: t("cloud:voices.delete") })).toBeTruthy();
 });

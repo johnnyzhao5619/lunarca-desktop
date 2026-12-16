@@ -855,6 +855,18 @@ fn stop_writer(pipeline: &mut ConsumerPipeline) -> Vec<PartInterval> {
     }
 }
 
+/// 拥有中的 cpal 流，放掉即停。
+///
+/// cpal 0.15 在 macOS 上给指定设备（非系统默认）装的断开监听自己持有这条流，光 `drop` 停不下它，
+/// 麦克风或输出设备会一直被占到进程退出：所以先 `pause`。凡是自己开 cpal 流的地方都用它持有。
+pub(crate) struct OwnedStream(pub(crate) cpal::Stream);
+
+impl Drop for OwnedStream {
+    fn drop(&mut self) {
+        let _ = self.0.pause();
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // 线程注入点齐平传参（同 spawn_consumer 风格），不引共享上下文结构。
 fn spawn_owner(
     device: cpal::Device,
@@ -892,7 +904,7 @@ fn spawn_owner(
                 Arc::clone(&device_lost),
                 clock,
             ) {
-                Ok(s) => s,
+                Ok(s) => OwnedStream(s),
                 Err(_) => {
                     device_lost.store(true, Ordering::Release);
                     return;
@@ -901,11 +913,11 @@ fn spawn_owner(
             if cancelled() {
                 return;
             }
-            if stream.play().is_err() {
+            if stream.0.play().is_err() {
                 device_lost.store(true, Ordering::Release);
                 return;
             }
-            // 驻留持有 stream 至停止信号（drop 即停采，§3.1-D）。
+            // 驻留持有 stream 至停止信号（放掉即停采，§3.1-D）。
             while !stop.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(10));
             }

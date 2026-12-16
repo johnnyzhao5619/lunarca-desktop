@@ -193,6 +193,8 @@ pub struct AppManifest {
     pub windows: &'static [&'static str],
     /// 商店文案覆盖（详情页隐私首条、安装确认条目、停用 / 卸载确认）。
     pub store_copy: StoreCopy,
+    /// 开源许可证（SPDX，即工作区许可证）；只随官方安装包发布的闭源应用为 `None`（ADR-182）。
+    pub license: Option<&'static str>,
 }
 
 impl AppManifest {
@@ -253,6 +255,7 @@ first_party_apps! {
         highlights: &["offline", "updates"],
         windows: &["calendar"],
         store_copy: StoreCopy::GENERIC,
+        license: Some(FIRST_PARTY_LICENSE),
     }
 
     /// 「创作」（PRD-19 / ADR-162 / ADR-165）。
@@ -282,6 +285,7 @@ first_party_apps! {
         // 提词器（PRD-19 §3.4）：与「提词器」应用共用这一扇（ADR-176 ③）。
         windows: &["teleprompter"],
         store_copy: StoreCopy::GENERIC,
+        license: Some(FIRST_PARTY_LICENSE),
     }
 
     /// 「提词器」（PRD-20 / ADR-176）：可单独安装的提词器，有自己的空间；与「创作」共用同一扇
@@ -310,6 +314,7 @@ first_party_apps! {
         highlights: &["any_note", "follow", "camera"],
         windows: &["teleprompter"],
         store_copy: StoreCopy::GENERIC,
+        license: Some(FIRST_PARTY_LICENSE),
     }
 
     /// 「从链接导入」（ADR-167 ⑤，PRD-19-045 / PRD-05-006）：从视频网站的链接下载音视频再转写。
@@ -347,6 +352,7 @@ first_party_apps! {
         highlights: &["paste", "local", "sources"],
         windows: &[],
         store_copy: StoreCopy::GENERIC,
+        license: Some(FIRST_PARTY_LICENSE),
     }
 
     /// 「语音克隆」（PRD-22 / ADR-180）：训练本人声线并用它说话；由 Lunarca 云提供，订阅含语音合成时默认由
@@ -375,6 +381,8 @@ first_party_apps! {
         components: &[],
         highlights: &["record", "preview", "twin", "yours"],
         windows: &["voice-clone-twin"],
+        // 语音克隆模块闭源（ADR-182）。
+        license: None,
         store_copy: StoreCopy {
             privacy_lead: "apps.voice_clone.store.privacy_lead",
             install_notes: &[
@@ -969,6 +977,14 @@ mod tests {
     }
 
     #[test]
+    fn only_voice_clone_is_closed_source() {
+        for app in FIRST_PARTY_APPS {
+            let expected = (app.id != VOICE_CLONE_APP.id).then_some(FIRST_PARTY_LICENSE);
+            assert_eq!(app.license, expected, "{} 的许可证", app.id);
+        }
+    }
+
+    #[test]
     fn enabling_and_disabling_round_trip_in_manifest_order() {
         let off = Settings::default();
         assert_eq!(
@@ -1043,6 +1059,8 @@ mod tests {
             "voice_clone.speed",
             "voice_clone.history_keep",
             "voice_clone.local_fallback",
+            "voice_clone.synthesis",
+            "voice_clone.preferred_leg",
             "vault.voice_clone_dir",
             "shortcuts.voice_clone_stop",
         ] {

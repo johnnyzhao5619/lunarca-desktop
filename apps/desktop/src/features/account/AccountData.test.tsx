@@ -44,6 +44,7 @@ const ACTIVE: AccountDeletionPreviewDto = {
   prepaid_credits: 250,
   billing_retention_years: 7,
   voice_cleanup: { state: "not_started", items: [], provider_residuals: "" },
+  voice_bank: { takes: 0 },
 };
 
 const NOTHING: AccountDeletionPreviewDto = {
@@ -52,6 +53,7 @@ const NOTHING: AccountDeletionPreviewDto = {
   prepaid_credits: 0,
   billing_retention_years: 7,
   voice_cleanup: { state: "not_started", items: [], provider_residuals: "" },
+  voice_bank: { takes: 0 },
 };
 
 describe("导出按钮的几种状态", () => {
@@ -193,6 +195,15 @@ describe("删除之后会怎样", () => {
     expect(screen.getByText(item("Me too", "unconfirmed"))).toBeTruthy();
     expect(screen.getByText(item("Old", "deleted"))).toBeTruthy();
     expect(screen.getByText(t("cloud:delete.voice.residuals", { text: residuals }))).toBeTruthy();
+  });
+
+  it("声音素材库：有录音时写明随注销立即删除，没有时不写", () => {
+    const withBank: AccountDeletionPreviewDto = { ...NOTHING, voice_bank: { takes: 3 } };
+    render(withI18n(<DeletionConsequences preview={{ state: "loaded", preview: withBank }} />));
+    expect(screen.getByText(t("cloud:delete.consequence_voice_bank", { count: 3 }))).toBeTruthy();
+    cleanup();
+    render(withI18n(<DeletionConsequences preview={{ state: "loaded", preview: NOTHING }} />));
+    expect(screen.queryByText(t("cloud:delete.consequence_voice_bank", { count: 0 }))).toBeNull();
   });
 
   it("声线清理：残留说明为空串时不显示那一段", () => {

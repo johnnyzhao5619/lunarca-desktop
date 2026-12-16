@@ -125,8 +125,10 @@
   white-space: nowrap;
 }
 
-/* 「● 计时」占状态行的身份位（Loom 式）：与停止键同一行，不再分居窗口两端。 */
+/* 「● 计时」占状态行的身份位（Loom 式）：与停止键同一行，不再分居窗口两端。
+   起始内距让它离左缘与右侧「×」图形离右缘一样远（图标钮自带这段留白，文字没有）。 */
 .luna-rec-hud__clock {
+  padding-inline-start: var(--space-2);
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;

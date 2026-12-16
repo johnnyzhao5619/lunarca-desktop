@@ -16,3 +16,7 @@ thiserror.workspace = true
 toml.workspace = true
 # 模板包 zip 的解包与核对（纯函数，内存里解，ADR-159 ⑥）：本地导入、市场安装与服务端审核同一份。
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[features]
+# 语音克隆的朗读稿只在私有开发仓（ADR-182）；官方构建与服务端开启。
+voice-clone = []

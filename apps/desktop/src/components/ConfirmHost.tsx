@@ -46,19 +46,35 @@ export interface ConfirmOptions {
 
 export type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
 
-const ConfirmContext = createContext<ConfirmFn | null>(null);
+/** 两个动作的确认卡（如「只删除声音」与「声音和录音都删除」）：取消为 `null`。 */
+export interface ChoiceOptions extends ConfirmOptions {
+  /** 第二个动作的按钮文案（排在确认按钮之前，同样按 `destructive` 着色）。 */
+  alternateLabel: string;
+}
+
+export type ConfirmChoice = "confirm" | "alternate" | null;
+
+export type ChoiceFn = (options: ChoiceOptions) => Promise<ConfirmChoice>;
+
+const ConfirmContext = createContext<ChoiceFn | null>(null);
 
 /** 取确认函数。宿主在 `main.tsx` 包住整棵树，故任意窗口的任意组件都可用。 */
 export function useConfirm(): ConfirmFn {
-  const confirm = useContext(ConfirmContext);
-  if (!confirm) {
-    throw new Error("useConfirm 必须在 <ConfirmHost> 内使用");
-  }
-  return confirm;
+  const choose = useConfirmChoice();
+  return useCallback((options) => choose({ ...options, alternateLabel: "" }).then((c) => c === "confirm"), [choose]);
 }
 
-interface PendingConfirm extends ConfirmOptions {
-  resolve: (value: boolean) => void;
+/** 取两个动作的确认函数（同一个宿主）。 */
+export function useConfirmChoice(): ChoiceFn {
+  const choose = useContext(ConfirmContext);
+  if (!choose) {
+    throw new Error("useConfirm 必须在 <ConfirmHost> 内使用");
+  }
+  return choose;
+}
+
+interface PendingConfirm extends ChoiceOptions {
+  resolve: (value: ConfirmChoice) => void;
 }
 
 export function ConfirmHost({ children }: { children: ReactNode }) {
@@ -68,17 +84,17 @@ export function ConfirmHost({ children }: { children: ReactNode }) {
   const pendingRef = useRef<PendingConfirm | null>(null);
   pendingRef.current = pending;
 
-  const settle = useCallback((value: boolean) => {
+  const settle = useCallback((value: ConfirmChoice) => {
     const current = pendingRef.current;
     pendingRef.current = null;
     setPending(null);
     current?.resolve(value);
   }, []);
 
-  const confirm = useCallback<ConfirmFn>(
+  const confirm = useCallback<ChoiceFn>(
     (options) =>
-      new Promise<boolean>((resolve) => {
-        pendingRef.current?.resolve(false);
+      new Promise<ConfirmChoice>((resolve) => {
+        pendingRef.current?.resolve(null);
         const next = { ...options, resolve };
         pendingRef.current = next;
         setPending(next);
@@ -101,11 +117,11 @@ function ConfirmDialog({
   onSettle,
 }: {
   pending: PendingConfirm;
-  onSettle: (value: boolean) => void;
+  onSettle: (value: ConfirmChoice) => void;
 }) {
   const { t } = useTranslation("common");
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const cancel = useCallback(() => onSettle(false), [onSettle]);
+  const cancel = useCallback(() => onSettle(null), [onSettle]);
   // 初始焦点落在**取消**上：确认卡是一道闸，回车不该顺手把它推过去。
   const dialogRef = useDialogBehavior<HTMLDivElement>({
     onClose: cancel,
@@ -138,10 +154,19 @@ function ConfirmDialog({
           >
             {pending.cancelLabel ?? t("action.cancel")}
           </button>
+          {pending.alternateLabel !== "" ? (
+            <button
+              type="button"
+              className={`luna-btn ${destructive ? "luna-btn--danger" : "luna-btn--secondary"}`}
+              onClick={() => onSettle("alternate")}
+            >
+              {pending.alternateLabel}
+            </button>
+          ) : null}
           <button
             type="button"
             className={`luna-btn ${destructive ? "luna-btn--danger" : "luna-btn--primary"}`}
-            onClick={() => onSettle(true)}
+            onClick={() => onSettle("confirm")}
           >
             {pending.confirmLabel ?? t("action.confirm")}
           </button>

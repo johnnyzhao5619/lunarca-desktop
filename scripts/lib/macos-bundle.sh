@@ -2,7 +2,8 @@
 # macOS 打包的共用步骤：`scripts/build-and-run.sh`（本机真机验）与 `scripts/release-macos.sh`
 # （官网发布，客户端分发 D3）都 source 这一份，签名方式只有一处定义（TDD-13 §3.1）。
 
-# 开发构建与官网发布共用这一张自签证书：TCC 授权与钥匙串 ACL 认的是签名身份（证书哈希 + 标识符），
+# 开发构建与官网发布共用这一张自签证书：TCC 授权认的是签名身份（证书哈希 + 标识符；钥匙串认程序指纹，
+# 更新时靠交接免密，TDD-12 §2），
 # 换证书 = 所有用户的系统权限全部重新授权。所以它要一次建好、有效期拉满、加密备份，之后不再换。
 LUNARCA_IDENTITY_NAME="Lunarca Code Signing"
 LUNARCA_BUNDLE_IDENTIFIER="app.lunarca.luna"

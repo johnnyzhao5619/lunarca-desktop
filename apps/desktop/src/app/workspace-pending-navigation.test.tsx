@@ -8,6 +8,9 @@
  * 模拟 Rust 单槽的替身，把三种先后次序都钉住：挂载前就存好、挂载后才到、事件抢在挂载那次取之前。
  *
  * 「落地」的判据是设置页真的收到了那个深链（`SettingsView` 的 `focus`），不只是派发了事件。
+ *
+ * 另钉一条：语音克隆空间已开着时再由深链到达（日历的「查看会议分身」），空间要收到新的 `homeRequest`
+ * 才会从二级页回首页；点活动栏回来不发。
  */
 import { createElement, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,9 +28,26 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 /** 设置页每次渲染收到的深链焦点（`nonce` 每落地一次导航自增一次）。 */
-const probe = vi.hoisted(() => ({ focus: [] as Array<{ route: string; nonce: number } | null> }));
+const probe = vi.hoisted(() => ({
+  focus: [] as Array<{ route: string; nonce: number } | null>,
+  select: (() => {}) as (space: string) => void,
+  homeRequest: null as number | undefined | null,
+}));
 vi.mock("../features/workspace/WorkspacePrimaryRail", () => ({
-  WorkspacePrimaryRail: () => null,
+  WorkspacePrimaryRail: (props: { onSelect: (space: string) => void }) => {
+    probe.select = props.onSelect;
+    return null;
+  },
+}));
+vi.mock("./voice-clone-slot", () => ({
+  voiceCloneModule: {
+    Space: (props: { homeRequest?: number }) => {
+      probe.homeRequest = props.homeRequest;
+      return null;
+    },
+    TwinFloat: () => null,
+    confirmLeaving: () => Promise.resolve(true),
+  },
 }));
 vi.mock("../features/editor/VaultEditor", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../features/editor/VaultEditor")>()),
@@ -61,6 +81,7 @@ beforeEach(() => {
   // 一方应用清单（ADR-165）：普通值命令，替身不会自己给出数组。
   setCommandReply("appsList", []);
   probe.focus = [];
+  probe.homeRequest = null;
   pendingInRust = null;
   setCommandReply("takePendingNavigation", () => {
     const route = pendingInRust;
@@ -178,5 +199,24 @@ describe("后端发起的导航：先存后取，恰好落地一次", () => {
     await settle();
     expect(accountLandings()).toBe(1);
     expect(pendingInRust).toBeNull();
+  });
+});
+
+describe("语音克隆：空间开着时再由深链到达", () => {
+  it("每次深链到达都发新的回首页请求；点活动栏不发", async () => {
+    render(workspace(0));
+    await settle();
+    act(() => probe.select("voice_clone"));
+    await settle();
+    expect(probe.homeRequest).toBe(0);
+    for (const arrived of [1, 2]) {
+      pendingInRust = "voice_clone://";
+      act(() => emitEvent("workspaceNavigate", {}));
+      await settle();
+      expect(probe.homeRequest).toBe(arrived);
+      act(() => probe.select("voice_clone"));
+      await settle();
+      expect(probe.homeRequest).toBe(arrived);
+    }
   });
 });

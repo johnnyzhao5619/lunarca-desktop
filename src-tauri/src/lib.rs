@@ -1023,6 +1023,8 @@ fn normalize_bindings(path: &str) -> std::io::Result<()> {
 /// # Panics
 /// Tauri 装配/运行失败时 panic（Phase 0 走 expect；后续接结构化错误与诊断）。
 pub fn run() {
+    // 更新交接的接管进程（ADR-191）：最先短路退出，不碰数据目录、不起界面、不联网。
+    luna_config::handoff::run_if_requested();
     // 探针子进程必须在构造 Context **之前**短路退出（保持与历史单体 run() 完全相同的
     // 执行顺序）；`run_with` 内部还会再查一次以覆盖外部调用方——探针命中即 exit，二查幂等。
     whisper_backend::run_probe_if_requested();

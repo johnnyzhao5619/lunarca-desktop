@@ -426,7 +426,9 @@ mod tests {
             calls.iter().all(|call| match call {
                 KeyringCall::DeleteUnread { service, .. } => service != MASTER_KEY_SERVICE,
                 // 写标记用的是已缓存的主密钥，不该再碰钥匙串。
-                KeyringCall::Read { .. } | KeyringCall::Write { .. } => false,
+                KeyringCall::Read { .. }
+                | KeyringCall::ReadQuiet { .. }
+                | KeyringCall::Write { .. } => false,
             }),
             "旧条目只删不读：{calls:?}"
         );
@@ -463,6 +465,13 @@ mod tests {
         struct Refusing;
         impl KeyringBackend for Refusing {
             fn read(&self, _: &str, _: &str) -> Result<Option<String>, luna_config::SecretError> {
+                panic!("清理不得读钥匙串")
+            }
+            fn read_quiet(
+                &self,
+                _: &str,
+                _: &str,
+            ) -> Result<Option<String>, luna_config::SecretError> {
                 panic!("清理不得读钥匙串")
             }
             fn write(&self, _: &str, _: &str, _: &str) -> Result<(), luna_config::SecretError> {

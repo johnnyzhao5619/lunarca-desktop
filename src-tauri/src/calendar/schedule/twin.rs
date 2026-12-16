@@ -48,8 +48,10 @@ pub(super) fn twin_option(app: &tauri::AppHandle, state: &AppState) -> Option<Tw
 fn twin_ready(app: &tauri::AppHandle, state: &AppState) -> bool {
     use crate::voice_clone;
     voice_clone::availability_now(app, state, crate::cloud::evaluate_for(app)).is_available()
-        && voice_clone::known_voices(app)
-            .is_some_and(|voices| voice_clone::surface::speaking_voice(&voices).is_some())
+        && voice_clone::known_voices(app).is_some_and(|voices| {
+            let selected = voice_clone::selected_voice(app);
+            voice_clone::surface::speaking_voice(&voices, selected.as_deref()).is_some()
+        })
 }
 
 #[cfg(not(feature = "voice-clone"))]

@@ -3,11 +3,11 @@
 //!
 //! # 为什么不再一条秘密一个钥匙串条目
 //!
-//! macOS 的文件式钥匙串按「条目 × 代码签名」记授权：条目越多，首次运行、重装或换签名时连续弹出
-//! 的系统密码框就越多（此前一次启动五六个：每台服务器的 access / refresh / profile、每个同步库的
-//! 库主密钥、本地度量钥匙各问一次）。Chromium / Electron 系应用的做法是钥匙串里只放一把
-//! 「<应用> Safe Storage」随机密钥、其余秘密用它加密落盘——于是至多问一次，「始终允许」之后
-//! 不再问。本模块照此实现；威胁模型与之相同：磁盘上只有密文，钥匙在钥匙串里。
+//! macOS 的文件式钥匙串逐条目、按程序指纹记授权：每类秘密（每台服务器的 access / refresh /
+//! profile、每个同步库的库主密钥、本地度量钥匙）各占一条时，换一个版本就连弹五六个系统密码框。
+//! Chromium / Electron 系应用的做法是钥匙串里只放一把「<应用> Safe Storage」随机密钥、其余秘密
+//! 用它加密落盘——于是一个版本至多问一次，「始终允许」之后该版本不再问。本模块照此实现；威胁
+//! 模型与之相同：磁盘上只有密文，钥匙在钥匙串里。
 //!
 //! # 文件形状
 //!
@@ -37,12 +37,15 @@
 //!   写入永不静默（那是用户主动的时刻，也是唯一的自愈路径）。
 //! - 只在「钥匙串里确实没有」（`NoEntry`）时才生成新主密钥；读失败绝不生成——那会把一把
 //!   读不出来的好钥匙覆盖掉。
+//! - 应用更新换了程序指纹，macOS 就不再放行旧条目：更新时由旧版把主密钥交给新版重建这一条
+//!   （[`crate::handoff`]）。重建途中另有一条临时条目（[`PENDING_KEY_ACCOUNT`]），任何一步中断都至少
+//!   留着一条完整的，下次读主密钥时补完（[`SecretVault::settle`]）。
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use aes_gcm::aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng, Payload};
@@ -58,6 +61,8 @@ use crate::secret::SecretError;
 pub const MASTER_KEY_SERVICE: &str = "Lunarca Safe Storage";
 /// 钥匙串里那一条的 account 名。
 pub const MASTER_KEY_ACCOUNT: &str = "Lunarca";
+/// 更新交接途中的临时条目（同一个 service）；交接完成即删。
+pub const PENDING_KEY_ACCOUNT: &str = "Lunarca.next";
 /// 保险箱文件名（应用配置目录下）。
 pub const VAULT_FILE: &str = "secrets.vault";
 /// 进程间写锁文件名（与保险箱同目录）。
@@ -103,6 +108,8 @@ pub enum VaultError {
 pub trait KeyringBackend: Send + Sync {
     /// 读一条；没有 = `Ok(None)`。在 macOS 上这一步可能弹授权框。
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, SecretError>;
+    /// 读一条，**绝不弹授权框**：要弹才读得到的一律是 `Err`。
+    fn read_quiet(&self, service: &str, account: &str) -> Result<Option<String>, SecretError>;
     /// 写一条（覆盖）。
     fn write(&self, service: &str, account: &str, value: &str) -> Result<(), SecretError>;
     /// 删一条，**不先读它的内容**；没有也算成功。
@@ -113,8 +120,12 @@ pub trait KeyringBackend: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemKeyring;
 
-impl KeyringBackend for SystemKeyring {
-    fn read(&self, service: &str, account: &str) -> Result<Option<String>, SecretError> {
+/// 「不许弹框」是整个进程的开关：静默读（写锁）期间不能有别的线程在正常读（读锁），否则那一次会
+/// 被误判成读不出来。
+static INTERACTION: RwLock<()> = RwLock::new(());
+
+impl SystemKeyring {
+    fn read_entry(service: &str, account: &str) -> Result<Option<String>, SecretError> {
         let entry = keyring::Entry::new(service, account)
             .map_err(|e| SecretError::Backend(e.to_string()))?;
         match entry.get_password() {
@@ -122,6 +133,25 @@ impl KeyringBackend for SystemKeyring {
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(SecretError::Backend(e.to_string())),
         }
+    }
+}
+
+impl KeyringBackend for SystemKeyring {
+    fn read(&self, service: &str, account: &str) -> Result<Option<String>, SecretError> {
+        let _normal = INTERACTION
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::read_entry(service, account)
+    }
+
+    /// 别的线程正在正常读（可能停在授权框上）时不等它，直接算读不出来。
+    fn read_quiet(&self, service: &str, account: &str) -> Result<Option<String>, SecretError> {
+        let _exclusive = INTERACTION
+            .try_write()
+            .map_err(|_| SecretError::Backend("keychain busy".into()))?;
+        #[cfg(target_os = "macos")]
+        let _quiet = NoInteraction::enter()?;
+        Self::read_entry(service, account)
     }
 
     fn write(&self, service: &str, account: &str, value: &str) -> Result<(), SecretError> {
@@ -160,10 +190,35 @@ impl KeyringBackend for SystemKeyring {
     }
 }
 
+/// 关掉本进程的钥匙串弹框；离开时**恢复原状**（原本就关着的，例如接管进程，保持关着）。
+#[cfg(target_os = "macos")]
+struct NoInteraction(
+    #[allow(dead_code)]
+    Option<security_framework::os::macos::keychain::KeychainUserInteractionLock>,
+);
+
+#[cfg(target_os = "macos")]
+impl NoInteraction {
+    fn enter() -> Result<Self, SecretError> {
+        use security_framework::os::macos::keychain::SecKeychain;
+        let failed = |e: security_framework::base::Error| {
+            SecretError::Backend(format!("keychain status {}", e.code()))
+        };
+        if SecKeychain::user_interaction_allowed().map_err(failed)? {
+            SecKeychain::disable_user_interaction()
+                .map(|lock| Self(Some(lock)))
+                .map_err(failed)
+        } else {
+            Ok(Self(None))
+        }
+    }
+}
+
 /// 测试替身：一次钥匙串调用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringCall {
     Read { service: String, account: String },
+    ReadQuiet { service: String, account: String },
     Write { service: String, account: String },
     DeleteUnread { service: String, account: String },
 }
@@ -222,6 +277,14 @@ impl MemoryKeyring {
             .clone()
     }
 
+    fn peek(&self, service: &str, account: &str) -> Option<String> {
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(service.to_owned(), account.to_owned()))
+            .cloned()
+    }
+
     fn record(&self, call: KeyringCall) {
         self.calls
             .lock()
@@ -239,12 +302,19 @@ impl KeyringBackend for MemoryKeyring {
         if self.deny_reads.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(SecretError::Backend("denied".into()));
         }
-        Ok(self
-            .items
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(service.to_owned(), account.to_owned()))
-            .cloned())
+        Ok(self.peek(service, account))
+    }
+
+    fn read_quiet(&self, service: &str, account: &str) -> Result<Option<String>, SecretError> {
+        self.record(KeyringCall::ReadQuiet {
+            service: service.to_owned(),
+            account: account.to_owned(),
+        });
+        let value = self.peek(service, account);
+        if value.is_some() && self.deny_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SecretError::Backend("denied".into()));
+        }
+        Ok(value)
     }
 
     fn write(&self, service: &str, account: &str, value: &str) -> Result<(), SecretError> {
@@ -266,7 +336,7 @@ impl KeyringBackend for MemoryKeyring {
     }
 }
 
-type MasterKey = Zeroizing<[u8; 32]>;
+pub(crate) type MasterKey = Zeroizing<[u8; 32]>;
 
 #[derive(Serialize, Deserialize)]
 struct Document {
@@ -289,6 +359,8 @@ pub struct SecretVault {
     keyring: Arc<dyn KeyringBackend>,
     service: String,
     master: Mutex<Option<MasterKey>>,
+    /// 同一时刻只有一个线程去取主密钥：后到的用先到的结果，不重复弹框。
+    fetching: Mutex<()>,
     /// 主密钥读失败的静默期（[`luna_core::Backoff`]，与网络熔断同一条策略）。
     backoff: luna_core::Backoff,
 }
@@ -309,6 +381,7 @@ impl SecretVault {
             keyring,
             service: master_key_service(),
             master: Mutex::new(None),
+            fetching: Mutex::new(()),
             backoff: luna_core::Backoff::new(1, FAILURE_QUIET_PERIOD),
         }
     }
@@ -449,21 +522,148 @@ impl SecretVault {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key.clone());
     }
 
-    /// 读钥匙串里的主密钥：`Ok(None)` = 没有或不是一把合法的钥匙。
-    fn read_master(&self) -> Result<Option<MasterKey>, VaultError> {
-        match self.keyring.read(&self.service, MASTER_KEY_ACCOUNT) {
-            Ok(text) => {
+    /// 读钥匙串里的主密钥：`Ok(None)` = 没有或不是一把合法的钥匙。`doc` 是要用它打开的那份文件，
+    /// `locked` = 调用方已持有排他锁。
+    fn read_master(
+        &self,
+        doc: Option<&Document>,
+        locked: bool,
+    ) -> Result<Option<MasterKey>, VaultError> {
+        let found = self.find_master(doc, locked);
+        match &found {
+            Ok(key) => {
                 self.backoff.record_success(BACKOFF_KEY);
-                let key = text.and_then(|text| decode_master(&text));
-                if let Some(key) = &key {
+                if let Some(key) = key {
                     self.remember(key);
                 }
-                Ok(key)
             }
-            Err(e) => {
-                self.backoff.record_failure(BACKOFF_KEY);
-                Err(VaultError::Unavailable(e.to_string()))
+            Err(_) => self.backoff.record_failure(BACKOFF_KEY),
+        }
+        found
+    }
+
+    fn find_master(
+        &self,
+        doc: Option<&Document>,
+        locked: bool,
+    ) -> Result<Option<MasterKey>, VaultError> {
+        // 上一次更新交接没做完、而临时条目是本版写的：补完它，不必再问旧条目。
+        let pending = self.keyring.read_quiet(&self.service, PENDING_KEY_ACCOUNT);
+        if let (Ok(Some(text)), Some(doc)) = (pending, doc) {
+            if let Some(key) = decode_master(&text).filter(|key| key_matches(key, doc)) {
+                self.settle_or_log(&key, locked);
+                return Ok(Some(key));
             }
+        }
+        if let Some(text) = self.read_item(MASTER_KEY_ACCOUNT)? {
+            return Ok(decode_master(&text));
+        }
+        // 正式条目不在：也许另一个进程正在重建它。拿到锁再看一遍，仍不在就认临时条目
+        // （可能是别的版本留下的，这一次允许弹框）。绝不能在这里把主密钥当成丢了。
+        let _lock = if locked {
+            None
+        } else {
+            Some(self.lock_for_write()?)
+        };
+        if let Some(text) = self.read_item(MASTER_KEY_ACCOUNT)? {
+            return Ok(decode_master(&text));
+        }
+        let Some(key) = self
+            .read_item(PENDING_KEY_ACCOUNT)?
+            .and_then(|text| decode_master(&text))
+        else {
+            return Ok(None);
+        };
+        self.settle_or_log(&key, true);
+        Ok(Some(key))
+    }
+
+    fn read_item(&self, account: &str) -> Result<Option<String>, VaultError> {
+        self.keyring
+            .read(&self.service, account)
+            .map_err(|e| VaultError::Unavailable(e.to_string()))
+    }
+
+    fn settle_or_log(&self, key: &MasterKey, locked: bool) {
+        let settled = if locked {
+            self.settle(key)
+        } else {
+            self.lock_for_write().and_then(|_lock| self.settle(key))
+        };
+        if let Err(e) = settled {
+            eprintln!("[secrets] master key entry not rebuilt yet, keeping both: {e}");
+        }
+    }
+
+    /// 让正式条目归**当前程序**所有、内容是 `key`。持排他锁时调用；绝不弹框。
+    ///
+    /// 任意两步之间中断，钥匙串里都至少留着一条完整的主密钥；已是本版的条目就只收掉临时条目。
+    fn settle(&self, key: &MasterKey) -> Result<(), VaultError> {
+        let encoded = Zeroizing::new(STANDARD.encode(key.as_ref()));
+        let ours = |account: &str| {
+            matches!(self.keyring.read_quiet(&self.service, account),
+                Ok(Some(text)) if text == *encoded)
+        };
+        let unavailable = |e: SecretError| VaultError::Unavailable(e.to_string());
+        let remove = |account: &str| {
+            self.keyring
+                .delete_unread(&self.service, account)
+                .map_err(unavailable)
+        };
+        let put = |account: &str| {
+            self.keyring
+                .write(&self.service, account, &encoded)
+                .map_err(unavailable)?;
+            if ours(account) {
+                Ok(())
+            } else {
+                Err(VaultError::Unavailable("keychain read-back".into()))
+            }
+        };
+        if !ours(MASTER_KEY_ACCOUNT) {
+            let main = self.keyring.read_quiet(&self.service, MASTER_KEY_ACCOUNT);
+            if !matches!(main, Ok(None)) {
+                // 旧条目还在，删它之前先备一条自己的。
+                if !ours(PENDING_KEY_ACCOUNT) {
+                    remove(PENDING_KEY_ACCOUNT)?;
+                    put(PENDING_KEY_ACCOUNT)?;
+                }
+                remove(MASTER_KEY_ACCOUNT)?;
+            }
+            put(MASTER_KEY_ACCOUNT)?;
+        }
+        remove(PENDING_KEY_ACCOUNT)
+    }
+
+    /// 更新交接要交出去的主密钥：打得开现有保险箱的那一把。没有保险箱、或不弹框就取不到 → `None`。
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn key_for_handoff(&self) -> Option<MasterKey> {
+        let Loaded::Readable(doc) = self.load_shared().ok()? else {
+            return None;
+        };
+        let key = self
+            .cached()
+            .filter(|key| key_matches(key, &doc))
+            .or_else(|| {
+                [MASTER_KEY_ACCOUNT, PENDING_KEY_ACCOUNT]
+                    .iter()
+                    .filter_map(|account| self.keyring.read_quiet(&self.service, account).ok()?)
+                    .filter_map(|text| decode_master(&text))
+                    .find(|key| key_matches(key, &doc))
+            })?;
+        // 交接之后本进程读不到新条目了：先记住，后台更新后还要接着用到下次启动。
+        self.remember(&key);
+        Some(key)
+    }
+
+    /// 接管交来的主密钥：**只有打得开现有保险箱的那一把才收**，于是别的程序不能借这个入口把主密钥
+    /// 换成自己的。
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn adopt(&self, key: &MasterKey) -> Result<(), VaultError> {
+        let _lock = self.lock_for_write()?;
+        match self.load()? {
+            Loaded::Readable(doc) if key_matches(key, &doc) => self.settle(key),
+            _ => Err(VaultError::Tampered),
         }
     }
 
@@ -474,12 +674,19 @@ impl SecretVault {
                 return Ok(Some(key));
             }
         }
+        let _one = self
+            .fetching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(key) = self.cached().filter(|key| key_matches(key, doc)) {
+            return Ok(Some(key));
+        }
         if self.backoff.should_skip(BACKOFF_KEY) {
             return Err(VaultError::Unavailable(
                 "master key temporarily unreadable (retrying later)".into(),
             ));
         }
-        match self.read_master()? {
+        match self.read_master(Some(doc), false)? {
             Some(key) if key_matches(&key, doc) => Ok(Some(key)),
             Some(_) | None => {
                 eprintln!("[secrets] vault cannot be opened with the current master key; treating its entries as absent");
@@ -499,7 +706,11 @@ impl SecretVault {
                 return Ok(key);
             }
         }
-        if let Some(key) = self.read_master()? {
+        let doc = match loaded {
+            Loaded::Readable(doc) => Some(doc),
+            Loaded::Absent | Loaded::Unreadable => None,
+        };
+        if let Some(key) = self.read_master(doc, true)? {
             return Ok(key);
         }
         let mut bytes = Zeroizing::new([0_u8; 32]);
@@ -710,8 +921,13 @@ mod tests {
         // 钥匙串里只有一条：主密钥。
         assert!(keyring.contains(&master_key_service(), MASTER_KEY_ACCOUNT));
         assert!(keyring.calls().iter().all(|c| match c {
-            KeyringCall::Read { service, account } | KeyringCall::Write { service, account } =>
+            KeyringCall::Write { service, account } =>
                 service == &master_key_service() && account == MASTER_KEY_ACCOUNT,
+            // 读还会看一眼更新交接留下的临时条目；写只写正式那一条。
+            KeyringCall::Read { service, account }
+            | KeyringCall::ReadQuiet { service, account } =>
+                service == &master_key_service()
+                    && [MASTER_KEY_ACCOUNT, PENDING_KEY_ACCOUNT].contains(&account.as_str()),
             KeyringCall::DeleteUnread { .. } => false,
         }));
     }
@@ -975,5 +1191,184 @@ mod tests {
         v.delete("x").unwrap();
         assert_eq!(keyring.calls().len(), before);
         assert_eq!(v.get("x").unwrap(), None);
+    }
+
+    /// 条目名 → （内容，创建它的版本）。
+    type Items = Arc<Mutex<HashMap<String, (String, u32)>>>;
+
+    /// 按 macOS 的规矩记「谁的条目」：别的版本的条目静默读不到、正常读要弹框（计数）；写已有条目不改
+    /// 归属；删不拦。`steps` 用完之后一切调用都失败——进程在那一步之前死了。
+    struct OwnedKeyring {
+        items: Items,
+        me: u32,
+        steps: std::sync::atomic::AtomicUsize,
+        prompts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl OwnedKeyring {
+        fn program(items: &Items, me: u32, steps: usize) -> Arc<Self> {
+            Arc::new(Self {
+                items: Arc::clone(items),
+                me,
+                steps: steps.into(),
+                prompts: 0.into(),
+            })
+        }
+
+        fn step(&self) -> Result<(), SecretError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.steps
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .map(drop)
+                .map_err(|_| SecretError::Backend("dead".into()))
+        }
+
+        fn prompts(&self) -> usize {
+            self.prompts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl KeyringBackend for OwnedKeyring {
+        fn read(&self, _: &str, account: &str) -> Result<Option<String>, SecretError> {
+            self.step()?;
+            Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .get(account)
+                .map(|(value, owner)| {
+                    if *owner != self.me {
+                        self.prompts
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    value.clone()
+                }))
+        }
+
+        fn read_quiet(&self, _: &str, account: &str) -> Result<Option<String>, SecretError> {
+            self.step()?;
+            match self.items.lock().unwrap().get(account) {
+                Some((_, owner)) if *owner != self.me => Err(SecretError::Backend("prompt".into())),
+                found => Ok(found.map(|(value, _)| value.clone())),
+            }
+        }
+
+        fn write(&self, _: &str, account: &str, value: &str) -> Result<(), SecretError> {
+            self.step()?;
+            self.items
+                .lock()
+                .unwrap()
+                .entry(account.to_owned())
+                .and_modify(|item| value.clone_into(&mut item.0))
+                .or_insert_with(|| (value.to_owned(), self.me));
+            Ok(())
+        }
+
+        fn delete_unread(&self, _: &str, account: &str) -> Result<(), SecretError> {
+            self.step()?;
+            self.items.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    const ALIVE: usize = usize::MAX;
+
+    /// 第 1 版建好保险箱、取出要交接的主密钥。
+    fn version_one(dir: &Path) -> (Items, MasterKey) {
+        let items = Arc::default();
+        let v1 = SecretVault::new(dir, OwnedKeyring::program(&items, 1, ALIVE));
+        v1.set("a", "secret").unwrap();
+        let key = v1.key_for_handoff().expect("旧版读得到自己的条目");
+        (items, key)
+    }
+
+    #[test]
+    fn after_a_handoff_the_new_version_never_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (items, mut key) = version_one(dir.path());
+        for version in 2..=3 {
+            let ring = OwnedKeyring::program(&items, version, ALIVE);
+            SecretVault::new(dir.path(), ring).adopt(&key).unwrap();
+            let ring = OwnedKeyring::program(&items, version, ALIVE);
+            let restarted =
+                SecretVault::new(dir.path(), Arc::clone(&ring) as Arc<dyn KeyringBackend>);
+            assert_eq!(restarted.get("a").unwrap().as_deref(), Some("secret"));
+            assert_eq!(ring.prompts(), 0);
+            assert_eq!(items.lock().unwrap().len(), 1, "只剩一条主密钥");
+            key = restarted.key_for_handoff().unwrap();
+        }
+    }
+
+    #[test]
+    fn dying_at_any_step_of_a_handoff_never_loses_the_master_key() {
+        let mut finished = false;
+        for steps in 0..40 {
+            let dir = tempfile::tempdir().unwrap();
+            let (items, key) = version_one(dir.path());
+            let dying = OwnedKeyring::program(&items, 2, steps);
+            finished |= SecretVault::new(dir.path(), dying).adopt(&key).is_ok();
+            // 接着打开的可能是新版，也可能是手动装上的另一版；允许弹框，但绝不能当成丢了。
+            for version in [2, 3] {
+                let ring = OwnedKeyring::program(&items, version, ALIVE);
+                let next =
+                    SecretVault::new(dir.path(), Arc::clone(&ring) as Arc<dyn KeyringBackend>);
+                assert_eq!(
+                    next.get("a").unwrap().as_deref(),
+                    Some("secret"),
+                    "第 {steps} 步"
+                );
+                assert!(ring.prompts() <= 1, "第 {steps} 步至多问一次");
+            }
+        }
+        assert!(finished, "步数要多到能跑完一次");
+    }
+
+    #[test]
+    fn dying_again_while_completing_a_handoff_still_keeps_the_key() {
+        for first in 0..20 {
+            for second in 0..20 {
+                let dir = tempfile::tempdir().unwrap();
+                let (items, key) = version_one(dir.path());
+                let dying = OwnedKeyring::program(&items, 2, first);
+                let _ = SecretVault::new(dir.path(), dying).adopt(&key);
+                let dying = OwnedKeyring::program(&items, 2, second);
+                let _ = SecretVault::new(dir.path(), dying).get("a");
+                let last = SecretVault::new(dir.path(), OwnedKeyring::program(&items, 2, ALIVE));
+                assert_eq!(
+                    last.get("a").unwrap().as_deref(),
+                    Some("secret"),
+                    "{first}/{second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_key_that_opens_the_vault_is_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (items, key) = version_one(dir.path());
+        let before = items.lock().unwrap().clone();
+        let v2 = SecretVault::new(dir.path(), OwnedKeyring::program(&items, 2, ALIVE));
+        assert_eq!(
+            v2.adopt(&Zeroizing::new([7; 32])),
+            Err(VaultError::Tampered)
+        );
+        assert_eq!(*items.lock().unwrap(), before);
+        // 没有保险箱文件时没有东西可核对，同样不收。
+        let empty = tempfile::tempdir().unwrap();
+        let v2 = SecretVault::new(empty.path(), OwnedKeyring::program(&items, 2, ALIVE));
+        assert_eq!(v2.adopt(&key), Err(VaultError::Tampered));
+        assert_eq!(*items.lock().unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_handoff_leaves_the_old_entry_to_prompt_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (items, _) = version_one(dir.path());
+        let ring = OwnedKeyring::program(&items, 2, ALIVE);
+        let v2 = SecretVault::new(dir.path(), Arc::clone(&ring) as Arc<dyn KeyringBackend>);
+        assert!(v2.key_for_handoff().is_none(), "要弹框才读得到的不去碰");
+        assert_eq!(v2.get("a").unwrap().as_deref(), Some("secret"));
+        assert_eq!(ring.prompts(), 1);
     }
 }

@@ -360,7 +360,9 @@ export function RecordingHud() {
 
   const lead =
     clock ?? (countdown ? (
-      <span className="luna-rec-hud__clock">{t("countdown.starts", { seconds: countdown.seconds })}</span>
+      <span className="luna-rec-hud__clock">
+        <span className="luna-rec-hud__timer">{t("countdown.starts", { seconds: countdown.seconds })}</span>
+      </span>
     ) : (
       <button
         type="button"

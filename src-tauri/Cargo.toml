@@ -211,5 +211,6 @@ voice-clone = [
     "luna-audio/voice-clone",
     "luna-cloud/voice-clone",
     "luna-config/voice-clone",
+    "luna-content-schema/voice-clone",
     "luna-provider/voice-clone",
 ]

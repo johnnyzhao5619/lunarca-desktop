@@ -184,6 +184,8 @@ export type AccountDeletionPreviewDto = {
 	billing_retention_years: number,
 	/**  声线清理的逐项处境与供应商残留说明（协议 v22，TDD-18 §4.4）。 */
 	voice_cleanup: VoiceCleanupDto,
+	/**  「我的录音」随注销立即删除（协议 v24）。 */
+	voice_bank: VoiceBankPreviewDto,
 };
 
 /**  导出的结果。 */
@@ -320,6 +322,17 @@ export type CatalogStatusDto = {
 	strict_local: boolean,
 	/**  当前生效目录里这台设备选中的灰度变体 id（ADR-050 修订 ④）；`None` = 对照组。 */
 	variant: string | null,
+};
+
+/**  云端为什么还没做（TDD-18 §4.2）。 */
+export type CloudBlockedDto = {
+	/**
+	 *  `recipient_unconfirmed` / `bank_missing` / `bank_insufficient` / `workspace_voice_limit_reached` /
+	 *  `provider_operations_exhausted` / `auto_retry_paused`。
+	 */
+	code: string,
+	/**  仅 `bank_insufficient`：还差多少毫秒。 */
+	missing_ms?: number | null,
 };
 
 export type CloudError =
@@ -489,12 +502,35 @@ subscription_terminated: boolean } |
  *  邮箱域名黑名单）。下一步是换一个常用邮箱。
  */
 { code: "email_domain_not_allowed" } |
+/**
+ *  登记或重做声音被拒：素材库里这种语言的录音还不够（409 `bank_insufficient`，TDD-18 §4.2）。
+ *  差额以服务端为准，界面按它写「还差多少」。
+ */
+{ code: "bank_insufficient"; missing_ms: number } |
 /**  没有可兑换的邀请（链接没带，或已经用掉）。 */
 { code: "no_invite" } |
 /**  系统钥匙链读写失败。 */
 { code: "keychain"; detail: string } |
 /**  客户端内部错误。 */
 { code: "internal"; detail: string };
+
+/**  一条云端声线的处境（不给供应商与供应商 ID）。 */
+export type CloudPrintDto = {
+	/**
+	 *  云端落点的不透明标识（由声线与服务端选定的合成模型算出）：合成历史按它记云端落点，重做换了声线、运营换了
+	 *  合成模型即换一个（TDD-18 §6.5）。
+	 */
+	print_id: string,
+	/**  状态。 */
+	state: VoiceState,
+	/**
+	 *  失败码（只在 `failed` 时有值；TDD-18 §4.2「创建失败」）：`sample_rejected`（录音本身有问题）、
+	 *  `verification_failed`、`clone_not_permitted`、`provider_voice_limit`、`request_rejected`、
+	 *  `provider_unauthorized`、`provider_busy`、`provider_rejected`（通用「没建成」）。wire 是字符串：
+	 *  不认识的码按 `provider_rejected` 兜底。
+	 */
+	failure_code: string | null,
+};
 
 /**  要哪一种一次性码（发到邮箱）。 */
 export type CodeKind =
@@ -953,14 +989,32 @@ export type SignInTarget =
 
 /**  权益 `inference.speak`。 */
 export type SpeakEntitlementDto = {
-	/**  新录制的去向；暂停录制时为 `None`。 */
+	/**  云端声线的去向；没配云端为 `None`。 */
 	training: SpeakTrainingDto | null,
 };
 
-/**  新录制的去向（客户端据此显示接收方、时长要求与验证步骤）。 */
+/**  一家对素材的要求（TDD-18 §4.3 的表，只在服务端登记一份，经权益下发）。 */
+export type SpeakRequirementsDto = {
+	/**  有效语音下限（毫秒）。 */
+	min_voiced_ms: number,
+	/**  送出的总时长上限（毫秒；超出由服务端按稿序选段）。 */
+	max_total_ms: number,
+	/**  单段时长下限（毫秒；短于它的段不计入）。 */
+	min_segment_ms: number | null,
+	/**  计入的段里至少要有一段连续语音不短于它（毫秒）。 */
+	min_continuous_ms: number | null,
+	/**  服务端把选出的段拼成一段送出。 */
+	single_sample: boolean,
+};
+
+/**  云端声线的去向（客户端据此显示接收方、时长要求与补录差额）。 */
 export type SpeakTrainingDto = {
-	/**  `elevenlabs` / `cartesia` / `deepinfra` / `bailian`。 */
+	/**  `elevenlabs` / `cartesia` / `deepinfra` / `bailian` / `self_hosted`。 */
 	provider: string,
+	/**  这家对素材的要求。 */
+	requirements: SpeakRequirementsDto,
+	/**  这家在不在本人素材库的接收方名单里（不在 = 交出录音前要本人确认一次）。 */
+	recipient_confirmed: boolean,
 };
 
 /**
@@ -1143,6 +1197,12 @@ export type UsageLedgerDto = {
 	dimensions: UsageDimensionDto[],
 };
 
+/**  注销预览的 `voice_bank`（协议 v24 必填，TDD-18 §4.4）：素材库随注销立即删除。 */
+export type VoiceBankPreviewDto = {
+	/**  「我的录音」里的录音条数；没有素材库为 0。 */
+	takes: number,
+};
+
 /**  注销预览的 `voice_cleanup`（v22 必填；没有声线也没开始时 `items` 为空）。 */
 export type VoiceCleanupDto = {
 	/**  `not_started` / `in_progress` / `done`。 */
@@ -1163,47 +1223,41 @@ export type VoiceCleanupItemDto = {
 	state: string,
 };
 
-/**  一条本人声线。管理 DTO 只有 Lunarca 声线 ID，没有供应商声线 ID。 */
+/**  一个声音（每种语言至多一个）。管理 DTO 只有 Lunarca 声音 ID。 */
 export type VoiceDto = {
-	/**  Lunarca 声线 ID。 */
+	/**  Lunarca 声音 ID。 */
 	id: string,
-	/**  供应商。 */
-	provider: string,
 	/**  显示名。 */
 	label: string,
-	/**  状态。 */
-	state: VoiceState,
-	/**
-	 *  失败码（只在 `failed` 时有值；TDD-18 §4.1）：`sample_rejected`（样本本身有问题）、
-	 *  `verification_failed`、`clone_not_permitted`（服务方套餐或密钥权限不含即时克隆）、
-	 *  `provider_voice_limit`（供应商侧声线名额已满）、`request_rejected`（供应商拒绝请求本身，服务端或
-	 *  配置问题）、`provider_unauthorized`（服务方的供应商密钥失效）、`provider_busy`（供应商限流）、
-	 *  `provider_rejected`（通用「没建成」）。wire 是字符串：不认识的码按 `provider_rejected` 兜底。
-	 */
-	failure_code: string | null,
-	/**  重新录制中：被替换的本人旧声线（新声线可用时旧的自动删除，这一项随之清空）。 */
-	replaces: string | null,
-	/**  这家的选定合成模型认不认语速（不认的照常合成、按默认语速）。 */
+	/**  语言（BCP-47 带地区：`en-US`、`zh-CN`）。 */
+	language: string,
+	/**  删除中（名下云端声线在后台删除，删完即不再列出）。 */
+	deleting: boolean,
+	/**  第一次有一份云端声线可用的时刻（RFC 3339）；「默认最近做好的那个」按它。 */
+	usable_since: string | null,
+	/**  当前云端声线；没有为 `None`。 */
+	cloud: CloudPrintDto | null,
+	/**  替换中的云端声线（重做时）；没有为 `None`。 */
+	replacing: CloudPrintDto | null,
+	/**  当前声线那家的选定合成模型认不认语速（不认的照常合成、按默认语速）。 */
 	supports_speed: boolean,
-	/**  这家此刻没有可路由的合成模型：声音不能说话，要重新录制（去当前的录制去向）。 */
-	needs_rerecord: boolean,
-	/**  创建时刻（RFC 3339；训练页据它写「何时送出」与「约何时有结论」）。 */
-	created_at?: string | null,
+	/**  云端为什么还没做；没有为 `None`。 */
+	cloud_blocked: CloudBlockedDto | null,
+	/**  登记时刻（RFC 3339）。 */
+	created_at: string,
 };
 
-/**  声线状态（TDD-18 §4.1，线上字段名 `state`；`none` = 未设置不在线上出现）。 */
+/**  云端声线状态（TDD-18 §4.1，线上字段名 `state`）。 */
 export type VoiceState =
 /**  已写前记录、正向供应商创建。 */
 "creating" |
 /**  不知道供应商是否已建，后台对账中。 */
 "create_unknown" |
-/**  供应商要求的本人验证尚未通过。 */
-"pending_verification" |
 /**  样本已交、供应商在建。 */
 "processing" |
 /**  能说话。 */
 "ready" |
-/**  失败（带 [`VoiceDto::failure_code`]）。 */
+/**  失败（带 [`CloudPrintDto::failure_code`]）。 */
 "failed" |
 /**  已禁止新合成，后台删除中。 */
 "deleting" |

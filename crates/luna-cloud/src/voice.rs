@@ -1,14 +1,14 @@
-//! 语音克隆的账户侧接口（协议 v23，TDD-18 §3.1 / §4.1–4.2 / §4.4）。
+//! 语音克隆的账户侧接口（协议 v24，TDD-18 §3.1 / §4.1–4.2 / §4.4、ADR-190）。
 //!
 //! - 权益 `inference.speak { training }`：只在账户获授 Speak 时出现；缺席即不可用——与其余能力「不知道 =
-//!   提供」相反（TDD-18 §6.1「撤权」）。`training` 是新录制的去向（暂停录制时为 `null`）；合成模型由服务端
-//!   按声线所属供应商定，客户端不选。
-//! - 声线：每账户一条当前声线，重新录制时另有一条替换中的（带 `replaces`，新声线可用时旧的自动删除）。
-//!   列表与删除（账户的数据权利，不随应用安装）共用一个条目形状（[`VoiceDto`]）；训练提交与操作查询在
-//!   `voice_training`（功能 `voice-clone`，ADR-182）。没有这条声线 / 操作（含他人的）回 400 `invalid_input`，按「不存在」处理。
-//! - 注销预览的 `voice_cleanup { state, items[], provider_residuals }`。
+//!   提供」相反（TDD-18 §6.1「撤权」）。`training` 是云端声线的去向与它对素材的要求（没配云端为 `null`）；
+//!   合成模型由服务端按声线所属供应商定，客户端不选。
+//! - 声音：每种语言至多一个（[`VoiceDto`]），云端声线由服务端从素材库自动建；条目只带当前与替换中的云端声线
+//!   状态。列表与删除是账户的数据权利，不随应用安装；登记、重做与素材库在 `voice_training` / `voice_bank`
+//!   （功能 `voice-clone`，ADR-182）。没有这个声音（含他人的）回 400 `invalid_input`，按「不存在」处理。
+//! - 注销预览的 `voice_cleanup { state, items[], provider_residuals }` 与 `voice_bank { takes }`。
 //!
-//! 样本、标签、正文都不进日志；错误只带状态码与稳定码（[`CloudError::Server`]）。
+//! 录音、标签、正文都不进日志；错误只带状态码与稳定码（[`CloudError::Server`]）。
 
 use serde::{Deserialize, Serialize};
 
@@ -21,17 +21,36 @@ pub const ENTITLEMENT_INFERENCE_SPEAK: &str = "inference.speak";
 /// 权益键：语音克隆的本机兜底（布尔，恒下发；ADR-186 ①，TDD-18 §3.6）。客户端只从已验签的租约里读它。
 pub const ENTITLEMENT_INFERENCE_SPEAK_LOCAL: &str = "inference.speak_local";
 
-/// 新录制的去向（客户端据此显示接收方、时长要求与验证步骤）。
+/// 一家对素材的要求（TDD-18 §4.3 的表，只在服务端登记一份，经权益下发）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SpeakRequirementsDto {
+    /// 有效语音下限（毫秒）。
+    pub min_voiced_ms: u32,
+    /// 送出的总时长上限（毫秒；超出由服务端按稿序选段）。
+    pub max_total_ms: u32,
+    /// 单段时长下限（毫秒；短于它的段不计入）。
+    pub min_segment_ms: Option<u32>,
+    /// 计入的段里至少要有一段连续语音不短于它（毫秒）。
+    pub min_continuous_ms: Option<u32>,
+    /// 服务端把选出的段拼成一段送出。
+    pub single_sample: bool,
+}
+
+/// 云端声线的去向（客户端据此显示接收方、时长要求与补录差额）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct SpeakTrainingDto {
-    /// `elevenlabs` / `cartesia` / `deepinfra` / `bailian`。
+    /// `elevenlabs` / `cartesia` / `deepinfra` / `bailian` / `self_hosted`。
     pub provider: String,
+    /// 这家对素材的要求。
+    pub requirements: SpeakRequirementsDto,
+    /// 这家在不在本人素材库的接收方名单里（不在 = 交出录音前要本人确认一次）。
+    pub recipient_confirmed: bool,
 }
 
 /// 权益 `inference.speak`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct SpeakEntitlementDto {
-    /// 新录制的去向；暂停录制时为 `None`。
+    /// 云端声线的去向；没配云端为 `None`。
     pub training: Option<SpeakTrainingDto>,
 }
 
@@ -42,14 +61,14 @@ impl SpeakEntitlementDto {
         serde_json::from_value(value.clone()).ok()
     }
 
-    /// 录制去向（暂停录制为 `None`）。
+    /// 云端声线的去向（没配云端为 `None`）。
     #[must_use]
     pub fn training_provider(&self) -> Option<&str> {
         self.training.as_ref().map(|t| t.provider.as_str())
     }
 }
 
-/// 声线状态（TDD-18 §4.1，线上字段名 `state`；`none` = 未设置不在线上出现）。
+/// 云端声线状态（TDD-18 §4.1，线上字段名 `state`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceState {
@@ -57,13 +76,11 @@ pub enum VoiceState {
     Creating,
     /// 不知道供应商是否已建，后台对账中。
     CreateUnknown,
-    /// 供应商要求的本人验证尚未通过。
-    PendingVerification,
     /// 样本已交、供应商在建。
     Processing,
     /// 能说话。
     Ready,
-    /// 失败（带 [`VoiceDto::failure_code`]）。
+    /// 失败（带 [`CloudPrintDto::failure_code`]）。
     Failed,
     /// 已禁止新合成，后台删除中。
     Deleting,
@@ -83,41 +100,86 @@ impl VoiceState {
     }
 }
 
-/// 一条本人声线。管理 DTO 只有 Lunarca 声线 ID，没有供应商声线 ID。
+/// 一条云端声线的处境（不给供应商与供应商 ID）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct VoiceDto {
-    /// Lunarca 声线 ID。
-    pub id: String,
-    /// 供应商。
-    pub provider: String,
-    /// 显示名。
-    pub label: String,
+pub struct CloudPrintDto {
+    /// 云端落点的不透明标识（由声线与服务端选定的合成模型算出）：合成历史按它记云端落点，重做换了声线、运营换了
+    /// 合成模型即换一个（TDD-18 §6.5）。
+    pub print_id: String,
     /// 状态。
     pub state: VoiceState,
-    /// 失败码（只在 `failed` 时有值；TDD-18 §4.1）：`sample_rejected`（样本本身有问题）、
-    /// `verification_failed`、`clone_not_permitted`（服务方套餐或密钥权限不含即时克隆）、
-    /// `provider_voice_limit`（供应商侧声线名额已满）、`request_rejected`（供应商拒绝请求本身，服务端或
-    /// 配置问题）、`provider_unauthorized`（服务方的供应商密钥失效）、`provider_busy`（供应商限流）、
-    /// `provider_rejected`（通用「没建成」）。wire 是字符串：不认识的码按 `provider_rejected` 兜底。
+    /// 失败码（只在 `failed` 时有值；TDD-18 §4.2「创建失败」）：`sample_rejected`（录音本身有问题）、
+    /// `verification_failed`、`clone_not_permitted`、`provider_voice_limit`、`request_rejected`、
+    /// `provider_unauthorized`、`provider_busy`、`provider_rejected`（通用「没建成」）。wire 是字符串：
+    /// 不认识的码按 `provider_rejected` 兜底。
     pub failure_code: Option<String>,
-    /// 重新录制中：被替换的本人旧声线（新声线可用时旧的自动删除，这一项随之清空）。
-    pub replaces: Option<String>,
-    /// 这家的选定合成模型认不认语速（不认的照常合成、按默认语速）。
-    pub supports_speed: bool,
-    /// 这家此刻没有可路由的合成模型：声音不能说话，要重新录制（去当前的录制去向）。
-    pub needs_rerecord: bool,
-    /// 创建时刻（RFC 3339；训练页据它写「何时送出」与「约何时有结论」）。
+}
+
+/// 云端为什么还没做（TDD-18 §4.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct CloudBlockedDto {
+    /// `recipient_unconfirmed` / `bank_missing` / `bank_insufficient` / `workspace_voice_limit_reached` /
+    /// `provider_operations_exhausted` / `auto_retry_paused`。
+    pub code: String,
+    /// 仅 `bank_insufficient`：还差多少毫秒。
     #[serde(default)]
-    pub created_at: Option<String>,
+    pub missing_ms: Option<u32>,
+}
+
+/// 一个声音（每种语言至多一个）。管理 DTO 只有 Lunarca 声音 ID。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct VoiceDto {
+    /// Lunarca 声音 ID。
+    pub id: String,
+    /// 显示名。
+    pub label: String,
+    /// 语言（BCP-47 带地区：`en-US`、`zh-CN`）。
+    pub language: String,
+    /// 删除中（名下云端声线在后台删除，删完即不再列出）。
+    pub deleting: bool,
+    /// 第一次有一份云端声线可用的时刻（RFC 3339）；「默认最近做好的那个」按它。
+    pub usable_since: Option<String>,
+    /// 当前云端声线；没有为 `None`。
+    pub cloud: Option<CloudPrintDto>,
+    /// 替换中的云端声线（重做时）；没有为 `None`。
+    pub replacing: Option<CloudPrintDto>,
+    /// 当前声线那家的选定合成模型认不认语速（不认的照常合成、按默认语速）。
+    pub supports_speed: bool,
+    /// 云端为什么还没做；没有为 `None`。
+    pub cloud_blocked: Option<CloudBlockedDto>,
+    /// 登记时刻（RFC 3339）。
+    pub created_at: String,
 }
 
 impl VoiceDto {
-    /// 创建时刻的 Unix 秒（读不出为 `None`）。
+    /// 当前云端声线的状态（没有为 `None`）。
+    #[must_use]
+    pub fn cloud_state(&self) -> Option<VoiceState> {
+        self.cloud.as_ref().map(|c| c.state)
+    }
+
+    /// 云端这一份此刻能说话。
+    #[must_use]
+    pub fn cloud_ready(&self) -> bool {
+        !self.deleting && self.cloud_state().is_some_and(VoiceState::can_speak)
+    }
+
+    /// 登记时刻的 Unix 秒（读不出为 `None`）。
     #[must_use]
     pub fn created_at_secs(&self) -> Option<u32> {
-        let at = chrono::DateTime::parse_from_rfc3339(self.created_at.as_deref()?).ok()?;
-        u32::try_from(at.timestamp()).ok()
+        rfc3339_secs(&self.created_at)
     }
+
+    /// 第一次可用时刻的 Unix 秒（没有或读不出为 `None`）。
+    #[must_use]
+    pub fn usable_since_secs(&self) -> Option<u32> {
+        rfc3339_secs(self.usable_since.as_deref()?)
+    }
+}
+
+fn rfc3339_secs(at: &str) -> Option<u32> {
+    let at = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+    u32::try_from(at.timestamp()).ok()
 }
 
 /// 注销预览里一条声线的清理处境。
@@ -142,24 +204,24 @@ pub struct VoiceCleanupDto {
     pub provider_residuals: String,
 }
 
-pub(crate) const VOICES_PATH: &str = "/inference/v1/voices";
-
-/// 给人看的声线列表：去掉已撤销的。服务端列表仍带 `revoked`（删除流程靠轮询看到它才算删完），
-/// 但对用户来说它已经不在账户里了——「你的声线」与「没有建成的记录」都不列。
-#[must_use]
-pub fn without_revoked(mut voices: Vec<VoiceDto>) -> Vec<VoiceDto> {
-    voices.retain(|voice| voice.state != VoiceState::Revoked);
-    voices
+/// 注销预览的 `voice_bank`（协议 v24 必填，TDD-18 §4.4）：素材库随注销立即删除。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct VoiceBankPreviewDto {
+    /// 「我的录音」里的录音条数；没有素材库为 0。
+    pub takes: u32,
 }
 
-/// 服务端对「没有这条声线 / 操作（含他人的）」的回答：400 `invalid_input`（不构成存在性探测）。
+pub(crate) const VOICES_PATH: &str = "/inference/v1/voices";
+
+/// 服务端对「没有这个声音 / 操作 / 录音（含他人的）」的回答：400 `invalid_input`（不构成存在性探测）。
 #[must_use]
 pub fn is_not_found(error: &CloudError) -> bool {
     matches!(error, CloudError::Server { status: 400, error_code } if error_code == "invalid_input")
 }
 
 impl CloudClient {
-    /// 列声线。`own_only = true` 只要本人的（账户管理：降档、冻结、卸载后仍可调用）。
+    /// 列本人的声音（每种语言至多一个，含删除中的）。`own_only = true` 不经能力闸（账户管理：降档、冻结、
+    /// 卸载后仍可调用）。
     ///
     /// # Errors
     /// 严格本地、未登录、网络或服务端错误。
@@ -177,11 +239,11 @@ impl CloudClient {
         Ok(listed.voices)
     }
 
-    /// 请供应商删除一条声线（202 + 声线条目，`state = deleting`；未确认不释放名额，后台续办）。
+    /// 删除一个声音（202 + 条目，`deleting = true`）：名下云端声线交服务端后台去供应商处删，删完即不再列出；
+    /// 客户端只刷新、不重发。
     ///
     /// # Errors
-    /// 同 [`Self::voices`]；创建结果还在对账（`creating` / `create_unknown`）时回 409
-    /// `voice_unavailable`；没有这条声线回 400 `invalid_input`。
+    /// 同 [`Self::voices`]；没有这个声音回 400 `invalid_input`。
     pub async fn delete_voice(&self, voice_id: &str) -> Result<VoiceDto, CloudError> {
         let path = format!("{VOICES_PATH}/{voice_id}");
         let response = self
@@ -200,15 +262,28 @@ mod tests {
 
     #[test]
     fn the_speak_entitlement_reads_the_training_destination_or_null() {
-        let speak = SpeakEntitlementDto::from_entitlement(
-            &serde_json::json!({ "training": { "provider": "cartesia" } }),
-        )
+        let speak = SpeakEntitlementDto::from_entitlement(&serde_json::json!({ "training": {
+            "provider": "cartesia",
+            "requirements": { "min_voiced_ms": 10000, "max_total_ms": 60000, "min_segment_ms": null,
+                              "min_continuous_ms": null, "single_sample": true },
+            "recipient_confirmed": false
+        } }))
         .unwrap();
         assert_eq!(speak.training_provider(), Some("cartesia"));
-        let paused =
+        let training = speak.training.unwrap();
+        assert_eq!(training.requirements.min_voiced_ms, 10_000);
+        assert!(training.requirements.single_sample && !training.recipient_confirmed);
+        let local_only =
             SpeakEntitlementDto::from_entitlement(&serde_json::json!({ "training": null }))
                 .unwrap();
-        assert_eq!(paused.training_provider(), None, "暂停录制");
+        assert_eq!(local_only.training_provider(), None, "没配云端");
+        assert_eq!(
+            SpeakEntitlementDto::from_entitlement(
+                &serde_json::json!({ "training": { "provider": "cartesia" } })
+            ),
+            None,
+            "缺 requirements 的旧形状读不懂（硬切）"
+        );
         assert_eq!(
             SpeakEntitlementDto::from_entitlement(&serde_json::json!(["speak"])),
             None,
@@ -217,34 +292,10 @@ mod tests {
     }
 
     #[test]
-    fn revoked_voices_are_not_listed_to_people() {
-        let entry = |id: &str, state| VoiceDto {
-            id: id.into(),
-            provider: "elevenlabs".into(),
-            label: "Me".into(),
-            state,
-            failure_code: None,
-            replaces: None,
-            supports_speed: true,
-            needs_rerecord: false,
-            created_at: None,
-        };
-        let shown = without_revoked(vec![
-            entry("ready", VoiceState::Ready),
-            entry("gone", VoiceState::Revoked),
-            entry("failed", VoiceState::Failed),
-            entry("deleting", VoiceState::Deleting),
-        ]);
-        let ids: Vec<&str> = shown.iter().map(|v| v.id.as_str()).collect();
-        assert_eq!(ids, ["ready", "failed", "deleting"]);
-    }
-
-    #[test]
     fn voice_states_use_the_wire_spelling_and_only_ready_can_speak() {
         for (status, wire) in [
             (VoiceState::Creating, "creating"),
             (VoiceState::CreateUnknown, "create_unknown"),
-            (VoiceState::PendingVerification, "pending_verification"),
             (VoiceState::Processing, "processing"),
             (VoiceState::Ready, "ready"),
             (VoiceState::Failed, "failed"),
@@ -259,30 +310,53 @@ mod tests {
             );
             assert_eq!(status.can_speak(), status == VoiceState::Ready);
         }
+        // 「待验证」已去掉（TDD-18 §7）：服务端不再发它，客户端也不认。
+        assert!(serde_json::from_str::<VoiceState>("\"pending_verification\"").is_err());
     }
 
     #[test]
     fn the_voice_entry_reads_the_server_shape_and_400_means_not_found() {
         let voice: VoiceDto = serde_json::from_str(
-            r#"{"id":"v2","provider":"deepinfra","label":"Me","state":"create_unknown",
-                "failure_code":null,"replaces":"v1","supports_speed":false,
-                "needs_rerecord":false,"created_at":"2026-11-30T12:00:00Z"}"#,
+            r#"{"id":"v2","label":"Me","language":"zh-CN","deleting":false,
+                "usable_since":"2026-11-30T12:00:00Z",
+                "cloud":{"print_id":"p-cloud","state":"ready","failure_code":null},
+                "replacing":{"print_id":"p-replacing","state":"processing","failure_code":null},
+                "supports_speed":false,
+                "cloud_blocked":{"code":"bank_insufficient","missing_ms":4200},
+                "created_at":"2026-11-30T11:00:00Z"}"#,
         )
         .unwrap();
-        assert_eq!(voice.state, VoiceState::CreateUnknown);
-        assert_eq!(voice.replaces.as_deref(), Some("v1"));
-        assert!(!voice.supports_speed);
-        assert_eq!(voice.created_at_secs(), Some(1_796_040_000));
-        let mut odd = voice.clone();
-        odd.created_at = Some("yesterday".into());
-        assert_eq!(odd.created_at_secs(), None, "读不出的时刻不猜");
+        assert_eq!(voice.cloud_state(), Some(VoiceState::Ready));
+        assert!(voice.cloud_ready());
+        assert_eq!(
+            voice.replacing.as_ref().unwrap().state,
+            VoiceState::Processing
+        );
+        assert_eq!(
+            voice.cloud_blocked.as_ref().unwrap().missing_ms,
+            Some(4_200)
+        );
+        assert_eq!(voice.usable_since_secs(), Some(1_796_040_000));
+        assert_eq!(voice.created_at_secs(), Some(1_796_036_400));
+        let mut deleting = voice.clone();
+        deleting.deleting = true;
+        assert!(!deleting.cloud_ready(), "删除中的不能说话");
+
+        let local_only: VoiceDto = serde_json::from_str(
+            r#"{"id":"v3","label":"Me","language":"en-US","deleting":false,"usable_since":null,
+                "cloud":null,"replacing":null,"supports_speed":false,
+                "cloud_blocked":{"code":"recipient_unconfirmed"},"created_at":"2026-11-30T11:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(local_only.cloud_state(), None);
+        assert_eq!(local_only.cloud_blocked.unwrap().missing_ms, None);
         assert!(
             serde_json::from_str::<VoiceDto>(
                 r#"{"id":"v1","provider":"cartesia","label":"Me","state":"ready",
-                    "failure_code":null,"preset":false}"#
+                    "failure_code":null,"supports_speed":true,"needs_rerecord":false}"#
             )
             .is_err(),
-            "缺 supports_speed / needs_rerecord 读不懂（硬切）"
+            "v23 的声线条目读不懂（硬切）"
         );
         assert!(is_not_found(&CloudError::Server {
             status: 400,

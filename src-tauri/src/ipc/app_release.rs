@@ -107,6 +107,35 @@ pub(crate) async fn app_release_check(
 
 const CODE_INSTALL_FAILED: &str = "update_install_failed";
 
+/// 装上下载好的更新，并把钥匙串主密钥交给新版（macOS，ADR-191）：手动与自动两条路都只经这里。
+///
+/// 交接没做成不算安装失败：旧条目还在，下次启动照旧弹一次授权框。Windows 的安装器在 `install` 里就结束了
+/// 本进程，那边也不需要交接。
+async fn install_update(update: &Update, bytes: Vec<u8>) -> Result<(), ()> {
+    let handoff = match crate::secrets::installed() {
+        Some(vault) => blocking(move || luna_config::Handoff::prepare(&vault)).await,
+        None => None,
+    };
+    update.install(bytes).map_err(|_| ())?;
+    if let Some(handoff) = handoff {
+        match blocking(move || Some(handoff.deliver())).await {
+            Some(Ok(())) => eprintln!("[update] keychain entry handed to the new version"),
+            Some(Err(e)) => eprintln!("[update] keychain handoff skipped: {e}"),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .ok()
+        .flatten()
+}
+
 /// 下载 → 重启闸门（录音判据、全部编辑窗口保存）→ 安装 → 重启。只有失败才返回，返回值是稳定错误码。
 ///
 /// 下载放在冻结输入之前：它可能要好几分钟，用户这段时间照常编辑，只有最后保存与安装的几秒才冻结。
@@ -121,7 +150,7 @@ async fn install_and_restart(app: &tauri::AppHandle, state: &AppState, update: &
         Ok(clearance) => clearance,
         Err(code) => return code.to_owned(),
     };
-    if update.install(bytes).is_err() {
+    if install_update(update, bytes).await.is_err() {
         clearance.abandon(app);
         return CODE_INSTALL_FAILED.to_owned();
     }
@@ -250,7 +279,10 @@ pub(crate) fn spawn_startup_check(app: tauri::AppHandle) {
             return;
         };
         let notice = if installs_unattended(policy, cfg!(windows)) {
-            if update.download_and_install(|_, _| {}, || {}).await.is_err() {
+            let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
+                return;
+            };
+            if install_update(&update, bytes).await.is_err() {
                 return;
             }
             "app_release_installed"
@@ -279,6 +311,18 @@ fn publish(app: &tauri::AppHandle, notice: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 手动与自动两条更新路都只经 `install_update`：绕开它装上的新版拿不到主密钥，重启就弹密码框。
+    #[test]
+    fn every_update_is_installed_in_one_place() {
+        let source = include_str!("app_release.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap();
+        assert_eq!(source.matches("update.install(").count(), 1);
+        assert_eq!(source.matches("install_update(").count(), 3);
+        assert!(!source.contains("download_and_install"));
+    }
 
     #[test]
     fn policy_parses_every_registered_option_and_defaults_to_confirm() {

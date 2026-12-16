@@ -82,6 +82,7 @@ pub fn remote_error(err: CloudError) -> RemoteError {
         CloudError::BillingUnavailable
         | CloudError::LastOrgOwner
         | CloudError::VoiceCleanupPending { .. }
+        | CloudError::BankInsufficient { .. }
         | CloudError::ExportWriteFailed { .. } => RemoteError::Other("account_data".into()),
         // 月度预付上限（纵切 3 C4）：只管推理 / 转写从预付扣的那几笔，同步存储不走它；如实带码。
         CloudError::SpendCapReached | CloudError::InvalidSpendCap => {

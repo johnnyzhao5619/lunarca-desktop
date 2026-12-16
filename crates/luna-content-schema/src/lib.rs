@@ -18,6 +18,9 @@ pub mod template_pack;
 pub mod theme;
 pub mod theme_catalog;
 mod version;
+/// 语音克隆的朗读稿（功能 `voice-clone`，ADR-182、ADR-190 ⑩）。
+#[cfg(feature = "voice-clone")]
+pub mod voice_script;
 
 pub use builtin::{builtin_stylesheet, builtin_themes, is_builtin_theme, FALLBACK_THEME_ID};
 pub use id::{ContentId, ContentIdError, RelPath, RelPathError};

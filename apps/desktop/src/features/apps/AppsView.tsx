@@ -399,7 +399,11 @@ function AppDetail({ app }: { app: AppDto }) {
             <AppIcon id={app.id} />
           </span>
           <div className="luna-apps__hero-text">
-            <p className="luna-apps__byline">{t("apps.byline", { developer: app.developer, license: app.license })}</p>
+            <p className="luna-apps__byline">
+              {app.license === null
+                ? t("apps.bylineClosedSource", { developer: app.developer })
+                : t("apps.byline", { developer: app.developer, license: app.license })}
+            </p>
             <p className="luna-apps__summary">{t(`apps.${app.id}.summary`)}</p>
           </div>
         </div>
@@ -455,7 +459,7 @@ function AppInfo({ app }: { app: AppDto }) {
       <FactRow label={t("apps.info.version")} value={app.version} />
       <FactRow label={t("apps.info.size")} value={size} />
       <FactRow label={t("apps.info.developer")} value={app.developer} />
-      <FactRow label={t("apps.info.license")} value={app.license} />
+      <FactRow label={t("apps.info.license")} value={app.license ?? t("apps.info.licenseProprietary")} />
       <FactRow label={t("apps.info.platforms")} value={t("apps.info.platformsValue")} />
       {app.components.length > 0 ? (
         <button type="button" className="luna-apps__info-link" onClick={() => goTo(appComponentsRoute(app.id))}>

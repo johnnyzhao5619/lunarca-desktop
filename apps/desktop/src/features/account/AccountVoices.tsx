@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useConfirm } from "../../components/ConfirmHost";
-import { commands, type CloudError, type VoiceDto, type VoiceState } from "../../ipc/cloud-bindings";
+import { commands, type CloudError, type VoiceDto } from "../../ipc/cloud-bindings";
 import { errorText } from "../../lib/cloud-error";
 
-/** 已在供应商侧删除流程里的状态：不再给删除按钮（服务端后台续办，客户端只刷新、不重发）。 */
-const DELETION_IN_FLIGHT: readonly VoiceState[] = ["deleting", "delete_unknown"];
+/** 状态文案的键：删除中优先，否则按当前云端声线；还没有云端声线为 `no_cloud`。 */
+function statusKey(voice: VoiceDto): string {
+  if (voice.deleting) return "deleting";
+  return voice.cloud?.state ?? "no_cloud";
+}
 
 /**
  * 账户页的「我的声音」（PRD-22-008）：列出本人的声音，可请接收方删除。
@@ -98,13 +101,13 @@ export function AccountVoices() {
                 <span className="luna-settings-panel__row-title">{voice.label}</span>
                 <p className="luna-settings-panel__row-desc">
                   {[
-                    t(`workspace:voiceClone.voice.status.${voice.state}.label`),
-                    t(`workspace:voiceClone.voice.status.${voice.state}.next`),
+                    t(`workspace:voiceClone.voice.status.${statusKey(voice)}.label`),
+                    t(`workspace:voiceClone.voice.status.${statusKey(voice)}.next`),
                   ].join(" · ")}
                 </p>
               </div>
               <div className="luna-settings-panel__actions">
-                {DELETION_IN_FLIGHT.includes(voice.state) ? null : (
+                {voice.deleting ? null : (
                   <button
                     type="button"
                     className="luna-btn luna-btn--danger-subtle luna-btn--sm"

@@ -48,13 +48,12 @@ if [[ -d "$ROOT_DIR/src-tauri/src/voice_clone" ]]; then
 fi
 "${TAURI[@]}" build "${BUILD_FLAGS[@]}"
 
-# 调试包默认是 linker 生成的 ad-hoc 签名，cdhash 随二进制内容变——而钥匙串条目的 ACL 与「本地
-# 网络」授权钉的正是签名身份。于是每重新构建一次，读保险箱主密钥（钥匙串里唯一的那一条，
-# TDD-12 §2）都要重新弹一次系统密码框，「始终允许」只管到下次构建为止。用一张**稳定**的自签名
-# 代码签名证书、以固定标识符重签，ACL 与授权就一直对得上（TDD-13 §3.1）。
+# 调试包默认是 linker 生成的 ad-hoc 签名，签名身份随二进制内容变——而「本地网络」等系统授权钉的
+# 正是签名身份。用一张**稳定**的自签名代码签名证书、以固定标识符重签，授权就一直对得上（TDD-13 §3.1）。
+# 钥匙串认的是程序指纹，证书稳定也免不掉：每次重编后首次读保险箱主密钥至多问一次（TDD-12 §2）。
 #
 # 身份的查找与签法见 scripts/lib/macos-bundle.sh（与发布脚本同一份）；找不到时打印一次性准备步骤，
-# 调试包保持 ad-hoc 签名继续——每次重编之后首次启动都会再问一次钥匙串授权。
+# 调试包保持 ad-hoc 签名继续——每次重编之后系统权限要重新授权。
 BUNDLE_IDENTIFIER="$LUNARCA_BUNDLE_IDENTIFIER"
 resolve_codesign_identity
 
@@ -63,11 +62,11 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
   if sign_app_bundle "$SIGN_IDENTITY" "$APP_BUNDLE"; then
     SIGNED_STABLE=1
   else
-    echo "codesign 失败：钥匙串授权会照旧每次构建重来（身份 $SIGN_IDENTITY）" >&2
+    echo "codesign 失败：系统权限会照旧每次构建重来（身份 $SIGN_IDENTITY）" >&2
   fi
 fi
 
-# 没有稳定签名身份时**不经 `open` 启动**：macOS 的「本地网络」授权与钥匙串 ACL 一样按签名
+# 没有稳定签名身份时**不经 `open` 启动**：macOS 的「本地网络」授权按签名
 # 记录，ad-hoc 包每重编一次身份就变，经 LaunchServices 起的进程连局域网服务端（联调机
 # 10.0.0.62）一律被拒——界面报「连不上 / 到不了」，curl 却是通的（2026-10-07、10-13 两次
 # 真机坐实）。直接执行包内二进制则继承终端的授权。用稳定身份签上了就恢复 `open`：身份稳定，

@@ -102,6 +102,7 @@ export function HudSurface({
       {...rest}
       ref={containerRef}
       className={className ? `luna-hud-surface ${className}` : "luna-hud-surface"}
+      data-tier={tier}
       data-drag-root={dragRoot || undefined}
       onPointerDown={dragRoot ? onPointerDown : undefined}
     >

@@ -2392,6 +2392,7 @@
   "apps": {
     "lede": "Add features when you need them. Uninstalling or turning one off only removes its entries; nothing in your vault changes.",
     "byline": "By {{developer}} · Open source ({{license}})",
+    "bylineClosedSource": "By {{developer}} · Closed source",
     "highlights": {
       "label": "Highlights"
     },
@@ -2409,6 +2410,7 @@
       "size": "Size",
       "developer": "Developer",
       "license": "License",
+      "licenseProprietary": "Proprietary",
       "platforms": "Platforms",
       "platformsValue": "macOS · Windows",
       "sizeIncluded": "Included with Lunarca",
@@ -2834,10 +2836,6 @@
           "label": "Result pending",
           "next": "The server keeps checking and won't create it twice."
         },
-        "pending_verification": {
-          "label": "Verification didn't pass",
-          "next": "Identity verification can't be completed in the app: delete it and record again."
-        },
         "processing": {
           "label": "Processing",
           "next": "The recordings are with the recipient; refresh in a little while."
@@ -2861,6 +2859,10 @@
         "disabled": {
           "label": "Turned off",
           "next": "The recordings are still with the recipient; you can delete them here."
+        },
+        "no_cloud": {
+          "label": "Not made yet",
+          "next": "See why and what to do next under My voice in Voice Clone."
         },
         "revoked": {
           "label": "No longer available",

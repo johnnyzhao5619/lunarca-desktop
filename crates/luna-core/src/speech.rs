@@ -141,12 +141,14 @@ pub enum SpeakErrorCode {
     RateLimited,
     /// 握手的语速越界、不合步长或不是数字（HTTP 400）。
     SpeedInvalid,
+    /// 这台设备内存不足，本机没能合成。只由客户端的本机腿产生，服务端不发（不在 [`Self::KNOWN`]）。
+    LocalMemoryLow,
     /// 本客户端不认识的码（服务端更新于客户端之后）；按失败处理，不猜含义。
     Unknown,
 }
 
 impl SpeakErrorCode {
-    /// 全部已知码（不含 [`Self::Unknown`]）。
+    /// 服务端会发的全部已知码（不含 [`Self::LocalMemoryLow`] 与 [`Self::Unknown`]）。
     pub const KNOWN: [Self; 22] = [
         Self::VoiceUnavailable,
         Self::VoiceLimitReached,
@@ -198,6 +200,7 @@ impl SpeakErrorCode {
             Self::InvalidInput => "invalid_input",
             Self::RateLimited => "rate_limited",
             Self::SpeedInvalid => "speed_invalid",
+            Self::LocalMemoryLow => "local_memory_low",
             Self::Unknown => "unknown",
         }
     }

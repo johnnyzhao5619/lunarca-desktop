@@ -15,7 +15,7 @@ use luna_config::apps::{
     install_plan, is_enabled, is_installed, lifecycle, limited_by, manifest, primary_action,
     shipped_apps, with_enabled, with_installed, AppAction, AppContribution, AppLifecycle,
     AppManifest, AppPermission, ComponentFact, ComponentNeed, ComponentPresence, APPS_ENABLED_KEY,
-    APPS_INSTALLED_KEY, FIRST_PARTY_DEVELOPER, FIRST_PARTY_LICENSE,
+    APPS_INSTALLED_KEY, FIRST_PARTY_DEVELOPER,
 };
 use luna_fetch::tool::ExternalTool;
 
@@ -203,8 +203,8 @@ pub struct AppDto {
     /// 版本（一方应用 = 客户端版本）。
     pub version: String,
     pub developer: String,
-    /// 许可证（SPDX）。
-    pub license: String,
+    /// 开源许可证（SPDX）；闭源应用（ADR-182）为 `None`，界面写「闭源」。
+    pub license: Option<String>,
     /// 占用空间（字节）：已安装时是 Lunarca 下载的组件实占，未安装时是安装将占用的约数；
     /// 没有要下载的东西时为 `None`（应用本身随客户端发布，不另占空间）。
     pub size_bytes: Option<f64>,
@@ -359,7 +359,7 @@ fn app_dto(
         limited_by: limited_by(facts).into_iter().map(str::to_owned).collect(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         developer: FIRST_PARTY_DEVELOPER.to_owned(),
-        license: FIRST_PARTY_LICENSE.to_owned(),
+        license: manifest.license.map(str::to_owned),
         size_bytes,
         space: manifest.space.and_then(WorkspaceSpaceDto::from_str),
         note_types: manifest
@@ -907,7 +907,11 @@ fn uninstall(app: &tauri::AppHandle, state: &AppState, id: &str) -> Result<(), S
     if manifest.id == crate::voice_clone::APP_ID {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            crate::voice_clone::local_fallback::purge_all(&app).await;
+            crate::voice_clone::local_fallback::purge_all(
+                &app,
+                crate::voice_clone::local_fallback::Purge::Everything,
+            )
+            .await;
         });
     }
     retract_windows(app, state, manifest);
@@ -1018,7 +1022,14 @@ mod tests {
         assert_eq!(off.action, AppActionDto::Install);
         assert_eq!(off.space, Some(WorkspaceSpaceDto::Creator));
         assert!(off.contributions.contains(&AppContributionDto::Space));
-        assert_eq!(off.license, "AGPL-3.0-only");
+        assert_eq!(off.license.as_deref(), Some("AGPL-3.0-only"));
+        let voice_clone = app_dto(
+            &luna_config::apps::VOICE_CLONE_APP,
+            &luna_config::Settings::default(),
+            &[],
+            None,
+        );
+        assert_eq!(voice_clone.license, None, "语音克隆闭源（ADR-182）");
         assert_eq!(off.developer, "Lunarca");
         assert_eq!(off.version, env!("CARGO_PKG_VERSION"));
 

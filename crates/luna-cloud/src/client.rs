@@ -3268,6 +3268,16 @@ pub(crate) async fn check_status(
     if status == reqwest::StatusCode::PAYMENT_REQUIRED && error_code == FREE_QUOTA_WITHHELD {
         return Err(CloudError::FreeQuotaWithheld);
     }
+    // 登记或重做声音时素材不够：差额以服务端为准（TDD-18 §4.2）。读不懂差额就照通用 409 报。
+    if status == reqwest::StatusCode::CONFLICT && error_code == BANK_INSUFFICIENT {
+        if let Some(missing_ms) = body
+            .get("missing_ms")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|ms| u32::try_from(ms).ok())
+        {
+            return Err(CloudError::BankInsufficient { missing_ms });
+        }
+    }
     // 注册 / 兑换被拒：一次性邮箱域名（PRD-13-018 L0）。
     if status == reqwest::StatusCode::BAD_REQUEST && error_code == EMAIL_DOMAIN_NOT_ALLOWED {
         return Err(CloudError::EmailDomainNotAllowed);
@@ -3277,6 +3287,9 @@ pub(crate) async fn check_status(
         error_code,
     })
 }
+
+/// 服务端 409 稳定码：素材库里的录音不够登记或重做声音（体里带 `missing_ms`）。
+pub const BANK_INSUFFICIENT: &str = "bank_insufficient";
 
 /// 服务端 403 稳定码：账户被冻结（与 `luna_provider::cloud_llm::ACCOUNT_FROZEN` 逐字一致；
 /// 两个 crate 互不依赖，故各持一份字面量，由各自的映射用例钉住）。
@@ -4243,7 +4256,12 @@ pub(crate) mod session_scope_tests {
             "tier": "pro",
             "entitlements": [
                 { "key": "inference.capabilities", "value": ["chat", "speak"] },
-                { "key": "inference.speak", "value": { "training": { "provider": "elevenlabs" } } },
+                { "key": "inference.speak", "value": { "training": {
+                    "provider": "elevenlabs",
+                    "requirements": { "min_voiced_ms": 60000, "max_total_ms": 300000,
+                        "single_sample": false },
+                    "recipient_confirmed": false,
+                } } },
             ],
             "lease": "",
             "billing_standing": { "state": "good" },
@@ -4402,17 +4420,20 @@ pub(crate) mod session_scope_tests {
     async fn listing_voices_asks_for_own_only_and_reads_every_state() {
         let (base, seen) = serve_capturing_once(
             200,
-            r#"{"voices":[{"id":"v1","provider":"elevenlabs","label":"Me","state":"ready",
-                "failure_code":null,"replaces":null,"supports_speed":true,"needs_rerecord":false,
-                "created_at":"2026-11-30T00:00:00Z"},
-               {"id":"v2","provider":"cartesia","label":"Me","state":"processing",
-                "failure_code":null,"replaces":"v1","supports_speed":true,"needs_rerecord":false,
-                "created_at":"2026-12-01T00:00:00Z"}]}"#,
+            r#"{"voices":[{"id":"v1","label":"Me","language":"en-US","deleting":false,
+                "usable_since":"2026-11-30T00:00:00Z","cloud":{"print_id":"p-cloud","state":"ready"},
+                "supports_speed":true,"created_at":"2026-11-30T00:00:00Z"},
+               {"id":"v2","label":"Me","language":"zh-CN","deleting":false,
+                "cloud":{"print_id":"p-cloud","state":"ready"},"replacing":{"print_id":"p-replacing","state":"processing"},
+                "supports_speed":true,"created_at":"2026-12-01T00:00:00Z"}]}"#,
         );
         let client = signed_in_client(&base);
-        let voices = client.voices(true).await.expect("列声线");
+        let voices = client.voices(true).await.expect("列声音");
         assert_eq!(voices.len(), 2);
-        assert_eq!(voices[1].replaces.as_deref(), Some("v1"));
+        assert_eq!(
+            voices[1].replacing.as_ref().map(|r| r.state),
+            Some(crate::voice::VoiceState::Processing)
+        );
         let request = String::from_utf8(seen.recv().unwrap()).unwrap();
         assert!(request.starts_with("GET /inference/v1/voices?own_only=true "));
     }

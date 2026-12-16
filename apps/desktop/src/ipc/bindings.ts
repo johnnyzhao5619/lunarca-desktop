@@ -3507,8 +3507,8 @@ export type AppDto = {
 	/**  版本（一方应用 = 客户端版本）。 */
 	version: string,
 	developer: string,
-	/**  许可证（SPDX）。 */
-	license: string,
+	/**  开源许可证（SPDX）；闭源应用（ADR-182）为 `None`，界面写「闭源」。 */
+	license: string | null,
 	/**
 	 *  占用空间（字节）：已安装时是 Lunarca 下载的组件实占，未安装时是安装将占用的约数；
 	 *  没有要下载的东西时为 `None`（应用本身随客户端发布，不另占空间）。
@@ -4274,6 +4274,11 @@ subscription_terminated: boolean } |
  *  邮箱域名黑名单）。下一步是换一个常用邮箱。
  */
 { code: "email_domain_not_allowed" } |
+/**
+ *  登记或重做声音被拒：素材库里这种语言的录音还不够（409 `bank_insufficient`，TDD-18 §4.2）。
+ *  差额以服务端为准，界面按它写「还差多少」。
+ */
+{ code: "bank_insufficient"; missing_ms: number } |
 /**  没有可兑换的邀请（链接没带，或已经用掉）。 */
 { code: "no_invite" } |
 /**  系统钥匙链读写失败。 */

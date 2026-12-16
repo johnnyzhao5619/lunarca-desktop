@@ -633,6 +633,8 @@ export function WorkspaceApp({
   const [selectedRecordingPath, setSelectedRecordingPath] = useState<string | null>(null);
   /** 创作空间主区此刻在哪（ADR-165 ⑥）：看板 / 灵感库 / 某个项目的某个页签 / 一篇灵感。 */
   const [creatorView, setCreatorView] = useState<CreatorView>({ view: "board" });
+  /** 深链到语音克隆的次数：空间已开着二级页时，靠它回到首页（进行中的会议分身在那里）。 */
+  const [voiceCloneHomeRequest, setVoiceCloneHomeRequest] = useState(0);
   /** 新建项目对话框（开着时的状态；`null` = 关着）。 */
   const [newProjectDialog, setNewProjectDialog] = useState<{ busy: boolean; error: string | null } | null>(null);
   /** 创作空间主区里此刻在编辑的那一篇（上下文面板、状态栏据此跟上）；没有编辑器时为 `null`。 */
@@ -1371,6 +1373,7 @@ export function WorkspaceApp({
             setLocation(locationFor("apps"));
             break;
           }
+          setVoiceCloneHomeRequest((count) => count + 1);
           setLocation(intent.location);
           break;
         case "creator":
@@ -3482,7 +3485,7 @@ export function WorkspaceApp({
 
         {isAt("teleprompter") && vaultOpen !== false && <TeleprompterHome />}
 
-        {isAt("voice_clone") && voiceCloneModule && <voiceCloneModule.Space />}
+        {isAt("voice_clone") && voiceCloneModule && <voiceCloneModule.Space homeRequest={voiceCloneHomeRequest} />}
 
         {isAt("apps") && <AppsView selected={appsSelection} />}
 

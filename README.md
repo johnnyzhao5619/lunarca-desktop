@@ -119,4 +119,4 @@ Lunarca/
 
 ## 许可证
 
-AGPL v3，见 [LICENSE](LICENSE)。每个安装包版本的完整对应源码公开在 [johnnyzhao5619/lunarca-desktop](https://github.com/johnnyzhao5619/lunarca-desktop) 的同名标签（`v<版本>`）下。版权归属见 [COPYRIGHT](COPYRIGHT)；开源版与商业版的边界承诺见 [LICENSE_FAQ.md](LICENSE_FAQ.md)；商标使用见 [TRADEMARK.md](TRADEMARK.md)。
+AGPL v3，见 [LICENSE](LICENSE)。每个安装包版本的 AGPL 源码公开在 [johnnyzhao5619/lunarca-desktop](https://github.com/johnnyzhao5619/lunarca-desktop) 的同名标签（`v<版本>`）下；官方安装包另带按商业许可分发的「语音克隆」应用，不在公开源码里。版权归属见 [COPYRIGHT](COPYRIGHT)；开源版与商业版的边界承诺见 [LICENSE_FAQ.md](LICENSE_FAQ.md)；商标使用见 [TRADEMARK.md](TRADEMARK.md)。

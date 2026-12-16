@@ -180,6 +180,10 @@ pub enum CloudError {
     /// 邮箱域名黑名单）。下一步是换一个常用邮箱。
     #[error("email domain not allowed")]
     EmailDomainNotAllowed,
+    /// 登记或重做声音被拒：素材库里这种语言的录音还不够（409 `bank_insufficient`，TDD-18 §4.2）。
+    /// 差额以服务端为准，界面按它写「还差多少」。
+    #[error("voice bank insufficient")]
+    BankInsufficient { missing_ms: u32 },
     /// 没有可兑换的邀请（链接没带，或已经用掉）。
     #[error("no invite to redeem")]
     NoInvite,
