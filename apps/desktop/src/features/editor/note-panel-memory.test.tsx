@@ -75,4 +75,17 @@ describe("笔记 AI 面板带上的记忆", () => {
     expect(again.slice(0, 4)).toEqual(["选中的话", "ask", "selection", "改短"]);
     expect(again[6]).toMatchObject({ excluded_memory: ["m1"] });
   });
+
+  it("追问照旧带上笔记路径：标了「只在本机处理」的笔记，第二轮也不能出去", async () => {
+    const { result } = renderHook(() => useFloatingMenu());
+    await act(() =>
+      result.current.run("选中的话", "optimize", { scope: "selection", noteRel: "Notes/甲.md" }));
+    const channel = commandMock("submitFloatingMenu").mock.calls[0][7] as {
+      onmessage: (event: TranslateEvent) => void;
+    };
+    act(() => channel.onmessage({ kind: "done", data: "改好了" }));
+    await act(() => result.current.followUp("再短一点"));
+    const paths = commandMock("submitFloatingMenu").mock.calls.map((call) => call[4]);
+    expect(paths).toEqual(["Notes/甲.md", "Notes/甲.md"]);
+  });
 });

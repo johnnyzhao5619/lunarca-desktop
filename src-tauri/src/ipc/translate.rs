@@ -53,6 +53,7 @@ fn floating_on_server(
     state: &AppState,
     action: FloatingMenuAction,
     input_chars: usize,
+    local_only: bool,
 ) -> bool {
     let capability = action.server_capability();
     let preference = luna_core::Capability::ALL
@@ -61,8 +62,7 @@ fn floating_on_server(
         .map_or(luna_core::ComputePreference::CloudFirst, |capability| {
             luna_core::ComputePreference::of(capability, JobOrigin::FloatingMenu, input_chars)
         });
-    !state.settings_snapshot().strict_local()
-        && super::models::llm_capability_on_server(app, state, capability, preference)
+    !local_only && super::models::llm_capability_on_server(app, state, capability, preference)
 }
 
 /// 按字符边界截断悬浮菜单输入；返回（截断后文本, 保留字符数——未截断为 `None`）。
@@ -464,7 +464,8 @@ pub(crate) struct FloatingMenuRequest<'a> {
     pub context: FloatingMenuContext,
     /// 子菜单选择（翻译目标语言 / 总结风格）；缺省走设置。
     pub options: FloatingMenuOptionsDto,
-    pub strict_local: bool,
+    /// 严格本地，或所在笔记只在本机处理（`routed_locally_in`）。
+    pub local_only: bool,
     pub meeting_minutes: bool,
     /// 术语表（PRD-01-017）：只把**本次输入命中**的词条注入翻译 / 润色指令。
     pub glossary: &'a [GlossaryEntry],
@@ -485,7 +486,7 @@ pub(crate) fn floating_menu_job(
         instruction,
         context,
         options,
-        strict_local,
+        local_only,
         meeting_minutes,
         glossary,
         speaking_rate,
@@ -657,7 +658,7 @@ pub(crate) fn floating_menu_job(
 
     let mut job = Job::new(kind, JobOrigin::FloatingMenu);
     job.priority = Priority::Interactive;
-    job.routing.local_only = strict_local;
+    job.routing.local_only = local_only;
     Ok(job)
 }
 
@@ -757,7 +758,7 @@ pub(crate) fn floating_summary_lang(settings: &Settings, ctx: &LangContext) -> L
 #[allow(clippy::too_many_arguments)] // 命令签名逐项对应前端如实上报的事实，见 ADR-003
 pub(crate) async fn submit_floating_menu(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    window: tauri::Window,
     text: String,
     action: FloatingMenuAction,
     scope: FloatingMenuScope,
@@ -767,8 +768,11 @@ pub(crate) async fn submit_floating_menu(
     mut options: FloatingMenuOptionsDto,
     on_event: Channel<TranslateEvent>,
 ) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let excluded_memory = std::mem::take(&mut options.excluded_memory);
     let settings = state.settings_snapshot();
+    let current: Vec<&str> = note_rel.as_deref().into_iter().collect();
+    let local_only = routed_locally_in(&state, window.label(), &current);
     if action == FloatingMenuAction::TableFillColumn {
         return run_table_fill(
             &app,
@@ -776,15 +780,17 @@ pub(crate) async fn submit_floating_menu(
             &text,
             instruction.as_deref(),
             &options,
+            local_only,
             &on_event,
         )
         .await;
     }
     // 会议纪要装配（PRD-04-054）：**整篇总结**目标是录音笔记且转写段带说话人时，输入
     // 换成「显示名: 文本」逐行转写（正文时间戳行没有说话人这一纪要核心结构信号），
-    // 指令转「决议/谁负责什么」纪要式。`note_rel` 仅整篇模式由前端携带；普通笔记/
-    // 无说话人 → 原文原指令，行为零改变。仍走同一 Summarize Job 主干（ADR-001）。
-    let (text, meeting_minutes) = if matches!(action, FloatingMenuAction::Summarize) {
+    // 指令转「决议/谁负责什么」纪要式。选区与光标处的总结、普通笔记 / 无说话人 →
+    // 原文原指令，行为零改变。仍走同一 Summarize Job 主干（ADR-001）。
+    let whole_note = scope == FloatingMenuScope::Doc;
+    let (text, meeting_minutes) = if whole_note && action == FloatingMenuAction::Summarize {
         let i18n_state = backend_copy_arc(&app);
         match note_rel
             .as_deref()
@@ -827,7 +833,7 @@ pub(crate) async fn submit_floating_menu(
     } else {
         FloatingMenuContext::default()
     };
-    let on_server = floating_on_server(&app, &state, action, text.chars().count());
+    let on_server = floating_on_server(&app, &state, action, text.chars().count(), local_only);
     #[allow(clippy::cast_possible_truncation)]
     let meta = FloatingMenuMeta {
         suggested_landing: suggested_landing(action, scope),
@@ -850,7 +856,7 @@ pub(crate) async fn submit_floating_menu(
         let progress = |done: u32, total: u32| {
             let _ = on_event.send(TranslateEvent::FloatingChunk { done, total });
         };
-        match reduce_long_input(&state, &settings, text, limit, &progress).await? {
+        match reduce_long_input(&state, &settings, text, limit, local_only, &progress).await? {
             ReduceOutcome::Text { text, dropped } => {
                 if dropped {
                     #[allow(clippy::cast_possible_truncation)]
@@ -885,7 +891,7 @@ pub(crate) async fn submit_floating_menu(
             instruction: instruction.as_deref(),
             context,
             options,
-            strict_local: settings.strict_local(),
+            local_only,
             meeting_minutes,
             glossary: &glossary,
             // 只有「按时长压缩」要本人语速（存在库里，`.luna/speaking_rate.json`）。
@@ -914,6 +920,7 @@ pub(crate) async fn submit_floating_menu(
             purpose,
             u32::try_from(limit).unwrap_or(u32::MAX),
             &excluded_memory,
+            local_only,
         )
     }) {
         memory_usage = (memory.used_ids(), memory.truncated_ids.clone());
@@ -1007,6 +1014,7 @@ async fn run_table_fill(
     source: &str,
     instruction: Option<&str>,
     options: &FloatingMenuOptionsDto,
+    local_only: bool,
     on_event: &Channel<TranslateEvent>,
 ) -> Result<(), String> {
     let instruction = instruction
@@ -1048,6 +1056,7 @@ async fn run_table_fill(
                 .map(|row| row_text(row).chars().count())
                 .max()
                 .unwrap_or(0),
+            local_only,
         ),
         sent_chars: source.chars().count() as u32,
         context_chars: 0,
@@ -1080,7 +1089,7 @@ async fn run_table_fill(
             &row_text,
             &glossary,
         );
-        match run_floating_chunk(state, kind).await? {
+        match run_floating_chunk(state, kind, local_only).await? {
             ChunkOutcome::Text(output) => values.push(fill_cell_value(&output, &header[column])),
             ChunkOutcome::Cancelled => {
                 return on_event
@@ -1122,6 +1131,7 @@ async fn reduce_long_input(
     settings: &Settings,
     text: String,
     limit: usize,
+    local_only: bool,
     progress: &(dyn Fn(u32, u32) + Send + Sync),
 ) -> Result<ReduceOutcome, String> {
     let mut chunks = super::distill::split_chunks(&text, limit);
@@ -1136,7 +1146,7 @@ async fn reduce_long_input(
     for (idx, chunk) in chunks.into_iter().enumerate() {
         #[allow(clippy::cast_possible_truncation)]
         progress(idx as u32, total);
-        match summarize_chunk(state, chunk, hint.clone()).await? {
+        match summarize_chunk(state, chunk, hint.clone(), local_only).await? {
             ChunkOutcome::Text(digest) => {
                 digests.push(format!("--- Part {} ---\n{digest}", idx + 1));
             }
@@ -1163,6 +1173,7 @@ async fn summarize_chunk(
     state: &AppState,
     chunk: String,
     instruction: Instruction,
+    local_only: bool,
 ) -> Result<ChunkOutcome, String> {
     run_floating_chunk(
         state,
@@ -1171,23 +1182,32 @@ async fn summarize_chunk(
             style: SummaryStyle::Bullets,
             instruction: Some(instruction),
         },
+        local_only,
     )
     .await
 }
 
 /// 跑一个悬浮菜单 Job 到终态、只取文本；取消一律视为失败（调用方不区分中止与故障）。
-async fn run_floating_to_text(state: &AppState, kind: JobKind) -> Result<String, String> {
-    match run_floating_chunk(state, kind).await? {
+async fn run_floating_to_text(
+    state: &AppState,
+    kind: JobKind,
+    local_only: bool,
+) -> Result<String, String> {
+    match run_floating_chunk(state, kind, local_only).await? {
         ChunkOutcome::Text(text) => Ok(text),
         ChunkOutcome::Cancelled => Err("CANCELLED".to_owned()),
     }
 }
 
 /// 跑一个悬浮菜单 Job 到终态（非流式路径共用：分段摘要、变更解释）。
-async fn run_floating_chunk(state: &AppState, kind: JobKind) -> Result<ChunkOutcome, String> {
+async fn run_floating_chunk(
+    state: &AppState,
+    kind: JobKind,
+    local_only: bool,
+) -> Result<ChunkOutcome, String> {
     let mut job = Job::new(kind, JobOrigin::FloatingMenu);
     job.priority = Priority::Interactive;
-    job.routing.local_only = state.settings_snapshot().strict_local();
+    job.routing.local_only = local_only;
     run_floating_chunk_job(state, job).await
 }
 
@@ -1245,7 +1265,9 @@ pub(crate) fn explain_change_instruction(
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn floating_menu_explain(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
+    note_rel: Option<String>,
     sentence: String,
     original: String,
     replacement: String,
@@ -1260,12 +1282,14 @@ pub(crate) async fn floating_menu_explain(
     }
     let detection = state.detector.detect(&sentence);
     let instruction = explain_change_instruction(original.trim(), replacement.trim(), &detection);
+    let current: Vec<&str> = note_rel.as_deref().into_iter().collect();
     run_floating_to_text(
         &state,
         JobKind::Refine {
             text: TextRef::Inline(sentence),
             instruction: Some(instruction),
         },
+        routed_locally_in(&state, window.label(), &current),
     )
     .await
 }
@@ -1395,14 +1419,15 @@ pub(crate) async fn run_note_ai(
     );
     #[allow(clippy::cast_possible_truncation)]
     let sent_chars = text.chars().count() as u32;
-    let on_server = floating_on_server(app, &state, action, text.chars().count());
+    let local_only = routed_locally(&state, &[note_rel]);
+    let on_server = floating_on_server(app, &state, action, text.chars().count(), local_only);
     reporter.bail_if_cancelled()?;
     let text = match strategy {
         FloatingMenuStrategy::Chunked => {
             let progress = |done: u32, total: u32| {
                 reporter.step(crate::processing_queue::ProcPhase::Distilling, done, total);
             };
-            match reduce_long_input(&state, &settings, text, limit, &progress).await? {
+            match reduce_long_input(&state, &settings, text, limit, local_only, &progress).await? {
                 ReduceOutcome::Text { text, .. } => text,
                 ReduceOutcome::Cancelled => return Err("CANCELLED".to_owned()),
             }
@@ -1430,7 +1455,7 @@ pub(crate) async fn run_note_ai(
             instruction: None,
             context: FloatingMenuContext::default(),
             options,
-            strict_local: settings.strict_local(),
+            local_only,
             meeting_minutes,
             glossary: &glossary,
             speaking_rate: None,

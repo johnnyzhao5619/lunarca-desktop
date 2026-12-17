@@ -274,6 +274,7 @@ export function FloatingMenu({
   /** 校对某处变更的解释：只发含这一处的那句话，不发整段。 */
   async function explainChange(change: DiffChange): Promise<string> {
     const outcome = await commands.floatingMenuExplain(
+      notePath,
       sentenceAround(selectedText, change.from, change.to),
       change.original,
       change.replacement,
@@ -430,7 +431,7 @@ export function FloatingMenu({
     setBackgroundOptions(options ?? NO_OPTIONS);
     void run(selectedText, action, {
       scope,
-      noteRel: scope === "doc" && action === "summarize" ? notePath : null,
+      noteRel: notePath,
       context: contextEnabled ? context : null,
       options,
     });
@@ -453,6 +454,7 @@ export function FloatingMenu({
     if (tableTask?.kind === "fill_column") {
       void run(selectedText, "table_fill_column", {
         scope,
+        noteRel: notePath,
         instruction,
         options: { ...NO_OPTIONS, table_column: tableTask.column },
       });
@@ -460,6 +462,7 @@ export function FloatingMenu({
     }
     void run(selectedText, "ask", {
       scope,
+      noteRel: notePath,
       instruction,
       context: contextEnabled ? context : null,
     });

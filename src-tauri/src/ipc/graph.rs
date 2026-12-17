@@ -452,10 +452,14 @@ async fn generate_and_apply_once(
             .to_owned();
         // **先按语言过滤再取上限**，不是先截断再过滤：反过来的话，一个中英分裂的库
         // 里前 40 条可能大半是另一种语言，过滤完只剩几条，词表就等于没注入。
+        // 词表要随正文发出去：只有限在本机的这次才带得上「只在本机处理」的笔记里的标签。
+        let tags = if state.strict_local() || vault.is_local_only(note_rel) {
+            vault.list_tags()
+        } else {
+            vault.shareable_tags()
+        };
         let vocabulary: Vec<String> = filter_vocabulary(
-            vault
-                .list_tags()
-                .map_err(vault_err)?
+            tags.map_err(vault_err)?
                 .into_iter()
                 .map(|t| t.tag)
                 .collect(),
@@ -546,7 +550,7 @@ async fn run_extract_job(
     } else {
         Priority::Background
     };
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = routed_locally(state, &[note_rel]);
 
     let mut handle = state.queue.submit(job);
     let mut final_text: Option<String> = None;
@@ -1003,7 +1007,9 @@ async fn run_rescan(
                 // 不算失败也不计入连败。
                 if !is_busy_code(code.as_str()) {
                     progress.failed += 1;
-                    consecutive_failures += 1;
+                    if fails_whole_batch(&app.state::<AppState>(), &code) {
+                        consecutive_failures += 1;
+                    }
                     // 脱敏纪律（TDD-12）：只留错误码与路径短标识，绝不含正文或 LLM 输出。
                     eprintln!(
                         "[graph-rescan] {} 生成失败：{code}",

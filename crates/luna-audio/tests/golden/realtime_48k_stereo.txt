@@ -1,3 +1,5 @@
+speech_edge started at_sample=8000
 window abs_start=8000 speech_len=24000 elapsed_samples=32000 len=160000 rms=-43.4dBFS peak=-31.8dBFS
 window abs_start=8000 speech_len=32000 elapsed_samples=19200 len=160000 rms=-42.2dBFS peak=-31.8dBFS
+speech_edge ended at_sample=40000
 levels=37

@@ -31,7 +31,9 @@ use tokio::sync::mpsc;
 
 use crate::arbiter::{MicArbiter, MicBusy, MicHolder};
 use crate::notifications::{NotificationEvent, NotificationTarget, PrivatePayload};
-use crate::voice_input::{apply_glossary_to_segments, glossary_initial_prompt, GlossaryEntry};
+use crate::voice_input::{
+    apply_glossary, apply_glossary_to_segments, glossary_initial_prompt, GlossaryEntry,
+};
 use crate::voice_input::{voice_level_payload, RawBytes};
 
 // ─── 公开状态 / 事件 ──────────────────────────────────────────────────────────
@@ -404,10 +406,90 @@ pub struct RecordingController {
     pub(crate) sound_check: Mutex<Option<Arc<AtomicBool>>>,
     /// 会议录音本人轨的混入接线（见 [`OwnTrackPart`]）。
     own_track: Mutex<Option<OwnTrackPart>>,
+    /// 会议分身的旁听口（见 [`TrackFeed`]）。
+    track_feed: Mutex<TrackFeedSlot>,
 }
 
 /// 状态转移观察者（见 [`RecordingController::state_observer`]）。
 type StateObserver = Box<dyn Fn(&RecordingState) + Send + Sync>;
+
+/// 从正在录的两轨旁听到的（TDD-18 §6.8）：只给会议分身用，不落盘、不进日志。
+#[derive(Clone, PartialEq, Eq)]
+pub enum TrackFeed {
+    /// 有人开口或说完。
+    Voice {
+        /// 对方那一轨；否则是我。
+        remote: bool,
+        /// 开口；否则是说完。
+        started: bool,
+        /// 会话内的时刻（与文字同一时钟）。
+        at: Duration,
+    },
+    /// 对方说的字：新定下来的，和还会变的尾巴（整条替换）。
+    Text {
+        /// 新定下来的片段。
+        committed: Vec<HeardSpan>,
+        /// 还会变的尾巴。
+        hypothesis: String,
+    },
+    /// 此刻听得到什么。
+    Listening(Listening),
+}
+
+/// 正文不进 `Debug`。
+impl std::fmt::Debug for TrackFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Voice {
+                remote,
+                started,
+                at,
+            } => f
+                .debug_struct("Voice")
+                .field("remote", remote)
+                .field("started", started)
+                .field("at", at)
+                .finish(),
+            Self::Text { committed, .. } => f
+                .debug_struct("Text")
+                .field("committed", &committed.len())
+                .finish_non_exhaustive(),
+            Self::Listening(listening) => listening.fmt(f),
+        }
+    }
+}
+
+/// 一段定下来的字。
+#[derive(Clone, PartialEq, Eq)]
+pub struct HeardSpan {
+    /// 会话内的起点。
+    pub start: Duration,
+    /// 会话内的终点。
+    pub end: Duration,
+    /// 正文。
+    pub text: String,
+}
+
+/// 此刻听得到什么。没在录（含暂停）全是否。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Listening {
+    /// 在录对方的声音。
+    pub remote: bool,
+    /// 对方的声音正在实时转写。
+    pub remote_text: bool,
+    /// 在录我的麦克风，且没静音。
+    pub me: bool,
+}
+
+/// 旁听口。
+type TrackListener = Arc<dyn Fn(TrackFeed) + Send + Sync>;
+
+/// 旁听口与此刻听得到什么：后挂上的也立刻知道现状。
+#[derive(Default)]
+struct TrackFeedSlot {
+    listening: Listening,
+    listener: Option<TrackListener>,
+}
 
 /// 会议录音本人轨的混入接线（TDD-18 §6.5）：当前段麦克风轨的混入源与采集时钟，以及会话的
 /// 静音位与麦克风档位。只由会话任务写（段建立时装、段收尾时卸、静音切换时改），别处只读。
@@ -446,6 +528,7 @@ impl Default for RecordingController {
             state_observer: Mutex::new(None),
             sound_check: Mutex::new(None),
             own_track: Mutex::new(None),
+            track_feed: Mutex::new(TrackFeedSlot::default()),
         }
     }
 }
@@ -522,6 +605,69 @@ impl RecordingController {
         if let Ok(mut slot) = self.own_track.lock() {
             *slot = part;
         }
+    }
+
+    /// 挂上或摘下旁听口；挂上时立刻告诉它此刻听得到什么。
+    pub fn set_track_feed(&self, listener: Option<TrackListener>) {
+        let Ok(mut slot) = self.track_feed.lock() else {
+            return;
+        };
+        slot.listener.clone_from(&listener);
+        let listening = slot.listening;
+        drop(slot);
+        if let Some(listener) = listener {
+            listener(TrackFeed::Listening(listening));
+        }
+    }
+
+    /// 没人旁听时什么都不构造。
+    fn feed_track(&self, feed: impl FnOnce() -> TrackFeed) {
+        let listener = self
+            .track_feed
+            .lock()
+            .ok()
+            .and_then(|slot| slot.listener.clone());
+        if let Some(listener) = listener {
+            listener(feed());
+        }
+    }
+
+    /// 听得到的东西变了才通知。
+    fn set_listening(&self, listening: Listening) {
+        let Ok(mut slot) = self.track_feed.lock() else {
+            return;
+        };
+        if slot.listening == listening {
+            return;
+        }
+        slot.listening = listening;
+        drop(slot);
+        self.feed_track(|| TrackFeed::Listening(listening));
+    }
+
+    fn feed_edge(&self, edge: luna_audio::SpeechEdge, remote: bool, base_elapsed_ms: u64) {
+        self.feed_track(|| TrackFeed::Voice {
+            remote,
+            started: edge.started,
+            at: Duration::from_millis(
+                base_elapsed_ms + edge.at_sample * 1000 / u64::from(TARGET_SAMPLE_RATE),
+            ),
+        });
+    }
+
+    /// 对方那一轨来字了。`segments` 已是会话时钟、已过词典；暂定尾在这里过一遍词典。
+    fn feed_text(&self, segments: &[Segment], hypothesis: &str, glossary: &[GlossaryEntry]) {
+        self.feed_track(|| TrackFeed::Text {
+            committed: segments
+                .iter()
+                .map(|s| HeardSpan {
+                    start: s.start,
+                    end: s.end,
+                    text: s.text.clone(),
+                })
+                .collect(),
+            hypothesis: apply_glossary(hypothesis, glossary),
+        });
     }
 
     fn set_own_track_muted(&self, muted: bool) {
@@ -827,6 +973,7 @@ impl RecordingController {
         inner.active = None;
         inner.state = state.clone();
         drop(inner);
+        self.set_listening(Listening::default());
         // 终态恒广播：它就是「异常结束 → 复位」要送达每一扇窗的那一条。
         self.notify_transition(&state);
     }
@@ -879,6 +1026,11 @@ impl RecordingCaptureSource {
     #[must_use]
     pub const fn uses_microphone(self) -> bool {
         matches!(self, Self::Mic | Self::Both)
+    }
+
+    /// 听得到我有没有开口：录着麦克风、且没静音。
+    const fn hears_me(self, muted: bool) -> bool {
+        self.uses_microphone() && !muted
     }
 
     /// 全部采集源（`max_track_count` 的定义域；加变体必须同步加进来，由单测钉住）。
@@ -1707,6 +1859,18 @@ impl RecordingController {
 
             // ── 内层采集循环（三臂 select：控制 / 采集事件 / ASR Partial）──────
             'inner: loop {
+                let remote_text = match options.capture_source {
+                    RecordingCaptureSource::SystemAudio => asr_handle.is_some(),
+                    RecordingCaptureSource::Both => sys_asr_handle.is_some(),
+                    RecordingCaptureSource::Mic => false,
+                };
+                let remote = options.capture_source == RecordingCaptureSource::SystemAudio
+                    || sys_audio_rx.is_some();
+                self.set_listening(Listening {
+                    remote,
+                    remote_text: remote && remote_text,
+                    me: options.capture_source.hears_me(microphone_muted),
+                });
                 tokio::select! {
                     Some(ctrl) = control_rx.recv() => {
                         match ctrl {
@@ -1976,6 +2140,11 @@ impl RecordingController {
                                 }
                             }
                             // RealtimeStream 模式不产 SpeechStarted/端点 Utterance（既有路径事件）。
+                            CaptureEvent::SpeechEdge(edge) => self.feed_edge(
+                                edge,
+                                !options.capture_source.uses_microphone(),
+                                base_elapsed_ms,
+                            ),
                             CaptureEvent::SpeechStarted
                             | CaptureEvent::Utterance { .. }
                             | CaptureEvent::Window(SpeechEvent::Utterance { .. }) => {}
@@ -2088,6 +2257,9 @@ impl RecordingController {
                                         track: Some(TRACK_REMOTE.into()),
                                     });
                                 }
+                            }
+                            CaptureEvent::SpeechEdge(edge) => {
+                                self.feed_edge(edge, true, base_elapsed_ms);
                             }
                             _ => {}
                         }
@@ -2206,10 +2378,13 @@ impl RecordingController {
                             // 主、副轨共用同一 Partial 投影出口：committed 与 hypothesis 不可拆开。
                             let (events, absolute_segments) = project_asr_partial(
                                 committed_delta,
-                                hypothesis,
+                                hypothesis.clone(),
                                 base_elapsed_ms,
                                 primary_track,
                             );
+                            if !options.capture_source.uses_microphone() {
+                                self.feed_text(&absolute_segments, &hypothesis, &options.glossary);
+                            }
                             for event in events {
                                 let _ = on_event.send(event);
                             }
@@ -2301,10 +2476,11 @@ impl RecordingController {
                             }
                             let (events, absolute_segments) = project_asr_partial(
                                 committed_delta,
-                                hypothesis,
+                                hypothesis.clone(),
                                 base_elapsed_ms,
                                 Some(TRACK_REMOTE),
                             );
+                            self.feed_text(&absolute_segments, &hypothesis, &options.glossary);
                             for event in events {
                                 let _ = on_event.send(event);
                             }
@@ -2349,6 +2525,7 @@ impl RecordingController {
             //    再停 CaptureHandle（flush writer → 真实分片区间表，保住已录音频）。
             // 本人轨混入接线先卸：暂停与收尾期间不投、不回补（TDD-18 §6.5）。
             self.set_own_track(None);
+            self.set_listening(Listening::default());
             system_guard.release();
             mic_vpio_guard.release(); // VPIO 先停（不再灌帧），再停 CaptureHandle（同平台源契约）
                                       // 启动偏差校正（§3.1-I 任务④）：停轨**前**读两轨采集主机锚点，对晚启动轨算头部
@@ -4400,6 +4577,118 @@ mod tests {
         let part = part_from_interval(&iv, 0, None, true);
         assert_eq!(part.path, "/x/a.part1.wav");
         assert_eq!(part.end_ms, 1_000);
+    }
+
+    // ── 会议分身的旁听口（TDD-18 §6.8）────────────────────────────────────────
+
+    type Fed = Arc<Mutex<Vec<TrackFeed>>>;
+
+    fn listener() -> (Fed, TrackListener) {
+        let fed = Fed::default();
+        let sink = Arc::clone(&fed);
+        (
+            fed,
+            Arc::new(move |feed| sink.lock().expect("lock").push(feed)),
+        )
+    }
+
+    const BOTH: Listening = Listening {
+        remote: true,
+        remote_text: true,
+        me: true,
+    };
+
+    /// 麦克风静音后不知道我有没有开口：会议分身的自动档据此退回。
+    #[test]
+    fn a_muted_microphone_does_not_hear_me() {
+        use RecordingCaptureSource::{Both, Mic, SystemAudio};
+        assert!(Both.hears_me(false) && Mic.hears_me(false));
+        assert!(!Both.hears_me(true) && !Mic.hears_me(true) && !SystemAudio.hears_me(false));
+    }
+
+    #[test]
+    fn attaching_late_reports_the_current_state() {
+        let ctrl = RecordingController::default();
+        ctrl.set_listening(BOTH);
+        let (fed, sink) = listener();
+        ctrl.set_track_feed(Some(sink));
+        ctrl.set_listening(BOTH);
+        ctrl.finish_active(RecordingState::idle());
+        assert_eq!(
+            *fed.lock().expect("lock"),
+            [
+                TrackFeed::Listening(BOTH),
+                TrackFeed::Listening(Listening::default())
+            ],
+            "没变不重发，录音结束就说听不到了"
+        );
+    }
+
+    #[test]
+    fn nothing_is_built_without_a_listener() {
+        let ctrl = RecordingController::default();
+        let (fed, sink) = listener();
+        ctrl.set_track_feed(Some(sink));
+        ctrl.set_track_feed(None);
+        ctrl.feed_track(|| panic!("没人旁听也构造了"));
+        assert_eq!(fed.lock().expect("lock").len(), 1);
+    }
+
+    /// 边沿与文字换到同一个会话时钟，暂停过几次都对得上；词典两处都过。
+    #[test]
+    fn edges_and_text_share_the_session_clock() {
+        let ctrl = RecordingController::default();
+        let (fed, sink) = listener();
+        ctrl.set_track_feed(Some(sink));
+        let edge = luna_audio::SpeechEdge {
+            started: true,
+            at_sample: 24_000,
+        };
+        ctrl.feed_edge(edge, true, 60_000);
+        let glossary = [GlossaryEntry {
+            term: "鲁纳卡".into(),
+            canonical: "Lunarca".into(),
+        }];
+        let (_, segments) = project_asr_partial(
+            vec![Segment {
+                id: SegmentId::new(),
+                start: Duration::from_millis(1_500),
+                end: Duration::from_millis(2_500),
+                text: "预算".into(),
+                translation: None,
+                speaker: None,
+                confidence: None,
+                words: None,
+            }],
+            String::new(),
+            60_000,
+            Some(TRACK_REMOTE),
+        );
+        ctrl.feed_text(&segments, "鲁纳卡", &glossary);
+        let fed = fed.lock().expect("lock");
+        assert_eq!(
+            fed[1..],
+            [
+                TrackFeed::Voice {
+                    remote: true,
+                    started: true,
+                    at: Duration::from_millis(61_500)
+                },
+                TrackFeed::Text {
+                    committed: vec![HeardSpan {
+                        start: Duration::from_millis(61_500),
+                        end: Duration::from_millis(62_500),
+                        text: "预算".into()
+                    }],
+                    hypothesis: "Lunarca".into()
+                }
+            ]
+        );
+        let shown = format!("{fed:?}");
+        assert!(
+            !shown.contains("预算") && !shown.contains("Lunarca"),
+            "{shown}"
+        );
     }
 
     // ── 采集源设置映射（PRD-04-052）────────────────────────────────────────────

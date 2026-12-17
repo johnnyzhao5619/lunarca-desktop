@@ -1,0 +1,32 @@
+/*
+ * 页签（`.luna-tabs`）：同一处内容的几个并排视图，组件在 `components/ui/Tabs.tsx`。
+ */
+
+.luna-tabs {
+  display: flex;
+  gap: var(--space-2);
+  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-tabs__tab {
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-block-end: var(--border-width-thick) solid transparent;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.luna-tabs__tab:hover,
+.luna-tabs__tab:focus-visible {
+  color: var(--color-text-primary);
+  outline: none;
+}
+
+.luna-tabs__tab[aria-selected="true"] {
+  border-block-end-color: var(--color-accent);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}

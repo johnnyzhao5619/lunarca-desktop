@@ -345,6 +345,9 @@ fn build_request_body(
             if let Some(budget) = options.output_budget {
                 body["max_tokens"] = budget.into();
             }
+            if let Some(temperature) = options.temperature {
+                body["temperature"] = temperature.into();
+            }
             body
         }
     }
@@ -1210,17 +1213,20 @@ mod tests {
         assert_eq!(body["stream_options"]["include_usage"], true);
         // 未要求预算时不下发 max_tokens：其余任务沿用模型默认，不擅自改变既有行为。
         assert!(body.get("max_tokens").is_none());
+        assert!(body.get("temperature").is_none());
     }
 
     #[test]
-    fn output_budget_goes_to_the_local_engine() {
+    fn output_budget_and_temperature_go_to_the_local_engine() {
         let options = JobOptions {
+            temperature: Some(0.5),
             output_budget: Some(4_096),
             ..JobOptions::default()
         };
         let local = LlmHttpConfig::local_engine(Arc::new(NoEngine), "chat");
         let body = build_request_body(&local, &[user("长文")], &options);
         assert_eq!(body["max_tokens"], 4_096);
+        assert_eq!(body["temperature"], 0.5);
     }
 
     #[test]

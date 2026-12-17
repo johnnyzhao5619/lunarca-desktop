@@ -1256,6 +1256,10 @@ impl Vault {
         let changed = format!("{prefix}{body}");
         meta.knowledge =
             Some(serde_yaml_ng::to_value(&knowledge).map_err(|_| PlanRejection::RenderFailed)?);
+        self.inherit_into(
+            &mut meta,
+            plan.evidence.iter().map(|e| e.source_path.as_str()),
+        );
         let staged =
             crate::update_luna(&changed, &meta).map_err(|_| PlanRejection::RenderFailed)?;
         meta.synth_body = Some(ContentHash::of(body_of(&staged).as_bytes()).to_string());
@@ -1470,6 +1474,45 @@ mod tests {
             result_hash: String::new(),
         };
         (dir, vault, plan, existing_id)
+    }
+
+    /// 标了「只在本机处理」的来源写进主题页：标记盖在页上，源笔记删了也还认得（ADR-042 ①）。
+    #[test]
+    fn a_topic_written_from_a_local_only_source_is_marked_itself() {
+        let (_dir, vault, plan, _) = fixture();
+        assert!(!vault.read(TARGET).unwrap().meta.local_only());
+        vault.mark_local_only(SOURCE).unwrap();
+        let plan = vault.seal_ingest_plan(plan).unwrap();
+        vault.apply_ingest_plan(&plan).unwrap();
+        assert_eq!(
+            vault.topic_maintenance_state(TARGET).unwrap(),
+            crate::TopicMaintenanceState::Ready,
+            "不算用户接管"
+        );
+        vault.delete(SOURCE, crate::DeleteMode::Permanent).unwrap();
+        assert!(vault.is_local_only(TARGET));
+
+        let (_dir, vault, _, _) = fixture();
+        vault.mark_local_only(SOURCE).unwrap();
+        let source_hash = vault.body_fingerprint(SOURCE).unwrap();
+        let source = [ClaimSource {
+            path: SOURCE,
+            title: "会议",
+            source_hash: &source_hash,
+            locator: locator(),
+            complete_input: true,
+        }];
+        let claim = NewClaim {
+            id: Uuid::now_v7(),
+            text: "原型已完成",
+            kind: ClaimKind::Synthesis,
+            sources: &source,
+        };
+        let scope = TopicScope::from_tag("项目");
+        let content = vault
+            .scoped_topic_content("Knowledge/新.md", Some("项目"), scope, &[claim])
+            .unwrap();
+        assert!(crate::content_local_only(&content));
     }
 
     #[test]

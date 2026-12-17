@@ -112,15 +112,27 @@
   min-inline-size: 0;
 }
 
+/* 放不下「标签 + 几根柱子」时整块收起，不留半个字。 */
+.luna-rec-hud .luna-hud-header-lane {
+  container: rec-hud-lane / inline-size;
+}
+
+@container rec-hud-lane (max-width: 56px) {
+  .luna-rec-hud__meters {
+    visibility: hidden;
+  }
+}
+
 .luna-rec-hud__meters .luna-rec-hud__meter {
-  block-size: var(--hud-meter-size-5);
+  flex: 0 0 var(--hud-meter-size-5);
 }
 
 .luna-rec-hud__meter-label {
   flex: 0 0 auto;
   align-self: center;
-  min-inline-size: var(--space-6);
+  min-inline-size: 2.5em;
   font-size: var(--font-size-xs);
+  line-height: 1;
   color: var(--color-text-secondary);
   white-space: nowrap;
 }

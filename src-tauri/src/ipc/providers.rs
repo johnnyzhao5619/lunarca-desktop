@@ -360,6 +360,12 @@ impl AppState {
         let root = self.models_root(app);
         let default_path = whisper_model_path_from_settings_and_root(&settings, &root);
         let batch_path = whisper_model_path_for_assignment(&settings, &root, "batch_asr")
+            // 平时交给服务端转写、这一次必须在本机：用装着的那份兜底权重。
+            .or_else(|| {
+                slot_points_to_service(&settings, "batch_asr")
+                    .then(|| crate::model_store::fallback_asr_weight(&root))
+                    .flatten()
+            })
             .ok_or_else(|| asr_model_missing_message(self.copy()))?;
         if !batch_path.is_file() {
             return Err(asr_model_missing_message(self.copy()));

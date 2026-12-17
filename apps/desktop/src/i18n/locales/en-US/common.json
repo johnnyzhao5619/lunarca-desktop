@@ -31,7 +31,7 @@
   "failure": {
     "MODEL_INSTALL_BLOCKED_RELOCATION": "Model storage is being moved; install after it finishes.",
     "MODEL_MISSING": "The required model is not installed — install it under Settings › Local models, or switch the default model",
-    "PROVIDER_UNAVAILABLE": "The local inference engine is not ready — check its status on the Local models page",
+    "PROVIDER_UNAVAILABLE": "Can't reach the AI service. Check your network. If you use a local model, check the engine in Settings › AI services.",
     "TIMEOUT": "Generation timed out, please retry",
     "UPSTREAM": "The AI engine returned an error. Please retry.",
     "SERVER_SIDE_FAILURE": "The server’s compute is unavailable right now (not your network or credential). Retry shortly, or switch to an on-device model.",
@@ -39,7 +39,8 @@
     "EMPTY_AFTER_THINKING": "The model the server picked returned only its reasoning, with no answer. Retrying selects a model again and usually succeeds; if it keeps happening, ask your administrator to adjust the models for this service tier.",
     "INPUT_TOO_LONG": "The content is longer than the model can process at once, so retrying as-is won't help. Shorten it and try again.",
     "RESOURCE_EXHAUSTED": "The device does not have enough available resources. Close other model tasks or select a smaller model.",
-    "STRICT_LOCAL_BLOCKED": "Blocked by strict local mode",
+    "STRICT_LOCAL_BLOCKED": "This can only run on this device, so it wasn't sent to the server: strict local mode is on, or the note is marked “on this device only”.",
+    "NOTE_LOCAL_ONLY": "The selected note is marked “on this device only”. The server writes this answer, so the note wasn't used.",
     "INVALID_INPUT": "The server’s compute did not accept this request. If the content is long, shorten it and retry; if it keeps happening, ask your administrator to check the models for this capability.",
     "PERMISSION_DENIED": "The required system permission has not been granted.",
     "SIGN_IN_REQUIRED": "You are not signed in, or your sign-in expired, so the server did not accept this request. Sign in again on the Account page, then retry.",

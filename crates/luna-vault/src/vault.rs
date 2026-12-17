@@ -1506,6 +1506,10 @@ impl Vault {
             },
         };
         meta.note_type = crate::frontmatter::NoteType::Note;
+        // 来源只在本机处理，派生的这一篇也是；盖在文件上，源笔记删了也还认得（ADR-042 ①）。
+        if self.is_local_only(source_rel) {
+            meta.compute_raw = Some(crate::frontmatter::COMPUTE_LOCAL.to_owned());
+        }
         meta.distill_source = Some(source_rel.to_owned());
         meta.distill_src = Some(source_hash.as_str().to_owned());
         // 模板与整理稿开关必须在**第一趟渲染之前**设入：下面 `staged` 的渲染结果要
@@ -1671,6 +1675,8 @@ impl Vault {
             ),
             ..LunaMeta::default()
         };
+        let sources = claims.iter().flat_map(|claim| claim.sources.iter());
+        self.inherit_into(&mut meta, sources.map(|source| source.path));
         let content = Self::render_topic_content(&body, &mut meta)?;
         crate::validate_topic_document(&content)
             .map_err(|error| VaultError::InvalidReplace(error.to_string()))?;
@@ -3759,6 +3765,7 @@ impl Vault {
         let owned = self
             .owned_assets_for_delete(rel, is_dir)
             .unwrap_or_default();
+        self.keep_memory_local_without(&normalize_rel(rel))?;
         let owner = self.remove_entry(rel, &abs, is_dir, mode, None)?;
         // 附件随笔记走，并**认领同一条归属**：回收站里只出现"这篇笔记"一行，还原它时
         // 附件一起回来。删除失败的那一个只是留下一个孤儿（与本条落地前的状态一样），
@@ -4363,6 +4370,12 @@ impl Vault {
         self.index.list_tags()
     }
 
+    /// 可以离开本机的标签词表：只在「只在本机处理」的笔记上出现过的不算（ADR-042 ①）。
+    pub fn shareable_tags(&self) -> Result<Vec<TagCount>> {
+        self.index
+            .list_tags_outside(&self.index.local_only_paths()?)
+    }
+
     /// 标签浏览器的层级去重摘要（PRD-06-033）。
     pub fn tag_summaries(&self) -> Result<Vec<TagSummary>> {
         self.index.tag_summaries()
@@ -4464,6 +4477,32 @@ impl Vault {
         self.index.reusable_vectors(rel, identity)
     }
 
+    /// 这篇不送去这个向量空间：空间在服务端而笔记只在本机处理（ADR-042 ①）。
+    /// 加标记之前留下的旧向量一并删掉——去掉标记后它就是「还没有向量」，照常补建。
+    pub fn withhold_embedding(
+        &self,
+        rel: &str,
+        identity: &crate::index::EmbeddingIndexIdentity,
+    ) -> Result<bool> {
+        let withheld = identity.off_device() && self.is_local_only(rel);
+        if withheld {
+            self.index.delete_embeddings(rel)?;
+        }
+        Ok(withheld)
+    }
+
+    /// 某个向量空间不该收的笔记（空间在本机时没有）。
+    fn withheld_from(
+        &self,
+        identity: &crate::index::EmbeddingIndexIdentity,
+    ) -> Result<std::collections::HashSet<String>> {
+        if identity.off_device() {
+            self.index.local_only_paths()
+        } else {
+            Ok(std::collections::HashSet::new())
+        }
+    }
+
     /// 建内存矩阵：读出指定模型的全部向量（切库/换模型后由调用方重建，ADR-025）。
     pub fn vector_matrix(
         &self,
@@ -4471,11 +4510,12 @@ impl Vault {
     ) -> Result<crate::semantic::VectorMatrix> {
         // 排除之前已嵌入的向量仍在库里；不滤掉的话，语义检索与「可能重复」还会把它们找出来（V4a）。
         let excluded = self.exclusions();
+        let withheld = self.withheld_from(identity)?;
         let entries = self
             .index
             .all_embeddings(identity)?
             .into_iter()
-            .filter(|(_, path)| !excluded.covers(path))
+            .filter(|(_, path)| !excluded.covers(path) && !withheld.contains(path))
             .map(|(row, path)| {
                 (
                     crate::semantic::VectorRow {
@@ -4527,9 +4567,11 @@ impl Vault {
     ) -> Result<EmbedScan> {
         let mut scan = EmbedScan::default();
         let excluded = self.exclusions();
+        let withheld = self.withheld_from(identity)?;
         for rel in self.walk_markdown()? {
-            if excluded.covers(&rel) {
-                continue; // 排除路径（V4a）不进语义索引，也不算「待嵌入」。
+            // 排除路径（V4a）与送不出去的笔记不进语义索引，也不算「待嵌入」。
+            if excluded.covers(&rel) || withheld.contains(&rel) {
+                continue;
             }
             let Ok(chunks) = self.chunks_of(&rel, policy) else {
                 continue;
@@ -5124,6 +5166,113 @@ impl Vault {
         Ok(results)
     }
 
+    /// 可以离开本机的记忆条目：记忆页、条目自己或条目出处标了「只在本机处理」的不算（ADR-042 ①）。
+    pub fn shareable_memory_items(&self) -> Result<Vec<crate::memory::MemoryRow>> {
+        let kept = self.index.local_only_paths()?;
+        if self
+            .index
+            .memory_pages()?
+            .first()
+            .is_some_and(|page| kept.contains(page))
+        {
+            return Ok(Vec::new());
+        }
+        let mut rows = self.memory_items()?;
+        rows.retain(|row| {
+            !row.local_only
+                && !row
+                    .source_path
+                    .as_ref()
+                    .is_some_and(|source| kept.contains(source))
+        });
+        Ok(rows)
+    }
+
+    /// 内容不得离开本机的笔记：标了的，加上由它派生的（ADR-042 ①）。
+    pub fn local_only_paths(&self) -> Result<std::collections::HashSet<String>> {
+        self.index.local_only_paths()
+    }
+
+    /// 这一篇的内容只能在本机处理吗。原文说了算，索引补上派生关系；哪一样查不到都按是处理。
+    #[must_use]
+    pub fn is_local_only(&self, rel: &str) -> bool {
+        self.marked_on_disk(rel)
+            || self
+                .index
+                .local_only_paths()
+                .map_or(true, |paths| paths.contains(rel))
+            || self.holds_local_memory(rel).unwrap_or(true)
+    }
+
+    /// 这一篇是生效的记忆页，且有条目只能在本机处理：逐条取用时各算各的，整页交出去就一起算。
+    fn holds_local_memory(&self, rel: &str) -> Result<bool> {
+        Ok(self
+            .index
+            .memory_pages()?
+            .first()
+            .is_some_and(|page| page == rel)
+            && self.shareable_memory_items()?.len() < self.memory_items()?.len())
+    }
+
+    /// 由 `sources` 生成的 `target` 一并只在本机处理：任一来源是，就把标记盖在它的文件上
+    /// （链接看不出派生关系的产物靠这个，ADR-042 ①）。返回改写后的全文，`None` = 没改。
+    pub fn inherit_local_only(&self, target: &str, sources: &[&str]) -> Result<Option<String>> {
+        if !sources.iter().any(|source| self.is_local_only(source)) {
+            return Ok(None);
+        }
+        self.mark_local_only(target)
+    }
+
+    /// 同 [`Self::inherit_local_only`]，用在还没落盘的内容上。
+    pub(crate) fn inherit_into<'a>(
+        &self,
+        meta: &mut LunaMeta,
+        mut sources: impl Iterator<Item = &'a str>,
+    ) {
+        if !meta.local_only() && sources.any(|source| self.is_local_only(source)) {
+            meta.compute_raw = Some(crate::frontmatter::COMPUTE_LOCAL.to_owned());
+        }
+    }
+
+    /// 在这一篇上写「只在本机处理」。返回改写后的全文，`None` = 本来就有。
+    pub fn mark_local_only(&self, rel: &str) -> Result<Option<String>> {
+        self.rewrite_luna(rel, |meta| {
+            let changed = !meta.local_only();
+            if changed {
+                meta.compute_raw = Some(crate::frontmatter::COMPUTE_LOCAL.to_owned());
+            }
+            changed
+        })
+    }
+
+    /// `rel`（一篇或一个文件夹）要删了：先给出处在其中、只在本机处理的记忆条目盖上标记，
+    /// 出处没了也还认得。盖不上就不删。
+    fn keep_memory_local_without(&self, rel: &str) -> Result<()> {
+        let inside = format!("{rel}/");
+        let mut gone = self.index.local_only_paths()?;
+        gone.retain(|path| path == rel || path.starts_with(&inside));
+        let Some(page) = self.index.memory_pages()?.into_iter().next() else {
+            return Ok(());
+        };
+        if gone.is_empty() || page == rel || page.starts_with(&inside) {
+            return Ok(());
+        }
+        let marked = crate::memory::mark_local_only(&page, &self.read(&page)?.content, |item| {
+            item.source_path
+                .as_ref()
+                .is_some_and(|source| gone.contains(source))
+        });
+        match marked {
+            Some(next) => self.write(&page, &next),
+            None => Ok(()),
+        }
+    }
+
+    fn marked_on_disk(&self, rel: &str) -> bool {
+        self.read_note_text(rel)
+            .map_or(true, |content| crate::content_local_only(&content))
+    }
+
     /// 库内检索（PRD-16 §3.2）：一个自然语言问题 → 若干带锚的摘录。
     ///
     /// 编排三步（判定全在 [`crate::retrieve`] 纯函数里，本函数只做 IO 与串联）：
@@ -5136,6 +5285,21 @@ impl Vault {
         if terms.is_empty() {
             return Ok(Retrieval::default());
         }
+        let mut local_only = self.index.local_only_paths()?;
+        let named_local_only = options.skip_local_only
+            && options.scope.iter().any(|entry| {
+                matches!(entry, crate::retrieve::RetrieveScope::Note(path)
+                    if local_only.contains(path) || self.marked_on_disk(path))
+            });
+        // 会离开本机时当作被点名剔除：关键词、地图展开、语义三路本来就都认这份清单。
+        let mut narrowed;
+        let options = if options.skip_local_only {
+            narrowed = options.clone();
+            narrowed.excluded.extend(local_only.iter().cloned());
+            &narrowed
+        } else {
+            options
+        };
 
         // ① 候选并集：每个探测词一次索引查询，去重后封顶。
         let mut seen = std::collections::HashSet::new();
@@ -5311,8 +5475,13 @@ impl Vault {
 
         let mut memory_ids = Vec::new();
         if options.memory && options.scope.is_empty() {
-            if let Some((passage, ids)) = self.memory_passage(&terms.score, &stats, options)? {
+            if let Some((passage, ids, from_local_only)) =
+                self.memory_passage(&terms.score, &stats, options, &local_only)?
+            {
                 scanned += 1;
+                if from_local_only {
+                    local_only.insert(passage.path.clone());
+                }
                 passages.push(passage);
                 memory_ids = ids;
             }
@@ -5340,6 +5509,16 @@ impl Vault {
             }
         }
 
+        // 索引可能落后于刚改过的文件：标记以此刻磁盘上的原文为准。
+        for passage in &passages {
+            if !local_only.contains(&passage.path) && self.marked_on_disk(&passage.path) {
+                local_only.insert(passage.path.clone());
+            }
+        }
+        if options.skip_local_only {
+            passages.retain(|passage| !local_only.contains(&passage.path));
+        }
+
         let packed = pack_passages(self.drop_superseded_material(passages), options);
         // 记忆那一条被装箱挤掉了，就没有哪条「人与项目」真的发出去（记忆摘录恒落在生效页上）。
         if !memory_ids.is_empty() {
@@ -5352,6 +5531,8 @@ impl Vault {
             }
         }
         Ok(Retrieval {
+            local_only: packed.iter().any(|p| local_only.contains(&p.path)),
+            named_local_only,
             passages: self.mark_claim_notices(packed, &options.claim_notices),
             scanned,
             truncated,
@@ -5516,7 +5697,8 @@ impl Vault {
         terms: &[String],
         stats: &crate::retrieve::TermStats,
         options: &RetrieveOptions,
-    ) -> Result<Option<(crate::retrieve::Passage, Vec<String>)>> {
+        local_only: &std::collections::HashSet<String>,
+    ) -> Result<Option<(crate::retrieve::Passage, Vec<String>, bool)>> {
         let Some(rel) = self.index.memory_pages()?.into_iter().next() else {
             return Ok(None);
         };
@@ -5527,10 +5709,18 @@ impl Vault {
             return Ok(None);
         };
         let page = crate::memory::parse_memory_page(&rel, &doc.content);
+        let from_local_only = |item: &crate::memory::MemoryItem| {
+            item.local_only
+                || item
+                    .source_path
+                    .as_ref()
+                    .is_some_and(|source| local_only.contains(source))
+        };
         let mut hits: Vec<(f64, &crate::memory::MemoryItem)> = page
             .items
             .iter()
             .filter(|item| item.section == crate::memory::MemorySection::People)
+            .filter(|item| !(options.skip_local_only && from_local_only(item)))
             .filter_map(|item| {
                 crate::retrieve::score_note_with(
                     &rel,
@@ -5568,6 +5758,7 @@ impl Vault {
         Ok(Some((
             passage,
             hits.iter().map(|(_, item)| item.id.clone()).collect(),
+            hits.iter().any(|(_, item)| from_local_only(item)),
         )))
     }
 
@@ -9177,6 +9368,38 @@ mod tests {
         assert_eq!(hybrid.scanned, keyword_only.scanned + 1);
     }
 
+    /// 命中的是一整片，摘录就得给那一片：只给片头两行时，答案在后面几段的问题全答不出。
+    #[test]
+    fn a_semantic_hit_shows_the_whole_chunk_it_matched() {
+        use crate::semantic::SemanticHit;
+        let (_dir, v) = open_vault();
+        let target = seed_note(
+            &v,
+            "Notes/数据迁移",
+            NoteType::Note,
+            "# 数据迁移\n\n分三步走。\n\n停机四十分钟。\n\n条码对不上的货品进待处理清单。",
+        );
+        let found = v
+            .retrieve(
+                "What happens to items whose barcodes do not match?",
+                &RetrieveOptions {
+                    semantic: vec![SemanticHit {
+                        path: target,
+                        chunk_seq: 0,
+                        line_start: 6,
+                        score: 0.6,
+                    }],
+                    ..RetrieveOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            found.passages[0].text.contains("待处理清单"),
+            "{:?}",
+            found.passages[0].text
+        );
+    }
+
     /// **降级路径与批次 1 的纯内核逐字节一致**：`semantic` 为空时融合必须整段短路。
     ///
     /// 缺模型 / 用户关掉语义 / 矩阵还没建好都会走这条路。PRD-16-029 承诺的是"界面零变化"，
@@ -9508,6 +9731,58 @@ mod tests {
         assert!(after.pending.is_empty());
         assert_eq!(after.fresh, 1);
         assert_eq!(after.fresh_chunks, chunks.len() as u32);
+    }
+
+    #[test]
+    fn a_local_only_note_is_not_embedded_off_device() {
+        let (_dir, v) = open_vault();
+        let body = "一段足够长的内容用于嵌入测试。";
+        let rel = seed_note(&v, "Notes/甲", NoteType::Note, body);
+        let server = embedding_identity("bge-m3", "server:host:bge-m3", 2);
+        let device = embedding_identity("bge-m3", "sha256:one", 2);
+        let policy = crate::BGE_M3_CHUNK_POLICY;
+        let chunks = v.chunks_of(&rel, policy).unwrap();
+        v.put_embeddings(&rel, &server, &chunks, &[vec![1.0, 0.0]])
+            .unwrap();
+        let plain = v.read(&rel).unwrap().content;
+
+        // 加上标记：旧向量立刻不参与查询，也不算待嵌入；轮到它时旧向量删掉。
+        v.write(
+            &rel,
+            &plain.replace("  schema: 1\n", "  schema: 1\n  compute: local\n"),
+        )
+        .unwrap();
+        assert!(v.vector_matrix(&server).unwrap().is_empty());
+        assert!(v.embed_scan(&server, policy).unwrap().pending.is_empty());
+        assert!(v.withhold_embedding(&rel, &server).unwrap());
+        assert!(!v.has_embeddings_with_digest_prefix("server:").unwrap());
+
+        // 在本机算的空间照常收它。
+        assert!(!v.withhold_embedding(&rel, &device).unwrap());
+        assert_eq!(
+            v.embed_scan(&device, policy).unwrap().pending,
+            std::slice::from_ref(&rel)
+        );
+
+        // 去掉标记后会补建。
+        v.write(&rel, &plain).unwrap();
+        assert!(!v.withhold_embedding(&rel, &server).unwrap());
+        assert_eq!(v.embed_scan(&server, policy).unwrap().pending, [rel]);
+    }
+
+    #[test]
+    fn tags_found_only_on_local_only_notes_are_not_shareable() {
+        let (_dir, v) = open_vault();
+        v.write("a.md", "---\ntags: [共用]\n---\n甲").unwrap();
+        v.write(
+            "b.md",
+            "---\ntags: [共用, 保密项目]\nluna:\n  compute: local\n---\n乙",
+        )
+        .unwrap();
+        let names =
+            |tags: Vec<TagCount>| -> Vec<String> { tags.into_iter().map(|t| t.tag).collect() };
+        assert_eq!(names(v.shareable_tags().unwrap()), ["共用"]);
+        assert_eq!(v.list_tags().unwrap().len(), 2);
     }
 
     /// 向量 BLOB 往返无损，且矩阵按模型隔离（换模型后旧向量绝不混进来）。
@@ -15256,6 +15531,164 @@ luna:
         let hit = v.retrieve(question, &excluded).unwrap();
         assert!(hit.passages.iter().all(|p| p.path != "关于我.md"));
         assert!(hit.memory_ids.is_empty());
+    }
+
+    const LOCAL_NOTE: &str = "---\nluna:\n  compute: local\n---\n北极星项目的预算是 120 万。\n";
+
+    /// ADR-042 ①：标了的笔记，正文、标题、图谱展开、语义命中、记忆条目都不进会离开本机的结果。
+    #[test]
+    fn a_local_only_note_never_enters_an_off_device_retrieval() {
+        let (_dir, v) = open_vault();
+        v.write("项目/密约.md", LOCAL_NOTE).unwrap();
+        v.write("项目/公开.md", "北极星项目的预算会议在周三。\n")
+            .unwrap();
+        let semantic = |path: &str| crate::semantic::SemanticHit {
+            path: path.into(),
+            chunk_seq: 0,
+            line_start: 5,
+            score: 0.9,
+        };
+        let here = RetrieveOptions {
+            semantic: vec![semantic("项目/密约.md"), semantic("项目/公开.md")],
+            ..RetrieveOptions::default()
+        };
+        let away = RetrieveOptions {
+            skip_local_only: true,
+            ..here.clone()
+        };
+        let question = "北极星项目的预算是多少";
+        let paths = |r: &Retrieval| {
+            r.passages
+                .iter()
+                .map(|p| p.path.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let hit = v.retrieve(question, &here).unwrap();
+        assert!(paths(&hit).contains(&"项目/密约.md".to_owned()));
+        assert!(hit.local_only, "用了标了的笔记，这次任务只能在本机");
+
+        let hit = v.retrieve(question, &away).unwrap();
+        assert_eq!(paths(&hit), ["项目/公开.md"]);
+        assert!(!hit.local_only && !hit.named_local_only);
+
+        // 直接点名也当作查不到，但说得出原因。
+        let named = RetrieveOptions {
+            scope: vec![crate::retrieve::RetrieveScope::Note("项目/密约.md".into())],
+            ..away.clone()
+        };
+        let hit = v.retrieve(question, &named).unwrap();
+        assert!(hit.passages.is_empty() && hit.named_local_only);
+
+        // 索引还没跟上磁盘：以原文为准。
+        std::fs::write(v.root().join("项目/公开.md"), LOCAL_NOTE).unwrap();
+        assert!(v.retrieve(question, &away).unwrap().passages.is_empty());
+    }
+
+    /// 记忆条目出处是标了的笔记：不随会离开本机的检索带走；标记去掉后恢复。
+    #[test]
+    fn a_memory_item_from_a_local_only_note_stays_home() {
+        let (_dir, v) = open_vault();
+        v.write("对话.md", LOCAL_NOTE).unwrap();
+        v.write(
+            "关于我.md",
+            "---\nluna:\n  memory: true\n---\n## 人与项目\n- 北极星周会在周三\n<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ad -->\n- 北极星预算瞒着老王（[对话](对话.md)<!-- luna:quote x -->）\n<!-- /luna:claim -->\n",
+        )
+        .unwrap();
+        let ask = |skip_local_only| {
+            v.retrieve(
+                "北极星预算",
+                &RetrieveOptions {
+                    memory: true,
+                    skip_local_only,
+                    excluded: vec!["对话.md".into()],
+                    ..RetrieveOptions::default()
+                },
+            )
+            .unwrap()
+        };
+        let here = ask(false);
+        assert!(here.local_only && here.passages[0].text.contains("瞒着老王"));
+        let away = ask(true);
+        assert!(!away.local_only);
+        assert_eq!(away.passages.len(), 1, "{:?}", away.passages);
+        assert_eq!(away.passages[0].text, "- 北极星周会在周三");
+        assert_eq!(v.memory_items().unwrap().len(), 2);
+        assert_eq!(v.shareable_memory_items().unwrap().len(), 1);
+    }
+
+    /// 出处删掉之后还认得：删一篇、删整个文件夹都先把标记盖到条目上，重建索引也不丢；
+    /// 出处没标的条目照旧能带走。
+    #[test]
+    fn a_memory_item_stays_home_after_its_local_only_source_is_deleted() {
+        const PAGE: &str = "---\nluna:\n  memory: true\n---\n## 人与项目\n<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ad -->\n- 北极星预算瞒着老王（[密](对话/密.md)<!-- luna:quote x -->）\n<!-- /luna:claim -->\n<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ae -->\n- 北极星周会在周三（[明](对话/明.md)<!-- luna:quote x -->）\n<!-- /luna:claim -->\n";
+        for gone in [&["对话/密.md", "对话/明.md"][..], &["对话"][..]] {
+            let (dir, v) = open_vault();
+            v.write("对话/密.md", LOCAL_NOTE).unwrap();
+            v.write("对话/明.md", "周会\n").unwrap();
+            v.write("关于我.md", PAGE).unwrap();
+            for rel in gone {
+                v.delete(rel, DeleteMode::Permanent).unwrap();
+            }
+            let check = |v: &Vault| {
+                let away = v.shareable_memory_items().unwrap();
+                assert_eq!(v.memory_items().unwrap().len(), 2, "{gone:?}");
+                assert_eq!(away.len(), 1, "{gone:?}");
+                assert_eq!(away[0].text, "北极星周会在周三");
+                let found = v
+                    .retrieve(
+                        "北极星预算",
+                        &RetrieveOptions {
+                            memory: true,
+                            skip_local_only: true,
+                            ..RetrieveOptions::default()
+                        },
+                    )
+                    .unwrap();
+                assert!(
+                    found.passages.iter().all(|p| !p.text.contains("老王")),
+                    "{:?}",
+                    found.passages
+                );
+                assert!(v.is_local_only("关于我.md"), "整页交出去时也算");
+            };
+            check(&v);
+            drop(v);
+            std::fs::remove_dir_all(dir.path().join(".luna")).unwrap();
+            let v = Vault::open(dir.path()).unwrap();
+            v.scan().unwrap();
+            check(&v);
+        }
+    }
+
+    /// 派生内容跟着走：先整理后加的标记按指针算，去掉即恢复；标了之后才整理的，标记盖在文件上。
+    #[test]
+    fn notes_derived_from_a_local_only_note_count_as_local_only() {
+        let (_dir, v) = open_vault();
+        let distill = || {
+            v.write_distilled("会议.md", "纪要.md", "预算 120 万", "meeting", false, None)
+                .unwrap();
+        };
+        v.write("会议.md", "预算 120 万\n").unwrap();
+        distill();
+        v.mark_local_only("会议.md").unwrap();
+        v.write("别的.md", "无关\n").unwrap();
+        assert!(v.is_local_only("会议.md") && v.is_local_only("纪要.md"));
+        assert!(!v.is_local_only("别的.md"));
+        assert!(v.is_local_only("不存在.md"), "读不到不放行");
+
+        let plain = v
+            .read("会议.md")
+            .unwrap()
+            .content
+            .replace("  compute: local\n", "");
+        v.write("会议.md", &plain).unwrap();
+        assert!(!v.is_local_only("会议.md") && !v.is_local_only("纪要.md"));
+
+        v.mark_local_only("会议.md").unwrap();
+        distill();
+        v.write("会议.md", &plain).unwrap();
+        assert!(v.is_local_only("纪要.md"), "内容出自标了的那一版");
     }
 
     /// 记忆页三处豁免之二：体检不把它报成孤儿 / 空页，也不数进「还没有标签」。

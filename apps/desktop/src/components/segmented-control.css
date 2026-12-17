@@ -42,12 +42,12 @@
   transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.luna-segmented-control__item:hover:not(:disabled) {
+.luna-segmented-control__item:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--color-text-primary);
 }
 
 /* 不可选的一项：置灰，原因写在悬停说明里。 */
-.luna-segmented-control__item:disabled {
+.luna-segmented-control__item:is(:disabled, [aria-disabled="true"]) {
   color: var(--color-text-muted);
   cursor: not-allowed;
 }

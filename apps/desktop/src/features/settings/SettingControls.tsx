@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useSettingDraft } from "./use-setting-draft";
 import { cssVariables } from "../../lib/css-variables";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { useTranslation } from "react-i18next";
 import {
@@ -94,83 +95,6 @@ function useOptionLabel(spec: SettingSpecDto) {
   };
 }
 
-/**
- * 分段控件：少量短选项并排常显，当前档一眼可见（ARIA radiogroup：方向键换档、Home/End 到两端）。
- * 与下拉是**同一个契约的两种形态**——选哪一种由注册表 `control.style` 声明（`SelectStyle`），
- * 前端不按文案长度猜：同一项的中英文标签长度不同，按字数猜会让同一个设置在两种语言下
- * 长成两种控件。
- */
-function SegmentedControl({
-  spec,
-  setValue,
-  options,
-  invalid,
-}: ControlProps & { options: string[] }) {
-  const { t } = useTranslation("settings");
-  const label = useOptionLabel(spec);
-  const current = strValue(spec);
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex: number;
-    switch (event.key) {
-      case "ArrowRight":
-      case "ArrowDown":
-        nextIndex = (index + 1) % options.length;
-        break;
-      case "ArrowLeft":
-      case "ArrowUp":
-        nextIndex = (index - 1 + options.length) % options.length;
-        break;
-      case "Home":
-        nextIndex = 0;
-        break;
-      case "End":
-        nextIndex = options.length - 1;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    const nextOption = options[nextIndex];
-    if (nextOption === undefined) return;
-    void setValue(spec.key, { kind: "str", value: nextOption });
-    const radios = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-      '[role="radio"]',
-    );
-    radios?.[nextIndex]?.focus();
-  };
-
-  return (
-    <div
-      className="luna-segmented-control"
-      role="radiogroup"
-      aria-label={t(spec.i18n_key)}
-      aria-invalid={invalid}
-    >
-      {options.map((option, index) => {
-        const selected = option === current;
-        return (
-          <button
-            key={option}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            tabIndex={selected ? 0 : -1}
-            className="luna-segmented-control__item"
-            data-active={selected}
-            onClick={() => {
-              void setValue(spec.key, { kind: "str", value: option });
-            }}
-            onKeyDown={(event) => handleKeyDown(event, index)}
-          >
-            {label(option)}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 function SelectControl({
   spec,
   setValue,
@@ -182,8 +106,18 @@ function SelectControl({
   const label = useOptionLabel(spec);
   const current = strValue(spec);
 
+  // 分段与下拉是同一个契约的两种形态，选哪种由注册表 `control.style` 声明（`SelectStyle`）：
+  // 中英文标签长度不同，按字数猜会让同一项在两种语言下长成两种控件。
   if (style === "segmented") {
-    return <SegmentedControl spec={spec} setValue={setValue} options={options} invalid={invalid} />;
+    return (
+      <SegmentedControl
+        label={t(spec.i18n_key)}
+        value={current}
+        options={options.map((option) => ({ value: option, label: label(option) }))}
+        invalid={invalid}
+        onChange={(value) => void setValue(spec.key, { kind: "str", value })}
+      />
+    );
   }
 
   return (
@@ -246,7 +180,7 @@ function NumberControl({
 
   if (style === "slider") {
     return (
-      <div className="luna-settings-number" data-style="slider">
+      <div className="luna-settings-number">
         <input
           type="range"
           aria-label={t(spec.i18n_key)}
@@ -283,11 +217,11 @@ function NumberControl({
   }
 
   return (
-    <div className="luna-settings-number" data-style="stepper">
+    <div className="luna-number-stepper">
       <input
         type="number"
         aria-label={t(spec.i18n_key)}
-        className="luna-settings-field__input"
+        className="luna-number-stepper__input"
         min={min}
         max={max}
         step={step}
@@ -310,7 +244,7 @@ function NumberControl({
           }
         }}
       />
-      {unitLabel ? <span className="luna-settings-number__unit">{unitLabel}</span> : null}
+      {unitLabel ? <span className="luna-number-stepper__unit">{unitLabel}</span> : null}
     </div>
   );
 }
@@ -335,11 +269,11 @@ function DecimalControl({
   const current = strValue(spec);
   const { draft, setDraft, adopt, version } = useSettingDraft(current);
   return (
-    <div className="luna-settings-number" data-style="stepper">
+    <div className="luna-number-stepper">
       <input
         type="number"
         aria-label={t(spec.i18n_key)}
-        className="luna-settings-field__input"
+        className="luna-number-stepper__input"
         min={min ?? undefined}
         max={max ?? undefined}
         step={step ?? undefined}
@@ -361,7 +295,7 @@ function DecimalControl({
           }
         }}
       />
-      {unitLabel ? <span className="luna-settings-number__unit">{unitLabel}</span> : null}
+      {unitLabel ? <span className="luna-number-stepper__unit">{unitLabel}</span> : null}
     </div>
   );
 }

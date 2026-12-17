@@ -576,7 +576,7 @@ pub(crate) async fn creator_distribute(
         .map_or(CLIP_MAX_MS, |secs| u64::from(secs) * 1000)
         .max(CLIP_MIN_MS);
 
-    let (body, source_label) = match (&source, kind) {
+    let (body, source_label, source_rel) = match (&source, kind) {
         (DistributionSourceDto::Script, DistributionKindDto::Shorts) => {
             return Err(coded_error(
                 &app,
@@ -588,7 +588,7 @@ pub(crate) async fn creator_distribute(
             let script_rel =
                 super::creator::project_child_rel(&home, copy, "creator-note-script", "脚本");
             let state = app.state::<AppState>();
-            let script = state.with_vault(window.label(), |vault| {
+            let (path, script) = state.with_vault(window.label(), |vault| {
                 let path = vault
                     .project_script(&home, &script_rel)
                     .map_err(vault_err)?
@@ -599,7 +599,8 @@ pub(crate) async fn creator_distribute(
                             "creator-distribute-no-script",
                         )
                     })?;
-                vault.read(&path).map(|doc| doc.content).map_err(vault_err)
+                let content = vault.read(&path).map_err(vault_err)?.content;
+                Ok((path, content))
             })?;
             let text = luna_vault::frontmatter::body_of(&script).trim().to_owned();
             if text.is_empty() {
@@ -620,11 +621,13 @@ pub(crate) async fn creator_distribute(
                 &notes,
                 text,
                 kind.output_tokens(),
+                routed_locally_in(&app.state::<AppState>(), window.label(), &[&path]),
             )
             .await?;
             (
                 output,
                 backend_text_with(copy, "creator-distribute-from-script", "脚本"),
+                path,
             )
         }
         (DistributionSourceDto::Transcript { path }, _) => {
@@ -636,6 +639,7 @@ pub(crate) async fn creator_distribute(
                 &notes,
                 &transcript.lines,
                 kind.output_tokens(),
+                routed_locally_in(&app.state::<AppState>(), window.label(), &[path]),
             )
             .await?;
             let body = if kind == DistributionKindDto::Shorts {
@@ -663,7 +667,7 @@ pub(crate) async fn creator_distribute(
                     )
                 })
                 .unwrap_or_else(|| format!("成片「{}」的转写", note_stem_of(path)));
-            (body, label)
+            (body, label, path.clone())
         }
     };
     let body = body.trim();
@@ -711,6 +715,9 @@ pub(crate) async fn creator_distribute(
                 continue;
             }
             vault.write(&rel, &content).map_err(vault_err)?;
+            vault
+                .inherit_local_only(&rel, &[&source_rel])
+                .map_err(vault_err)?;
             return Ok(rel);
         }
         Err(coded_error_with(

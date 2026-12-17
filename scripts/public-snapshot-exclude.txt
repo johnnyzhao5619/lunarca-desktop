@@ -22,10 +22,12 @@ scripts/check-ci-gate-coverage.py
 apps/desktop/src/features/voice-clone
 src-tauri/src/voice_clone
 src-tauri/src/ipc/voice_clone.rs
+src-tauri/src/ipc/voice_clone_ask.rs
 src-tauri/src/ipc/voice_clone_bank.rs
 src-tauri/src/ipc/voice_clone_phrases.rs
 src-tauri/src/ipc/voice_clone_preview.rs
 src-tauri/src/ipc/voice_clone_twin.rs
+src-tauri/src/ipc/voice_clone_twin_answer.rs
 src-tauri/src/platform/macos/audio_output.rs
 crates/luna-access-schema/src/twin.rs
 crates/luna-audio/src/playback.rs

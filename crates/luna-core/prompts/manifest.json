@@ -455,6 +455,14 @@
         "teleprompter.fit",
         "teleprompter.cues"
       ]
+    },
+    {
+      "app": "voice_clone",
+      "scope": "knowledge",
+      "templates": [
+        "voice_clone.answer",
+        "voice_clone.aside"
+      ]
     }
   ]
 }

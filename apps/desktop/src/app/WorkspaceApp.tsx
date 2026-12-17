@@ -3011,8 +3011,8 @@ export function WorkspaceApp({
           声明它。 */}
       <main className="luna-workspace__main" data-surface={surfaceOf(space)}>
         {/* 没有 Vault 就没有内容可谈——除了设置（选库入口正在那一页）与 AI 对话
-            （临时会话不落库照样可用）。判据按一级空间取，二级不改变这件事。 */}
-        {space !== "settings" && space !== "chat" && vaultOpen === false && (
+            （临时会话不落库照样可用）、语音克隆（自己写的话不用笔记）。判据按一级空间取，二级不改变这件事。 */}
+        {space !== "settings" && space !== "chat" && space !== "voice_clone" && vaultOpen === false && (
             /* 这里此前是全应用**唯一**一颗没有任何类名的按钮——渲染成浏览器默认控件，
              而"整体 UI 没适配"正是用户报过的那件事。整块改用空态原语。
              两种空态（PRD-14-062）：「上次的库找不到了」给原路径 + 重新定位；「没有打开的库」

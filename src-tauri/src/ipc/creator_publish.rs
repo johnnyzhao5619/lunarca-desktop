@@ -536,6 +536,7 @@ pub(super) async fn run_publish_job_with(
     notes: &CreatorNotes,
     lines: &[(u64, String)],
     output_tokens: u32,
+    local_only: bool,
 ) -> Result<String, String> {
     super::chat::ensure_chat_context_window(app).await;
     let limit = floating_input_limit(app.state::<AppState>().chat_ctx_window());
@@ -546,6 +547,7 @@ pub(super) async fn run_publish_job_with(
         notes,
         chapter_source(lines, limit),
         output_tokens,
+        local_only,
     )
     .await
 }
@@ -610,14 +612,16 @@ impl CreatorNotes {
 }
 
 /// 跑一次创作空间的 AI 动作（单一 AI 主干：`Summarize` + 注册表提示词，ADR-001）：交互泳道、
-/// 严格本地时只走本机；回的是文字，形状由调用方按各自的 ResultSchema 解析。
+/// `local_only`（调用方用 `routed_locally_in` 按所用笔记得出）时只走本机；回的是文字，形状由调用方按各自的 ResultSchema 解析。
 pub(super) async fn run_summarize_job(
     app: &tauri::AppHandle,
     key: &str,
     text: String,
     output_tokens: u32,
+    local_only: bool,
 ) -> Result<String, String> {
-    run_summarize_job_with(app, key, &[], &CreatorNotes::default(), text, output_tokens).await
+    let notes = CreatorNotes::default();
+    run_summarize_job_with(app, key, &[], &notes, text, output_tokens, local_only).await
 }
 
 /// 同 [`run_summarize_job`]，提示词带变量。
@@ -628,6 +632,7 @@ pub(super) async fn run_summarize_job_with(
     notes: &CreatorNotes,
     text: String,
     output_tokens: u32,
+    local_only: bool,
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
     let mut instruction =
@@ -642,7 +647,7 @@ pub(super) async fn run_summarize_job_with(
         // 用户点了按钮在等结果：走交互泳道。
         JobOrigin::FloatingMenu,
     );
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = local_only;
     job.options.output_budget = Some(output_tokens);
     let mut handle = state.queue.submit(job);
     while let Some(event) = handle.recv().await {
@@ -696,6 +701,7 @@ pub(crate) async fn creator_generate_chapters(
         &CreatorNotes::of(&app, extra.as_deref()),
         &transcript.lines,
         CHAPTER_OUTPUT_TOKENS,
+        routed_locally_in(&app.state::<AppState>(), window.label(), &[&source]),
     )
     .await?;
     let chapters = parse_model_chapters(&output, &starts)
@@ -1337,6 +1343,8 @@ pub(crate) async fn creator_generate_package(
         &CreatorNotes::of(&app, extra.as_deref()),
         &transcript.lines,
         PACKAGE_OUTPUT_TOKENS,
+        // 参考来源与链接由 Rust 拼在模型结果之后，不进请求；只看转写所在的那一篇。
+        routed_locally_in(&state, window.label(), &[&source]),
     )
     .await?;
     let mut package = parse_model_package(&output)

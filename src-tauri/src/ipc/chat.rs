@@ -269,6 +269,9 @@ struct ChatSlot {
     sources: HashMap<usize, Vec<RetrievalSourceDto>>,
     /// 与 assistant 消息下标同键的终局依据判定；Markdown 归档仍是唯一可迁移事实源。
     answer_meta: HashMap<usize, AnswerMetaDto>,
+    /// 会话里带上过只在本机处理的内容（ADR-042 ①）：历史每轮都重发，之后整段都限在本机，
+    /// 归档的那篇笔记也盖上标记。
+    local_only: bool,
 }
 
 /// 一次检索的一次性覆盖项（PRD-16-006/008/009）。
@@ -291,6 +294,15 @@ pub(crate) struct RetrievalOverrides {
 }
 
 impl RetrievalOverrides {
+    /// 只在选定范围里检索（空 = 全库），其余按默认口径。
+    #[cfg(feature = "voice-clone")]
+    pub(crate) fn scoped(scope: Vec<luna_vault::RetrieveScope>) -> Self {
+        Self {
+            scope,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn include_chat(&self) -> bool {
         self.include_chat
     }
@@ -332,8 +344,28 @@ impl ChatSlot {
             retrieval_overrides: RetrievalOverrides::default(),
             sources: HashMap::new(),
             answer_meta: HashMap::new(),
+            local_only: false,
         }
     }
+
+    /// 这段对话用到过的笔记：归档的那一篇与各条回答的出处。
+    fn notes(&self) -> Vec<String> {
+        let cited = self.sources.values().flatten().map(|s| s.path.clone());
+        self.note_path.iter().cloned().chain(cited).collect()
+    }
+}
+
+/// 这段对话是否已经带上过只在本机处理的笔记。已经删掉的不算：它的内容留没留在对话里，
+/// 由归档笔记上的标记回答。
+fn cites_local_only(state: &AppState, notes: &[String]) -> bool {
+    !notes.is_empty()
+        && state
+            .with_vault("main", |vault| {
+                Ok(notes
+                    .iter()
+                    .any(|note| vault.note_exists(note) && vault.is_local_only(note)))
+            })
+            .unwrap_or(true)
 }
 
 /// 值得整理成知识笔记的最少问答轮次（PRD-03-014）。
@@ -463,7 +495,7 @@ async fn server_fleet_context_window(app: &tauri::AppHandle) -> Option<u32> {
 /// **它与引擎为该模型加载的窗必须是同一个数**（[`refresh_chat_context_window`] 取的正是
 /// preset 的 `ctx-size`）：两侧分家 = 一边按 A 裁历史、引擎按 B 拒收，用户看到的是
 /// "我明明没超"却仍失败。
-fn chat_token_budget(state: &AppState) -> luna_provider::TokenBudget {
+pub(crate) fn chat_token_budget(state: &AppState) -> luna_provider::TokenBudget {
     let window = state.chat_ctx_window();
     let default = luna_provider::TokenBudget::default();
     if window == 0 {
@@ -1152,7 +1184,7 @@ async fn write_session_note(
     generation: u64,
     create_if_unlinked: bool,
 ) -> Result<Option<String>, String> {
-    let (session, note_path, sources, answer_meta) = {
+    let (session, note_path, sources, answer_meta, local_only) = {
         let store = state.chat.lock().map_err(|_| chat_lock_err())?;
         let Some(slot) = store.slots.get(&scope) else {
             return Ok(None);
@@ -1165,6 +1197,7 @@ async fn write_session_note(
             slot.note_path.clone(),
             slot.sources.clone(),
             slot.answer_meta.clone(),
+            slot.local_only,
         )
     };
     let (messages, first_user) = {
@@ -1228,6 +1261,13 @@ async fn write_session_note(
             }
             None => None,
         }
+        .map(|path| {
+            if local_only {
+                vault.mark_local_only(&path).map_err(vault_err)?;
+            }
+            Ok::<_, String>(path)
+        })
+        .transpose()?
     };
 
     if let Ok(mut store) = state.chat.lock() {
@@ -1349,7 +1389,7 @@ async fn run_chat_turn(
 ) -> Result<(), String> {
     // 1) 占用槽位（短临界区）：并发提交直接拒绝，避免同一会话交叉写。
     let defaults = slot_defaults(state);
-    let (session, generation, grounding, overrides, memory_purpose) = {
+    let (session, generation, grounding, overrides, memory_purpose, pinned, notes) = {
         let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
         let slot = store.slot_mut(scope, defaults);
         if slot.busy {
@@ -1362,9 +1402,11 @@ async fn run_chat_turn(
             slot.grounding,
             slot.retrieval_overrides.clone(),
             super::memory::MemoryPurpose::of_chat(slot.persist),
+            slot.local_only,
+            slot.notes(),
         )
     };
-    let local_only = state.settings_snapshot().strict_local();
+    let mut kept = pinned || cites_local_only(state, &notes);
 
     // 2) 库内检索（PRD-16-005/006）：**在提交生成之前**完成并下发，故引用角标不依赖
     //    生成结束即可点击。关闭知识库时一步都不做——「零检索开销」是可验收的承诺。
@@ -1394,11 +1436,23 @@ async fn run_chat_turn(
                 input_limit,
                 &overrides,
                 memory_purpose,
+                kept || state.strict_local(),
             )
             .await
         }
         _ => None,
     };
+    kept |= retrieval.as_ref().is_some_and(|found| found.3);
+    if kept && !pinned {
+        if let Ok(mut store) = state.chat.lock() {
+            if let Some(slot) = store.slots.get_mut(&scope) {
+                if slot.generation == generation {
+                    slot.local_only = true;
+                }
+            }
+        }
+    }
+    let local_only = kept || state.strict_local();
     // 记忆层常驻块（ADR-185 ⑥）：与检索各占各的预算；严格本地档下会话只路由到本机，记忆随之留在本机。
     let memory = super::memory::memory_context_for(
         app,
@@ -1406,6 +1460,7 @@ async fn run_chat_turn(
         memory_purpose,
         input_limit,
         overrides.excluded_memory(),
+        local_only,
     );
     if let Some(memory) = &memory {
         let _ = on_event.send(ChatEvent::Memory(memory.info.clone()));
@@ -1415,16 +1470,16 @@ async fn run_chat_turn(
         .as_ref()
         .map(|m| (m.used_ids(), m.truncated_ids.clone()))
         .unwrap_or_default();
-    if let Some((_, _, people)) = &retrieval {
+    if let Some((_, _, people, _)) = &retrieval {
         memory_used.extend(people.iter().cloned());
     }
     let memory_text = memory.and_then(|m| m.system_text);
-    let grounding_prompt = retrieval.as_ref().map(|(_, prompt, _)| prompt.clone());
+    let grounding_prompt = retrieval.as_ref().map(|found| found.1.clone());
     let retrieved_sources = retrieval
         .as_ref()
-        .map(|(info, _, _)| info.sources.clone())
+        .map(|found| found.0.sources.clone())
         .unwrap_or_default();
-    if let Some((info, _, _)) = &retrieval {
+    if let Some((info, ..)) = &retrieval {
         let _ = on_event.send(ChatEvent::Retrieval(info.clone()));
     }
 
@@ -1854,7 +1909,7 @@ pub(crate) fn chat_set_retrieval_overrides(
 }
 
 /// 一次 `@` 提及的 IPC 形态（PRD-16-009）。前端只搬运 `mention_candidates` 给过的值。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub(crate) struct MentionScopeDto {
     /// `note` / `folder` / `tag`。
     pub kind: String,
@@ -1863,7 +1918,7 @@ pub(crate) struct MentionScopeDto {
 }
 
 impl MentionScopeDto {
-    fn parse(&self) -> Option<luna_vault::RetrieveScope> {
+    pub(crate) fn parse(&self) -> Option<luna_vault::RetrieveScope> {
         let value = self.value.trim();
         if value.is_empty() {
             return None;

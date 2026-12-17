@@ -195,6 +195,8 @@ pub struct TranslationConfig {
     /// 保证跨段跨文档术语一致。**只注入命中项**——全表会让每句 prompt 膨胀、拖慢本地 LLM
     /// 并挤占上下文窗，而没出现的术语对本句毫无约束力。空表 = 不追加任何约束段。
     pub glossary: Arc<[GlossaryEntry]>,
+    /// 这批文字只能在本机翻译（ADR-042 ①：所属笔记标了「只在本机处理」，或严格本地）。
+    pub local_only: bool,
 }
 
 impl TranslationConfig {
@@ -214,6 +216,7 @@ impl TranslationConfig {
             idle_flush: Duration::from_millis(1500),
             max_live_backlog: 3,
             glossary: Arc::from(Vec::new()),
+            local_only: false,
         }
     }
 
@@ -513,6 +516,7 @@ async fn translate_unit(
             .unwrap_or_default(),
             origin: JobOrigin::Recording,
             cancel: None,
+            local_only: cfg.local_only,
         },
     )
     .await
@@ -621,6 +625,7 @@ struct TranslateJobSpec<'a> {
     origin: JobOrigin,
     /// 任务级取消（批量路径传 `Some`，实时管线自有会话级取消故传 `None`）。
     cancel: Option<&'a TaskCancel>,
+    local_only: bool,
 }
 
 /// 一次逐句翻译的结局。
@@ -649,6 +654,7 @@ async fn run_translate_job(
         instruction,
         origin,
         cancel,
+        local_only,
     } = spec;
     let mut job = Job::new(
         JobKind::Translate {
@@ -661,6 +667,7 @@ async fn run_translate_job(
         origin,
     );
     job.priority = Priority::Normal;
+    job.routing.local_only = local_only;
     // **本函数不填 `routing.preferred_provider`**（ADR-083 ⑥）：档位由
     // `Job::service_class()` 推导、由路由层按「泳道 → 模型槽位」总映射填。此前它由调用点
     // 传下来，于是「实时档」这个区分在算力交给服务端之后当场消失（解析出来的只可能是本机
@@ -834,6 +841,7 @@ pub async fn translate_segments_batch(
                     .unwrap_or_default(),
                     origin: JobOrigin::SecondPass,
                     cancel: Some(cancel),
+                    local_only: cfg.local_only,
                 },
             )
             .await;
@@ -1216,6 +1224,55 @@ mod tests {
         assert_eq!(ticks.first(), Some(&(0, 1)), "首帧为 (0,total)");
         assert_eq!(ticks.last(), Some(&(1, 1)), "末帧为 (total,total)");
         assert!(ticks.windows(2).all(|w| w[0].0 <= w[1].0), "done 单调不减");
+    }
+
+    /// 所属笔记标了「只在本机处理」（ADR-042 ①）：逐句 Job 只认本机，没有本机模型就整批停，不改走云端。
+    #[tokio::test]
+    async fn a_local_only_batch_never_reaches_a_cloud_provider() {
+        struct Away(TaggingTranslateProvider);
+        #[async_trait]
+        impl AIProvider for Away {
+            fn id(&self) -> ProviderId {
+                self.0.id()
+            }
+            fn descriptor(&self) -> ProviderDescriptor {
+                ProviderDescriptor {
+                    location: ProviderLocation::Cloud,
+                    ..self.0.descriptor()
+                }
+            }
+            fn capabilities(&self) -> CapabilitySet {
+                CapabilitySet {
+                    location: ProviderLocation::Cloud,
+                    ..self.0.capabilities()
+                }
+            }
+            async fn health(&self) -> ProviderHealth {
+                ProviderHealth::ready()
+            }
+            async fn execute(&self, job: Job, cancel: CancelToken) -> JobEventStream {
+                self.0.execute(job, cancel).await
+            }
+            fn estimate(&self, _job: &Job) -> Option<luna_core::UsageEstimate> {
+                None
+            }
+        }
+        for local_only in [false, true] {
+            let sink: Arc<dyn JobSink + Send + Sync> =
+                queue_with(Arc::new(Away(TaggingTranslateProvider("cloud"))));
+            let mut cfg = test_cfg();
+            cfg.local_only = local_only;
+            let mut segments = vec![seg(0, 1000, "一句话。")];
+            let _ = translate_segments_batch(
+                &sink,
+                &cfg,
+                &mut segments,
+                &TaskCancel::default(),
+                |_, _| {},
+            )
+            .await;
+            assert_eq!(segments[0].translation.is_none(), local_only);
+        }
     }
 
     #[tokio::test]

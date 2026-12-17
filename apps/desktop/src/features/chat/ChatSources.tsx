@@ -112,6 +112,7 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
     truncated,
     semantic,
     failed,
+    withheld_local_only: withheldLocalOnly,
   } = retrieval;
   const semanticNotice = semanticNoticeKey(semantic);
   const empty = sources.length === 0;
@@ -139,6 +140,9 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
           <span className="luna-chat-sources__flag">{t("sources.truncated")}</span>
         ) : null}
         {failed ? <span className="luna-chat-sources__flag">{t("sources.failed")}</span> : null}
+        {withheldLocalOnly ? (
+          <span className="luna-chat-sources__flag">{t("sources.localOnly")}</span>
+        ) : null}
         {/* 语义那一半没参与时说清是哪一种，并给到处理它的设置页（PRD-16-029）。 */}
         {semanticNotice ? (
           <button

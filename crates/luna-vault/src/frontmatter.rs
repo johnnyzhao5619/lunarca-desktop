@@ -100,6 +100,8 @@ impl NoteType {
 /// 全仓只有这一处写下这个字符串——写盘、派生索引列、判定三边共用它，
 /// 由 `scripts/check-note-stage-single-source.py` 机器守护。
 pub const STAGE_DRAFT: &str = "draft";
+/// `luna.compute` 唯一有含义的取值：只在本机处理。
+pub const COMPUTE_LOCAL: &str = "local";
 
 /// **记录层三态**（ADR-086 来源 × 成熟度双轴的判定结论）：资料 / 记录 / 知识，**互斥**。
 ///
@@ -446,6 +448,15 @@ pub struct LunaMeta {
         deserialize_with = "de_stage_raw"
     )]
     pub stage_raw: Option<String>,
+    /// 算力去向标记（ADR-042 ①）：`local` = 这一篇只在本机处理。判定走 [`Self::local_only`]，
+    /// 手里是原文时走 [`content_local_only`]。存原始字符串、宽容反序列化，理由与 `stage_raw` 相同。
+    #[serde(
+        rename = "compute",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_stage_raw"
+    )]
+    pub compute_raw: Option<String>,
     /// 创建时间（RFC3339 字符串，原样保留避免时区漂移）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
@@ -640,6 +651,7 @@ impl Default for LunaMeta {
             schema: LUNA_SCHEMA,
             note_type: NoteType::Note,
             stage_raw: None,
+            compute_raw: None,
             project_stage: None,
             project_channels: Vec::new(),
             project_publish_date: None,
@@ -686,6 +698,14 @@ impl LunaMeta {
     #[must_use]
     pub fn stage(&self) -> NoteStage {
         NoteStage::resolve(self.note_type, self.stage_raw.as_deref())
+    }
+
+    /// 用户标了「只在本机处理」。不认识的取值不算。
+    #[must_use]
+    pub fn local_only(&self) -> bool {
+        self.compute_raw
+            .as_deref()
+            .is_some_and(|raw| raw.trim().eq_ignore_ascii_case(COMPUTE_LOCAL))
     }
 
     /// 这一篇**本该被自动打 AI 关系标签**吗——自动触发、全库重扫与语言盘点共用这一处。
@@ -781,6 +801,54 @@ pub fn read_luna_checked(content: &str) -> Result<LunaMeta> {
     };
     serde_yaml_ng::from_value::<LunaMeta>(luna_val.clone())
         .map_err(|error| VaultError::Decode(error.to_string()))
+}
+
+/// 这份原文标了「只在本机处理」吗（ADR-042 ①）。
+///
+/// 别的键写坏时 [`read_luna`] 会回落缺省值，标记随之静默失效；所以解析失败改为逐行找，宁可多拦。
+/// 说明里写的就是 `luna.compute: local`，照着写成一行的也算。
+#[must_use]
+pub fn content_local_only(content: &str) -> bool {
+    let parsed = read_luna_checked(content);
+    if parsed.as_ref().is_ok_and(LunaMeta::local_only) {
+        return true;
+    }
+    let Some(region) = find_frontmatter(content)
+        .map(|span| &content[span.inner_start..span.inner_end])
+        .or(parsed.is_err().then_some(content))
+    else {
+        return false;
+    };
+    region.lines().any(|line| {
+        let key = line.trim_start_matches(['"', '\'']);
+        key.strip_prefix("luna.").is_some_and(line_marks_local)
+            || (parsed.is_err() && line_marks_local(line))
+    })
+}
+
+/// 一行里写着 `compute: local`（容许缩进、引号、大小写、流式写法与行尾注释；整行注释不算）。
+fn line_marks_local(line: &str) -> bool {
+    const QUOTES: [char; 2] = ['"', '\''];
+    let line = line.trim().to_ascii_lowercase();
+    if line.starts_with('#') {
+        return false;
+    }
+    line.match_indices("compute").any(|(at, key)| {
+        let boundary = |c: char| c.is_whitespace() || QUOTES.contains(&c) || "{},#".contains(c);
+        line[..at].chars().next_back().is_none_or(boundary)
+            && line[at + key.len()..]
+                .trim_start_matches(QUOTES)
+                .trim_start()
+                .strip_prefix([':', '：'])
+                .and_then(|value| {
+                    value
+                        .trim_start()
+                        .trim_start_matches(QUOTES)
+                        .trim_start()
+                        .strip_prefix(COMPUTE_LOCAL)
+                })
+                .is_some_and(|rest| rest.chars().next().is_none_or(boundary))
+    })
 }
 
 /// 局部改写：返回**只替换了 `luna:` 块字节**、其余逐字保留的新内容。
@@ -1155,6 +1223,71 @@ nested:
             );
             assert_eq!(read_luna(&out).stage_raw, None);
         }
+    }
+
+    /// 不认识的取值原样保留（Lunarca 不「顺手改对」用户的文件），也不补写缺省值。
+    #[test]
+    fn an_unknown_compute_value_survives_a_rewrite() {
+        for written in ["local", "Local", "mars"] {
+            let content = format!("---\nluna:\n  schema: 1\n  compute: {written}\n---\n正文\n");
+            let mut meta = read_luna(&content);
+            meta.ai_tags = vec!["标签".into()];
+            let out = update_luna(&content, &meta).unwrap();
+            assert_eq!(read_luna(&out).compute_raw.as_deref(), Some(written));
+        }
+        let out = update_luna("正文\n", &LunaMeta::default()).unwrap();
+        assert!(!out.contains("compute"), "没写过的不补写：{out}");
+    }
+
+    #[test]
+    fn only_local_means_local() {
+        let marked = |value: &str| {
+            content_local_only(&format!("---\nluna:\n  compute: {value}\n---\n正文\n"))
+        };
+        for value in ["local", "LOCAL", "\" Local \"", "local # 只在本机"] {
+            assert!(marked(value), "{value}");
+        }
+        for value in ["cloud", "localhost", "auto", "1", "", "[local]"] {
+            assert!(!marked(value), "{value}");
+        }
+        assert!(content_local_only("---\nluna: { compute: local }\n---\n"));
+        for flat in ["luna.compute: local", "\"luna.compute\": Local"] {
+            assert!(content_local_only(&format!("---\n{flat}\n---\n")), "{flat}");
+        }
+        assert!(!content_local_only("---\nluna.compute: cloud\n---\n"));
+        assert!(!content_local_only("---\nluna.compute_at: local\n---\n"));
+        assert!(!content_local_only("compute: local\n"), "正文不算");
+        assert!(!content_local_only("---\ntitle: a\n---\ncompute: local\n"));
+    }
+
+    /// 别的键写坏会让整块解析失败；标记不能跟着静默失效（ADR-042 ①）。
+    #[test]
+    fn a_broken_block_still_counts_as_local() {
+        for inner in [
+            "title: 会议: 周一\nluna:\n  compute: local",
+            "title: 会议: 周一\nluna:\n\t'compute' : \"Local\"  # 别外发",
+            "title: 会议: 周一\nluna: { type: note, compute: local }",
+            "luna:\n  schema: 很多\n  compute: local",
+        ] {
+            let closed = format!("---\n{inner}\n---\n正文\n");
+            assert!(read_luna_checked(&closed).is_err(), "{inner}");
+            assert!(content_local_only(&closed), "{inner}");
+            assert!(content_local_only(&format!("---\n{inner}\n")), "未闭合");
+        }
+        for inner in [
+            "title: 会议: 周一\nluna:\n  compute: cloud",
+            "title: 会议: 周一\n# compute: local",
+            "title: 会议: 周一\nprecompute: local",
+            "title: 会议: 周一\nluna:\n  compute: localhost",
+        ] {
+            assert!(
+                !content_local_only(&format!("---\n{inner}\n---\n")),
+                "{inner}"
+            );
+        }
+        assert!(!content_local_only(
+            "---\ntitle: 会议: 周一\n---\ncompute: local\n"
+        ));
     }
 
     /// 显式写下的 `stage` 原样保留（含未知取值——Lunarca 不「顺手改对」用户的文件）。

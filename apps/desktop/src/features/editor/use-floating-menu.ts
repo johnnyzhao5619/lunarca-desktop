@@ -48,7 +48,7 @@ export interface FloatingMenuContext {
 export interface FloatingMenuRunOptions {
   scope: FloatingMenuScope;
   instruction?: string | null;
-  /** 整篇模式随「总结」传给 Rust：录音笔记 → 会议纪要装配（PRD-04-054）。 */
+  /** 文字来自哪篇笔记：Rust 据此判定这次能不能离开本机，整篇总结还据此装配会议纪要。 */
   noteRel?: string | null;
   context?: FloatingMenuContext | null;
   /** 子菜单选择（翻译目标语言 / 总结风格）；缺省走设置。 */
@@ -285,7 +285,8 @@ export function useFloatingMenu() {
     if (result.status !== "done" || !result.output.trim() || !lastRequest) {
       return;
     }
-    await submit(result.output, "ask", { scope: lastRequest.options.scope, instruction }, false);
+    const { scope, noteRel } = lastRequest.options;
+    await submit(result.output, "ask", { scope, noteRel, instruction }, false);
   }
 
   /** 「这次不用」某条记忆：同一请求排除它再跑一次，追加为新候选（与重新生成同一形状）。 */

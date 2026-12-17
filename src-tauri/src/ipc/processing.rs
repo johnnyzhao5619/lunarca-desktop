@@ -36,6 +36,7 @@ pub(crate) fn note_translate_config(
     detector: Arc<dyn LanguageDetector>,
     target_lang: &str,
     glossary: Arc<[GlossaryEntry]>,
+    local_only: bool,
 ) -> TranslationConfig {
     let target = target_lang.trim();
     let mode = if target.is_empty() || target == "smart" || target == "auto" {
@@ -43,7 +44,10 @@ pub(crate) fn note_translate_config(
     } else {
         TargetLangMode::Fixed(Lang::from(target))
     };
-    TranslationConfig::new(mode, batch_lang_context(settings), detector).with_glossary(glossary)
+    let mut config = TranslationConfig::new(mode, batch_lang_context(settings), detector)
+        .with_glossary(glossary);
+    config.local_only = local_only;
+    config
 }
 
 /// 从录音笔记的已登记音频媒体构建重转写分片表（过滤缺失文件）。
@@ -1030,7 +1034,7 @@ async fn process_import(
             lang,
             glossary: &glossary,
             keep_media,
-            require_text: source.local_only,
+            local_only: source.local_only,
         },
         pcm,
         &src,
@@ -1380,7 +1384,8 @@ struct ImportRun<'a> {
     glossary: &'a [luna_core::GlossaryEntry],
     /// 见 [`ImportSource::keep_media`]：`false` 时跳过媒体落库与分片登记。
     keep_media: bool,
-    require_text: bool,
+    /// 首次任务选了本机：转写不离开本机，且没听出文字算失败。
+    local_only: bool,
 }
 
 /// 媒体落库 → 登记 → 转写 →（可选）转译 → 权威写回。任一步失败即整体失败，
@@ -1430,11 +1435,12 @@ async fn import_after_plan(
         pcm,
         run.lang,
         run.glossary,
+        run.local_only,
         cancel,
         report.on_queue,
     )
     .await?;
-    if run.require_text
+    if run.local_only
         && segments
             .iter()
             .all(|segment| segment.text.trim().is_empty())
@@ -1567,9 +1573,25 @@ async fn process_retranscribe(
             return Ok(Some(note_rel));
         }
     }
-    let (provider_id, queue, vault_arc, lang, translate_config, model_name, parts, glossary) = {
+    let (
+        provider_id,
+        queue,
+        vault_arc,
+        lang,
+        translate_config,
+        model_name,
+        parts,
+        glossary,
+        local_only,
+    ) = {
         let state = app.state::<AppState>();
-        let provider_id = state.ensure_batch_asr_provider(app)?;
+        let local_only = routed_locally(&state, &[&note_rel]);
+        // 严格本地且选了服务端转写时照旧报冲突；只有笔记自己的标记才改走本机引擎。
+        let provider_id = if local_only && !state.strict_local() {
+            state.ensure_local_batch_asr_provider(app)?
+        } else {
+            state.ensure_batch_asr_provider(app)?
+        };
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
         let lang = meeting.as_ref().map_or_else(
@@ -1584,6 +1606,7 @@ async fn process_retranscribe(
                 Arc::clone(&state.detector),
                 &target,
                 Arc::from(glossary.clone()),
+                local_only,
             )
         });
         let model_name =
@@ -1605,6 +1628,7 @@ async fn process_retranscribe(
             model_name,
             parts,
             glossary,
+            local_only,
         )
     };
     if parts.is_empty() {
@@ -1617,6 +1641,7 @@ async fn process_retranscribe(
         parts,
         lang,
         &glossary,
+        local_only,
         cancel,
         |done, total| (report.progress)(ProcPhase::Transcribing, done, total),
         report.on_queue,
@@ -1701,6 +1726,7 @@ async fn process_translate(
             Arc::clone(&state.detector),
             &target_lang,
             Arc::from(load_glossary_entries(&state)),
+            routed_locally(&state, &[&note_rel]),
         );
         let segments = {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
@@ -1756,8 +1782,9 @@ async fn process_diarize(
     cancel: &TaskCancel,
 ) -> Result<Option<String>, String> {
     use crate::processing_queue::ProcPhase;
-    let (parts, mut segments, queue, vault_arc, diar_lang) = {
+    let (parts, mut segments, queue, vault_arc, diar_lang, local_only) = {
         let state = app.state::<AppState>();
+        let local_only = routed_locally(&state, &[&note_rel]);
         let diar_lang = batch_transcribe_lang(&state.settings_snapshot());
         let (parts, segments) = {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
@@ -1784,6 +1811,7 @@ async fn process_diarize(
             state.queue_handle(),
             state.vault_arc(),
             diar_lang,
+            local_only,
         )
     };
     if parts.is_empty() {
@@ -1818,7 +1846,8 @@ async fn process_diarize(
         .map_err(|e| format!("DECODE_TASK_PANIC: {e}"))
         .and_then(|r| r.map_err(|e| format!("DECODE_FAILED: {e}")))?;
         let mut diar =
-            crate::pipeline::diarize_pcm(&queue, decoded, diar_lang.clone(), cancel).await?;
+            crate::pipeline::diarize_pcm(&queue, decoded, diar_lang.clone(), local_only, cancel)
+                .await?;
         let offset = std::time::Duration::from_millis(part_start_ms);
         for d in &mut diar {
             d.start += offset;

@@ -1187,6 +1187,7 @@ impl VoiceInputController {
                         // RealtimeStream 模式不产端点整段事件（VoiceInput 旧路径事件）。
                         CaptureEvent::SpeechStarted
                         | CaptureEvent::Utterance { .. }
+                        | CaptureEvent::SpeechEdge(_)
                         | CaptureEvent::Window(SpeechEvent::Utterance { .. }) => {}
                     }
                 }

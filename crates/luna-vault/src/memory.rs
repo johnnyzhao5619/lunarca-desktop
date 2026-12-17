@@ -10,6 +10,8 @@ use luna_sync_core::hashing::ContentHash;
 const OPEN: &str = "<!-- luna:claim:";
 const CLOSE: &str = "<!-- /luna:claim -->";
 const FORGOTTEN: &str = "<!-- luna:forgotten ";
+/// 条目行尾的「只在本机处理」标记（ADR-042 ①）：出处删了、合并后没有出处，都还认得。
+const LOCAL_ONLY: &str = "<!-- luna:local -->";
 
 /// 这一页是不是记忆页：标了 `luna.memory`，且不是主题页或知识地图（三者互斥）。
 #[must_use]
@@ -86,6 +88,8 @@ pub struct MemoryItem {
     /// 最近确认时刻（毫秒）：声明块取 UUIDv7 时间戳，历史节里的取忘掉时刻；手写为 `None`
     /// （由投影方以页面修改时间补上）。
     pub confirmed_ms: Option<i64>,
+    /// 条目自己带着「只在本机处理」标记。
+    pub local_only: bool,
     /// 条目所在行（1 起，按整个文件计）。
     pub line: u32,
 }
@@ -99,6 +103,8 @@ pub struct MemoryRow {
     pub source_path: Option<String>,
     /// 最近确认时刻（毫秒）；手写条目为页面修改时间。
     pub confirmed_ms: i64,
+    /// 条目自己带着「只在本机处理」标记。
+    pub local_only: bool,
 }
 
 /// 这条 id 是不是用户在页面里手写的条目（不是经「记住」写进的声明块）：声明块的 id 是 UUID，
@@ -181,6 +187,7 @@ pub fn parse_memory_page(rel: &str, content: &str) -> MemoryPage {
                 text,
                 source_path,
                 source_quote,
+                local_only: raw.contains(LOCAL_ONLY),
                 line: start + 1,
             });
             continue;
@@ -219,6 +226,7 @@ pub fn parse_memory_page(rel: &str, content: &str) -> MemoryPage {
             source_path: None,
             source_quote: None,
             confirmed_ms: None,
+            local_only: raw.contains(LOCAL_ONLY),
             line: line_no,
         });
     }
@@ -432,6 +440,26 @@ pub fn remember(
     let mut lines = split_lines(content);
     insert_into_section(&mut lines, body_start(content), section, zh, block);
     lines.concat()
+}
+
+/// 给 `pick` 选中的条目盖上「只在本机处理」标记（ADR-042 ①）；没有要盖的返回 `None`。
+pub fn mark_local_only(
+    page_rel: &str,
+    content: &str,
+    pick: impl Fn(&MemoryItem) -> bool,
+) -> Option<String> {
+    let mut lines = split_lines(content);
+    let mut changed = false;
+    for item in parse_memory_page(page_rel, content).items {
+        if item.local_only || !pick(&item) {
+            continue;
+        }
+        let line = &mut lines[item.line as usize - 1];
+        let end = line.trim_end().len();
+        line.insert_str(end, &format!(" {LOCAL_ONLY}"));
+        changed = true;
+    }
+    changed.then(|| lines.concat())
 }
 
 /// 一条声明块的三行：边界、列表项（`item` 已转义）、收尾。
@@ -664,8 +692,9 @@ pub fn text_matches(text: &str, query: &str) -> bool {
 }
 
 /// 把同一节里意思相同的几条合成一条（ADR-185 ⑩ D4）：`text` 作为新条目写在那一节末尾（不带出处，
-/// 显示为「对话中记下」），被合并的条目原样移进历史、可恢复。条目不足两条、有一条不是生效条目或
-/// 不在同一节时返回 `None`，一个字节不改。返回新页面与被合并条目在历史里的 id。
+/// 显示为「对话中记下」；有一条带「只在本机处理」标记就一并带上），被合并的条目原样移进历史、
+/// 可恢复。条目不足两条、有一条不是生效条目或不在同一节时返回 `None`，一个字节不改。返回新页面与
+/// 被合并条目在历史里的 id。
 #[must_use]
 pub fn merge(
     page_rel: &str,
@@ -679,6 +708,7 @@ pub fn merge(
     let page = parse_memory_page("", content);
     let mut section = None;
     let mut distinct = 0;
+    let mut local_only = false;
     for (i, id) in ids.iter().enumerate() {
         if ids[..i].contains(id) {
             continue;
@@ -688,6 +718,7 @@ pub fn merge(
             .items
             .iter()
             .find(|item| &item.id == id && item.section != MemorySection::History)?;
+        local_only |= item.local_only;
         if *section.get_or_insert(item.section) != item.section {
             return None;
         }
@@ -698,6 +729,10 @@ pub fn merge(
     }
     let (forgotten, history_ids) = forget(content, ids, at, zh)?;
     let merged = remember(page_rel, &forgotten, section?, &text, None, new_id, zh);
+    let merged = local_only
+        .then(|| mark_local_only(page_rel, &merged, |item| item.id == new_id))
+        .flatten()
+        .unwrap_or(merged);
     Some((merged, history_ids))
 }
 
@@ -1059,6 +1094,7 @@ mod tests {
             text: text.to_owned(),
             source_path: None,
             confirmed_ms,
+            local_only: false,
         };
         let rows = vec![
             row("old", MemorySection::Preference, "旧偏好", 1),
@@ -1099,6 +1135,7 @@ mod tests {
                 text: format!("偏好{i}"),
                 source_path: None,
                 confirmed_ms: i,
+                local_only: false,
             })
             .collect();
         for (cap, kept) in [(RESIDENT_MAX_ITEMS_LOW_LOCAL, 12), (RESIDENT_MAX_ITEMS, 30)] {
@@ -1206,6 +1243,47 @@ mod tests {
             [(MemorySection::About, "我在做北极星".to_owned())]
         );
         assert!(next.find("## About me").unwrap() < next.find("## 历史").unwrap());
+    }
+
+    /// 「只在本机处理」标记盖在条目自己身上（ADR-042 ①）：正文、id 与出处不变，忘掉、恢复、
+    /// 合并都带着走。
+    #[test]
+    fn the_local_only_mark_travels_with_the_item() {
+        let rel = "Knowledge/关于我.md";
+        let content = page(&format!(
+            "## 偏好\n<!-- luna:claim:{ID_A} -->\n- 预算 120 万（[会](../Chats/会.md)<!-- luna:quote:v1:7b7d -->）\n<!-- /luna:claim -->\n- 手写的一条\n- 不相干\n"
+        ));
+        let plain = parse_memory_page(rel, &content).items;
+        let marked = mark_local_only(rel, &content, |item| item.text != "不相干").unwrap();
+        let mut now = parse_memory_page(rel, &marked).items;
+        assert_eq!(
+            now.iter().map(|item| item.local_only).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        now.iter_mut().for_each(|item| item.local_only = false);
+        assert_eq!(now, plain, "除了标记什么都没变");
+        assert!(mark_local_only(rel, &marked, |item| item.text != "不相干").is_none());
+
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00+08:00").unwrap();
+        let local = |content: &str, text: &str| {
+            parse_memory_page(rel, content)
+                .items
+                .into_iter()
+                .find(|item| item.text == text)
+                .unwrap()
+                .local_only
+        };
+        let (forgotten, _) = forget(&marked, &[ID_A.to_owned()], at, true).unwrap();
+        assert!(local(&forgotten, "预算 120 万"));
+        let restored = restore(&forgotten, ID_A, true).unwrap();
+        assert!(local(&restored, "预算 120 万"));
+
+        let other = plain[2].id.clone();
+        for (page, expected) in [(&marked, true), (&content, false)] {
+            let ids = [ID_A.to_owned(), other.clone()];
+            let (merged, _) = merge(rel, page, &ids, "预算和别的", ID_B, at, true).unwrap();
+            assert_eq!(local(&merged, "预算和别的"), expected);
+        }
     }
 
     #[test]
@@ -1382,6 +1460,7 @@ mod tests {
             text: text.into(),
             source_path: None,
             confirmed_ms: 0,
+            local_only: false,
         };
         let rows = [
             row("a", MemorySection::Preference, "甲"),
@@ -1465,6 +1544,7 @@ mod tests {
             text: text.to_owned(),
             source_path: None,
             confirmed_ms: 0,
+            local_only: false,
         };
         let rows = vec![
             row("a", MemorySection::Preference, "回复用中文 Chinese"),

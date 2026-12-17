@@ -22,7 +22,7 @@
 
 use super::*;
 use luna_core::{Job, JobEvent, JobOrigin, Priority, ResultPayload};
-use luna_vault::{SemanticHit, VectorMatrix};
+use luna_vault::{SemanticHit, VectorMatrix, SERVER_DIGEST_PREFIX};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -135,14 +135,6 @@ impl EmbeddingReadiness {
     }
 }
 
-/// 嵌入此刻在服务端跑吗。
-///
-/// **问注册表，不重算一遍落点。** 装配已经做过这个判断（[`refresh_embed_provider`]），
-/// 再算一次就是第二处判据；而这两处一旦分叉，**索引身份就会与真正产出向量的那一方对不上**
-/// ——两个向量空间被写进同一份索引，余弦从此没有意义，而症状只是"搜得不太准"。
-/// 服务端产出的向量在身份里的前缀（见 [`resolve_embedding_identity`]）。
-const SERVER_DIGEST_PREFIX: &str = "server:";
-
 /// 「按任务分配」下本机能不能接手向量（ADR-187 ⑦）：没人显式选过（显式 `service:` 时解析不出
 /// 本机条目），且默认嵌入模型已经装在随包引擎里。
 fn by_task_local_embedding(state: &AppState, settings: &luna_config::Settings) -> bool {
@@ -196,6 +188,11 @@ pub(crate) fn refresh_embed_provider_for_vault(app: &tauri::AppHandle) {
     );
 }
 
+/// 嵌入此刻在服务端跑吗。
+///
+/// **问注册表，不重算一遍落点。** 装配已经做过这个判断（[`refresh_embed_provider`]），
+/// 再算一次就是第二处判据；而这两处一旦分叉，**索引身份就会与真正产出向量的那一方对不上**
+/// ——两个向量空间被写进同一份索引，余弦从此没有意义，而症状只是"搜得不太准"。
 fn embeds_on_server(state: &AppState) -> bool {
     state
         .provider_registry
@@ -828,6 +825,14 @@ pub(crate) async fn embed_note(
         if vault.exclusions().covers(note_rel) {
             return Ok(0);
         }
+        if vault
+            .withhold_embedding(note_rel, &index_identity)
+            .map_err(vault_err)?
+        {
+            drop(guard);
+            invalidate_matrix(&state);
+            return Ok(0);
+        }
         (
             vault.chunks_of(note_rel, policy).map_err(vault_err)?,
             vault
@@ -852,6 +857,7 @@ pub(crate) async fn embed_note(
     let missing: Vec<usize> = (0..chunks.len())
         .filter(|i| !reusable.contains_key(&hashes[*i]))
         .collect();
+    let local_only = super::routed_locally(&state, &[note_rel]);
 
     let mut fresh_vectors: std::collections::HashMap<usize, Vec<f32>> =
         std::collections::HashMap::new();
@@ -866,7 +872,7 @@ pub(crate) async fn embed_note(
             Priority::Background,
             luna_core::EmbeddingPurpose::Document,
             profile,
-            false,
+            local_only,
         )
         .await?;
         for (slot, vector) in batch.iter().zip(got) {
@@ -1501,7 +1507,9 @@ async fn run_rebuild(
             }
             NoteOutcome::Failed(code) => {
                 progress.failed += 1;
-                consecutive_failures += 1;
+                if fails_whole_batch(&app.state::<AppState>(), &code) {
+                    consecutive_failures += 1;
+                }
                 eprintln!(
                     "[embed-rebuild] {} 失败：{code}",
                     crate::log_redact::path_tag(rel)

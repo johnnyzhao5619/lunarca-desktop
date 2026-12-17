@@ -168,16 +168,18 @@ pub(crate) async fn diarize_pcm(
     queue: &Arc<JobQueue>,
     pcm: PcmBuffer,
     lang: Option<Lang>,
+    local_only: bool,
     cancel: &TaskCancel,
 ) -> Result<Vec<Segment>, String> {
     cancel.bail_if_cancelled()?;
-    let job = Job::new(
+    let mut job = Job::new(
         JobKind::Diarize {
             audio: AudioRef::Pcm(pcm),
             lang,
         },
         JobOrigin::SecondPass,
     );
+    job.routing.local_only = local_only;
     let handle = queue.submit(job);
     cancel.arm(handle.cancel_token());
     drain_job_segments(handle).await
@@ -263,6 +265,7 @@ async fn transcribe_file(
     lang: Option<Lang>,
     dual_track: bool,
     glossary: &[GlossaryEntry],
+    local_only: bool,
     cancel: &TaskCancel,
     on_queue: QueueObserver<'_>,
 ) -> Result<(Vec<Segment>, Option<luna_core::ExecutorInfo>), String> {
@@ -283,6 +286,7 @@ async fn transcribe_file(
             left,
             lang.clone(),
             glossary,
+            local_only,
             cancel,
             on_queue,
         )
@@ -299,6 +303,7 @@ async fn transcribe_file(
             right,
             lang.clone(),
             glossary,
+            local_only,
             cancel,
             on_queue,
         )
@@ -307,7 +312,7 @@ async fn transcribe_file(
             s.speaker = Some("remote".into());
         }
         // 嵌入按会话语言选档（TDD-03 §10.2）：与转写 lang_hint 同源。
-        match diarize_pcm(queue, diar_input, lang, cancel).await {
+        match diarize_pcm(queue, diar_input, lang, local_only, cancel).await {
             Ok(diar) if !diar.is_empty() => {
                 assign_speakers(&mut remote, &diar, |cluster| format!("remote:{cluster}"));
             }
@@ -335,7 +340,17 @@ async fn transcribe_file(
     .await
     .map_err(|e| format!("DECODE_TASK_PANIC: {e}"))?
     .map_err(|e| format!("DECODE_FAILED: {e}"))?;
-    transcribe_pcm(queue, provider_id, pcm, lang, glossary, cancel, on_queue).await
+    transcribe_pcm(
+        queue,
+        provider_id,
+        pcm,
+        lang,
+        glossary,
+        local_only,
+        cancel,
+        on_queue,
+    )
+    .await
 }
 
 /// 「服务端队列排位变了」的观察者（ADR-049 ⑧）。`None` = 已经不在服务端队列里。
@@ -345,12 +360,14 @@ async fn transcribe_file(
 pub(crate) type QueueObserver<'a> = &'a (dyn Fn(Option<luna_core::RemoteQueueStatus>) + Sync);
 
 /// 提交 `Transcribe{Pcm}` 到批量档 Provider 并 drain 出段。
+#[allow(clippy::too_many_arguments)]
 pub async fn transcribe_pcm(
     queue: &Arc<JobQueue>,
     provider_id: &ProviderId,
     pcm: PcmBuffer,
     lang: Option<Lang>,
     glossary: &[GlossaryEntry],
+    local_only: bool,
     cancel: &TaskCancel,
     on_queue: QueueObserver<'_>,
 ) -> Result<(Vec<Segment>, Option<luna_core::ExecutorInfo>), String> {
@@ -369,6 +386,7 @@ pub async fn transcribe_pcm(
     job.priority = Priority::Normal;
     job.routing = RoutingHint {
         preferred_provider: Some(provider_id.clone()),
+        local_only,
         ..RoutingHint::default()
     };
     let handle = queue.submit(job);
@@ -467,6 +485,7 @@ pub(crate) async fn transcribe_all_parts(
     parts: Vec<RetranscribePart>,
     lang: Option<Lang>,
     glossary: &[GlossaryEntry],
+    local_only: bool,
     cancel: &TaskCancel,
     mut on_progress: impl FnMut(u32, u32),
     on_queue: QueueObserver<'_>,
@@ -485,6 +504,7 @@ pub(crate) async fn transcribe_all_parts(
             lang.clone(),
             part.dual_track,
             glossary,
+            local_only,
             cancel,
             on_queue,
         )

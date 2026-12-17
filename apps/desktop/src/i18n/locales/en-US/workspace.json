@@ -18,8 +18,8 @@
     "twin": {
       "install": "Enable meeting twin",
       "setup": "Set up meeting twin",
-      "arm": "Schedule twin (manual playback)",
-      "start": "Start twin (manual playback)",
+      "arm": "Schedule twin (speaks when I click)",
+      "start": "Start twin (speaks when I click)",
       "cancel": "Cancel scheduled twin",
       "view": "View meeting twin"
     },
@@ -2838,7 +2838,7 @@
         },
         "processing": {
           "label": "Processing",
-          "next": "The recordings are with the recipient; refresh in a little while."
+          "next": "The recordings are with the cloud; refresh in a little while."
         },
         "ready": {
           "label": "Ready",
@@ -2850,7 +2850,7 @@
         },
         "deleting": {
           "label": "Deleting",
-          "next": "No longer used; the server is asking the recipient to delete it."
+          "next": "No longer used; it is being deleted from the cloud."
         },
         "delete_unknown": {
           "label": "Result pending",
@@ -2858,7 +2858,7 @@
         },
         "disabled": {
           "label": "Turned off",
-          "next": "The recordings are still with the recipient; you can delete them here."
+          "next": "The recordings are still in the cloud; you can delete them here."
         },
         "no_cloud": {
           "label": "Not made yet",
@@ -2866,7 +2866,7 @@
         },
         "revoked": {
           "label": "No longer available",
-          "next": "The recipient no longer has this voice, so it's no longer used."
+          "next": "The cloud no longer has this voice, so it's no longer used."
         }
       }
     }

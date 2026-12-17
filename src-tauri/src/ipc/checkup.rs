@@ -549,6 +549,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 async fn judge_claim(
     app: &tauri::AppHandle,
     state: &AppState,
+    topic: &str,
     claim: &luna_vault::Claim,
     source_title: &str,
     source_body: &str,
@@ -575,7 +576,7 @@ async fn judge_claim(
     );
     // 恒后台优先级：体检是「点了就去做别的」的长任务，不与用户正在等的对话抢队。
     job.priority = Priority::Background;
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = routed_locally(state, &[topic, &claim.source]);
     job.options.output_budget = Some(VERDICT_OUTPUT_TOKENS);
 
     let mut handle = state.queue.submit(job);
@@ -674,7 +675,7 @@ async fn run_deep(
             continue;
         };
 
-        match judge_claim(&app, &state, claim, &source_title, &source_body, zh).await {
+        match judge_claim(&app, &state, topic, claim, &source_title, &source_body, zh).await {
             Ok((verdict, reason)) => {
                 consecutive_failures = 0;
                 if let Some(kind) = verdict.finding_kind() {
@@ -711,7 +712,9 @@ async fn run_deep(
             Err(code) if code.starts_with("CHECKUP_CANCELLED") => {}
             Err(code) => {
                 progress.failed += 1;
-                consecutive_failures += 1;
+                if fails_whole_batch(&state, &code) {
+                    consecutive_failures += 1;
+                }
                 // 脱敏（TDD-12）：只留错误码与路径，绝不含声明原文或源笔记内容。
                 eprintln!("[checkup] {topic} 的一条声明判定失败：{code}");
             }

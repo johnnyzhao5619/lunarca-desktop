@@ -379,13 +379,14 @@ export function RecordingHud() {
       </button>
     ));
 
+  // 双轨时两条叠在一行里，各占不到一半高：档位跟着压低，两条之间留得出缝。
   const meterBars = (levelBars: typeof bars) =>
     levelBars.map((level, index) => (
       <span
         key={index}
         className="luna-hud-meter__bar"
         data-active={level.peak > 0 || level.rms > 0}
-        data-level={voiceLevelBucket(level).toString()}
+        data-level={Math.ceil(voiceLevelBucket(level) * (dualMeter ? 0.4 : 1)).toString()}
       />
     ));
 

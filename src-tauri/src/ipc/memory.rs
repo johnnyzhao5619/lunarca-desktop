@@ -23,6 +23,9 @@ pub(crate) enum MemoryPurpose {
     NotePanel,
     Translate,
     VoiceInput,
+    /// 分身按笔记起草的回答：要念给别人听，不带用户的偏好与「人与项目」（ADR-180）。
+    #[cfg(feature = "voice-clone")]
+    SpokenAnswer,
 }
 
 impl MemoryPurpose {
@@ -36,6 +39,8 @@ impl MemoryPurpose {
             Self::TemporaryChat => false,
             Self::Translate => settings.get_bool("memory.translate").unwrap_or(false),
             Self::VoiceInput => settings.get_bool("memory.voice_input").unwrap_or(false),
+            #[cfg(feature = "voice-clone")]
+            Self::SpokenAnswer => false,
         }
     }
 }
@@ -47,6 +52,8 @@ impl MemoryPurpose {
             Self::Chat | Self::TemporaryChat => "chat",
             Self::Translate => "translate",
             Self::NotePanel | Self::VoiceInput => "refine",
+            #[cfg(feature = "voice-clone")]
+            Self::SpokenAnswer => "chat",
         }
     }
 
@@ -321,11 +328,12 @@ impl MemoryContext {
 
 /// 本用途、本输入上限下要带的记忆。`None` = 不适用（用途不带 / 总开关关 / 没开库 / 页里没有常驻条目）。
 /// 翻译与 HUD 语音输入带的记忆词表（ADR-185 ⑭）：生效页「人与项目」节的条目原文，最近确认的
-/// 在前；偏好与自述一律不带。开关关着（或总开关关）时连记忆页都不读。
+/// 在前；偏好与自述一律不带。开关关着（或总开关关）时连记忆页都不读。出处只在本机处理的条目
+/// 只在严格本地下带（ADR-042 ①）。
 pub(crate) fn memory_vocabulary_for(state: &AppState, purpose: MemoryPurpose) -> Vec<String> {
     vocabulary_when_enabled(&state.settings_snapshot(), purpose, || {
         let guard = state.vault.lock().ok()?;
-        guard.as_ref()?.memory_items().ok()
+        memory_rows(guard.as_ref()?, state.strict_local())
     })
 }
 
@@ -354,12 +362,25 @@ fn vocabulary_when_enabled(
     people.into_iter().map(|row| row.text).collect()
 }
 
+/// 这次任务带得走的记忆：限在本机时全部，否则剔除出处只在本机处理的（ADR-042 ①）。
+fn memory_rows(
+    vault: &luna_vault::Vault,
+    local_only: bool,
+) -> Option<Vec<luna_vault::memory::MemoryRow>> {
+    if local_only {
+        vault.memory_items().ok()
+    } else {
+        vault.shareable_memory_items().ok()
+    }
+}
+
 pub(crate) fn memory_context_for(
     app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
     purpose: MemoryPurpose,
     input_limit: u32,
     excluded: &[String],
+    local_only: bool,
 ) -> Option<MemoryContext> {
     if !purpose.injects(&state.settings_snapshot()) {
         return None;
@@ -367,7 +388,7 @@ pub(crate) fn memory_context_for(
     let (rows, evidence) = {
         let guard = state.vault.lock().ok()?;
         let vault = guard.as_ref()?;
-        let rows = vault.memory_items().ok()?;
+        let rows = memory_rows(vault, local_only)?;
         let evidence = resident_evidence(vault, &rows);
         (rows, evidence)
     };
@@ -388,11 +409,14 @@ pub(crate) fn memory_context_for(
         MemoryPurpose::Chat | MemoryPurpose::TemporaryChat => {
             luna_core::ComputePreference::CloudFirst
         }
+        // 从不注入，走不到这里；口径同 `JobOrigin::VoiceClone`。
+        #[cfg(feature = "voice-clone")]
+        MemoryPurpose::SpokenAnswer => luna_core::ComputePreference::CloudFirst,
         MemoryPurpose::Translate | MemoryPurpose::NotePanel | MemoryPurpose::VoiceInput => {
             luna_core::ComputePreference::LocalFirst
         }
     };
-    let on_device = state.settings_snapshot().strict_local()
+    let on_device = local_only
         || !super::models::llm_capability_on_server(
             app,
             state,
@@ -492,6 +516,7 @@ mod tests {
             text: text.to_owned(),
             source_path: None,
             confirmed_ms,
+            local_only: false,
         }
     }
 
@@ -810,6 +835,11 @@ mod tests {
         let mut opted_in = luna_config::Settings::default();
         opted_in.set("memory.translate", true);
         opted_in.set("memory.voice_input", true);
+        #[cfg(feature = "voice-clone")]
+        assert!(
+            !MemoryPurpose::SpokenAnswer.injects(&opted_in),
+            "分身的回答要念给别人听：记忆开着也不带"
+        );
         assert!(MemoryPurpose::Translate.injects(&opted_in));
         assert!(MemoryPurpose::VoiceInput.injects(&opted_in));
 

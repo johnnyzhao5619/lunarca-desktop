@@ -29,36 +29,6 @@
   list-style: none;
 }
 
-/* 页签（ADR-168 ⑦）：应用 · 已安装；主题、模板随内容加入。 */
-.luna-apps__tabs {
-  display: flex;
-  gap: var(--space-2);
-  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-.luna-apps__tab {
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-block-end: var(--border-width-thick) solid transparent;
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-
-.luna-apps__tab:hover,
-.luna-apps__tab:focus-visible {
-  color: var(--color-text-primary);
-  outline: none;
-}
-
-.luna-apps__tab[aria-selected="true"] {
-  border-block-end-color: var(--color-accent);
-  color: var(--color-text-primary);
-  font-weight: 600;
-}
-
 .luna-apps__panel {
   display: flex;
   flex-direction: column;

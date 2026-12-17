@@ -153,6 +153,8 @@ pub(crate) struct RetrievalInfoDto {
     pub semantic: super::embed::SemanticState,
     /// 库内检索本身出错（读索引失败等）：本轮按无依据回答，透明行如实标出。
     pub failed: bool,
+    /// 点名的笔记标了「只在本机处理」，而这次由服务端回答，所以没有纳入（ADR-042 ①）。
+    pub withheld_local_only: bool,
 }
 
 /// 回答中一段内容的依据类别。终局只由 Rust 归类，前端不从 Markdown 猜测。
@@ -302,7 +304,7 @@ pub(crate) fn classify_grounded_answer(
 /// 于是一条逐句有出处的回答被整条判成「模型补充 · 未由知识库支持 / 引用 0 篇」。
 /// 只在这里归一一次：分段、引用计数、剥死角标与最终落账的正文看到的是同一种写法。
 /// 括号里只有数字与分隔符才算角标，`【注】`、`【重要】` 之类照旧是正文。
-fn normalize_citation_brackets(text: &str) -> String {
+pub(crate) fn normalize_citation_brackets(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find(['【', '［']) {
@@ -1159,15 +1161,24 @@ pub(crate) fn compose_grounding_prompt(passages: &[luna_vault::Passage], zh: boo
         if zh { Some("zh-CN") } else { None },
         &[("supplement_marker", MODEL_SUPPLEMENT_SENTINEL)],
     ));
-    for (i, passage) in passages.iter().enumerate() {
-        out.push_str(&format!(
-            "[{}] {}\n{}\n\n",
-            FIRST_CITATION_INDEX + i as u32,
-            passage.title,
-            passage.text
-        ));
-    }
+    out.push_str(&numbered_passages(passages));
     out.trim_end().to_string()
+}
+
+/// 编了号的摘录（`[n] 标题` + 正文）：对话依据与分身回答共用同一种写法，编号与 [`sources_of`] 对齐。
+pub(crate) fn numbered_passages(passages: &[luna_vault::Passage]) -> String {
+    passages
+        .iter()
+        .enumerate()
+        .map(|(i, passage)| {
+            format!(
+                "[{}] {}\n{}\n\n",
+                FIRST_CITATION_INDEX + i as u32,
+                passage.title,
+                passage.text
+            )
+        })
+        .collect()
 }
 
 /// 读取「默认是否检索知识库」（设置 `chat.grounding`，PRD-16 D1：它只是默认档）。
@@ -1222,8 +1233,17 @@ pub(crate) fn grounding_char_budget(input_limit: u32) -> usize {
         .min(luna_vault::DEFAULT_CHAR_BUDGET)
 }
 
-/// `previous` = 对话里的上一条用户消息：追问检索（所有者裁决 2026-12-08 ⑥）把它确定性地拼进
-/// 关键词与语义两路，不做 LLM 改写。`input_limit` 定摘录预算（[`grounding_char_budget`]）。
+/// 一次库内检索的结果：透明信息、完整摘录（喂模型用）与带上的记忆条目。
+pub(crate) struct RetrievedPassages {
+    pub info: RetrievalInfoDto,
+    pub passages: Vec<luna_vault::Passage>,
+    pub memory_ids: Vec<String>,
+    /// 摘录里有只在本机处理的内容：用它的任务必须限在本机。
+    pub local_only: bool,
+}
+
+/// 检索并拼成对话的依据提示词（参数见 [`retrieve_passages`]）；末位 = 用了只在本机处理的内容。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn retrieve_for_question(
     app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
@@ -1232,7 +1252,41 @@ pub(crate) async fn retrieve_for_question(
     input_limit: u32,
     overrides: &super::chat::RetrievalOverrides,
     memory_purpose: super::memory::MemoryPurpose,
-) -> Option<(RetrievalInfoDto, String, Vec<String>)> {
+    local_only: bool,
+) -> Option<(RetrievalInfoDto, String, Vec<String>, bool)> {
+    let found = retrieve_passages(
+        app,
+        state,
+        question,
+        previous,
+        input_limit,
+        overrides,
+        memory_purpose,
+        local_only,
+    )
+    .await?;
+    let prompt = if found.passages.is_empty() {
+        String::new()
+    } else {
+        compose_grounding_prompt(&found.passages, is_zh(app))
+    };
+    Some((found.info, prompt, found.memory_ids, found.local_only))
+}
+
+/// `previous` = 对话里的上一条用户消息：追问检索（所有者裁决 2026-12-08 ⑥）把它确定性地拼进
+/// 关键词与语义两路，不做 LLM 改写。`input_limit` 定摘录预算（[`grounding_char_budget`]）。
+/// `local_only` = 这次已经限在本机；否则预计由服务端回答时，只在本机处理的笔记不进结果。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn retrieve_passages(
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, AppState>,
+    question: &str,
+    previous: Option<&str>,
+    input_limit: u32,
+    overrides: &super::chat::RetrievalOverrides,
+    memory_purpose: super::memory::MemoryPurpose,
+    local_only: bool,
+) -> Option<RetrievedPassages> {
     let (include_chat, excluded) = (overrides.include_chat(), overrides.excluded());
     // 「排除记录并重答」必须由 Rust 承担（PRD-16-041）：前端只能删掉它看得见的那几条，
     // 库里其余记录态会在下一轮补位——用户要的是**重新检索**，不是把清单擦干净。
@@ -1256,6 +1310,13 @@ pub(crate) async fn retrieve_for_question(
         char_budget: grounding_char_budget(input_limit),
         // 「人与项目」按需检到（ADR-185）；总开关关掉或临时对话即零注入，检索同样不带。
         memory: memory_purpose.injects(&state.settings_snapshot()),
+        skip_local_only: !local_only
+            && super::models::llm_capability_on_server(
+                app,
+                state,
+                "chat",
+                luna_core::ComputePreference::CloudFirst,
+            ),
         ..luna_vault::RetrieveOptions::default()
     };
     let retrieved = {
@@ -1274,13 +1335,8 @@ pub(crate) async fn retrieve_for_question(
     let failed = retrieved.is_err();
     let retrieval = retrieved.unwrap_or_default();
     let sources = sources_of(&retrieval);
-    let prompt = if sources.is_empty() {
-        String::new()
-    } else {
-        compose_grounding_prompt(&retrieval.passages, is_zh(app))
-    };
-    Some((
-        RetrievalInfoDto {
+    Some(RetrievedPassages {
+        info: RetrievalInfoDto {
             scanned: retrieval.scanned,
             sources,
             include_chat,
@@ -1289,10 +1345,12 @@ pub(crate) async fn retrieve_for_question(
             truncated: retrieval.truncated,
             semantic: semantic_state,
             failed,
+            withheld_local_only: retrieval.named_local_only,
         },
-        prompt,
-        retrieval.memory_ids,
-    ))
+        local_only: retrieval.local_only,
+        passages: retrieval.passages,
+        memory_ids: retrieval.memory_ids,
+    })
 }
 
 /// 界面语言是否中文系（提示词与出处标签跟随它）。
@@ -3139,6 +3197,15 @@ mod tests {
             anchor: luna_vault::Anchor::default(),
             score: 1.0,
         }
+    }
+
+    /// 分身回答喂给模型的摘录与对话的逐字相同：编号对得上同一份来源。
+    #[test]
+    fn numbered_passages_match_the_chat_prompt_tail() {
+        let passages = [passage("甲", "第一篇。"), passage("乙", "第二篇。")];
+        let numbered = numbered_passages(&passages);
+        assert_eq!(numbered, "[1] 甲\n第一篇。\n\n[2] 乙\n第二篇。\n\n");
+        assert!(compose_grounding_prompt(&passages, true).ends_with(numbered.trim_end()));
     }
 
     #[test]

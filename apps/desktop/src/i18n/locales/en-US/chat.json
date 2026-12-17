@@ -86,6 +86,7 @@
     "emptyHint": "Nothing in your vault matches this question; the answer below comes from the model's own knowledge.",
     "truncated": "Too many candidates — results may be incomplete",
     "failed": "Search failed — this answer did not use your knowledge base",
+    "localOnly": "The note you named is marked “on this device only”; the server answers this time, so it was left out",
     "semantic": {
       "open": "Open semantic index settings",
       "building": "Semantic index is building — keyword search only this time",

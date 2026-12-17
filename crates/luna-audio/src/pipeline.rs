@@ -14,6 +14,7 @@ use crate::endpointer::{EndpointConfig, EndpointEvent, Endpointer, FinalizeReaso
 use crate::level::{encode_levels, WaveformMeter};
 use crate::normalizer::{AudioNormalizer, MuteEdge, NormalizeError};
 use crate::segmenter::{SegmenterConfig, StreamSegmenter};
+use crate::speech_edge::{SpeechEdge, SpeechEdges};
 use crate::types::{CaptureDiagnostic, RawFrame, SpeechEvent};
 use crate::vad::{dbfs, EnergyVad, Vad, VadDecision, VadLabel, VadSensitivity, VAD_FRAME_SAMPLES};
 use crate::TARGET_SAMPLE_RATE;
@@ -59,6 +60,8 @@ pub enum CaptureEvent {
     },
     /// 流式分段窗（实时转录路径）：含 abs_start + speech_len 供 LocalAgreement-2 + RTF。
     Window(SpeechEvent),
+    /// 这一轨上有人开口或说完（实时转录路径）。
+    SpeechEdge(SpeechEdge),
     /// 二进制波形电平字节（每帧 `[peak, rms]`），供 `ipc::Channel`（ADR-011）。
     Level(Vec<u8>),
     /// 采集自检/诊断。
@@ -143,6 +146,8 @@ pub struct ConsumerPipeline {
     endpointer: Endpointer,
     /// 流式分段器（RealtimeStream 模式）。
     segmenter: StreamSegmenter,
+    /// 开口 / 说完（RealtimeStream 模式，与分段器同一时钟）。
+    edges: SpeechEdges,
     /// 当前管线模式。
     mode: PipelineMode,
     /// 落盘编码器（`Some` = 边录边落盘；归一化 16k mono 帧的第三路分叉，TDD-02 §2/§3.5）。
@@ -207,6 +212,7 @@ impl ConsumerPipeline {
             vad,
             endpointer: Endpointer::new(cfg.endpoint),
             segmenter: StreamSegmenter::new(cfg.segmenter),
+            edges: SpeechEdges::default(),
             mode: cfg.mode,
             writer: None,
             aec: None,
@@ -570,6 +576,12 @@ impl ConsumerPipeline {
                 PipelineMode::RealtimeStream => {
                     for win in self.segmenter.push(&frame, label) {
                         events.push(CaptureEvent::Window(speech_window_event(win)));
+                    }
+                    // 混进了克隆声的帧说明不了本人在不在说：跳过，保持原来的判断。
+                    if !frame_mixed {
+                        let end = self.segmenter.abs_samples();
+                        let edge = self.edges.push(frame.len(), end, label);
+                        events.extend(edge.map(CaptureEvent::SpeechEdge));
                     }
                 }
                 PipelineMode::Recording => {
@@ -1109,6 +1121,73 @@ mod tests {
             "窄空隙不得漏出声音"
         );
         assert!(rms(&out[end + EDGE_SLACK..end + 160 + EDGE_SLACK]) > 0.1);
+    }
+
+    /// 喂 `(音量, 100 ms 的份数)`，返回边沿（毫秒）。
+    fn edges_of(p: &mut ConsumerPipeline, parts: &[(f32, usize)]) -> Vec<(bool, u64)> {
+        let mut k = 0;
+        let mut out = Vec::new();
+        for (dbfs, chunks) in parts {
+            for _ in 0..*chunks {
+                for event in p.process(&raw_16k(tone(*dbfs, CHUNK, k * CHUNK))).unwrap() {
+                    if let CaptureEvent::SpeechEdge(edge) = event {
+                        out.push((edge.started, edge.at_sample / 16));
+                    }
+                }
+                k += 1;
+            }
+        }
+        out
+    }
+
+    /// 满窗强制切窗不是说完；切完立刻静音，照样等得到说完。
+    #[test]
+    fn a_forced_window_cut_is_not_an_end() {
+        // 说话有音节间隙；一直不断的音会被噪声底跟上。
+        let talk = |syllables: usize, tail: usize| {
+            let mut parts = vec![(-70.0, 5)];
+            for _ in 0..syllables {
+                parts.extend([(-20.0, 4), (-70.0, 1)]);
+            }
+            parts.push((-70.0, tail));
+            let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
+            let edges = edges_of(&mut p, &parts);
+            edges.iter().map(|e| e.0).collect::<Vec<_>>()
+        };
+        assert_eq!(talk(24, 0), [true], "连着说 12 秒");
+        for syllables in [19, 20, 21] {
+            assert_eq!(talk(syllables, 10), [true, false], "{syllables}");
+        }
+    }
+
+    #[test]
+    fn voice_input_mode_makes_no_edges() {
+        let mut p = pipeline(PipelineMode::VoiceInput, 16_000);
+        assert!(edges_of(&mut p, &[(-70.0, 5), (-20.0, 20), (-70.0, 10)]).is_empty());
+    }
+
+    /// 分身在说、我没说：我这一轨没有开口。
+    #[cfg(feature = "voice-clone")]
+    #[test]
+    fn mixed_frames_make_no_edges_on_my_track() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
+        p.attach_speak_mix(crate::speak_mixer::SpeakMixer::new(rx, 0));
+        tx.send(crate::speak_mix::MixSegment {
+            start: 16_000,
+            samples: tone(-15.0, 32_000, 0),
+        })
+        .unwrap();
+        let mut windows = 0;
+        let mut edges = 0;
+        for _ in 0..60 {
+            for event in p.process(&raw_16k(tone(-70.0, CHUNK, 0))).unwrap() {
+                windows += usize::from(matches!(event, CaptureEvent::Window(_)));
+                edges += usize::from(matches!(event, CaptureEvent::SpeechEdge(_)));
+            }
+        }
+        assert!(windows > 0, "克隆声照常进转写");
+        assert_eq!(edges, 0);
     }
 
     #[cfg(feature = "voice-clone")]

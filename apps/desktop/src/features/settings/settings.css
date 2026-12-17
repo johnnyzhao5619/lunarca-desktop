@@ -498,50 +498,7 @@
   background: var(--color-bg-selected);
 }
 
-/* ── 开关 ────────────────────────────────────────────────────────────── */
-.luna-switch {
-  border: 0;
-  padding: var(--space-0);
-  background: transparent;
-  cursor: pointer;
-  line-height: 0;
-}
-
-.luna-switch__track {
-  display: inline-flex;
-  align-items: center;
-  inline-size: 40px;
-  block-size: 24px;
-  padding: calc(var(--border-width-thin) * 3);
-  border-radius: var(--radius-full);
-  background: var(--color-bg-muted);
-  border: var(--border-width-thin) solid var(--color-border-control);
-  transition: background var(--transition-fast), border-color var(--transition-fast);
-}
-
-.luna-switch__thumb {
-  inline-size: 16px;
-  block-size: 16px;
-  border-radius: var(--radius-full);
-  background: var(--color-text-muted);
-  transition: transform var(--transition-fast), background var(--transition-fast);
-}
-
-.luna-switch[aria-checked="true"] .luna-switch__track {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.luna-switch[aria-checked="true"] .luna-switch__thumb {
-  background: var(--color-bg-panel);
-  transform: translateX(16px);
-}
-
-.luna-switch:focus-visible .luna-switch__track {
-  box-shadow: 0 0 0 var(--outline-width-focus) var(--color-focus-ring);
-}
-
-/* ── 数值（滑块 / 步进器）──────────────────────────────────────────────── */
+/* ── 数值滑块（步进器是共用的 `.luna-number-stepper`）──────────────────────────────────────────────── */
 .luna-settings-number {
   display: flex;
   align-items: center;
@@ -558,8 +515,7 @@
 }
 
 /* 滑块的读数定宽右对齐：拖动时数字变宽也不会把滑块挤得一跳一跳。单位在它**里面**
-   （`<output>{值}{单位}</output>`），故这里不列 `__unit`——那个类只存在于步进器，而
-   步进器把尺寸与对齐整条覆盖掉了，挂在这里只是看着还在服役。 */
+   （`<output>{值}{单位}</output>`）。 */
 .luna-settings-number__value {
   flex: 0 0 auto;
   min-inline-size: 4.5rem;
@@ -567,61 +523,6 @@
   font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   text-align: end;
-}
-
-/* 步进器里的单位后缀：只共用排版，尺寸与对齐归下面那条。 */
-.luna-settings-number__unit {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-/* 步进器 = **一枚带单位后缀的输入框**，不是"输入框 + 旁边一个定宽单位槽"。
-
-   此前单位是紧挨输入框的定宽 4.5rem 左对齐槽：`GiB` 左贴数字、右边空掉近 3rem，于是
-   **带单位的行，控件本身比同页的下拉 / 分段窄一整个单位槽**——`PRD-09-070` ⑤b 要的
-   "整页控件左右缘对齐"在这些行上从来没成立过（真机 2026-09-10）。单位往右推也不对：
-   数字与它的单位之间会裂开一道 3rem 的缝。
-   把描边挪到外壳上、单位收进壳内右侧之后：外壳右缘与下拉 / 分段同一条线，单位仍紧跟
-   数字，而数字照旧右对齐——三件事同时成立，且不再有"单位多长控件就窄多少"这回事。 */
-.luna-settings-number[data-style="stepper"] {
-  gap: var(--space-1);
-  block-size: var(--settings-control-block);
-  padding-inline: var(--space-2-5);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-surface);
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.luna-settings-number[data-style="stepper"]:focus-within {
-  border-color: var(--color-border-focus);
-  box-shadow: 0 0 0 var(--outline-width-focus) var(--color-focus-ring);
-}
-
-.luna-settings-number[data-style="stepper"]:has(
-    .luna-settings-field__input[aria-invalid="true"]
-  ) {
-  border-color: var(--color-status-error);
-}
-
-/* 壳内的输入框只剩"能敲数字"这一件事：描边、底色、高度与聚焦圈都归外壳，
-   否则一个框里会套出第二圈边。 */
-.luna-settings-number[data-style="stepper"] .luna-settings-field__input {
-  text-align: end;
-  block-size: auto;
-  padding-inline: var(--space-0);
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
-  box-shadow: none;
-}
-
-/* 单位紧跟数字、不换行、不参与伸缩：它是数字的后缀，不是第二个控件。 */
-.luna-settings-number[data-style="stepper"] .luna-settings-number__unit {
-  flex: 0 0 auto;
-  min-inline-size: var(--space-0);
-  text-align: start;
-  white-space: nowrap;
 }
 
 /* ── 路径（目录选择器）──────────────────────────────────────────────── */

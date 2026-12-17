@@ -44,6 +44,9 @@ pub(crate) struct DistillReporter<'a> {
     progress: Option<&'a (dyn Fn(ProcPhase, u32, u32) + Send + Sync)>,
     /// 取消令牌：**逐片检查 + 武装每个在途 Job**，故取消是真 abort 而非丢弃 future。
     cancel: Option<&'a TaskCancel>,
+    /// 这一次只能在本机跑：由 [`build_distill_body`] / [`merge_notes_into_one`] 按所用笔记定，
+    /// 跟着回报口径走到每一次模型调用（ADR-042 ①）。
+    local_only: bool,
 }
 
 impl<'a> DistillReporter<'a> {
@@ -54,6 +57,15 @@ impl<'a> DistillReporter<'a> {
         Self {
             progress: Some(progress),
             cancel: Some(cancel),
+            local_only: false,
+        }
+    }
+
+    fn routed(&self, local_only: bool) -> Self {
+        Self {
+            progress: self.progress,
+            cancel: self.cancel,
+            local_only,
         }
     }
 
@@ -651,7 +663,7 @@ async fn summarize_once(
     );
     // 恒后台优先级：蒸馏是"点了就去做别的"的长任务，不与用户正在等的交互任务抢队。
     job.priority = Priority::Background;
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = reporter.local_only;
     // 显式给输出预算：不给的话长改写会被腰斩在半句话上且不报错（见常量注释）。
     job.options.output_budget = Some(output_budget);
 
@@ -1467,6 +1479,7 @@ async fn build_distill_body(
 
     // 覆盖边界只算一次，摘要与整理稿共用（末尾那句「覆盖了前一部分」才对得上两者）。
     let budget = distill_budget(state).await;
+    let reporter = &reporter.routed(super::routed_locally(state, &[note_rel]));
     let covered = cover(&input.text, budget);
     // 取一次文案来源往下传：分片摘要那条链只持 `&AppState`（见 `BackendCopy`）。
     let i18n = backend_copy_arc(app);
@@ -2705,6 +2718,8 @@ pub(crate) async fn merge_notes_into_one(
         ));
     }
     let i18n = backend_copy_arc(app);
+    let rels: Vec<&str> = req.sources.iter().map(|src| src.rel.as_str()).collect();
+    let reporter = &reporter.routed(super::routed_locally(&state, &rels));
     let body = summarize_long(
         &state,
         i18n.as_deref(),
@@ -2877,6 +2892,12 @@ pub(crate) fn publish_merge_locked<I>(
     );
     let meta = luna_vault::LunaMeta {
         note_type: NoteType::Note,
+        // 来源里有一篇只在本机处理，汇总出来的也是（ADR-042 ①）。
+        compute_raw: req
+            .sources
+            .iter()
+            .any(|src| vault.is_local_only(&src.rel))
+            .then(|| luna_vault::COMPUTE_LOCAL.to_owned()),
         ..luna_vault::LunaMeta::default()
     };
     let content = luna_vault::update_luna(&skeleton, &meta)

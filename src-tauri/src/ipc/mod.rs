@@ -66,7 +66,7 @@ mod create_actions;
 use create_actions::*;
 mod checkup;
 use checkup::*;
-mod chat;
+pub(crate) mod chat;
 pub(crate) use chat::refresh_chat_context_window;
 use chat::*;
 use memory_write::*;
@@ -75,7 +75,7 @@ pub(crate) use distill::spawn_distill_if_configured;
 use distill::*;
 mod estimate;
 use estimate::*;
-mod graph;
+pub(crate) mod graph;
 pub(crate) use graph::spawn_graph_tag_refresh;
 use graph::*;
 mod embed;
@@ -84,17 +84,19 @@ use embed::*;
 pub(crate) use embed::{refresh_embed_provider, spawn_auto_backfill};
 mod ingest;
 use ingest::*;
-mod knowledge;
+pub(crate) mod knowledge;
 use knowledge::*;
 mod knowledge_curation;
-mod memory;
+pub(crate) mod memory;
 mod memory_pairs;
 mod memory_write;
 use knowledge_curation::*;
 pub(crate) use memory_pairs::start_memory_pair_watch;
 mod local_engine;
+mod local_notes;
 pub(crate) use local_engine::LocalEngineStatusChanged;
 use local_engine::*;
+pub(crate) use local_notes::*;
 mod model_import;
 use model_import::*;
 mod playback;
@@ -120,14 +122,14 @@ pub(crate) use desktop_note::*;
 use panel::*;
 pub(crate) mod account;
 pub(crate) use account::{handle_incoming_deep_link, AccountChanged};
-mod popup;
+pub(crate) mod popup;
 mod providers;
 use popup::*;
 mod permission_recovery;
 mod shell;
 pub(crate) use shell::open_external_url;
 use shell::*;
-mod translate;
+pub(crate) mod translate;
 use translate::*;
 pub(crate) mod models;
 // 只这一个给 `ipc` 之外用（`lib.rs` 的启动核查）；其余留在模块内，见 models.rs。
@@ -193,6 +195,8 @@ mod teleprompter;
 #[cfg(feature = "voice-clone")]
 mod voice_clone;
 #[cfg(feature = "voice-clone")]
+mod voice_clone_ask;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_bank;
 #[cfg(feature = "voice-clone")]
 mod voice_clone_phrases;
@@ -200,6 +204,8 @@ mod voice_clone_phrases;
 mod voice_clone_preview;
 #[cfg(feature = "voice-clone")]
 mod voice_clone_twin;
+#[cfg(feature = "voice-clone")]
+mod voice_clone_twin_answer;
 use creator::*;
 use creator_channel::*;
 use creator_distribute::*;
@@ -217,7 +223,8 @@ pub(crate) use voice_clone::voice_clone_external_activity;
 use voice_clone::*;
 #[cfg(feature = "voice-clone")]
 pub(crate) use voice_clone::{
-    after_flush as voice_clone_after_flush, save_error_code as voice_clone_save_error_code,
+    after_flush as voice_clone_after_flush, recording_step as voice_clone_recording_step,
+    save_error_code as voice_clone_save_error_code,
 };
 mod glossary;
 use glossary::*;
@@ -278,7 +285,7 @@ mod lens;
 pub(crate) use lens::run_desktop_lens_capture;
 use lens::*;
 mod quick_note_refine;
-mod voice;
+pub(crate) mod voice;
 // 官方同步的命令面（ADR-148）。
 mod sync_cloud;
 mod sync_first_login;
@@ -2620,7 +2627,7 @@ pub struct AppState {
     /// **持 `Arc` 而不是复制一份**：`set_language` 原地改 `RwLock` 内容、从不替换实例，
     /// 故共享同一个对象在语言切换后仍然正确；各持一份则会在切语言那一刻分叉。
     backend_copy: std::sync::OnceLock<Arc<crate::i18n::BackendI18n>>,
-    queue: Arc<JobQueue>,
+    pub(crate) queue: Arc<JobQueue>,
     provider_registry: Arc<ProviderRegistry>,
     /// 采集侧用的流式 ASR 句柄（与 `provider_registry` 内同一 `Arc`）+ 它的形状。
     /// 录音/语音输入/实时字幕经 `StreamingAsr::register_stream` 拿会话句柄，**不关心**
@@ -2644,7 +2651,7 @@ pub struct AppState {
     /// **依赖 `LanguageDetector` 接口而非具体实现**（装配点在 `ipc/providers.rs` 决定注入
     /// 哪个实现，便于后续引入平台原生/多档检测器而不动持有端）：实时/批量转译按句注入同一
     /// `Arc<dyn LanguageDetector>`，不重复构造。
-    detector: Arc<dyn LanguageDetector>,
+    pub(crate) detector: Arc<dyn LanguageDetector>,
     /// 设置（弹窗翻译语言基准 / 严格本地等）：启动时从设备级配置文件加载（损坏回退默认，
     /// TDD-05 §7.3），无文件时用注册表默认。
     settings: Mutex<Settings>,
@@ -2687,7 +2694,7 @@ pub struct AppState {
     /// 当前 Vault（SQLite Connection 非 Sync，必须经 Mutex 串行进入）。
     /// MVP-0：启动不再自动打开默认 Vault——`None` 表示尚未选择/创建（首启引导门控，PRD-14）。
     /// 仅当 `vault.root` 设置（或 `LUNA_VAULT_ROOT`）非空时启动即打开（沿用上次选择，免重复选）。
-    vault: Arc<Mutex<Option<Vault>>>,
+    pub(crate) vault: Arc<Mutex<Option<Vault>>>,
     /// 启动时配置指着、却打不开的库根（PRD-14-062）。库一旦被绑定它就不再有意义，
     /// `vault_status` 只在未打开时下发它。
     startup_vault_missing: Option<PathBuf>,
@@ -6690,7 +6697,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -6712,7 +6719,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -6742,7 +6749,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -6827,7 +6834,7 @@ mod tests {
                     after: "Closing line.".into(),
                 },
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -6970,7 +6977,7 @@ mod tests {
             instruction: None,
             context: FloatingMenuContext::default(),
             options,
-            strict_local: true,
+            local_only: true,
             meeting_minutes: false,
             glossary: &[],
             speaking_rate: None,
@@ -7147,7 +7154,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -7181,7 +7188,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -7199,7 +7206,7 @@ mod tests {
                 instruction: Some("   "),
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -7218,7 +7225,7 @@ mod tests {
                 instruction: Some("改写成正式邮件"),
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -7297,7 +7304,7 @@ mod tests {
                     instruction: None,
                     context: FloatingMenuContext::default(),
                     options: FloatingMenuOptionsDto::default(),
-                    strict_local: true,
+                    local_only: true,
                     meeting_minutes: false,
                     glossary: &[],
                     speaking_rate: None,
@@ -7362,7 +7369,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: false,
+                local_only: false,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -7396,7 +7403,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: false,
+                local_only: false,
                 meeting_minutes: false,
                 glossary: &[],
                 speaking_rate: None,
@@ -7432,7 +7439,7 @@ mod tests {
                 instruction: None,
                 context: FloatingMenuContext::default(),
                 options: FloatingMenuOptionsDto::default(),
-                strict_local: true,
+                local_only: true,
                 meeting_minutes: true,
                 glossary: &[],
                 speaking_rate: None,

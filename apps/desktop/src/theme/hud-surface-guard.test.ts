@@ -20,7 +20,13 @@ const LIB_RS = readFileSync(resolve(__dirname, "../../../../src-tauri/src/lib.rs
 // 判据只看规则，不看注释——收编处的注释会点名旧选择器（那是历史记录，不是规则）。
 const cssRules = cssRaw.replace(/\/\*[\s\S]*?\*\//g, "");
 
+// 语音克隆只在私有开发仓（ADR-182）：公开源码树里没有这个文件，取到空表就少一行。
+const TWIN_FLOAT = Object.values(
+  import.meta.glob<string>("../features/voice-clone/TwinFloat.tsx", { eager: true, query: "?raw", import: "default" }),
+);
+
 const HUD_RAWS: Array<[string, string]> = [
+  ...TWIN_FLOAT.map((raw): [string, string] => ["voice-clone/TwinFloat", raw]),
   ["popup-translate/PopupTranslateView", popupTranslateRaw],
   ["voice-input/VoiceInputHud", voiceHudRaw],
   ["recording/RecordingHud", recordingHudRaw],

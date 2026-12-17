@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+/// <reference types="vite/client" />
 /**
  * 录音控制条（ADR-137 H5）：一行就是整扇窗；停止是中性强调；归档后给「已保存 · 打开」。
  * 会话与命令归 `useRecording`（这里替成受控的假实现），本文件只看渲染与回执。
@@ -27,6 +28,7 @@ import { commandMock, emitEvent, resetBindingsDouble, setCommandReply } from "..
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { NAVIGATE_EVENT } from "../../lib/navigate";
 import { RecordingHud } from "./RecordingHud";
+import recordingCss from "./recording.css?raw";
 
 function fakeRecording(status: string, extra: Record<string, unknown> = {}) {
   return {
@@ -104,6 +106,18 @@ describe("录音控制条", () => {
     const stop = screen.getByText(t("recording:action.stop")).closest("button")!;
     expect(stop.className).toContain("luna-btn--secondary");
     expect(stop.className).not.toContain("luna-btn--danger");
+  });
+
+  it("两条音量叠在一行里：最响也不高过各自那一半，控制条不被顶高", () => {
+    const loud = Array.from({ length: 16 }, () => ({ peak: 1, rms: 1 }));
+    controller = fakeRecording("recording", { captureSource: "both", levels: loud, systemLevels: loud });
+    const view = render(withI18n(createElement(RecordingHud)));
+    const bars = [...view.container.querySelectorAll(".luna-rec-hud__meters .luna-hud-meter__bar")];
+    expect(bars.length).toBeGreaterThan(0);
+    expect(bars.map((bar) => bar.getAttribute("data-level"))).toEqual(bars.map(() => "4"));
+    // 竖排里的 `flex: 1` 会让行高跟着柱子走，写死的高度不生效。
+    const row = recordingCss.match(/\.luna-rec-hud__meters \.luna-rec-hud__meter \{([^}]*)\}/)![1];
+    expect(row).toContain("flex: 0 0 var(--hud-meter-size-5);");
   });
 
   it("归档之后给「已保存 · 打开」，打开去录音详情", () => {

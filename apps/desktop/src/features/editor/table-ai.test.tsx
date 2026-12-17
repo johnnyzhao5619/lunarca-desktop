@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -10,7 +10,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
-import { withI18n } from "../../i18n/i18n-test-fixture";
+import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import type { TranslateEvent } from "../../ipc/bindings";
 import { FloatingMenu, type TableAiTask } from "./FloatingMenu";
 import { AiResultPanel } from "./AiResultPanel";
 import type { FloatingMenuResult } from "./use-floating-menu";
@@ -36,6 +37,7 @@ function mount(tableTask: TableAiTask) {
         context={null}
         anchorBox={{ top: 0, left: 0, bottom: 10, right: 10 }}
         editorSize={{ width: 800, height: 600 }}
+        notePath="Notes/甲.md"
         contextEnabled={false}
         onToggleContext={() => {}}
         onLand={() => {}}
@@ -50,8 +52,9 @@ describe("表格菜单打开的 AI 面板（对标方案 T6）", () => {
   it("「总结这张表」打开即以整张表为作用域提交 table_explain", async () => {
     mount({ kind: "explain" });
     await waitFor(() => expect(commandMock("submitFloatingMenu")).toHaveBeenCalled());
-    const [text, action, scope] = commandMock("submitFloatingMenu").mock.calls[0];
+    const [text, action, scope, , noteRel] = commandMock("submitFloatingMenu").mock.calls[0];
     expect([text, action, scope]).toEqual([TABLE, "table_explain", "selection"]);
+    expect(noteRel).toBe("Notes/甲.md");
   });
 
   it("「填写这一列」只给指令输入，回车按列号提交 table_fill_column", async () => {
@@ -64,7 +67,39 @@ describe("表格菜单打开的 AI 面板（对标方案 T6）", () => {
     const call = commandMock("submitFloatingMenu").mock.calls[0];
     expect(call[1]).toBe("table_fill_column");
     expect(call[3]).toBe("根据产品名写一句卖点");
+    expect(call[4]).toBe("Notes/甲.md");
     expect(call[6]).toMatchObject({ table_column: 1 });
+  });
+
+  it("校对里问「为什么这么改」也带上笔记路径", async () => {
+    setCommandReply("submitFloatingMenu", { status: "ok", data: null });
+    const { container, getByText } = render(
+      withI18n(
+        <FloatingMenu
+          aiShortcut="cmd_or_ctrl+j"
+          scope="selection"
+          selectedText="我门去。"
+          context={null}
+          anchorBox={{ top: 0, left: 0, bottom: 10, right: 10 }}
+          editorSize={{ width: 800, height: 600 }}
+          notePath="Notes/甲.md"
+          contextEnabled={false}
+          onToggleContext={() => {}}
+          onLand={() => {}}
+          onClose={() => {}}
+          autoRun="proofread"
+        />,
+      ),
+    );
+    await waitFor(() => expect(commandMock("submitFloatingMenu")).toHaveBeenCalled());
+    const channel = commandMock("submitFloatingMenu").mock.calls[0][7] as {
+      onmessage: (event: TranslateEvent) => void;
+    };
+    act(() => channel.onmessage({ kind: "done", data: "我们去。" }));
+    fireEvent.focus(container.querySelector(".luna-floating-menu__diff-change")!);
+    fireEvent.click(getByText(t("editor:floating.diff.explain")));
+    await waitFor(() => expect(commandMock("floatingMenuExplain")).toHaveBeenCalled());
+    expect(commandMock("floatingMenuExplain").mock.calls[0][0]).toBe("Notes/甲.md");
   });
 
   it("逐行填写的进度说「第几行」，不借用分段摘要的「第几段」", () => {

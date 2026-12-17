@@ -452,7 +452,15 @@ pub(crate) mod tests {
         assert!(instructions_for(&BTreeSet::from([AccessScope::Inference])).is_none());
         let twin = BTreeSet::from([AccessScope::TwinDrafts]);
         let names: Vec<_> = tools_for(&twin).iter().map(|t| t.name).collect();
-        assert_eq!(names, ["recent_receipts", "send_line", "twin_status"]);
+        assert_eq!(
+            names,
+            [
+                "next_question",
+                "recent_receipts",
+                "send_line",
+                "twin_status"
+            ]
+        );
         assert_eq!(
             instructions_for(&twin).as_deref(),
             Some(crate::twin::INSTRUCTIONS)
@@ -460,8 +468,8 @@ pub(crate) mod tests {
         let listed = tools_list_result(&twin);
         assert_eq!(listed["cacheScope"], "private");
         assert_eq!(listed["ttlMs"], TOOLS_LIST_TTL_MS);
-        assert_eq!(listed["tools"][2]["annotations"]["readOnlyHint"], true);
-        assert_eq!(listed["tools"][1]["annotations"]["destructiveHint"], false);
+        assert_eq!(listed["tools"][0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(listed["tools"][2]["annotations"]["destructiveHint"], false);
         assert_eq!(listed, tools_list_result(&twin), "同一作用域结果确定");
     }
 

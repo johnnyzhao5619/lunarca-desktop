@@ -1,0 +1,45 @@
+/*
+ * 开关（`.luna-switch`）：单个条件的开 / 关，`role="switch"`。设置、账户、提词器等共用。
+ */
+
+.luna-switch {
+  border: 0;
+  padding: var(--space-0);
+  background: transparent;
+  cursor: pointer;
+  line-height: 0;
+}
+
+.luna-switch__track {
+  display: inline-flex;
+  align-items: center;
+  inline-size: 40px;
+  block-size: 24px;
+  padding: calc(var(--border-width-thin) * 3);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-muted);
+  border: var(--border-width-thin) solid var(--color-border-control);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.luna-switch__thumb {
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-muted);
+  transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.luna-switch[aria-checked="true"] .luna-switch__track {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.luna-switch[aria-checked="true"] .luna-switch__thumb {
+  background: var(--color-bg-panel);
+  transform: translateX(16px);
+}
+
+.luna-switch:focus-visible .luna-switch__track {
+  box-shadow: 0 0 0 var(--outline-width-focus) var(--color-focus-ring);
+}

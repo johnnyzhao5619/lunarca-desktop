@@ -371,6 +371,12 @@ pub const APP_TEMPLATES: &[(&str, PromptScope, &[&str])] = &[
             "teleprompter.cues",
         ],
     ),
+    // 语音克隆：按笔记起草、由分身念出来的回答（ADR-180）。
+    (
+        "voice_clone",
+        PromptScope::Knowledge,
+        &["voice_clone.answer", "voice_clone.aside"],
+    ),
 ];
 
 /// 随包 manifest（由 `export-prompt-manifest` 生成；单测钉住与代码一致——运行期不读它，

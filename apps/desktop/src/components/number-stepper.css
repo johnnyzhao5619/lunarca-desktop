@@ -1,0 +1,49 @@
+/*
+ * 数字框（`.luna-number-stepper`）：一枚带单位后缀的输入框。描边、底色、高度与聚焦圈都归外壳，
+ * 单位收在壳内、紧跟数字，外壳右缘因此与同列的下拉 / 分段对齐。
+ */
+
+.luna-number-stepper {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  inline-size: var(--size-full);
+  min-inline-size: var(--space-0);
+  block-size: var(--control-height-md);
+  padding-inline: var(--space-2-5);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.luna-number-stepper:focus-within {
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 var(--outline-width-focus) var(--color-focus-ring);
+}
+
+.luna-number-stepper:has(.luna-number-stepper__input[aria-invalid="true"]) {
+  border-color: var(--color-status-error);
+}
+
+.luna-number-stepper__input {
+  flex: 1 1 auto;
+  min-inline-size: var(--space-0);
+  padding-inline: var(--space-0);
+  border: 0;
+  border-radius: var(--radius-none);
+  outline: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: end;
+}
+
+/* 单位是数字的后缀，不是第二个控件：紧跟、不换行、不伸缩。 */
+.luna-number-stepper__unit {
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}

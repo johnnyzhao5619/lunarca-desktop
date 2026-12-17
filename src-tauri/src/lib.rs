@@ -227,9 +227,10 @@ const TEXT_QUICK_NOTE_HUD_GEOMETRY: HudWindowGeometry = HudWindowGeometry {
 const RECORDING_HUD_GEOMETRY: HudWindowGeometry = HudWindowGeometry {
     // 控制条一行（ADR-137 H5，Loom 式）：「● 计时 · 内嵌波形 · 暂停 · 书签 · 停止 · ⋯ · ✕」；
     // 首帧是带最近两条字幕的卡片档（实时转写默认开），纯录音缩到一行。
-    initial_width: 420.0,
+    // 宽度按最挤的一行定：舒适密度、录过一小时、联网、静音可用；再窄关闭键会被切掉。
+    initial_width: 480.0,
     initial_height: 150.0,
-    min_width: 380.0,
+    min_width: 440.0,
     min_height: 52.0,
 };
 /// 字幕窗：首帧 = 工具药丸 + 两行双语字幕（真机 2026-10-02：「默认窗口太高」——420 高时
@@ -890,6 +891,10 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
             #[cfg(feature = "voice-clone")]
             if let Some(runtime) = app.try_state::<voice_clone::VoiceCloneRuntime>() {
                 runtime.stop_voicing();
+            }
+            #[cfg(feature = "voice-clone")]
+            if let Some(twin) = app.try_state::<voice_clone::twin_runtime::TwinController>() {
+                twin.on_stop_key();
             }
         }
         GlobalShortcutAction::TeleprompterSend => {
@@ -2042,6 +2047,9 @@ fn setup_main_window(app: &mut tauri::App) -> tauri::Result<()> {
             let _ = main_for_close.hide();
         }
     });
+
+    #[cfg(feature = "voice-clone")]
+    voice_clone::setup::flush_on_focus(&main);
 
     // ── 动态窗口尺寸：取主屏参数，75% 逻辑尺寸 + clamp 安全边界 ──
     if let Ok(Some(monitor)) = main.primary_monitor() {

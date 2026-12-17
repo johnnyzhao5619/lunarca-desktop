@@ -99,7 +99,7 @@
     "withheld_title": "它还申请了下面这些，你的账户此刻授不出，不会给它：",
     "scope": {
       "inference": "使用 Lunarca 云的 AI 能力，按你的额度计量",
-      "twin_drafts": "往会议分身送句子，读本场状态与回执"
+      "twin_drafts": "往会议分身送句子，读本场状态与回执；你允许后还能听到对方的问题"
     },
     "twin_disclosure": "已开始说出的句子，其最终文字与播放时刻会提供给它。",
     "connected": "已连接 {{connected}} / {{max}} 个应用。",

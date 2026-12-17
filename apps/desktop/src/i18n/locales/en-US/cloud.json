@@ -99,7 +99,7 @@
     "withheld_title": "It also asked for the following, which your account can’t grant right now, so it won’t get them:",
     "scope": {
       "inference": "Use Lunarca Cloud AI features, metered against your quota",
-      "twin_drafts": "Send sentences to Meeting Twin and read the session’s status and receipts"
+      "twin_drafts": "Send sentences to Meeting Twin and read the session’s status and receipts; hear the other side's questions once you allow it"
     },
     "twin_disclosure": "Once a sentence starts playing, its final text and playback times are shared with it.",
     "connected": "{{connected}} of {{max}} apps connected.",

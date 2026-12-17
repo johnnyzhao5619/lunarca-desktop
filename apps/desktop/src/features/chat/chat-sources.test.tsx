@@ -85,6 +85,7 @@ describe("chatSourcesLayout（PRD-16-011：归档重载必须恢复出处芯片�
       truncated: false,
       semantic: "ready" as const,
       failed: false,
+      withheld_local_only: false,
     };
     expect(chatSourcesLayout(retrieval, [source(1, "甲")])).toEqual({
       transparency: true,

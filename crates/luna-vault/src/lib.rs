@@ -103,8 +103,9 @@ pub use exclusions::{Exclusions, EXCLUDED_PATHS_META};
 pub use external_rename::{pair_external_renames, ExternalRename, ExternalRepair};
 pub use file_import::{ImportReport, ImportSkip};
 pub use frontmatter::{
-    body_of, knowledge_body_hash, read_luna, update_luna, DesktopNote, LunaMeta, MediaRef,
-    NoteStage, NoteType, OriginalFile, WebClip, LUNA_SCHEMA, STAGE_DRAFT,
+    body_of, content_local_only, knowledge_body_hash, read_luna, update_luna, DesktopNote,
+    LunaMeta, MediaRef, NoteStage, NoteType, OriginalFile, WebClip, COMPUTE_LOCAL, LUNA_SCHEMA,
+    STAGE_DRAFT,
 };
 pub use graph::{
     build_graph, is_tag_excluded, scope_covers, GraphEdge, GraphEdgeKind, GraphNode, GraphNodeKind,
@@ -115,6 +116,7 @@ pub use index::{
     DraftFilter, DraftInboxEntry, DraftInboxQuery, EmbeddingIndexIdentity, EmbeddingRow, Index,
     KnowledgeMetricsFacts, ListPage, ListSort, NoteListEntry, Query, RecentSource, SearchHit,
     TagCount, TagNeighbor, TagSummary, TopicCitationDependency, LIST_PAGE_SIZE,
+    SERVER_DIGEST_PREFIX,
 };
 pub use knowledge_draft::{DraftClaim, TopicDraft, TopicDraftPublished};
 pub use knowledge_evidence::{

@@ -33,10 +33,10 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { FactRow } from "../../components/ui/FactRow";
 import { HudActionMenu, type HudActionMenuItem } from "../../components/ui/HudActionMenu";
 import { ChevronRightIcon } from "@lunarca/editor-core/Icon";
+import { Tabs } from "../../components/ui/Tabs";
 import { InlineDetails } from "../../components/ui/InlineDetails";
 import { checkAppUpdates, refreshApps, useApps } from "../../hooks/use-apps";
 import { useBoolSetting } from "../../hooks/use-bool-setting";
-import { useTablistNavigation } from "../../hooks/use-tablist-navigation";
 import { useTemplateMarket } from "../../hooks/use-template-market";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { goTo } from "../../lib/navigate";
@@ -220,7 +220,6 @@ function useUpdatesCheck({
 
 function AppsHome({ tab, apps }: { tab: AppsTab; apps: readonly AppDto[] }) {
   const { t } = useTranslation("workspace");
-  const navigation = useTablistNavigation(APPS_TABS, tab, (next) => goTo(appsTabRoute(next)));
   const library = useThemeLibrary();
   const { market: templateMarket, reload: reloadTemplateMarket } = useTemplateMarket();
   const [packs, setPacks] = useState<TemplatePackDto[]>([]);
@@ -283,29 +282,22 @@ function AppsHome({ tab, apps }: { tab: AppsTab; apps: readonly AppDto[] }) {
           {updates.status}
         </p>
       ) : null}
-      <div className="luna-apps__tabs" role="tablist" aria-label={t("apps.tabs.label")}>
-        {APPS_TABS.map((value) => (
-          <button
-            key={value}
-            ref={navigation.register(value)}
-            type="button"
-            role="tab"
-            id={`apps-tab-${value}`}
-            aria-selected={tab === value}
-            aria-controls="apps-tabpanel"
-            tabIndex={navigation.tabIndexOf(value)}
-            className="luna-apps__tab"
-            onKeyDown={navigation.onKeyDown}
-            onClick={() => goTo(appsTabRoute(value))}
-          >
-            {value === "installed" && installedCount > 0
+      <Tabs
+        label={t("apps.tabs.label")}
+        idPrefix="apps-tab"
+        panelId="apps-tabpanel"
+        value={tab}
+        tabs={APPS_TABS.map((id) => ({
+          id,
+          label:
+            id === "installed" && installedCount > 0
               ? updatable > 0
                 ? t("apps.tab.installedUpdates", { count: installedCount, updates: updatable })
                 : t("apps.tab.installedCount", { count: installedCount })
-              : t(`apps.tab.${value}`)}
-          </button>
-        ))}
-      </div>
+              : t(`apps.tab.${id}`),
+        }))}
+        onChange={(next) => goTo(appsTabRoute(next))}
+      />
       <div id="apps-tabpanel" role="tabpanel" aria-labelledby={`apps-tab-${tab}`} className="luna-apps__panel">
         {tab === "themes" ? <ThemesTab /> : null}
         {tab === "templates" ? <TemplatesTab /> : null}

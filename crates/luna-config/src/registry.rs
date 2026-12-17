@@ -239,6 +239,8 @@ pub enum SettingUnit {
     Percent,
     /// 毫秒。
     Millisecond,
+    /// 秒。
+    Second,
     /// 帧每秒。
     Fps,
     /// GiB（磁盘容量类阈值以 GiB 存储——字节数输入框对人不可读）。
@@ -261,6 +263,7 @@ impl SettingUnit {
             Self::None => "none",
             Self::Percent => "percent",
             Self::Millisecond => "millisecond",
+            Self::Second => "second",
             Self::Fps => "fps",
             Self::Gibibyte => "gibibyte",
             Self::Version => "version",
@@ -3747,6 +3750,24 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "voice_clone.preferred_leg",
     },
+    // 会议分身自动档说之前倒数几秒（PRD-22-031）。不提供 0：没有倒数就没机会拦下说错的话。内部键，
+    // 入口在选了「自动」之后的旁边。
+    SettingSpec {
+        key: "voice_clone.countdown",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Int(3),
+        control: SettingControl::Number {
+            min: 1,
+            max: 10,
+            step: 1,
+            unit: SettingUnit::Second,
+            style: NumberStyle::Stepper,
+        },
+        requires_restart: false,
+        i18n_key: "voice_clone.countdown",
+    },
     // 一方应用的启用状态（ADR-165 ③）：内部键（`is_internal` 前缀 `apps.`），只由「应用」页的
     // 启用 / 停用改；与活动栏布局同一归属层（设备）、同一种值（每个应用一位开关，默认全关）。
     SettingSpec {
@@ -4350,6 +4371,24 @@ mod tests {
     fn desc_key_is_derived_from_label_key() {
         let spec = spec("privacy.strict_local").unwrap();
         assert_eq!(spec.desc_i18n_key(), "settings:privacy.strict_local_desc");
+    }
+
+    /// 不提供 0 秒：没有倒数就没机会拦下说错的话（PRD-22-031）。
+    #[test]
+    fn countdown_defaults_to_three_and_rejects_zero_and_eleven() {
+        let spec = spec("voice_clone.countdown").unwrap();
+        assert!(matches!(spec.default, SettingDefault::Int(3)));
+        for (seconds, ok) in [(0, false), (1, true), (10, true), (11, false)] {
+            assert_eq!(
+                validate(spec, &SettingValue::Int(seconds)).is_ok(),
+                ok,
+                "{seconds}"
+            );
+        }
+        let SettingControl::Number { unit, .. } = spec.control else {
+            panic!("数字框");
+        };
+        assert_eq!(unit.display_unit(), "second");
     }
 
     #[test]

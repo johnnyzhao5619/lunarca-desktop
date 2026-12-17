@@ -23,6 +23,9 @@
 @import "../components/range.css" layer(primitives);
 @import "../components/pill-toggle.css" layer(primitives);
 @import "../components/segmented-control.css" layer(primitives);
+@import "../components/switch.css" layer(primitives);
+@import "../components/number-stepper.css" layer(primitives);
+@import "../components/tabs.css" layer(primitives);
 @import "../components/count-badge.css" layer(primitives);
 @import "../components/theme-swatch.css" layer(primitives);
 @import "../components/pager.css" layer(primitives);

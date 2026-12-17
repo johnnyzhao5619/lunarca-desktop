@@ -39,6 +39,7 @@ pub mod segmenter;
 pub mod speak_mix;
 #[cfg(feature = "voice-clone")]
 pub mod speak_mixer;
+pub mod speech_edge;
 /// 确定性测试信号发生器（仅测试编译；夹具电平口径的唯一事实源，见模块文档）。
 #[cfg(test)]
 mod testsig;
@@ -83,6 +84,7 @@ pub use segmenter::{SegmenterConfig, SpeechWindow, StreamSegmenter};
 pub use speak_mix::{MixSegment, MixedBatch, SpeakMixInlet, ALIGN_WINDOW_MS};
 #[cfg(feature = "voice-clone")]
 pub use speak_mixer::SpeakMixer;
+pub use speech_edge::{SpeechEdge, SpeechEdges, SPEECH_END, SPEECH_START};
 pub use types::{
     CaptureDiagnostic, CaptureMode, CaptureSource, CapturedSample, MonoF32Frame, RawFrame,
     RawSamples, SampleFormat, SpeechEvent, TARGET_SAMPLE_RATE,

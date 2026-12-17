@@ -6,7 +6,7 @@
 //!   JSON 与 `mcp.json` 的一项同形（远端为 `url` 与可选 `headers`）。
 //! - VS Code：`vscode:mcp/install?<encodeURIComponent(JSON)>`，JSON 带 `name`、`type: "http"`、`url`
 //!   与可选 `headers`。
-//! - Claude Code：`claude mcp add --transport http <名字> <地址> [--header "Authorization: Bearer <密钥>"]`。
+//! - Claude Code：`claude mcp add --transport http --scope user <名字> <地址> [--header "Authorization: Bearer <密钥>"]`。
 //! - Codex：`codex mcp add <名字> --url <地址> [--bearer-token-env-var <变量名>]`，密钥放在环境变量里。
 //!
 //! 不带密钥时各客户端走浏览器授权；带密钥的接法只在签发结果里出现一次（不进快照、日志与存储）。
@@ -120,7 +120,7 @@ impl Hookup {
         );
 
         let mut claude_code_command =
-            format!("claude mcp add --transport http {SERVER_NAME} {mcp_url}");
+            format!("claude mcp add --transport http --scope user {SERVER_NAME} {mcp_url}");
         if let Some(value) = &authorization {
             claude_code_command.push_str(&format!(" --header \"Authorization: {value}\""));
         }
@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(h.mcp_url, "https://api.lunarca.app/inference/v1/mcp");
         assert_eq!(
             h.claude_code_command,
-            "claude mcp add --transport http lunarca https://api.lunarca.app/inference/v1/mcp"
+            "claude mcp add --transport http --scope user lunarca https://api.lunarca.app/inference/v1/mcp"
         );
         assert_eq!(
             h.codex_command,

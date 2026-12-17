@@ -61,7 +61,9 @@ use serde::Serialize;
 // v19：记忆条目两两判定（ADR-185 ⑩ D4）`memory_pairs`：本机模型判过的同节条目对，按两条的指纹
 //     记，判过的不再判；随重建清零只是多判一轮。
 // v20：实体页（ADR-185 ⑩ D6）`notes.is_entity`：从记忆页拆出的人物 / 项目页不作主题来源、不打标。
-const SCHEMA_VERSION: i64 = 20;
+// v21：`notes.local_only`（ADR-042 ①）：标了「只在本机处理」的笔记；派生出来的纪要与主题页按指针现算。
+// v22：`memory_items.local_only`：条目自己带的「只在本机处理」标记。
+const SCHEMA_VERSION: i64 = 22;
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE notes (
@@ -99,9 +101,12 @@ CREATE TABLE notes (
     -- （PRD-07-007）：RFC3339 原样字符串带时区偏移，按字符串比大小是错的，在 Rust 解析一次落成数。
     created_ms INTEGER,
     -- 这篇的全文行（`fts.rowid`）。`fts.note_path` 不可索引，删改一律按它（v16）。
-    fts_rowid INTEGER NOT NULL
+    fts_rowid INTEGER NOT NULL,
+    -- 标了「只在本机处理」（`luna.compute: local`，ADR-042 ①）。
+    local_only INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_notes_type ON notes(type);
+CREATE INDEX idx_notes_local_only ON notes(path) WHERE local_only = 1;
 CREATE INDEX idx_notes_stage ON notes(stage);
 CREATE TABLE media (
     path           TEXT PRIMARY KEY,
@@ -143,6 +148,7 @@ CREATE TABLE memory_items (
     text         TEXT NOT NULL,
     source_path  TEXT,
     confirmed_ms INTEGER NOT NULL,
+    local_only   INTEGER NOT NULL,
     ordinal      INTEGER NOT NULL,
     PRIMARY KEY (note_path, id)
 );
@@ -806,6 +812,17 @@ pub struct EmbeddingIndexIdentity {
     pub chunk_policy_id: String,
 }
 
+/// 服务端产出的向量在 `runtime_digest` 里的前缀。
+pub const SERVER_DIGEST_PREFIX: &str = "server:";
+
+impl EmbeddingIndexIdentity {
+    /// 这个空间的向量在别处算：建它就要把正文发出去。
+    #[must_use]
+    pub fn off_device(&self) -> bool {
+        self.runtime_digest.starts_with(SERVER_DIGEST_PREFIX)
+    }
+}
+
 /// `embeddings` 表的一行（一个分片的向量与它的有效期凭据）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmbeddingRow {
@@ -1221,8 +1238,8 @@ impl Index {
             .execute(
                 "INSERT INTO notes(path, title, type, created, modified, hash, topic_src,
                                    is_topic, is_knowledge_map, body_chars, distill_note, stage,
-                                   refined_at, created_ms, fts_rowid, is_memory, is_entity)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                   refined_at, created_ms, fts_rowid, is_memory, is_entity, local_only)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     rel_path,
                     title,
@@ -1242,6 +1259,7 @@ impl Index {
                     fts_rowid,
                     i64::from(is_memory),
                     i64::from(is_entity),
+                    i64::from(crate::frontmatter::content_local_only(content)),
                 ],
             )
             .map_err(map_sqlite)?;
@@ -1324,8 +1342,8 @@ impl Index {
                 self.conn
                     .execute(
                         "INSERT INTO memory_items(id, note_path, section, text, source_path,
-                                                  confirmed_ms, ordinal)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                                  confirmed_ms, local_only, ordinal)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
                             item.id,
                             rel_path,
@@ -1334,6 +1352,7 @@ impl Index {
                             item.source_path,
                             // 手写条目没有自己的时刻，以页面修改时间计「最近确认」。
                             item.confirmed_ms.unwrap_or(modified_ms),
+                            item.local_only,
                             ordinal as i64,
                         ],
                     )
@@ -1389,6 +1408,32 @@ impl Index {
         // 「重索引前清旧行」两种语境，而后者每次写盘都会走一遍。真删除由
         // [`Index::forget_note`] 显式承担（删除/移动两处调用点）。
         Ok(())
+    }
+
+    /// 内容不得离开本机的笔记（ADR-042 ①）：标了的，加上由它整理出的笔记、引用它的主题页与实体页，逐层展开。
+    pub fn local_only_paths(&self) -> Result<std::collections::HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE kept(path) AS (
+                     SELECT path FROM notes WHERE local_only = 1
+                     UNION
+                     SELECT d.topic_path FROM topic_citation_dependencies d
+                         JOIN kept ON d.source_path = kept.path
+                     UNION
+                     SELECT n.distill_note FROM notes n JOIN kept ON n.path = kept.path
+                         WHERE n.distill_note IS NOT NULL
+                     UNION
+                     SELECT l.src_path FROM links l
+                         JOIN kept ON l.dst_path = kept.path
+                         JOIN notes e ON e.path = l.src_path AND e.is_entity = 1
+                 )
+                 SELECT path FROM kept",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt.query_map([], |row| row.get(0)).map_err(map_sqlite)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(map_sqlite)
     }
 
     /// 按来源定位受影响声明；稳定键分页，避免一次来源被大量主题引用时全表读入。
@@ -2732,7 +2777,7 @@ impl Index {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, section, text, source_path, confirmed_ms FROM memory_items
+                "SELECT id, section, text, source_path, confirmed_ms, local_only FROM memory_items
                  WHERE note_path = (SELECT MIN(path) FROM notes WHERE is_memory = 1)
                  ORDER BY ordinal",
             )
@@ -2745,12 +2790,14 @@ impl Index {
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             })
             .map_err(map_sqlite)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, section, text, source_path, confirmed_ms) = row.map_err(map_sqlite)?;
+            let (id, section, text, source_path, confirmed_ms, local_only) =
+                row.map_err(map_sqlite)?;
             // 未知节键只可能来自更新版本写的索引，而版本不符会整库重建；读到就跳过那一行。
             if let Some(section) = crate::memory::MemorySection::from_key(&section) {
                 out.push(crate::memory::MemoryRow {
@@ -2759,6 +2806,7 @@ impl Index {
                     text,
                     source_path,
                     confirmed_ms,
+                    local_only,
                 });
             }
         }
@@ -3310,16 +3358,26 @@ impl Index {
     /// 展示取**出现最多的那种原形**（`MAX(tag)` 在同组里稳定选一个，避免每次刷新换个写法）。
     /// CJK 不受影响（中文没有大小写），故这条只在中英混排的标签上生效——而那正是真机现场。
     pub fn list_tags(&self) -> Result<Vec<TagCount>> {
+        self.list_tags_outside(&std::collections::HashSet::new())
+    }
+
+    /// 同 [`Self::list_tags`]，不数 `skipped` 里那些笔记上的标签。
+    pub fn list_tags_outside(
+        &self,
+        skipped: &std::collections::HashSet<String>,
+    ) -> Result<Vec<TagCount>> {
+        let skipped = serde_json::json!(skipped).to_string();
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT MAX(tag) AS tag, COUNT(*) AS c, \
                         SUM(CASE WHEN source = ?1 THEN 1 ELSE 0 END) AS user_hits \
-                 FROM tags GROUP BY tag COLLATE NOCASE ORDER BY c DESC, tag ASC",
+                 FROM tags WHERE note_path NOT IN (SELECT value FROM json_each(?2)) \
+                 GROUP BY tag COLLATE NOCASE ORDER BY c DESC, tag ASC",
             )
             .map_err(map_sqlite)?;
         let rows = stmt
-            .query_map(params![TagSource::User.key()], |row| {
+            .query_map(params![TagSource::User.key(), skipped], |row| {
                 Ok(TagCount {
                     tag: row.get::<_, String>(0)?,
                     count: row.get::<_, i64>(1)? as u32,

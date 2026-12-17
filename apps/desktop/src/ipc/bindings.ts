@@ -2083,7 +2083,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  校对差异里某一处变更的「为什么」（PRD-06-021，Apple 校对对标）：按需、单次、非流式。
 	 *  输入只有含这一处的那句话与前后片段，不发整段——解释一个改动不需要整段出域。
 	 */
-	floatingMenuExplain: (sentence: string, original: string, replacement: string) => typedError<string, string>(__TAURI_INVOKE("floating_menu_explain", { sentence, original, replacement })),
+	floatingMenuExplain: (noteRel: string | null, sentence: string, original: string, replacement: string) => typedError<string, string>(__TAURI_INVOKE("floating_menu_explain", { noteRel, sentence, original, replacement })),
 	floatingPresetsList: () => typedError<FloatingPresetDto[], string>(__TAURI_INVOKE("floating_presets_list")),
 	/**  存一条预设（名字与指令都去首尾空白；空则拒绝；超上限拒绝）。返回更新后的完整清单（含模板包带来的）。 */
 	floatingPresetSave: (name: string, instruction: string) => typedError<FloatingPresetDto[], string>(__TAURI_INVOKE("floating_preset_save", { name, instruction })),
@@ -8364,6 +8364,8 @@ export type RetrievalInfoDto = {
 	semantic: SemanticState,
 	/**  库内检索本身出错（读索引失败等）：本轮按无依据回答，透明行如实标出。 */
 	failed: boolean,
+	/**  点名的笔记标了「只在本机处理」，而这次由服务端回答，所以没有纳入（ADR-042 ①）。 */
+	withheld_local_only: boolean,
 };
 
 /**  一条出处（= 回答里的一个 `[n]`）。 */

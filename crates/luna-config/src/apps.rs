@@ -376,6 +376,7 @@ first_party_apps! {
         contributions: &[
             AppContribution::Space,
             AppContribution::Windows,
+            AppContribution::Prompts,
             AppContribution::Settings,
         ],
         components: &[],
@@ -1061,6 +1062,7 @@ mod tests {
             "voice_clone.local_fallback",
             "voice_clone.synthesis",
             "voice_clone.preferred_leg",
+            "voice_clone.countdown",
             "vault.voice_clone_dir",
             "shortcuts.voice_clone_stop",
         ] {

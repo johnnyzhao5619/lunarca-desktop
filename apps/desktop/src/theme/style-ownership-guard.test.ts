@@ -143,10 +143,6 @@ const STRUCTURAL_CLASSES_WITHOUT_RULES = [
   "luna-note-tree__icon-file",
   "luna-panel-toggle",
   "luna-playback__btn-label",
-  // 录音 HUD 的窗口身份类：外壳全部收编进 `.luna-hud-surface`（ADR-111 ② 批 B）后，
-  // 它是五扇窗里唯一没有任何根级布局差异的——类保留作 BEM 块根与将来 tier 规则
-  // （ADR-112）的落点，视觉此刻确实为零。
-  "luna-rec-hud",
   "luna-search__group",
   "luna-search__note",
   "luna-trash-preview__folder",

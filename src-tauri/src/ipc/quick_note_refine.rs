@@ -222,7 +222,7 @@ pub(crate) async fn refine_quick_note(app: tauri::AppHandle, note_rel: String) {
         JobOrigin::Batch,
     );
     job.priority = Priority::Background;
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = routed_locally(&state, &[&note_rel]);
     job.options.output_budget = Some(REFINE_OUTPUT_TOKENS);
     let mut handle = state.queue.submit(job);
     let mut output: Option<String> = None;

@@ -552,7 +552,7 @@ pub(crate) fn spike_show_popup(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// 把记忆词表追加进翻译 Job 的指令（ADR-185 ⑭）；其余 Job 原样穿过，空词表不造指令。
-fn with_translate_vocabulary(kind: JobKind, vocabulary: &[String]) -> JobKind {
+pub(crate) fn with_translate_vocabulary(kind: JobKind, vocabulary: &[String]) -> JobKind {
     match kind {
         JobKind::Translate {
             text,

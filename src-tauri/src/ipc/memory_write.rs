@@ -235,11 +235,13 @@ pub(crate) fn memory_remember_apply(
             title: &source.title,
             quote: &preview.original,
         });
+        let local_only = source.is_some_and(|source| vault.is_local_only(source.path));
         let page = vault.memory_pages().map_err(vault_err)?.into_iter().next();
         match (page, preview.fingerprint.as_deref()) {
             (Some(rel), Some(fingerprint)) => {
                 let content = vault.read(&rel).map_err(vault_err)?.content;
                 let next = memory::remember(&rel, &content, section, &text, source, &id, zh);
+                let next = keep_local(&rel, next, &id, local_only);
                 if vault
                     .write_if_current(&rel, fingerprint, &next)
                     .map_err(vault_err)?
@@ -264,6 +266,7 @@ pub(crate) fn memory_remember_apply(
                     &id,
                     zh,
                 );
+                let next = keep_local(&rel, next, &id, local_only);
                 vault.write(&rel, &next).map_err(vault_err)?;
                 saved(rel, &next, &[id])
             }
@@ -403,6 +406,7 @@ pub(crate) fn memory_merge_apply(
             None => MemoryWriteOutcomeDto::Stale,
             Some(rel) => {
                 let content = vault.read(&rel).map_err(vault_err)?.content;
+                let content = marked_by_source(vault, &rel, content, &ids).map_err(vault_err)?;
                 let now = chrono::Local::now().fixed_offset();
                 match memory::merge(&rel, &content, &ids, &text, &id, now, zh) {
                     Some((next, _))
@@ -453,6 +457,32 @@ pub(crate) fn memory_restore(
     finish(&app, "restore", outcome)
 }
 
+/// 新条目 `id` 来自只在本机处理的内容：给它盖上标记，出处删了也还认得（ADR-042 ①）。
+fn keep_local(rel: &str, page: String, id: &str, local_only: bool) -> String {
+    local_only
+        .then(|| memory::mark_local_only(rel, &page, |item| item.id == id))
+        .flatten()
+        .unwrap_or(page)
+}
+
+/// 合并前先把 `ids` 里出处只在本机处理的几条盖上标记：合并后的新句没有出处，靠标记传下去。
+fn marked_by_source(
+    vault: &luna_vault::Vault,
+    rel: &str,
+    page: String,
+    ids: &[String],
+) -> luna_vault::Result<String> {
+    let kept = vault.local_only_paths()?;
+    Ok(memory::mark_local_only(rel, &page, |item| {
+        ids.contains(&item.id)
+            && item
+                .source_path
+                .as_ref()
+                .is_some_and(|source| kept.contains(source))
+    })
+    .unwrap_or(page))
+}
+
 async fn preview_remember(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -460,7 +490,10 @@ async fn preview_remember(
     source: Option<MemorySourceDto>,
 ) -> Result<MemoryRememberPreviewDto, String> {
     let fingerprint = current_fingerprint(state)?;
-    let (section, text) = normalize(app, state, original).await;
+    // 原话来自一段归档对话时，那篇对话只在本机处理，规整也一样。
+    let from: Vec<&str> = source.iter().map(|source| source.path.as_str()).collect();
+    let local_only = super::routed_locally(state, &from);
+    let (section, text) = normalize(app, state, original, local_only).await;
     Ok(MemoryRememberPreviewDto {
         section,
         text,
@@ -664,6 +697,24 @@ fn split_apply_in(
         || memory::new_entity_page(name, &moved),
         |old| memory::append_to_entity_page(old, &moved),
     );
+    // 条目出自只在本机处理的笔记：实体页也带上标记，源笔记删了也还认得（ADR-042 ①）。
+    let local_only = candidates
+        .iter()
+        .filter(|item| ids.contains(&item.id))
+        .any(|item| {
+            item.local_only
+                || item
+                    .source_path
+                    .as_deref()
+                    .is_some_and(|source| vault.is_local_only(source))
+        });
+    let entity = if local_only {
+        let mut meta = luna_vault::read_luna(&entity);
+        meta.compute_raw = Some(luna_vault::COMPUTE_LOCAL.to_owned());
+        luna_vault::update_luna(&entity, &meta)?
+    } else {
+        entity
+    };
     if write_split(
         vault,
         &rel,
@@ -726,6 +777,7 @@ async fn normalize(
     app: &tauri::AppHandle,
     state: &AppState,
     original: &str,
+    local_only: bool,
 ) -> (MemorySectionDto, String) {
     let fallback = (MemorySectionDto::About, one_line(original));
     let zh = super::knowledge::is_zh(app);
@@ -742,7 +794,7 @@ async fn normalize(
         },
         JobOrigin::Chat,
     );
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = local_only;
     job.options.output_budget = Some(NORMALIZE_OUTPUT_TOKENS);
     let mut handle = state.queue.submit(job);
     while let Some(event) = handle.recv().await {
@@ -991,6 +1043,96 @@ mod tests {
         );
         assert!(page.contains("苏蔓的周报用中文"), "别的节不动");
         assert!(!vault.snapshots("Knowledge/苏蔓.md").is_empty());
+    }
+
+    /// 搬走的条目出自标了「只在本机处理」的笔记：实体页自己也带上标记（ADR-042 ①）。
+    #[test]
+    fn splitting_out_a_local_only_item_marks_the_entity_page() {
+        for (compute, marked) in [("local", true), ("cloud", false)] {
+            let (_dir, vault) = split_vault();
+            vault
+                .write(
+                    "Knowledge/访谈.md",
+                    &format!("---\nluna:\n  compute: {compute}\n---\n访谈"),
+                )
+                .unwrap();
+            let page = SPLIT_PAGE.replace(
+                "- 苏蔓负责北极星\n",
+                "<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ae -->\n- 苏蔓负责北极星（[访谈](访谈.md)<!-- luna:quote x -->）\n<!-- /luna:claim -->\n",
+            );
+            vault.write("Knowledge/关于我.md", &page).unwrap();
+            let (ids, _, fingerprint) = split_preview(&vault, "苏蔓");
+            split_apply_in(&vault, "苏蔓", &ids, &fingerprint, true).unwrap();
+            vault
+                .delete("Knowledge/访谈.md", luna_vault::DeleteMode::Permanent)
+                .unwrap();
+            assert_eq!(
+                vault.is_local_only("Knowledge/苏蔓.md"),
+                marked,
+                "{compute}"
+            );
+        }
+    }
+
+    /// 合并出来的新句没有出处：有一条出自只在本机处理的笔记，新句就带上标记（ADR-042 ①）。
+    #[test]
+    fn merging_a_local_only_item_keeps_the_result_on_device() {
+        const REL: &str = "Knowledge/关于我.md";
+        for (compute, shareable) in [("local", 0), ("cloud", 1)] {
+            let (_dir, vault) = split_vault();
+            vault
+                .write(
+                    "Knowledge/访谈.md",
+                    &format!("---\nluna:\n  compute: {compute}\n---\n访谈"),
+                )
+                .unwrap();
+            let page = "---\nluna:\n  memory: true\n---\n## 偏好\n<!-- luna:claim:019d1a08-7cf3-72d7-90fa-382ef03524ae -->\n- 预算 120 万（[访谈](访谈.md)<!-- luna:quote x -->）\n<!-- /luna:claim -->\n- 预算一百二十万\n";
+            vault.write(REL, page).unwrap();
+            let ids: Vec<String> = vault
+                .memory_items()
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+            let content = marked_by_source(&vault, REL, page.to_owned(), &ids).unwrap();
+            let at = chrono::Local::now().fixed_offset();
+            let id = uuid::Uuid::now_v7().to_string();
+            let (next, _) =
+                memory::merge(REL, &content, &ids, "预算是 120 万", &id, at, true).unwrap();
+            vault.write(REL, &next).unwrap();
+            let merged = vault
+                .shareable_memory_items()
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.section == MemorySection::Preference)
+                .count();
+            assert_eq!(merged, shareable, "{compute}");
+        }
+    }
+
+    /// 「记住」写下的条目自己带标记。
+    #[test]
+    fn a_remembered_item_from_a_local_only_chat_carries_the_mark() {
+        let id = uuid::Uuid::now_v7().to_string();
+        let page = memory::remember(
+            "关于我.md",
+            &memory::new_memory_page(true),
+            MemorySection::About,
+            "我在做北极星",
+            None,
+            &id,
+            true,
+        );
+        for local_only in [true, false] {
+            let page = keep_local("关于我.md", page.clone(), &id, local_only);
+            let item = memory::parse_memory_page("关于我.md", &page)
+                .items
+                .remove(0);
+            assert_eq!(
+                (item.local_only, item.text.as_str()),
+                (local_only, "我在做北极星")
+            );
+        }
     }
 
     /// 指纹不符、勾选了不是候选的条目、名称做不成文件名：一个字节不写。

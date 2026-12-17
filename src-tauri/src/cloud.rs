@@ -529,7 +529,7 @@ impl CloudAvailability {
 /// 此前「算力在哪」这件事没有名字：它散在四个设置项里，谁想知道就自己组合一遍
 /// （`strict_local` + 登录态 + `api_base` 是否为空 + 转写开关）。于是每个界面各判一次、
 /// 各判各的，而用户看到的却是同一件事的不同说法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputeLocation {
     /// 严格本地：全部在这台设备上跑，任何外发都被硬拦（用户显式选的隐私档）。

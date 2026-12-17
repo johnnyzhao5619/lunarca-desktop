@@ -3622,7 +3622,7 @@ dependencies = [
 
 [[package]]
 name = "luna-access-schema"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "luna-app"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "async-stream",
@@ -3710,7 +3710,7 @@ dependencies = [
 
 [[package]]
 name = "luna-audio"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "cpal",
  "fs4",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "luna-cli"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "clap",
@@ -3750,7 +3750,7 @@ dependencies = [
 
 [[package]]
 name = "luna-cloud"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3786,7 +3786,7 @@ dependencies = [
 
 [[package]]
 name = "luna-config"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3806,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "luna-content"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "ed25519-dalek",
  "luna-content-schema",
@@ -3818,7 +3818,7 @@ dependencies = [
 
 [[package]]
 name = "luna-content-schema"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -3831,7 +3831,7 @@ dependencies = [
 
 [[package]]
 name = "luna-core"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -3844,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "luna-docimport"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "calamine",
  "chardetng",
@@ -3862,7 +3862,7 @@ dependencies = [
 
 [[package]]
 name = "luna-engine"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "luna-export"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "ferrous-opencc",
  "luna-core",
@@ -3893,7 +3893,7 @@ dependencies = [
 
 [[package]]
 name = "luna-fetch"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "luna-jobqueue"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3917,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "luna-metrics"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -3929,7 +3929,7 @@ dependencies = [
 
 [[package]]
 name = "luna-model-catalog"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "luna-model-fetch"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "luna-model-catalog",
  "native-tls",
@@ -3951,7 +3951,7 @@ dependencies = [
 
 [[package]]
 name = "luna-opaque"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3969,7 +3969,7 @@ dependencies = [
 
 [[package]]
 name = "luna-provider"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3995,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "luna-sync"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -4018,7 +4018,7 @@ dependencies = [
 
 [[package]]
 name = "luna-sync-core"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4038,7 +4038,7 @@ dependencies = [
 
 [[package]]
 name = "luna-vault"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "dom_query 0.27.0",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "luna-web"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

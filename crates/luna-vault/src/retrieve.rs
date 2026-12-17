@@ -348,6 +348,10 @@ pub struct Retrieval {
     pub truncated: bool,
     /// 随摘录发出的「人与项目」条目 id（ADR-185 ⑬ 用量信号）。
     pub memory_ids: Vec<String>,
+    /// 摘录里有「只在本机处理」的内容（ADR-042 ①）：用它的任务只能在本机跑。
+    pub local_only: bool,
+    /// `@` 点名的某一篇标了「只在本机处理」，这次会离开本机，所以没有纳入。
+    pub named_local_only: bool,
 }
 
 /// 一次 `@` 提及框定的检索范围（PRD-16-009）。
@@ -401,6 +405,8 @@ pub struct RetrieveOptions {
     pub follow_up: Option<String>,
     /// 逐条检索记忆页「人与项目」节（ADR-185）；记忆总开关关掉时调用方给 `false`。
     pub memory: bool,
+    /// 结果会离开本机：标了「只在本机处理」的笔记与由它派生的内容一概不进结果（ADR-042 ①）。
+    pub skip_local_only: bool,
 }
 
 /// 主题页声明的行内说明文案（每种情况一句，结尾自带分隔）：出处已失效，或本页对它有
@@ -435,6 +441,7 @@ impl Default for RetrieveOptions {
             claim_notices: ClaimNotices::default(),
             follow_up: None,
             memory: false,
+            skip_local_only: false,
         }
     }
 }
@@ -464,7 +471,8 @@ pub fn passage_at_line(
     let idx = (line as usize)
         .saturating_sub(base_line + 1)
         .min(lines.len().saturating_sub(1));
-    let text = passage_window(&lines, idx);
+    // 命中的是从这一行起的整片（目标长度就是摘录上限），往下给满，不只给片头。
+    let text = passage_window(&lines, idx, lines.len());
     if text.trim().is_empty() {
         return None;
     }
@@ -498,9 +506,11 @@ pub fn in_scope(path: &str, tags: &[String], scope: &[RetrieveScope]) -> bool {
         }
         RetrieveScope::Tag(tag) => tags.iter().any(|owned| {
             owned.eq_ignore_ascii_case(tag)
-                || owned.len() > tag.len()
-                    && owned[..tag.len()].eq_ignore_ascii_case(tag)
-                    && owned.as_bytes()[tag.len()] == b'/'
+                || owned
+                    .split_at_checked(tag.len())
+                    .is_some_and(|(head, rest)| {
+                        head.eq_ignore_ascii_case(tag) && rest.starts_with('/')
+                    })
         }),
     })
 }
@@ -703,7 +713,7 @@ pub fn score_note_with(
         .map(|(idx, _)| idx)
         .unwrap_or(0);
 
-    let text = passage_window(&lines, best);
+    let text = passage_window(&lines, best, best + PASSAGE_CONTEXT_LINES + 1);
     if text.trim().is_empty() {
         return None;
     }
@@ -731,13 +741,12 @@ fn strip_cr(line: &str) -> &str {
     line.strip_suffix('\r').unwrap_or(line)
 }
 
-/// 以命中行为中心取窗，跳过脚手架行与前导空行；返回可读的摘录文本。
+/// 从命中行往上几行取到 `end`（不含），跳过脚手架行与前导空行；返回可读的摘录文本，长度有上限。
 ///
 /// 摘录**是给人读的**，锚点**是给跳转用的**——两者刻意解耦（见 [`capture_anchor`]）：
 /// 摘录可以从上文的标题开始（读起来有语境），锚点却必须钉在命中那一行。
-fn passage_window(lines: &[&str], center: usize) -> String {
+fn passage_window(lines: &[&str], center: usize, end: usize) -> String {
     let start = center.saturating_sub(PASSAGE_CONTEXT_LINES);
-    let end = (center + PASSAGE_CONTEXT_LINES + 1).min(lines.len());
     let mut out = String::new();
     let mut seen = false;
     for line in lines.iter().take(end).skip(start) {
@@ -978,6 +987,11 @@ mod tests {
             "不是子标签"
         );
         assert!(!in_scope("任意/甲.md", &[], &tag));
+
+        // 标签长度落在别的标签的半个汉字上：不命中，也不能崩。
+        let ascii = [RetrieveScope::Tag("ai".into())];
+        assert!(!in_scope("任意/甲.md", &["项目".to_string()], &ascii));
+        assert!(in_scope("任意/甲.md", &["AI/模型".to_string()], &ascii));
 
         let note = [RetrieveScope::Note("工作/甲.md".into())];
         assert!(in_scope("工作/甲.md", &[], &note));

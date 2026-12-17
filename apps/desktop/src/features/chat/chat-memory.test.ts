@@ -19,6 +19,7 @@ const retrieval = {
   truncated: false,
   semantic: "ready",
   failed: false,
+  withheld_local_only: false,
 } as RetrievalInfoDto;
 
 describe("记忆透明行的重答快照", () => {

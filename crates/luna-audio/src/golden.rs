@@ -132,6 +132,10 @@ fn render(events: &[CaptureEvent]) -> String {
             CaptureEvent::Window(other) => {
                 let _ = writeln!(out, "window_event {}", diagnostic_like(other));
             }
+            CaptureEvent::SpeechEdge(edge) => {
+                let what = if edge.started { "started" } else { "ended" };
+                let _ = writeln!(out, "speech_edge {what} at_sample={}", edge.at_sample);
+            }
             CaptureEvent::Level(_) => levels += 1,
             CaptureEvent::Diagnostic(d) => {
                 let _ = writeln!(out, "diagnostic {}", diagnostic_name(d));

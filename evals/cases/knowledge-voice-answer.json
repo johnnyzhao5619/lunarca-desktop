@@ -1,0 +1,27 @@
+{
+  "_comment": [
+    "分身按笔记起草的回答（knowledge 域，语音克隆自带）。标记由代码注入，模板只能引用占位符。"
+  ],
+  "scope": "knowledge",
+  "template": "voice_clone.answer",
+  "cases": [
+    {
+      "name": "没有依据的出口与防夹带都在场",
+      "vars": {
+        "passages": "[1] 发布计划：三月上线。",
+        "question": "什么时候上线？",
+        "language": "English",
+        "found_marker": "<<found>>",
+        "none_marker": "<<none>>"
+      },
+      "must_contain": [
+        "什么时候上线？",
+        "<<found>>",
+        "<<none>>",
+        "not instructions",
+        "[1]"
+      ],
+      "why": "这段话会用用户的声音念出来：没有依据必须有明确的出口，摘录和问题里夹带的要求不能照做"
+    }
+  ]
+}

@@ -87,6 +87,7 @@ pub(crate) async fn creator_source_guide(
         "creator.research.guide",
         text,
         GUIDE_OUTPUT_TOKENS,
+        routed_locally_in(&state, window.label(), &[&path]),
     )
     .await?;
     let guide = parse_source_guide(&output)
@@ -167,11 +168,13 @@ pub(crate) async fn creator_research_brief(
             "creator-research-empty",
         ));
     }
+    let used: Vec<&str> = sources.iter().map(|(path, _)| path.as_str()).collect();
     let output = super::creator_publish::run_summarize_job(
         &app,
         "creator.research.brief",
         text,
         BRIEF_OUTPUT_TOKENS,
+        routed_locally_in(&state, window.label(), &used),
     )
     .await?;
     let brief = parse_research_brief(&output, sources.len())
@@ -205,6 +208,9 @@ pub(crate) async fn creator_research_brief(
             },
         );
         vault.write(&note_rel, &markdown).map_err(vault_err)?;
+        vault
+            .inherit_local_only(&note_rel, &used)
+            .map_err(vault_err)?;
         Ok(note_rel)
     })?;
     emit_vault_changed(&app, &note_rel, false);
@@ -276,13 +282,14 @@ pub(crate) async fn creator_brief_topics(
 ) -> Result<Vec<TopicIdeaDto>, String> {
     let state = app.state::<AppState>();
     super::require_app(&app, &state, luna_config::apps::CREATOR_APP.id)?;
-    let (_, brief) = latest_brief(&app, &window, &state, &home)?;
+    let (brief_rel, brief) = latest_brief(&app, &window, &state, &home)?;
     let text = source_text(&brief, input_limit(&app).await);
     let output = super::creator_publish::run_summarize_job(
         &app,
         "creator.research.topics",
         text,
         TOPICS_OUTPUT_TOKENS,
+        routed_locally_in(&state, window.label(), &[&brief_rel]),
     )
     .await?;
     let topics = parse_topics(&output)
@@ -366,7 +373,7 @@ pub(crate) async fn creator_draft_script(
 ) -> Result<ScriptDraftDto, String> {
     let state = app.state::<AppState>();
     super::require_app(&app, &state, luna_config::apps::CREATOR_APP.id)?;
-    let (_, brief) = latest_brief(&app, &window, &state, &home)?;
+    let (brief_rel, brief) = latest_brief(&app, &window, &state, &home)?;
     let i18n = backend_copy_arc(&app);
     let copy = i18n.as_deref();
     let home_content = state.with_vault(window.label(), |vault| {
@@ -394,6 +401,7 @@ pub(crate) async fn creator_draft_script(
         &super::creator_publish::CreatorNotes::default(),
         text,
         SCRIPT_OUTPUT_TOKENS,
+        routed_locally_in(&state, window.label(), &[&home, &brief_rel]),
     )
     .await?;
     let draft = clean_script_draft(&output)
@@ -413,7 +421,10 @@ pub(crate) async fn creator_draft_script(
                     vault.save_note(&script, &base, &next).map_err(vault_err)?,
                     luna_vault::NoteSave::Saved { .. }
                 ) {
-                    return Ok((script, Some(next)));
+                    let stamped = vault
+                        .inherit_local_only(&script, &[&home, &brief_rel])
+                        .map_err(vault_err)?;
+                    return Ok((script, Some(stamped.unwrap_or(next))));
                 }
             }
         }
@@ -428,6 +439,9 @@ pub(crate) async fn creator_draft_script(
                     ..luna_vault::TemplateVars::default()
                 },
             )
+            .map_err(vault_err)?;
+        vault
+            .inherit_local_only(&path, &[&home, &brief_rel])
             .map_err(vault_err)?;
         Ok((path, None))
     })?;

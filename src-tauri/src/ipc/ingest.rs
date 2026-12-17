@@ -253,6 +253,14 @@ fn record_draft_prepared(vault: &luna_vault::Vault, tag: &str, fingerprint: &str
     }
 }
 
+/// 这一批材料来自哪几篇。
+fn evidence_paths(evidence: &[luna_vault::TopicEvidenceInput]) -> Vec<&str> {
+    evidence
+        .iter()
+        .map(|item| item.source.source_path.as_str())
+        .collect()
+}
+
 /// 新建主题初稿的准备核心：「创建主题页」对话框与后台起草（PRD-16-060）共用同一条链，
 /// 只封存、不建页。
 pub(crate) async fn prepare_topic_draft_core(
@@ -313,7 +321,8 @@ pub(crate) async fn prepare_topic_draft_core(
         JobOrigin::Ingest,
     );
     job.priority = Priority::Background;
-    job.routing.local_only = state.strict_local();
+    let sources = evidence_paths(&batch.evidence);
+    job.routing.local_only = routed_locally(&state, &sources);
     job.options.output_budget = Some(TOPIC_GENERATION_OUTPUT_TOKENS);
     let mut handle = state.queue.submit(job);
     let _cancel_on_drop = CancelTopicPreviewOnDrop(handle.cancel_token());
@@ -768,7 +777,10 @@ pub(crate) async fn prepare_topic_plan_core(
         JobOrigin::Ingest,
     );
     job.priority = Priority::Background;
-    job.routing.local_only = state.strict_local();
+    // 已有声明也一并发给模型，所以这一页自己也算在内。
+    let mut notes = evidence_paths(&batch.evidence);
+    notes.push(&target_path);
+    job.routing.local_only = routed_locally(&state, &notes);
     job.options.output_budget = Some(TOPIC_GENERATION_OUTPUT_TOKENS);
     let mut handle = state.queue.submit(job);
     let _cancel_on_drop = CancelTopicPreviewOnDrop(handle.cancel_token());

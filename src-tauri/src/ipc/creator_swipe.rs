@@ -297,11 +297,16 @@ pub(crate) async fn creator_suggest_swipe_patterns(
     super::chat::ensure_chat_context_window(&app).await;
     let limit = floating_input_limit(app.state::<AppState>().chat_ctx_window());
     let (considered, text) = pattern_source(&entries, limit);
+    let used: Vec<&str> = entries[..considered]
+        .iter()
+        .map(|e| e.path.as_str())
+        .collect();
     let output = super::creator_publish::run_summarize_job(
         &app,
         "creator.swipe.patterns",
         text,
         PATTERN_OUTPUT_TOKENS,
+        routed_locally_in(&app.state::<AppState>(), window.label(), &used),
     )
     .await?;
     let groups = parse_model_groups(&output, considered)

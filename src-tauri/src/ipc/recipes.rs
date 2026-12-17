@@ -196,12 +196,16 @@ fn render_export(format: &str, value: &Value) -> Result<(String, &'static str), 
         .map_err(|error| format!("EXPORT_FAILED: {error}"))
 }
 
-/// 跑一个只回文字的 Job（交互泳道；严格本地时只走本机）。
-async fn run_text_job(app: &tauri::AppHandle, kind: JobKind) -> Result<String, String> {
+/// 跑一个只回文字的 Job（交互泳道；`local_only` 时只走本机）。
+async fn run_text_job(
+    app: &tauri::AppHandle,
+    kind: JobKind,
+    local_only: bool,
+) -> Result<String, String> {
     let state = app.state::<AppState>();
     let mut job = Job::new(kind, JobOrigin::FloatingMenu);
     job.priority = Priority::Interactive;
-    job.routing.local_only = state.strict_local();
+    job.routing.local_only = local_only;
     let mut handle = state.queue.submit(job);
     while let Some(event) = handle.recv().await {
         match event {
@@ -309,6 +313,7 @@ pub(crate) async fn run_recipe(
         };
         Ok((value, stem))
     })?;
+    let local_only = super::routed_locally_in(&state, window.label(), &[&note_rel]);
     let mut run = RecipeRunDto::default();
     for step in &recipe.steps {
         match step {
@@ -327,6 +332,7 @@ pub(crate) async fn run_recipe(
                             instruction: None,
                             template: None,
                         },
+                        local_only,
                     )
                     .await?,
                 );
@@ -349,6 +355,7 @@ pub(crate) async fn run_recipe(
                             text: TextRef::Inline(text),
                             instruction: Some(instruction),
                         },
+                        local_only,
                     )
                     .await?,
                 );
@@ -357,13 +364,17 @@ pub(crate) async fn run_recipe(
                 let body = value.text();
                 let rel = format!("{}/{stem} · {}.md", dir.as_str(), recipe.title);
                 let doc = state.with_vault(window.label(), |vault| {
-                    super::create_unique_note_with(
+                    let doc = super::create_unique_note_with(
                         state.copy(),
                         vault,
                         &rel,
                         NoteType::Note,
                         |_| body.clone(),
-                    )
+                    )?;
+                    vault
+                        .inherit_local_only(&doc.path, &[&note_rel])
+                        .map_err(vault_err)?;
+                    Ok(doc)
                 })?;
                 emit_vault_changed_in_scope(
                     &app,

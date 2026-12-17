@@ -1420,6 +1420,7 @@ mod tests {
             source_path: None,
             source_quote: None,
             confirmed_ms,
+            local_only: false,
             line: 5,
         }
     }
@@ -1612,6 +1613,7 @@ mod tests {
             source_path: source.map(Into::into),
             source_quote: None,
             confirmed_ms: None,
+            local_only: false,
             line,
         };
         let rows = CheckupRows {
