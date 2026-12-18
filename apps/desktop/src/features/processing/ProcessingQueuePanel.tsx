@@ -40,7 +40,9 @@ import {
   procServerQueueLabel,
   procServerQueueTierHint,
 } from "./processing-labels";
+import { useFailureGuidance } from "../../hooks/use-failure-guidance";
 import { taskFailureText } from "../../lib/task-failure";
+import { goTo } from "../../lib/navigate";
 import type { StatusVisitMetrics } from "../../hooks/use-status-visit-metrics";
 
 export interface ProcessingQueuePanelProps {
@@ -52,6 +54,8 @@ export interface ProcessingQueuePanelProps {
   onCancel: (id: string) => void;
   /** 重跑失败 / 已取消的任务（PRD-05-010）。 */
   onRetry: (id: string) => void;
+  /** 因本机忙等着的这一件改由云端现在就做。 */
+  onUseCloud: (id: string) => void;
   /** 清走「已完成」段（只清成功项）。 */
   onClearDone: () => void;
   /** 清走「未成功」段（失败 / 取消）。二次确认由本面板发起。 */
@@ -68,6 +72,24 @@ export interface ProcessingQueuePanelProps {
   visit: StatusVisitMetrics;
 }
 
+/**
+ * 等云端额度的那一行能做什么。二次翻译不改在本机做（ADR-193 ③），装本地模型帮不上它，
+ * 给与失败卡同一处判定的去处；其余的装好本地模型就能接着做。
+ */
+function QuotaHoldAction({ kind }: { kind: string }) {
+  const { t } = useTranslation(["workspace", "common"]);
+  const fix = useFailureGuidance(kind === "translate" ? "QUOTA_EXHAUSTED" : null);
+  return (
+    <button
+      type="button"
+      className="luna-btn luna-btn--secondary luna-btn--sm"
+      onClick={() => goTo(fix?.route ?? "settings://local_models/models")}
+    >
+      {fix ? t(fix.labelKey) : t("processing.prepareLocalModel")}
+    </button>
+  );
+}
+
 export const ProcessingQueuePanel = forwardRef<HTMLDivElement, ProcessingQueuePanelProps>(
   function ProcessingQueuePanel(
     {
@@ -76,6 +98,7 @@ export const ProcessingQueuePanel = forwardRef<HTMLDivElement, ProcessingQueuePa
       onRemove,
       onCancel,
       onRetry,
+      onUseCloud,
       onClearDone,
       onClearUnsuccessful,
       onSelectNote,
@@ -224,7 +247,9 @@ export const ProcessingQueuePanel = forwardRef<HTMLDivElement, ProcessingQueuePa
                           {identity(item)}
                           {item.status.state === "queued" && (
                             <span className="luna-proc-queue__item-status">
-                              {t("processing.queuedPosition", { position: queuedPos + 1 })}
+                              {item.held === null
+                                ? t("processing.queuedPosition", { position: queuedPos + 1 })
+                                : t(`processing.held.${item.held}`)}
                             </span>
                           )}
                           <span className="luna-proc-queue__item-actions">
@@ -235,6 +260,16 @@ export const ProcessingQueuePanel = forwardRef<HTMLDivElement, ProcessingQueuePa
                                 onClick={() => onCancel(item.id)}
                               >
                                 {t("processing.cancel")}
+                              </button>
+                            )}
+                            {item.held === "quota" && <QuotaHoldAction kind={item.kind} />}
+                            {item.held === "busy" && (
+                              <button
+                                type="button"
+                                className="luna-btn luna-btn--secondary luna-btn--sm"
+                                onClick={() => onUseCloud(item.id)}
+                              >
+                                {t("processing.useCloudNow")}
                               </button>
                             )}
                             {/* 排队项的三个动作（上移 / 下移 / 移除）收进行菜单（ADR-137 H8：每行只露

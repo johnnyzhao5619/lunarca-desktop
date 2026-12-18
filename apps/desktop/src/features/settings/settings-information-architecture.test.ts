@@ -97,9 +97,9 @@ describe("深链解析（settings://<页>[/<键|分节>]）", () => {
   it("只有页与目标两段——中间那段随大类层一并退役", () => {
     expect(parseSettingsRoute("settings://general")).toEqual({ page: "general", target: null });
     expect(parseSettingsRoute("settings://account")).toEqual({ page: "account", target: null });
-    expect(parseSettingsRoute("settings://ai_services/ai.route_strategy")).toEqual({
+    expect(parseSettingsRoute("settings://ai_services/ai.compute_mode")).toEqual({
       page: "ai_services",
-      target: "ai.route_strategy",
+      target: "ai.compute_mode",
     });
     expect(parseSettingsRoute("settings://privacy/privacy.strict_local")).toEqual({
       page: "privacy",

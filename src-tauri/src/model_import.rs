@@ -392,7 +392,7 @@ fn display_name(header_name: Option<&str>, source: &Path) -> Option<String> {
 pub fn catalog_entry_by_sha(sha256: &str) -> Option<&'static ModelEntry> {
     luna_model_catalog::discoverable()
         .into_iter()
-        .chain(luna_model_catalog::bundled().iter())
+        .chain(luna_model_catalog::withdrawn())
         .filter(|e| e.weights.sha256 == sha256)
         .find_map(|e| crate::model_store::remote_model_spec(&e.id))
 }

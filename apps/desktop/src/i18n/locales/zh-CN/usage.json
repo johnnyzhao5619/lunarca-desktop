@@ -70,6 +70,13 @@
   },
   "ran_on": "{{location}} · {{model}}"
  },
+ "reason": {
+  "heat": "因电脑过热",
+  "low_power": "因电量低",
+  "occupied": "因本机正忙",
+  "quota_exhausted": "因云端额度用完",
+  "fallback": "因另一侧不可用"
+ },
  "location": {
   "device": "这台设备",
   "local_service": "这台设备",

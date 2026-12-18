@@ -1315,7 +1315,7 @@ pub(crate) async fn retrieve_passages(
                 app,
                 state,
                 "chat",
-                luna_core::ComputePreference::CloudFirst,
+                luna_core::ComputeTask::Interactive,
             ),
         ..luna_vault::RetrieveOptions::default()
     };

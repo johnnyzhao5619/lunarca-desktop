@@ -202,3 +202,18 @@ describe("下拉原语 · 不得再长出第八种皮肤", () => {
     expect(zombies, "这些类已不再用于任何 <select>，从台账删除").toEqual([]);
   });
 });
+
+describe("滑杆走 `.luna-range` 原语", () => {
+  const bare = (source: string) =>
+    [...source.matchAll(/<input\b[^<]*?type="range"[^<]*?\/>/gs)].filter(([tag]) => !/className="[^"]*\bluna-range\b/.test(tag));
+
+  it("没有系统默认外观的滑杆（试听的语速曾漏过）", () => {
+    const hits = Object.entries(TSX).flatMap(([path, source]) => (bare(source).length > 0 ? [path] : []));
+    expect(hits).toEqual([]);
+  });
+
+  it("反向夹具：裸滑杆必须被认出来", () => {
+    expect(bare('<input type="range" min={1} onChange={(e) => e} />')).toHaveLength(1);
+    expect(bare('<input type="range" className="luna-range x" min={1} />')).toHaveLength(0);
+  });
+});

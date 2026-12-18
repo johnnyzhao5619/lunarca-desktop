@@ -39,7 +39,7 @@ pub struct HardwareSummaryDto {
     /// 形态才按设备性能推荐主力档。
     pub recommended_llm_model: String,
     /// 服务端形态下预选的两个本机小模型（目录条目 id）：最小的专用翻译模型 + 默认嵌入模型。
-    /// 它们在「按任务分配」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
+    /// 它们在「自动」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
     /// 那条路按档位推荐主力模型。
     pub recommended_short_task_models: Vec<String>,
 }
@@ -81,7 +81,7 @@ pub fn probe_tier() -> DeviceTier {
 /// 因此完全不同（见 [`recommended_asr_for`]）。此前这里只看硬件，于是一台连着服务端的
 /// 高配机器仍被引导下载 1.6GB 的大档——为一个但愿用不上的兜底。
 #[must_use]
-pub fn probe(location: ComputeLocation) -> HardwareSummaryDto {
+pub fn probe(location: ComputeLocation, second_pass: Option<&[String]>) -> HardwareSummaryDto {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
@@ -107,10 +107,10 @@ pub fn probe(location: ComputeLocation) -> HardwareSummaryDto {
         recommended_asr_model_id: asr.id.to_owned(),
         recommended_asr_model_name: asr.name.to_owned(),
         recommended_asr_size_bytes: asr.weights.size_bytes as f64,
-        recommended_llm_model: recommended_llm_for(tier, location).to_owned(),
+        recommended_llm_model: recommended_llm_for(tier, location, second_pass),
         recommended_short_task_models: if location.is_server() {
             vec![
-                crate::model_store::recommended_translation_for_tier(DeviceTier::Low).to_owned(),
+                crate::model_store::RECOMMENDED_TRANSLATION.to_owned(),
                 crate::model_store::RECOMMENDED_EMBED.to_owned(),
             ]
         } else {
@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn probe_returns_consistent_recommendation() {
-        let summary = probe(ComputeLocation::OnDevice);
+        let summary = probe(ComputeLocation::OnDevice, None);
         assert!(summary.memory_bytes > 0.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let memory_bytes = summary.memory_bytes as u64;
@@ -169,7 +169,7 @@ mod tests {
             ComputeLocation::OfficialCloud,
             ComputeLocation::Organization,
         ] {
-            let summary = probe(location);
+            let summary = probe(location, None);
             assert_eq!(
                 summary.recommended_asr_model_id,
                 crate::model_store::BUNDLED_WHISPER_ID,
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn on_device_compute_still_recommends_by_tier() {
         for location in [ComputeLocation::OnDevice, ComputeLocation::StrictLocal] {
-            let summary = probe(location);
+            let summary = probe(location, None);
             assert_eq!(
                 summary.recommended_asr_model_id,
                 crate::model_store::recommended_asr_for_tier(summary.tier).id,
@@ -192,7 +192,7 @@ mod tests {
         }
     }
 
-    /// 算力在服务端时只推荐最小本机 LLM，不能按高配机器推荐主力大模型。
+    /// 算力在服务端、任务表没给二次翻译限定模型时，只推荐最小本机 LLM。
     #[test]
     fn server_compute_recommends_the_smallest_local_llm_fallback() {
         for location in [
@@ -200,17 +200,17 @@ mod tests {
             ComputeLocation::Organization,
         ] {
             assert_eq!(
-                probe(location).recommended_llm_model,
+                probe(location, None).recommended_llm_model,
                 crate::model_store::recommended_llm_for_tier(DeviceTier::Low),
                 "{location:?} 下必须只推荐最小本机兜底"
             );
             // 预选的是最小的专用翻译模型与默认嵌入模型（ADR-187 ⑨），与设备档位无关。
             assert_eq!(
-                probe(location).recommended_short_task_models,
-                ["hy-mt2-1.8b-q4_k_m-gguf", "bge-m3-q8_0-gguf"],
+                probe(location, None).recommended_short_task_models,
+                ["hy-mt3-1.8b-q4_k_m-gguf", "bge-m3-q8_0-gguf"],
             );
         }
-        assert!(probe(ComputeLocation::OnDevice)
+        assert!(probe(ComputeLocation::OnDevice, None)
             .recommended_short_task_models
             .is_empty());
     }

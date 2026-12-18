@@ -359,12 +359,17 @@ pub enum AccountChange {
     /// [`crate::client::CloudClient::usage_alerts`]）：宿主据此按落盘标记发 80% / 95% / 用尽 / 上限通知，
     /// 不重装。
     UsageAlerts,
+    /// 这个账户的算力事实变了（额度用完 / 恢复、套餐开没开「云端」、任务表；新值读
+    /// [`crate::client::CloudClient::compute_facts`]）：宿主据此改选路并广播。不重装。
+    Compute,
     /// 「这个账户正在注销」变了（[`crate::erasure`]；新值读 [`crate::erasure::frozen_means_erasing`]）：
     /// 宿主据此按账户落盘或清掉标记，跨重启仍认得出注销中的冻结。不重装。
     Erasure,
-    /// 取权益时又验过一份租约（新值读 [`crate::client::CloudClient::verified_lease`]）：宿主据此按账户
-    /// 落盘，供离线判定（ADR-186 ①）。不重装、不广播。
+    /// 又取过一次权益（这次验过的租约读 [`crate::client::CloudClient::verified_lease`]，没有验过的为空）：
+    /// 宿主据此按账户落盘或删掉旧的，供离线判定（ADR-186 ①）。不重装、不广播。
     Lease,
+    /// 账户页删了一条声音：宿主据此重取声音列表、删掉它的本机副本（TDD-18 §6.10）。不重装、不广播。
+    Voices,
 }
 
 #[cfg(test)]

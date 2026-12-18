@@ -46,7 +46,7 @@ pub(crate) fn floating_input_limit(ctx_window: u32) -> usize {
 
 /// 这个悬浮菜单动作此刻是不是交给服务端跑（面板上「本机 · 不联网 / 云」标记的唯一来源）。
 ///
-/// 与路由读同一份偏好（`ComputePreference::of`，ADR-187 ⑤）：`input_chars` 是 Job 正文的
+/// 与路由同一个归类与去向（[`luna_core::ComputePolicy`]，ADR-187 ⑤）：`input_chars` 是 Job 正文的
 /// 字符数——前后文进的是指令而不是正文，不计入。
 fn floating_on_server(
     app: &tauri::AppHandle,
@@ -56,13 +56,14 @@ fn floating_on_server(
     local_only: bool,
 ) -> bool {
     let capability = action.server_capability();
-    let preference = luna_core::Capability::ALL
+    let policy = state.compute_policy(&state.settings_snapshot());
+    let task = luna_core::Capability::ALL
         .into_iter()
         .find(|candidate| candidate.name() == capability)
-        .map_or(luna_core::ComputePreference::CloudFirst, |capability| {
-            luna_core::ComputePreference::of(capability, JobOrigin::FloatingMenu, input_chars)
+        .map_or(luna_core::ComputeTask::Interactive, |capability| {
+            policy.task_of(capability, JobOrigin::FloatingMenu, input_chars)
         });
-    !local_only && super::models::llm_capability_on_server(app, state, capability, preference)
+    !local_only && super::models::llm_capability_on_server(app, state, capability, task)
 }
 
 /// 按字符边界截断悬浮菜单输入；返回（截断后文本, 保留字符数——未截断为 `None`）。

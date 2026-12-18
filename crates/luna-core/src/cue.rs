@@ -43,6 +43,9 @@ pub struct Cue {
     /// 说话人（组内共享——重切分**绝不跨说话人合并**，见 [`segments_to_cues`]；
     /// 导出说话人前缀 / 回放徽标消费）。
     pub speaker: Option<String>,
+    /// 由哪几段切出来的（输入切片的下标区间，半开）。回放按它把一条展开回原段来改字：
+    /// 一条可能合并了几段，一段也可能拆成几条，区间因此可以相同。
+    pub source_segments: std::ops::Range<usize>,
 }
 
 // ─── CueConstraints ───────────────────────────────────────────────────────────
@@ -314,8 +317,14 @@ fn split_text_n(text: &str, n: usize) -> Vec<String> {
     parts
 }
 
-/// 把一组相邻 Segment 转为 Cue（s）——必要时按 CPS 拆分。
-fn group_to_cues(group: &[Segment], c: &CueConstraints, next_id: &mut u32) -> Vec<Cue> {
+/// 把一组相邻 Segment（`segments[range]`）转为 Cue（s）——必要时按 CPS 拆分。
+fn group_to_cues(
+    segments: &[Segment],
+    range: std::ops::Range<usize>,
+    c: &CueConstraints,
+    next_id: &mut u32,
+) -> Vec<Cue> {
+    let group = &segments[range.clone()];
     let start = group[0].start;
     let end = group.last().unwrap().end;
 
@@ -367,6 +376,8 @@ fn group_to_cues(group: &[Segment], c: &CueConstraints, next_id: &mut u32) -> Ve
     if n > 1 {
         // 拆分为 n 个时间均等的子 Cue
         let text_parts = split_text_n(&text, n);
+        // 译文同份数切开：每条都带整段译文的话，同一段话会在相邻几条里重复出现。
+        let translation_parts = translation.map(|t| split_text_n(&t, n));
         let total_ms = end.saturating_sub(start).as_millis() as u64;
 
         let mut result = Vec::with_capacity(n);
@@ -385,8 +396,13 @@ fn group_to_cues(group: &[Segment], c: &CueConstraints, next_id: &mut u32) -> Ve
                 start: part_start,
                 end: part_end,
                 text: wrapped,
-                translation: translation.clone(),
+                translation: translation_parts
+                    .as_ref()
+                    .and_then(|parts| parts.get(i))
+                    .filter(|part| !part.trim().is_empty())
+                    .cloned(),
                 speaker: speaker.clone(),
+                source_segments: range.clone(),
             });
         }
         result
@@ -401,6 +417,7 @@ fn group_to_cues(group: &[Segment], c: &CueConstraints, next_id: &mut u32) -> Ve
             text: wrapped,
             translation,
             speaker,
+            source_segments: range,
         }]
     }
 }
@@ -427,7 +444,7 @@ pub fn segments_to_cues(segments: &[Segment], c: &CueConstraints) -> Vec<Cue> {
     let cap = c.char_capacity();
 
     // ── 阶段 1：贪心合并 ────────────────────────────────────────────────────
-    let mut groups: Vec<&[Segment]> = Vec::new();
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
     let mut group_start = 0usize;
     let mut group_chars = count_chars(&segments[0].text);
 
@@ -449,18 +466,18 @@ pub fn segments_to_cues(segments: &[Segment], c: &CueConstraints) -> Vec<Cue> {
         if !speaker_boundary && (must_merge || can_merge) && new_dur_ms <= c.max_dur_ms {
             group_chars = merged_chars;
         } else {
-            groups.push(&segments[group_start..i]);
+            groups.push(group_start..i);
             group_start = i;
             group_chars = next_chars;
         }
     }
-    groups.push(&segments[group_start..]);
+    groups.push(group_start..segments.len());
 
     // ── 阶段 2：组 → Cue（含 CPS 拆分与折行）───────────────────────────────
     let mut next_id = 0u32;
     let mut cues = Vec::new();
     for group in groups {
-        cues.extend(group_to_cues(group, c, &mut next_id));
+        cues.extend(group_to_cues(segments, group, c, &mut next_id));
     }
     cues
 }
@@ -532,6 +549,21 @@ mod tests {
         let cues = segments_to_cues(&[a, b], &CueConstraints::default());
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].translation.as_deref(), Some("Hello world"));
+    }
+
+    #[test]
+    fn each_cue_points_back_at_its_segments_and_a_split_one_shares_out_the_translation() {
+        let mut long = seg(400, 10_400, &"字".repeat(80));
+        long.translation = Some("one two three four".into());
+        let cues = segments_to_cues(
+            &[seg(0, 200, "你好"), seg(200, 400, "世界"), long],
+            &CueConstraints::CJK,
+        );
+        assert_eq!(cues[0].source_segments, 0..2);
+        assert_eq!(cues.len(), 3);
+        assert!(cues[1..].iter().all(|cue| cue.source_segments == (2..3)));
+        assert_eq!(cues[1].translation.as_deref(), Some("one two three"));
+        assert_eq!(cues[2].translation.as_deref(), Some("four"));
     }
 
     // ── 合并 ──────────────────────────────────────────────────────────────────

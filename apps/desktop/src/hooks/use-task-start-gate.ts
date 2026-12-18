@@ -13,29 +13,43 @@ import { useCallback } from "react";
 import type { ConfirmFn } from "../components/ConfirmHost";
 import { useConfirm } from "../components/ConfirmHost";
 import { i18n } from "../i18n/i18n";
-import { commands, type EstimateShortfallDto, type PendingTaskDto } from "../ipc/bindings";
+import { commands, type PendingTaskDto, type UsageEstimateDto } from "../ipc/bindings";
 import { goTo } from "../lib/navigate";
-import { shortfallFailureCode } from "../lib/task-estimate";
+import { shortfallFailureCode, shortfallText } from "../lib/task-estimate";
 import { resolveFailureGuidance } from "./use-failure-guidance";
 
-/** 预估说不够的原因；够、不需要、问不到（含答复读不懂）一律 `null`——放行。 */
-async function shortfallOf(task: PendingTaskDto): Promise<EstimateShortfallDto | null> {
+/** 说不够的那份预估；够、不需要、问不到（含答复读不懂）一律 `null`——放行。 */
+async function shortfallOf(task: PendingTaskDto): Promise<UsageEstimateDto | null> {
   try {
     const estimate = await commands.taskEstimate(task);
-    return estimate !== null && estimate.outcome.state === "insufficient" ? estimate.outcome.reason : null;
+    return estimate?.outcome.state === "insufficient" ? estimate : null;
   } catch {
     return null;
   }
 }
 
-/** 能不能开始：`true` = 照常开始；`false` = 预估说不够，已经提示过（用户可能被带去修）。 */
+/**
+ * 能不能开始：`true` = 开始；`false` = 用户没选开始，或不够且这台电脑也接不了（可能已被带去修）。
+ * 这台电脑接得了时不拦，只说清楚不够的部分在本机完成（ADR-193 ③）。
+ */
 export async function clearToStart(task: PendingTaskDto, ask: ConfirmFn): Promise<boolean> {
-  const reason = await shortfallOf(task);
-  if (reason === null) return true;
+  const estimate = await shortfallOf(task);
+  if (estimate === null || estimate.outcome.state !== "insufficient") return true;
+  const { reason, on_device: onDevice } = estimate.outcome;
+  const translate = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
+  const description = shortfallText(estimate, translate, i18n.language) ?? undefined;
+  if (onDevice) {
+    return ask({
+      title: i18n.t("cloud:estimate.on_device.title"),
+      description,
+      confirmLabel: i18n.t("cloud:estimate.on_device.start"),
+      destructive: false,
+    });
+  }
   const guidance = await resolveFailureGuidance(shortfallFailureCode(reason));
   const fix = await ask({
     title: i18n.t(`cloud:estimate.short.${reason}.title`),
-    description: i18n.t(`cloud:estimate.short.${reason}.body`),
+    description,
     confirmLabel: guidance ? i18n.t(guidance.labelKey) : undefined,
     destructive: false,
   });

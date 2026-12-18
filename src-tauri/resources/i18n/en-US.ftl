@@ -154,6 +154,7 @@ graph-tags-parse = The model output could not be parsed into a tag list.
 graph-tags-vault-switched = The vault changed during generation, so the result was not saved.
 graph-tags-stale = The note was modified during generation. Please try again.
 graph-rescan-empty = There are no notes that require rescanning.
+graph-rescan-quota = Cloud quota is used up. Rescan after it resets.
 graph-rescan-busy = A tag rescan is in progress. Wait for it to finish.
 
 # ── Knowledge notes and batch distillation (PRD-06-054 / PRD-13) ───────────

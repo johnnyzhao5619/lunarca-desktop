@@ -23,6 +23,9 @@ export interface CuePoint {
   issues: SubtitleIssueDto[];
   /** 阅读速度（字符/秒）；null = 时长未知。徽标显示用，前端不自己算。 */
   cps: number | null;
+  /** 来自哪几段（原始段的首、末下标，都含）；原始段指向自己。 */
+  first_segment: number;
+  last_segment: number;
 }
 
 /** Follow-mode：following = 自动跟随；manual = 用户手动滚动，暂停跟随。 */
@@ -56,8 +59,41 @@ export function normaliseCues(dtos: CuePointDto[]): CuePoint[] {
       speaker: c.speaker,
       issues: c.issues,
       cps: c.cps,
+      first_segment: c.first_segment,
+      last_segment: c.last_segment,
     }))
     .sort((a, b) => a.start_ms - b.start_ms);
+}
+
+/**
+ * 正在改 `editing` 那一段时要画的行：给人读的行按原样，只有盖住这一段的那几行换成它们的原始段
+ * ——改字落在原始段上，一行可能合并了几段，一段也可能拆成了几行（TDD-10 §2）。
+ */
+export function rowsWhileEditing(
+  lines: CuePoint[],
+  segments: CuePoint[],
+  editing: number | null,
+): CuePoint[] {
+  if (editing === null) return lines;
+  const covers = (line: CuePoint) => line.first_segment <= editing && editing <= line.last_segment;
+  const at = lines.findIndex(covers);
+  if (at < 0) return lines;
+  const { first_segment, last_segment } = lines[at];
+  return [
+    ...lines.slice(0, at),
+    ...segments.slice(first_segment, last_segment + 1),
+    ...lines.slice(at).filter((line) => !covers(line)),
+  ];
+}
+
+/** 这一行正好就是一整段：合并 / 删除只对它成立，别的行动不得（会连看不见的字一起动）。 */
+export function isWholeSegment(row: CuePoint, segments: CuePoint[]): boolean {
+  const segment = segments[row.first_segment];
+  return (
+    row.first_segment === row.last_segment &&
+    segment?.start_ms === row.start_ms &&
+    segment.end_ms === row.end_ms
+  );
 }
 
 // ─── 二分查找 ─────────────────────────────────────────────────────────────────

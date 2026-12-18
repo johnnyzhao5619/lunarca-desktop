@@ -277,6 +277,8 @@
 /* 双语回放（PRD-04-025）：cue 内源/译文分行；译文 accent 侧线 + 弱化色 */
 .luna-playback__cue-source {
   display: block;
+  /* 行内折行与导出的字幕一致（PRD-04-023）。 */
+  white-space: pre-line;
 }
 
 .luna-playback__cue-translation {
@@ -747,6 +749,7 @@ button.luna-playback__cue-time--seek:focus-visible {
   background: var(--video-subtitle-bg);
   font-size: var(--video-subtitle-font);
   line-height: var(--line-height-base);
+  white-space: pre-line;
   text-wrap: balance;
 }
 

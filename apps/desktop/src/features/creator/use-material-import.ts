@@ -63,6 +63,7 @@ export function useMaterialImport(home: string, onQueued: () => void): MaterialI
     (message) => setNotice(vaultErrorText(message)),
     (paths) => commands.creatorImportMaterial(home, paths),
     commands.pickMaterialFiles,
+    false,
   );
 
   const queued = (count: number) => {

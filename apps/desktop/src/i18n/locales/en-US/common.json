@@ -59,7 +59,7 @@
       "open_free_quota": "See free quota details",
       "open_deletion": "View deletion progress"
     },
-    "QUOTA_EXHAUSTED": "Not enough server quota, so this request never started — nothing was consumed and nothing half-finished was left behind. Check remaining amounts and reset time under Account › Subscription & usage, then retry once you have more, or switch to an on-device model.",
+    "QUOTA_EXHAUSTED": "Not enough cloud quota, so this request never started and nothing was consumed. Download a local model to run it on this computer, or check what's left and when it resets under Account › Subscription & usage.",
     "CAPABILITY_NOT_ALLOWED": "Your organization has not enabled this capability on the server — retrying will not help. Switch to an on-device model, or ask your administrator if you need the server.",
     "ACCOUNT_FROZEN": "Your account is read-only because of a payment dispute, so the server has paused chat, translation and transcription — retrying or upgrading will not help. Your data is not affected; contact support to resolve it, and use on-device models in the meantime.",
     "ACCOUNT_ERASING": "Your account is being deleted: we're asking the voice providers to delete your voices, and chat, translation and transcription are paused until that finishes. This isn't a payment issue — you can follow the deletion progress in your account settings, and use on-device models in the meantime.",

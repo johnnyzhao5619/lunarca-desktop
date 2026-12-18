@@ -22,7 +22,7 @@ pub enum FailoverDisposition {
     FallBackToLocal,
     /// 本地候选不可达，尝试另一条本地候选。
     TryNextLocal,
-    /// 本地候选不可达，且用户显式选了「本机优先，不可用时用服务端」：交给外部候选（ADR-117）。
+    /// 本地候选不可达，且这项任务是按任务表先来本机的：交给外部候选（ADR-187 ③）。
     EscalateToCloud,
     /// 不允许换腿；保留原错误交给调用方处理。
     Stop,
@@ -137,7 +137,7 @@ pub enum JobError {
     /// 是**联系支持**——给一颗「升级」只会把用户送去一个点了也 403 的结账页。与
     /// [`JobError::Unauthorized`] 也分开：会话是好的，登录、读权益、读用量都照常。
     ///
-    /// 处置与额度用尽同一侧：不可重试、结构性、不换腿（冻结是账户状态，换下一句、换一条腿都
+    /// 处置：不可重试、结构性、不换腿（冻结是账户状态，换下一句、换一条腿都
     /// 还是同一个账户）；实时字幕据此停掉云腿而不是反复重连。
     #[error("account is frozen [{provider}]")]
     AccountFrozen {
@@ -151,8 +151,8 @@ pub enum JobError {
     /// **调整你自己设的上限**——上限是用户写下的预算，给一颗「购买」等于劝他绕过自己的预算。
     /// 上限只管预付 credits，订阅包含的额度从不受它影响（用户裁决 2026-10-14）。
     ///
-    /// 处置与额度用尽同一侧：不可重试、结构性、不换腿（上限是账户上的一个数，换下一句、换一条
-    /// 腿都还是同一个上限）；实时字幕在下一个计量窗口撞上它时停掉云腿而不是反复重连，已产出保留。
+    /// 处置与额度用尽同一侧：不可重试、结构性，尚无可见输出时改在本机重做（ADR-193 ③）；
+    /// 实时字幕在下一个计量窗口撞上它时换到本机腿而不是反复重连，已产出保留。
     #[error("monthly prepaid spend cap reached [{provider}]")]
     SpendCapReached {
         /// 拒绝它的那个 Provider（服务端）。
@@ -166,8 +166,8 @@ pub enum JobError {
     /// 额度用尽的下一步是「升级或购买」，这一条的下一步要看成因——验证一次付款方式（不扣费）就能
     /// 恢复的人，不该被一颗「购买」劝去花钱。账户页「订阅与用量」一段按成因说清下一步。
     ///
-    /// 处置与额度用尽同一侧：不可重试、结构性、不换腿（是账户 × 设备上的一个判定，换下一句、换
-    /// 一条腿都还是同一个判定）；实时字幕据此停掉云腿而不是反复重连，已产出保留。
+    /// 处置与额度用尽同一侧：不可重试、结构性，尚无可见输出时改在本机重做（ADR-193 ③）；
+    /// 实时字幕据此换到本机腿而不是反复重连，已产出保留。
     #[error("free quota withheld [{provider}]")]
     FreeQuotaWithheld {
         /// 拒绝它的那个 Provider（服务端）。
@@ -415,11 +415,23 @@ pub fn rerun_charges_again(code: &str) -> bool {
 }
 
 impl JobError {
+    /// 服务端以额度为由拒绝（额度用完、到了预付上限、免费额度待验证）。账户冻结不算。
+    #[must_use]
+    pub const fn is_quota_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::QuotaExhausted { .. }
+                | Self::SpendCapReached { .. }
+                | Self::FreeQuotaWithheld { .. }
+        )
+    }
+
     /// 判定能否从当前执行位置切到下一候选。
     ///
     /// 只有“链路不可达”才允许换腿：连接失败归 `ProviderUnavailable`，连接/首包超时归
-    /// `Timeout`。鉴权、额度、限流、上游业务错误都证明端点已经可达，必须把真实问题
-    /// 告诉用户，不能用本地结果静默掩盖。
+    /// `Timeout`。鉴权、冻结、限流、上游业务错误都证明端点已经可达，必须把真实问题
+    /// 告诉用户，不能用本地结果静默掩盖。额度类拒绝例外：改在本机重做（ADR-193 ③），
+    /// 原因由算力卡与通知说。
     #[must_use]
     pub fn failover_disposition(
         &self,
@@ -430,8 +442,9 @@ impl JobError {
     }
 
     /// 同 [`Self::failover_disposition`]，但 `allow_local_to_cloud` 为真时放开「本地不可达 →
-    /// 外部候选」这一条（路由策略第四档「本机优先，不可用时用服务端」，ADR-117）。
-    /// 放开的仍只是**链路不可达**：鉴权、额度、上游业务错误照旧 `Stop`。
+    /// 外部候选」这一条（任务表把它排到本机前面时，ADR-187 ③）。
+    /// 放开的仍只是**本机接不住**：链路不可达，或引擎因内存不收这个模型；鉴权、上游业务错误照旧
+    /// `Stop`。
     #[must_use]
     pub fn failover_disposition_with(
         &self,
@@ -439,12 +452,25 @@ impl JobError {
         next: ProviderLocation,
         allow_local_to_cloud: bool,
     ) -> FailoverDisposition {
-        // 服务端没开放这项能力：只有「云 → 本机」这一条路有意义（本机不受组织策略管）。
-        if matches!(self, Self::CapabilityNotAllowed { .. }) {
+        // 服务端没开放这项能力，或这个账户的额度用完：只有「云 → 本机」这一条路有意义
+        // （本机不受组织策略与额度管）。
+        if matches!(self, Self::CapabilityNotAllowed { .. }) || self.is_quota_refusal() {
             return if current.is_external() && !next.is_external() {
                 FailoverDisposition::FallBackToLocal
             } else {
                 FailoverDisposition::Stop
+            };
+        }
+        // 装着的模型因内存放不下没进引擎时，引擎答的是「没有这个模型」。
+        let refused = matches!(
+            self,
+            Self::ModelMissing { .. } | Self::ResourceExhausted { .. }
+        );
+        if refused && allow_local_to_cloud && !current.is_external() {
+            return if next.is_external() {
+                FailoverDisposition::EscalateToCloud
+            } else {
+                FailoverDisposition::TryNextLocal
             };
         }
         let unavailable = matches!(self, Self::ProviderUnavailable { .. } | Self::Timeout);
@@ -457,7 +483,7 @@ impl JobError {
             (true, false) => FailoverDisposition::FallBackToLocal,
             (false, false) => FailoverDisposition::TryNextLocal,
             // 本地失败后自动把数据送上云会反转用户预期，也可能越过联网同意——
-            // 只有用户显式选了第四档才放开（那一档的说明文案写明了这件事）。
+            // 只有任务表排到本机前面的任务才放开（同一份内容本来就可以走云端）。
             (false, true) if allow_local_to_cloud => FailoverDisposition::EscalateToCloud,
             (false, true) => FailoverDisposition::Stop,
         }
@@ -624,10 +650,10 @@ mod tests {
         );
     }
 
-    /// 账户被冻结（纵切 3 C3）：与额度用尽同一侧——不重试、不换腿、结构性；码独立，
+    /// 账户被冻结（纵切 3 C3）：不重试、不换腿、结构性；码独立，
     /// 界面据此说「联系支持」而不是「升级」。
     #[test]
-    fn a_frozen_account_stops_like_an_exhausted_quota_but_has_its_own_code() {
+    fn a_frozen_account_stops_and_has_its_own_code() {
         let err = JobError::AccountFrozen {
             provider: ProviderId::from("lunarca-cloud"),
         };
@@ -649,7 +675,7 @@ mod tests {
         assert_eq!(err, back);
     }
 
-    /// 撞上本月预付上限（纵切 3 C4）：与额度用尽同一侧——不重试、不换腿、结构性；码独立，
+    /// 撞上本月预付上限（纵切 3 C4）：与额度用尽同一侧——不重试、只换到本机、结构性；码独立，
     /// 界面据此说「调整上限」而不是「购买」。
     #[test]
     fn a_reached_spend_cap_stops_like_an_exhausted_quota_but_has_its_own_code() {
@@ -663,18 +689,13 @@ mod tests {
         );
         assert!(!err.is_retriable());
         assert!(err.is_structural());
-        for next in [ProviderLocation::Cloud, ProviderLocation::LocalService] {
-            assert_eq!(
-                err.failover_disposition(ProviderLocation::Cloud, next),
-                FailoverDisposition::Stop
-            );
-        }
+        assert!(err.is_quota_refusal());
         let json = serde_json::to_string(&err).unwrap();
         let back: JobError = serde_json::from_str(&json).unwrap();
         assert_eq!(err, back);
     }
 
-    /// 免费额度被扣下（纵切 3 C5）：与额度用尽同一侧——不重试、不换腿、结构性；码独立，
+    /// 免费额度被扣下（纵切 3 C5）：与额度用尽同一侧——不重试、只换到本机、结构性；码独立，
     /// 界面据此去账户页按成因说下一步，而不是给「购买」。
     #[test]
     fn withheld_free_quota_stops_like_an_exhausted_quota_but_has_its_own_code() {
@@ -688,12 +709,7 @@ mod tests {
         );
         assert!(!err.is_retriable());
         assert!(err.is_structural());
-        for next in [ProviderLocation::Cloud, ProviderLocation::LocalService] {
-            assert_eq!(
-                err.failover_disposition(ProviderLocation::Cloud, next),
-                FailoverDisposition::Stop
-            );
-        }
+        assert!(err.is_quota_refusal());
         let json = serde_json::to_string(&err).unwrap();
         let back: JobError = serde_json::from_str(&json).unwrap();
         assert_eq!(err, back);
@@ -958,14 +974,22 @@ mod tests {
         ];
         for err in &structural {
             assert!(err.is_structural(), "{} 应判结构性", err.code());
-            // 结构性 ⇒ 不可重试、且不允许换腿（四种腿组合都是 `Stop`）。
+            // 结构性 ⇒ 不可重试、且不允许换腿；唯一的例外是额度类拒绝可以从云端换到本机。
             assert!(!err.is_retriable(), "{} 结构性却可重试", err.code());
             for current in [ProviderLocation::Cloud, ProviderLocation::Device] {
                 for next in [ProviderLocation::Cloud, ProviderLocation::Device] {
+                    let to_local = err.is_quota_refusal()
+                        && current == ProviderLocation::Cloud
+                        && next == ProviderLocation::Device;
+                    let want = if to_local {
+                        FailoverDisposition::FallBackToLocal
+                    } else {
+                        FailoverDisposition::Stop
+                    };
                     assert_eq!(
                         err.failover_disposition(current, next),
-                        FailoverDisposition::Stop,
-                        "{} 结构性却允许换腿",
+                        want,
+                        "{} 的换腿判定不对",
                         err.code()
                     );
                 }

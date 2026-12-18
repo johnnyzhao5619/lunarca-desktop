@@ -97,7 +97,9 @@ function status(overrides: Partial<ComputeStatusDto> = {}): ComputeStatusDto {
     chat_route_kind: "on_device",
     transcription_server_blocker: null,
     transcription_offer: false,
-    outbound_blocked_by_strategy: false,
+    mode: "auto",
+    cloud_modes: "available",
+    exhausted: [],
     server_setup_incomplete: false,
     ...overrides,
   };
@@ -141,32 +143,42 @@ function serverStatus(overrides: Partial<ComputeStatusDto> = {}): ComputeStatusD
 }
 
 /**
- * 优先落点那一行的注册表声明。
+ * 运行方式那一行的注册表声明。
  *
  * 它与同意项**必须是两份**：`specOf` 此前对任何 key 都回同一个 spec，于是卡上那两行
  * 渲染出同一个标签与同一句说明——「这两行说的是不是同一件事」这类断言在那种夹具下
  * 一概失效（写本轮的负向断言时当场撞上）。
  */
-const STRATEGY_SPEC = createSettingSpecFixture({
-  key: "ai.route_strategy",
+const MODE_SPEC = createSettingSpecFixture({
+  key: "ai.compute_mode",
   group: "provider_model",
   section: null,
-  surface: { kind: "panel", route: "settings://ai_services/ai.route_strategy" },
-  current_value: { kind: "str", value: "cloud_first" },
-  default_value: { kind: "str", value: "by_task" },
-  i18n_key: "settings:ai.route_strategy",
-  desc_i18n_key: "settings:ai.route_strategy_desc",
-  control: {
-    kind: "select",
-    options: ["by_task", "cloud_first", "local_first", "local_first_fallback", "local_only"],
-    style: "dropdown",
-  },
+  surface: { kind: "panel", route: "settings://ai_services/ai.compute_mode" },
+  current_value: { kind: "str", value: "auto" },
+  default_value: { kind: "str", value: "auto" },
+  i18n_key: "settings:ai.compute_mode",
+  desc_i18n_key: "settings:ai.compute_mode_desc",
+  control: { kind: "select", options: ["local", "auto", "cloud", "custom"], style: "segmented" },
 });
 
-const SPECS = new Map([
-  [TRANSCRIPTION_CONSENT_KEY, CONSENT_SPEC],
-  ["ai.route_strategy", STRATEGY_SPEC],
-]);
+const customSpec = (group: string) =>
+  createSettingSpecFixture({
+    key: `ai.compute_custom_${group}`,
+    group: "provider_model",
+    section: null,
+    surface: { kind: "panel", route: `settings://ai_services/ai.compute_custom_${group}` },
+    current_value: { kind: "str", value: "auto" },
+    i18n_key: `settings:ai.compute_custom_${group}`,
+    desc_i18n_key: `settings:ai.compute_custom_${group}_desc`,
+    control: { kind: "select", options: ["auto", "local", "cloud"], style: "segmented" },
+  });
+
+const SPECS = new Map(
+  [CONSENT_SPEC, MODE_SPEC, ...["quick", "organize", "interactive"].map(customSpec)].map((spec) => [
+    spec.key,
+    spec,
+  ]),
+);
 
 function render(dto: ComputeStatusDto, serverName: string | null = null): string {
   return renderWithSettingsHosts(
@@ -238,7 +250,7 @@ describe("算力落点卡片", () => {
     expect(html.match(/data-location="server"/g)).toHaveLength(1);
   });
 
-  it("按任务分配下多出「短的翻译与措辞」一格，位置与理由各说各的（ADR-187）", () => {
+  it("先去本机的短文本单列一格，位置与理由各说各的（ADR-187）", () => {
     const html = renderAdvanced(
       status({
         location: "organization",
@@ -397,12 +409,12 @@ describe("算力落点卡片", () => {
   });
 
   /**
-   * 严格本地下「优先在哪运行」四档全部无意义：行照常呈现但不可用，原因写在说明里——
+   * 严格本地下运行方式各档全部无意义：行照常呈现但不可用，原因写在说明里——
    * 与转写同意勾不动时同一形制，而不是一个改了没反应的下拉。
    */
-  it("严格本地下优先落点那一行不可用，并说明原因", () => {
+  it("严格本地下运行方式那一行不可用，并说明原因", () => {
     const html = render(status({ location: "strict_local" }));
-    expect(html).toContain('data-setting-key="ai.route_strategy"');
+    expect(html).toContain('data-setting-key="ai.compute_mode"');
     expect(html).toContain('data-disabled="true"');
     expectRealCopy(html, "settings:compute_card.strategy_strict_local");
   });
@@ -594,11 +606,11 @@ describe("算力落点卡片", () => {
   });
 
   /**
-   * 「优先在哪运行」的三档理由都要有文案：它们是 Rust 新下发的枚举值，缺 key 时界面上
-   * 是一行裸 `compute_card.reason.strategy_local`。
+   * 运行方式带来的理由都要有文案：它们是 Rust 新下发的枚举值，缺 key 时界面上
+   * 是一行裸 `compute_card.reason.task_local`。
    */
-  it("路由策略带来的三种理由在中英资源包里都存在，并渲染成人话", () => {
-    for (const reason of ["strategy_local", "strategy_local_only", "strategy_local_unavailable"]) {
+  it("运行方式带来的几种理由在中英资源包里都存在，并渲染成人话", () => {
+    for (const reason of ["mode_local", "quota_exhausted", "task_local", "task_local_unavailable", "device_hot", "device_low_power"]) {
       expect(lookup(zh, `compute_card.reason.${reason}`), `zh-CN 缺 ${reason}`).toBeTypeOf("string");
       expect(lookup(en, `compute_card.reason.${reason}`), `en-US 缺 ${reason}`).toBeTypeOf("string");
     }
@@ -606,28 +618,28 @@ describe("算力落点卡片", () => {
       status({
         location: "official_cloud",
         routes: [
-          route("chat", "device", "strategy_local"),
+          route("chat", "device", "task_local"),
           route("embedding", "server", "server_default"),
           route("transcription", "server", "server_default"),
         ],
       }),
     );
-    expectRealCopy(html, "settings:compute_card.reason.strategy_local");
+    expectRealCopy(html, "settings:compute_card.reason.task_local");
   });
 
   /**
-   * 仅本机 + 连着服务端：卡头不能再说「请求发往云」，同意开关要说清为什么勾不动。
+   * 选了「本机」+ 连着服务端：卡头不能再说「请求发往云」，同意开关要说清为什么勾不动。
    */
-  it("仅本机策略下卡头改口，转写同意按这个原因禁用", () => {
+  it("选了「本机」时卡头改口，转写同意按这个原因禁用", () => {
     const html = render(
       status({
         location: "official_cloud",
-        outbound_blocked_by_strategy: true,
-        transcription_server_blocker: "local_only_strategy",
+        mode: "local",
+        transcription_server_blocker: "local_mode",
         routes: [
-          route("chat", "device", "strategy_local_only", false),
-          route("embedding", "device", "strategy_local_only", false),
-          route("transcription", "device", "strategy_local_only", false),
+          route("chat", "device", "mode_local", false),
+          route("embedding", "device", "mode_local", false),
+          route("transcription", "device", "mode_local", false),
         ],
       }),
     );
@@ -637,17 +649,53 @@ describe("算力落点卡片", () => {
     expectRealCopy(html, "settings:compute_card.transcription_local_only");
   });
 
+  it("云端额度用完：卡头改口、说恢复日期、给下一步；云端与自定义置灰（ADR-193 ③）", () => {
+    const resets = "2026-12-31T16:00:00Z";
+    const html = render(
+      serverStatus({ exhausted: [{ group: "text", reason: "quota", resets_at: resets }] }),
+    );
+    const date = new Date(resets).toLocaleDateString("zh-CN");
+    expectRealCopy(html, "settings:compute_card.exhausted_head");
+    expectRealCopy(html, "settings:compute_card.exhausted.text");
+    expect(html).toContain(translateForTest("settings:compute_card.exhausted.resets", { date }));
+    const reason = translateForTest("settings:compute_card.mode_blocked.exhausted_until", { date });
+    expect(html.split(`title="${reason}"`)).toHaveLength(3);
+  });
+
+  it("只有转写用完时卡头不改口，也不挡运行方式；组织形态请管理员加额度", () => {
+    const html = render(
+      serverStatus({
+        location: "organization",
+        exhausted: [{ group: "transcription", reason: "quota", resets_at: null }],
+      }),
+    );
+    expect(html).not.toContain(translateForTest("settings:compute_card.exhausted_head"));
+    expectRealCopy(html, "settings:compute_card.exhausted.transcription");
+    expectRealCopy(html, "settings:compute_card.exhausted.ask_admin");
+    expect(html).not.toContain(`title="${translateForTest("settings:compute_card.mode_blocked.exhausted")}"`);
+  });
+
+  it("套餐不含时置灰并说明；「自定义」才展开三格", () => {
+    const blocked = render(serverStatus({ cloud_modes: "not_in_plan" }));
+    expectRealCopy(blocked, "settings:compute_card.mode_blocked.not_in_plan");
+    expect(blocked).not.toContain("ai.compute_custom_quick");
+    const custom = render(serverStatus({ mode: "custom" }));
+    for (const group of ["quick", "organize", "interactive"]) {
+      expect(custom).toContain(`data-setting-key="ai.compute_custom_${group}"`);
+    }
+  });
+
   /**
    * 服务端一个上游都没配（ADR-041 ①）：卡头说「它尚未配置算力」，不说「请求发往云」；逐项理由
-   * 记在部署方头上，转写同意按这个原因禁用。它压过「仅本机」——请求本来就到不了那台服务端。
+   * 记在部署方头上，转写同意按这个原因禁用。它压过「本机」档——请求本来就到不了那台服务端。
    */
   it("服务端尚未配置算力时卡头如实说，逐项与转写同意跟着改口", () => {
     const html = renderAdvanced(
       status({
         location: "official_cloud",
         server_setup_incomplete: true,
-        outbound_blocked_by_strategy: true,
-        transcription_server_blocker: "local_only_strategy",
+        mode: "local",
+        transcription_server_blocker: "local_mode",
         routes: [
           route("chat", "device", "server_not_configured", false),
           route("embedding", "device", "server_not_configured", false),

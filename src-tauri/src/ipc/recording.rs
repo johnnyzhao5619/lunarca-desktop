@@ -1045,8 +1045,11 @@ pub(crate) fn spawn_post_stop_retranscribe(app: tauri::AppHandle, note_rel: Stri
         // State 借用限于块内，出块即释放，随后 emit/启动 worker 可再借 app。
         {
             let state = app.state::<AppState>();
-            if state.ensure_batch_asr_provider(&app).is_err() {
-                return; // 无批量档模型：静默跳过。
+            // 无批量档模型：静默跳过；只是云端额度用完的照排，恢复后自动补转。
+            if state.ensure_batch_asr_provider(&app).is_err()
+                && super::processing::hold_facts(&app).transcription.is_none()
+            {
+                return;
             }
             if state.processing.has_active(&note_rel, "retranscribe") {
                 return; // 已在队列（防重）。

@@ -10,6 +10,7 @@
 //! - 脱敏纪律（TDD-12）：日志只含路径/错误码，绝不含笔记正文或 LLM 输出。
 
 use super::*;
+use crate::processing_queue::HoldReason;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 喂给 LLM 的笔记文本上限（字符）。超长按字符边界截断——标签提炼对开头的标题/
@@ -201,6 +202,8 @@ pub(crate) enum TagRefreshMode {
     Auto,
     /// 编辑器手动入口：强制重生成；交互优先级（用户在等）；生成期间被修改如实报错。
     Manual,
+    /// 全库重扫「只补缺」档：同 [`Self::Auto`]，但不因本机忙改走云端——整库那么多篇，慢慢做。
+    RescanMissing,
     /// 全库重扫「全部重新生成」档：强制重生成但走后台优先级（批量任务不与交互抢队），
     /// 生成期间被修改则放弃本次，与自动路径同处置。
     RescanForce,
@@ -480,7 +483,9 @@ async fn generate_and_apply_once(
     if body.trim().is_empty() {
         return Err(coded_error(app, "GRAPH_TAGS_EMPTY", "graph-tags-empty"));
     }
-    if mode == TagRefreshMode::Auto && prev_src.as_deref() == Some(src_hash.as_str()) {
+    if matches!(mode, TagRefreshMode::Auto | TagRefreshMode::RescanMissing)
+        && prev_src.as_deref() == Some(src_hash.as_str())
+    {
         return Ok(prev_tags); // 正文未变：幂等跳过（不重复调用 LLM）。
     }
 
@@ -551,6 +556,10 @@ async fn run_extract_job(
         Priority::Background
     };
     job.routing.local_only = routed_locally(state, &[note_rel]);
+    // 走到这里本机仍忙：手动的有人等着，自动的已经等够了，都改走云端（ADR-193 ⑤）。
+    if matches!(mode, TagRefreshMode::Auto | TagRefreshMode::Manual) {
+        job.routing.reason = state.queue.compute_policy().get().strained();
+    }
 
     let mut handle = state.queue.submit(job);
     let mut final_text: Option<String> = None;
@@ -622,6 +631,10 @@ async fn run_extract_job(
     Ok(tags)
 }
 
+/// 等着打标签的（库代际，笔记）。
+static WAITING_TAGS: std::sync::Mutex<std::collections::BTreeSet<(u64, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// 自动触发入口（保存 / 二次转写完成，DRY 单一函数）：设置 `vault.graph_ai_tags` 门控 +
 /// 排除文件夹判据（PRD-06-035c，与重扫候选筛选共用 `luna_vault::is_tag_excluded`），
 /// 后台生成，失败只留脱敏日志（错误码，无正文）不打扰用户。
@@ -657,18 +670,68 @@ pub(crate) fn spawn_graph_tag_refresh(app: &tauri::AppHandle, note_rel: &str) {
     if skip {
         return;
     }
+    // 等着的这一篇再次保存：前一次等到时自会读最新正文，不必再排一份。
+    let generation = state.vault_generation();
+    if !WAITING_TAGS
+        .lock()
+        .is_ok_and(|mut waiting| waiting.insert((generation, note_rel.to_owned())))
+    {
+        return;
+    }
     let app = app.clone();
     let note_rel = note_rel.to_owned();
     tauri::async_runtime::spawn(async move {
+        // 此刻做不了就等，不记失败（ADR-193 ③）。shortcut: 只等到退出应用；下次保存会再触发一次。
+        let since = std::time::Instant::now();
+        loop {
+            let facts = super::processing::hold_facts(&app);
+            // 标了「只在本机处理」的从不经云端，不等额度。
+            let held = facts.tagging.filter(|reason| {
+                *reason != HoldReason::Quota
+                    || !routed_locally(&app.state::<AppState>(), &[&note_rel])
+            });
+            match held {
+                None => break,
+                Some(HoldReason::Busy) if !facts.keeps_waiting(since) => break,
+                Some(_) => {}
+            }
+            tokio::time::sleep(super::processing::HELD_RECHECK).await;
+        }
+        if let Ok(mut waiting) = WAITING_TAGS.lock() {
+            waiting.remove(&(generation, note_rel.clone()));
+        }
+        if !app.state::<AppState>().still_current_vault(generation) {
+            return;
+        }
         if let Err(code) = generate_and_apply(&app, &note_rel, TagRefreshMode::Auto).await {
             // 幂等跳过/空正文等非事故路径也走 Err 之外的 Ok 分支；此处仅记录错误码（脱敏）。
             // BUSY 静默：撞忙 = 已合并进在跑的那一次（结束后补跑），不是失败——打字期间
             // 每次自动保存刷一行「正在生成中」正是 2026-08-24 真机反馈的日志噪声。
-            if !is_busy_code(code.as_str()) {
+            if !is_busy_code(code.as_str())
+                && !tag_after_quota_recovers(&app, &note_rel, &code).await
+            {
                 eprintln!("[graph-tags] 自动生成跳过或失败：{code}");
             }
         }
     });
+}
+
+/// 因云端额度用完没打成标签的，另等恢复后再打；返回有没有排上（排上了就不算失败）。只是余量
+/// 不够这一篇的仍算失败，否则它会一直重试。
+pub(crate) async fn tag_after_quota_recovers(
+    app: &tauri::AppHandle,
+    note_rel: &str,
+    code: &str,
+) -> bool {
+    if !crate::pipeline::is_quota_refusal(code) {
+        return false;
+    }
+    crate::cloud::fetch_usage_now(app).await;
+    let waits = super::processing::hold_facts(app).tagging == Some(HoldReason::Quota);
+    if waits {
+        spawn_graph_tag_refresh(app, note_rel);
+    }
+    waits
 }
 
 // ── 生成范围：排除文件夹（PRD-06-035c）────────────────────────────────────────
@@ -894,6 +957,13 @@ pub(crate) fn graph_rescan_start(
     force: bool,
     scope: Option<String>,
 ) -> Result<u32, String> {
+    if super::processing::hold_facts(&app).tagging == Some(HoldReason::Quota) {
+        return Err(coded_error(
+            &app,
+            "GRAPH_RESCAN_QUOTA",
+            "graph-rescan-quota",
+        ));
+    }
     let scan = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -937,7 +1007,7 @@ pub(crate) fn graph_rescan_start(
     let mode = if force {
         TagRefreshMode::RescanForce
     } else {
-        TagRefreshMode::Auto
+        TagRefreshMode::RescanMissing
     };
     tauri::async_runtime::spawn(async move {
         run_rescan(app, targets, mode, scope, cancel).await;
@@ -1074,6 +1144,10 @@ fn notify_rescan_outcome(app: &tauri::AppHandle, progress: &GraphRescanProgress)
     };
     nc.publish(event, app);
 }
+
+#[cfg(test)]
+#[path = "background_eval.rs"]
+mod background_eval;
 
 #[cfg(test)]
 mod tests {

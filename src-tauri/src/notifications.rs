@@ -398,8 +398,8 @@ impl NotificationEvent {
     /// 用量阈值预警（纵切 3 C4，PRD-13-040 ③）：订阅额度 / 预付 credits / 本月预付上限到了 80%、95%
     /// 或用尽。`kind` 由装配层拼好（`usage_<subscription|prepaid|spend_cap>_<p80|p95|exhausted>`），
     /// 本函数只定类与档：80% 是「知道更好」的信息类；95% 与用尽要用户决定（升级、购买、调上限或改用
-    /// 本机），是 UserAction / Warning。落点账户页「订阅与用量」或其中的上限控件。不带任何数字之外的
-    /// 东西——那几个数用户点进去就看得见，通知历史里不必再留一份。
+    /// 本机），是 UserAction / Warning。落点账户页「订阅与用量」或其中的上限控件。文案只多带一个
+    /// 恢复日期（装配层加的 `date`），已用多少点进去就看得见，不在通知历史里再留一份。
     #[must_use]
     pub fn usage_threshold(kind: &str, needs_decision: bool, section: &str) -> Self {
         let target = NotificationTarget::Settings(format!("account/{section}"));
@@ -413,6 +413,26 @@ impl NotificationEvent {
         } else {
             Self::info_at(kind.to_owned(), target)
         }
+    }
+
+    /// 套餐额度到 80%、而这台电脑还没有能接手的本地模型：带去模型库准备（ADR-193 ③）。
+    /// `size` = 推荐那个模型的下载大小。
+    #[must_use]
+    pub fn usage_prepare_local_model(size: &str) -> Self {
+        Self::info_at(
+            "usage_subscription_p80_prepare",
+            NotificationTarget::Settings("local_models/models".into()),
+        )
+        .with_param("size", size)
+    }
+
+    /// 云端额度恢复：用完那条的了结（通知中心没有「撤回」）。
+    #[must_use]
+    pub fn usage_restored() -> Self {
+        Self::info_at(
+            "usage_restored",
+            NotificationTarget::Settings("account/usage".into()),
+        )
     }
 
     #[must_use]

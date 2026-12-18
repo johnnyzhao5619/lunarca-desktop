@@ -123,6 +123,10 @@ pub enum ProcTaskKind {
         /// 转写成功后在这篇研究笔记的「素材」一节里链上它（项目概览「导入素材」，ADR-162 ⑯）；
         /// `None` = 不链。
         link_from: Option<String>,
+        /// 这一个文件说的语言（PRD-05-003 单文件覆盖）：`auto` = 自动检测，`None` = 跟随设置。
+        lang: Option<String>,
+        /// 转写成功后接着译成这种语言；`None` = 不翻译。
+        translate_to: Option<String>,
     },
     /// 导入一份文档（ADR-164 ③）：读字节 → 转 Markdown → 建 `document` 资料笔记、原文件进附件目录。
     ImportDocument {
@@ -267,6 +271,40 @@ pub enum MergeOrigin {
     Tag { tag: String },
 }
 
+/// 排着的这一件此刻为什么不开始（ADR-193 ③）。条件解除后自动接着做，不算失败。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldReason {
+    /// 云端额度用完，这台电脑上没有能接手的模型，或这类任务不改在本机做。
+    Quota,
+    /// 这台电脑正过热或电量低；缓过来就做，等太久改走云端（ADR-193 ⑤）。
+    Busy,
+}
+
+/// 后台任务因本机忙最多等这么久。
+pub(crate) const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 领取下一件之前读好的现场：哪几类算力此刻做不了。读现场要拿别的锁，所以不在队列锁内现读。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldFacts {
+    pub transcription: Option<HoldReason>,
+    pub translation: Option<HoldReason>,
+    pub text: Option<HoldReason>,
+    pub tagging: Option<HoldReason>,
+    /// 额度已过 80%：不替用户花掉剩下的，本机忙就一直等（他可以点「现在用云端做」）。
+    pub wait_out_busy: bool,
+    /// 标了「只在本机处理」的笔记：它们的译文从不经云端，不等额度。
+    pub on_device_notes: Vec<String>,
+}
+
+impl HoldFacts {
+    /// 因本机忙等着的还要不要接着等。
+    #[must_use]
+    pub fn keeps_waiting(&self, since: std::time::Instant) -> bool {
+        self.wait_out_busy || since.elapsed() < BUSY_WAIT
+    }
+}
+
 /// 全部任务类型标签（`tag()` 的值域；回填历史时用它把库里的字符串映射回静态标签）。
 const KNOWN_TAGS: [&str; 16] = [
     "import",
@@ -337,6 +375,33 @@ impl ProcTaskKind {
             Self::PrepareTopicDraft { .. } => None,
             // 产出一篇**新**笔记，完成前无归属；产物路径经 `ProcStatus::Done` 下发。
             Self::Merge { .. } => None,
+        }
+    }
+
+    /// 它要用的那类算力此刻做不了就先不领。只在本机做的（首屏导入、说话人细分、写回计划）不受影响。
+    pub(crate) fn hold(&self, facts: &HoldFacts) -> Option<HoldReason> {
+        match self {
+            Self::Import {
+                local_only: false, ..
+            }
+            | Self::Fetch {
+                into_note: None, ..
+            }
+            | Self::Retranscribe { .. } => facts.transcription,
+            Self::Translate { note_rel, .. } => facts.translation.filter(|reason| {
+                *reason != HoldReason::Quota || !facts.on_device_notes.contains(note_rel)
+            }),
+            Self::NoteAi { .. }
+            | Self::Distill { .. }
+            | Self::Merge { .. }
+            | Self::PrepareTopicPlan { .. }
+            | Self::PrepareTopicDraft { .. } => facts.text,
+            // 等额度的只有标签那一步，由它自己另等；语义索引不跟着停。
+            Self::KnowledgeLifecycle { .. } => match facts.tagging {
+                Some(HoldReason::Quota) => facts.text,
+                other => other,
+            },
+            _ => None,
         }
     }
 
@@ -532,6 +597,8 @@ pub struct ProcTaskDto {
     /// 此刻不在服务端队列里**。位次与等待区间分别可空会让前端去处理「有位次没区间」
     /// 「有区间没位次」这些不存在的组合。
     pub queue: Option<ProcQueueDto>,
+    /// 排着但此刻不开始的原因；`None` = 照常排队。
+    pub held: Option<HoldReason>,
     /// 来自上次会话的历史（PRD-04-062）：没有载荷，不可重试，只供回看原因与移除。
     pub restored: bool,
     /// 首屏任务自己的完成提醒，其他任务由通知策略统一处理。
@@ -633,6 +700,15 @@ struct ProcTask {
     /// 一字不差：它是本次运行的事实，重启后那个位次早就不成立了。
     #[serde(skip)]
     queue: Option<ProcQueueDto>,
+    /// 上一次领取时它为什么没被领走。同样不进续跑档。
+    #[serde(skip)]
+    held: Option<HoldReason>,
+    /// 从何时起因本机忙等着。
+    #[serde(skip)]
+    busy_since: Option<std::time::Instant>,
+    /// 用户点了「现在用云端做」，不再因本机忙等着。
+    #[serde(skip)]
+    skip_busy: bool,
     /// 用量库历史行 id（PRD-04-062）：非成功终态落盘后回写；逐条移除据此删行。不进续跑档。
     #[serde(skip)]
     history_id: Option<i64>,
@@ -670,6 +746,7 @@ impl ProcTask {
             status: self.status.clone(),
             executed_by: self.executed_by.clone(),
             queue: self.queue.clone(),
+            held: self.held.filter(|_| self.status.is_queued()),
             restored: matches!(self.kind, ProcTaskKind::History { .. }),
             notify_in_background: self.background_notification(),
         }
@@ -839,12 +916,17 @@ impl ProcessingQueue {
         }
     }
 
-    /// 队列静着：没有运行项、也没有等着领取的排队项（`Prepared` 不算——同进程 worker 不领取它）。
+    /// 队列静着：没有运行项、也没有等着领取的排队项（`Prepared` 不算——同进程 worker 不领取它；
+    /// 等条件解除的也不算，它可能一等几天，随续跑档跟着旧库走）。
     /// 推迟的换账户切库据此等处理收尾（[`crate::vault_lists`]），不当场取消刚入队的活儿。
     #[must_use]
     pub fn is_quiet(&self) -> bool {
         let inner = self.inner.lock().expect("processing queue poisoned");
-        inner.running.is_none() && !inner.items.iter().any(|it| it.status.is_queued())
+        inner.running.is_none()
+            && !inner
+                .items
+                .iter()
+                .any(|it| it.status.is_queued() && it.held.is_none())
     }
 
     /// 是否有待处理项（启动后据此决定要不要立刻拉起 worker 续跑）。
@@ -955,6 +1037,9 @@ impl ProcessingQueue {
             status: ProcStatus::Queued,
             executed_by: None,
             queue: None,
+            held: None,
+            busy_since: None,
+            skip_busy: false,
             history_id: None,
         });
         inner.touch();
@@ -1038,6 +1123,9 @@ impl ProcessingQueue {
             status: ProcStatus::Queued,
             executed_by: None,
             queue: None,
+            held: None,
+            busy_since: None,
+            skip_busy: false,
             history_id: None,
         });
         inner.touch();
@@ -1104,6 +1192,9 @@ impl ProcessingQueue {
             status: ProcStatus::Prepared,
             executed_by: None,
             queue: None,
+            held: None,
+            busy_since: None,
+            skip_busy: false,
             history_id: None,
         });
         inner.touch();
@@ -1241,6 +1332,9 @@ impl ProcessingQueue {
                 status,
                 executed_by: None,
                 queue: None,
+                held: None,
+                busy_since: None,
+                skip_busy: false,
                 history_id: Some(record.history_id),
             });
         }
@@ -1307,7 +1401,13 @@ impl ProcessingQueue {
     /// worker 单步：**同一把锁内**取下一件 Queued（置 Running{初始阶段}）或释放 worker
     /// ——消除「取尽后释放前有新入队却认领失败」的竞态（入队 + `try_claim_worker` 同锁串行）。
     /// 一并交出该项的取消令牌（worker 传给 `process_*`，用户取消即传播到 whisper abort）。
-    pub fn next_or_release(&self) -> Option<(u64, ProcTaskKind, Arc<TaskCancel>)> {
+    ///
+    /// 此刻做不了的那类（`facts`）跳过、留在原位；同一篇笔记排在它后面的也一起等——先二次转写、
+    /// 再二次翻译的次序不能因为跳过而颠倒。
+    pub fn next_or_release(
+        &self,
+        facts: &HoldFacts,
+    ) -> Option<(u64, ProcTaskKind, Arc<TaskCancel>)> {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
         // 交接暂停中不领新任务：让 worker 退出，待 `rebind` 后由切库编排重新拉起。
         if inner.handover {
@@ -1317,8 +1417,27 @@ impl ProcessingQueue {
             return None;
         }
         let mut picked = None;
+        let mut waiting: Vec<(String, HoldReason)> = Vec::new();
         for it in inner.items.iter_mut() {
             if it.status.is_queued() {
+                let behind = waiting
+                    .iter()
+                    .find(|(note, _)| it.kind.note_rel() == Some(note))
+                    .map(|(_, reason)| *reason);
+                let mut own = it.kind.hold(facts);
+                if own == Some(HoldReason::Busy) {
+                    let since = *it.busy_since.get_or_insert_with(std::time::Instant::now);
+                    if it.skip_busy || !facts.keeps_waiting(since) {
+                        own = None;
+                    }
+                } else {
+                    it.busy_since = None;
+                }
+                it.held = own.or(behind);
+                if let Some(reason) = it.held {
+                    waiting.extend(it.kind.note_rel().map(|note| (note.to_owned(), reason)));
+                    continue;
+                }
                 it.status = ProcStatus::Running {
                     step: it.kind.initial_step(),
                     done: 0,
@@ -1337,6 +1456,66 @@ impl ProcessingQueue {
         inner.worker_running = false;
         inner.running = None;
         None
+    }
+
+    /// 还没做完的任务各属于哪篇笔记。
+    #[must_use]
+    pub fn unfinished_notes(&self) -> Vec<String> {
+        let inner = self.inner.lock().expect("processing queue poisoned");
+        inner
+            .items
+            .iter()
+            .filter(|it| it.status.is_queued() || it.status.is_running())
+            .filter_map(|it| it.kind.note_rel().map(str::to_owned))
+            .collect()
+    }
+
+    /// 队列里有没有等条件解除的（worker 退出后据此安排再看一眼）。
+    #[must_use]
+    pub fn has_held(&self) -> bool {
+        let inner = self.inner.lock().expect("processing queue poisoned");
+        inner
+            .items
+            .iter()
+            .any(|it| it.status.is_queued() && it.held.is_some())
+    }
+
+    /// 「现在用云端做」：这一件不再因本机忙等着，同一篇笔记排在它前面的也一起放行。返回有没有这样一件。
+    pub fn skip_busy(&self, id: u64) -> bool {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let waits = |it: &ProcTask| it.status.is_queued() && it.held == Some(HoldReason::Busy);
+        let Some(note) = inner
+            .items
+            .iter()
+            .find(|it| it.id == id && waits(it))
+            .map(|it| it.kind.note_rel().map(str::to_owned))
+        else {
+            return false;
+        };
+        for it in inner.items.iter_mut().filter(|it| waits(it)) {
+            it.skip_busy |=
+                it.id == id || (note.is_some() && it.kind.note_rel() == note.as_deref());
+        }
+        inner.touch();
+        true
+    }
+
+    /// 跑到一半才知道做不了（云端刚拒绝）：放回原位等，不记失败。
+    pub fn hold_running(&self, id: u64, reason: HoldReason) {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        if let Some(it) = inner
+            .items
+            .iter_mut()
+            .find(|it| it.id == id && it.status.is_running())
+        {
+            it.status = ProcStatus::Queued;
+            it.held = Some(reason);
+            it.executed_by = None;
+            it.queue = None;
+        }
+        inner.running = None;
+        inner.touch();
+        self.settled.notify_all();
     }
 
     /// 请求取消**运行中**的某项（PRD-05-010）：置位其令牌，一路传播到 whisper 解码边界。
@@ -1665,6 +1844,8 @@ mod tests {
             path: PathBuf::from(format!("/src/{name}")),
             folder: None,
             link_from: None,
+            lang: None,
+            translate_to: None,
         }
     }
 
@@ -1707,6 +1888,108 @@ mod tests {
         (part, intent)
     }
 
+    /// 额度用完又没有本地模型：跳过做不了的、先做做得了的；同一篇后面的也等；解除后照常领取。
+    #[test]
+    fn held_tasks_wait_in_place_and_keep_their_order() {
+        let queue = ProcessingQueue::new(None);
+        let retranscribe = |note: &str| ProcTaskKind::Retranscribe {
+            note_rel: note.into(),
+            translate_to: None,
+            meeting: None,
+        };
+        let translate = |note: &str| ProcTaskKind::Translate {
+            note_rel: note.into(),
+            target_lang: "en".into(),
+        };
+        let first = queue.enqueue(retranscribe("a.md"), "a".into());
+        queue.enqueue(translate("a.md"), "a".into());
+        let other = queue.enqueue(translate("b.md"), "b".into());
+        let no_asr = HoldFacts {
+            transcription: Some(HoldReason::Quota),
+            ..HoldFacts::default()
+        };
+
+        let (picked, ..) = queue.next_or_release(&no_asr).expect("b 的翻译做得了");
+        assert_eq!(picked, other);
+        assert_eq!(
+            queue.snapshot().iter().map(|t| t.held).collect::<Vec<_>>(),
+            [Some(HoldReason::Quota), Some(HoldReason::Quota), None]
+        );
+        // 跑到一半被拒：放回原位，不是失败。
+        queue.hold_running(other, HoldReason::Quota);
+        assert_eq!(queue.snapshot()[2].status, ProcStatus::Queued);
+        assert!(queue.has_held());
+        assert!(queue.is_quiet(), "等着的不挡换账户切库");
+
+        let (picked, ..) = queue.next_or_release(&HoldFacts::default()).unwrap();
+        assert_eq!(picked, first, "条件解除后按原来的次序接着做");
+    }
+
+    /// 本机忙：后台任务等着；点了「现在用云端做」的那一件不等，同一篇排在前面的仍先做。
+    #[test]
+    fn busy_tasks_wait_until_the_user_skips_the_wait() {
+        let queue = ProcessingQueue::new(None);
+        let translate = |note: &str| ProcTaskKind::Translate {
+            note_rel: note.into(),
+            target_lang: "en".into(),
+        };
+        let first = queue.enqueue(translate("a.md"), "a".into());
+        let second = queue.enqueue(translate("b.md"), "b".into());
+        let busy = HoldFacts {
+            translation: Some(HoldReason::Busy),
+            ..HoldFacts::default()
+        };
+        assert!(queue.next_or_release(&busy).is_none());
+        assert!(queue.skip_busy(second));
+        let (picked, ..) = queue.next_or_release(&busy).expect("点了就做");
+        assert_eq!(picked, second);
+        assert_eq!(queue.snapshot()[0].held, Some(HoldReason::Busy));
+        assert!(!queue.skip_busy(second), "已经在跑的不受理");
+
+        let long_ago = std::time::Instant::now().checked_sub(BUSY_WAIT).unwrap();
+        assert!(!busy.keeps_waiting(long_ago), "等够 30 分钟就走云端");
+        let after_80 = HoldFacts {
+            wait_out_busy: true,
+            ..busy
+        };
+        assert!(after_80.keeps_waiting(long_ago));
+
+        queue.set_status(second, ProcStatus::Cancelled);
+        let (picked, ..) = queue.next_or_release(&HoldFacts::default()).unwrap();
+        assert_eq!(picked, first, "缓过来了接着做");
+    }
+
+    /// 译文等额度时，标了「只在本机处理」的那篇照常做；打标签等额度不拖住整条知识处理。
+    #[test]
+    fn quota_holds_translation_but_not_on_device_notes_or_indexing() {
+        let translate = |note: &str| ProcTaskKind::Translate {
+            note_rel: note.into(),
+            target_lang: "en".into(),
+        };
+        let facts = HoldFacts {
+            translation: Some(HoldReason::Quota),
+            tagging: Some(HoldReason::Quota),
+            on_device_notes: vec!["private.md".into()],
+            ..HoldFacts::default()
+        };
+        assert_eq!(translate("a.md").hold(&facts), Some(HoldReason::Quota));
+        assert_eq!(translate("private.md").hold(&facts), None);
+        let lifecycle = ProcTaskKind::KnowledgeLifecycle {
+            operation_id: "op".into(),
+            vault_generation: 1,
+            note_rel: "a.md".into(),
+            body_hash: String::new(),
+            origin: "distill".into(),
+            aggregate: false,
+        };
+        assert_eq!(lifecycle.hold(&facts), None);
+        let no_model = HoldFacts {
+            text: Some(HoldReason::Quota),
+            ..facts
+        };
+        assert_eq!(lifecycle.hold(&no_model), Some(HoldReason::Quota));
+    }
+
     #[test]
     fn meeting_recovery_recognizes_both_writes_and_rejects_edit_or_account_change() {
         use luna_vault::{TranscriptAuthority, Vault};
@@ -1738,7 +2021,7 @@ mod tests {
                     meeting: Some(m), ..
                 },
                 _,
-            ) = q.next_or_release().unwrap()
+            ) = q.next_or_release(&HoldFacts::default()).unwrap()
             else {
                 panic!("missing meeting")
             };
@@ -1822,9 +2105,9 @@ mod tests {
         source.authoritative = Some("verified".into());
         for kind in [transcription, minutes_task(rel, source)] {
             assert!(queue.prepare_meeting(root, kind, "session".into()).is_err());
-            assert!(queue.next_or_release().is_none());
+            assert!(queue.next_or_release(&HoldFacts::default()).is_none());
             assert!(ProcessingQueue::new(Some(path.clone()))
-                .next_or_release()
+                .next_or_release(&HoldFacts::default())
                 .is_none());
         }
     }
@@ -1865,7 +2148,7 @@ mod tests {
                 std::process::exit(86);
             }
             queue.mark_written(task.unwrap()).unwrap();
-            let (id, _, _) = queue.next_or_release().unwrap();
+            let (id, _, _) = queue.next_or_release(&HoldFacts::default()).unwrap();
             if stage == "transcribing" {
                 queue.persist_if_changed();
                 std::process::exit(86);
@@ -1886,7 +2169,7 @@ mod tests {
             queue.mark_written(task).unwrap();
             if stage == "organizing" {
                 assert!(matches!(
-                    queue.next_or_release(),
+                    queue.next_or_release(&HoldFacts::default()),
                     Some((_, ProcTaskKind::Distill { .. }, _))
                 ));
                 queue.persist_if_changed();
@@ -1924,7 +2207,7 @@ mod tests {
             let vault = Vault::open(dir.path()).unwrap();
             let queue = ProcessingQueue::new(Some(queue_state_path(dir.path())));
             if stage == "audio" {
-                assert!(queue.next_or_release().is_none());
+                assert!(queue.next_or_release(&HoldFacts::default()).is_none());
                 assert_eq!(vault.read(REL).unwrap().meta.media.len(), 1);
                 continue;
             }
@@ -1934,7 +2217,7 @@ mod tests {
                     meeting: Some(m), ..
                 },
                 _,
-            ) = queue.next_or_release().unwrap()
+            ) = queue.next_or_release(&HoldFacts::default()).unwrap()
             else {
                 panic!("missing source task")
             };
@@ -1956,7 +2239,7 @@ mod tests {
                         ..
                     },
                     _,
-                ) = queue.next_or_release().unwrap()
+                ) = queue.next_or_release(&HoldFacts::default()).unwrap()
                 else {
                     panic!("missing minutes task")
                 };
@@ -1974,7 +2257,7 @@ mod tests {
                     }
                 }
             }
-            assert!(queue.next_or_release().is_none());
+            assert!(queue.next_or_release(&HoldFacts::default()).is_none());
         }
     }
 
@@ -2003,14 +2286,14 @@ mod tests {
         let id = active
             .prepare_meeting(vault.path(), task(), "session".into())
             .unwrap();
-        assert!(active.next_or_release().is_none());
+        assert!(active.next_or_release(&HoldFacts::default()).is_none());
         assert!(active
             .prepare_meeting(vault.path(), task(), "duplicate".into())
             .is_err());
         active.mark_written(id).unwrap();
         drop(active);
         let restored = queue();
-        let (_, kind, _) = restored.next_or_release().unwrap();
+        let (_, kind, _) = restored.next_or_release(&HoldFacts::default()).unwrap();
         let ProcTaskKind::Retranscribe {
             translate_to,
             meeting: Some(choice),
@@ -2023,7 +2306,7 @@ mod tests {
         assert_eq!(choice.language.as_deref(), Some("en"));
         assert_eq!(choice.organize, crate::calendar::Organizer::MeetingMinutes);
         assert_eq!(choice.audio, ["session.wav"]);
-        assert!(restored.next_or_release().is_none());
+        assert!(restored.next_or_release(&HoldFacts::default()).is_none());
     }
 
     #[test]
@@ -2048,7 +2331,9 @@ mod tests {
             .prepare_meeting(vault.path(), task, "session".into())
             .unwrap();
         queue.abandon_prepared_write(id);
-        assert!(ProcessingQueue::new(Some(path)).next_or_release().is_none());
+        assert!(ProcessingQueue::new(Some(path))
+            .next_or_release(&HoldFacts::default())
+            .is_none());
     }
 
     #[test]
@@ -2062,6 +2347,8 @@ mod tests {
             notify_in_background: false,
             folder: None,
             link_from: None,
+            lang: None,
+            translate_to: None,
         };
         assert!(queue
             .enqueue_for_vault(other.path(), task(), "other".into())
@@ -2093,12 +2380,16 @@ mod tests {
             path: PathBuf::from("/src/a.mp4"),
             folder: Some("Creator/第一期".into()),
             link_from: Some("Creator/第一期/第一期-研究.md".into()),
+            lang: Some("ja".into()),
+            translate_to: Some("zh".into()),
         };
         let json = serde_json::to_string(&into_project).unwrap();
         let back: ProcTaskKind = serde_json::from_str(&json).unwrap();
-        assert!(
-            matches!(back, ProcTaskKind::Import { folder: Some(folder), .. } if folder == "Creator/第一期")
-        );
+        assert!(matches!(
+            back,
+            ProcTaskKind::Import { folder: Some(folder), lang: Some(lang), translate_to: Some(to), .. }
+                if folder == "Creator/第一期" && lang == "ja" && to == "zh"
+        ));
     }
 
     /// 「静着」= 没有运行项也没有排队项：排队、运行中都不算；落定之后才算（终态项不挡）。
@@ -2108,7 +2399,7 @@ mod tests {
         assert!(q.is_quiet());
         q.enqueue(import("a"), "a".into());
         assert!(!q.is_quiet(), "排队中");
-        let (id, _, _) = q.next_or_release().unwrap();
+        let (id, _, _) = q.next_or_release(&HoldFacts::default()).unwrap();
         assert!(!q.is_quiet(), "运行中");
         q.set_status(id, ProcStatus::Cancelled);
         assert!(q.is_quiet(), "落定之后");
@@ -2122,12 +2413,18 @@ mod tests {
         q.enqueue(import("a"), "a".into());
         q.enqueue(import("b"), "b".into());
         q.begin_handover();
-        assert!(q.next_or_release().is_none(), "交接期间不得领取新任务");
+        assert!(
+            q.next_or_release(&HoldFacts::default()).is_none(),
+            "交接期间不得领取新任务"
+        );
         // 无运行项时定界等待立即成立（发完取消不必干等）。
         assert!(q.wait_running_settled(std::time::Duration::from_millis(10)));
         // 回退交接（等待超时、切库中止）：恢复领取，旧库照常运转。
         q.end_handover();
-        assert!(q.next_or_release().is_some(), "回退后必须恢复领取");
+        assert!(
+            q.next_or_release(&HoldFacts::default()).is_some(),
+            "回退后必须恢复领取"
+        );
     }
 
     /// 定界等待：运行项在另一线程落定（`set_status`）时等待方被唤醒；等不到则如实
@@ -2138,7 +2435,9 @@ mod tests {
         let q = Arc::new(ProcessingQueue::default());
         q.enqueue(import("a"), "a".into());
         assert!(q.try_claim_worker());
-        let (id, _, _) = q.next_or_release().expect("领取运行项");
+        let (id, _, _) = q
+            .next_or_release(&HoldFacts::default())
+            .expect("领取运行项");
         // 运行项未落定：短等待必须诚实超时。
         assert!(!q.wait_running_settled(std::time::Duration::from_millis(30)));
         let q2 = Arc::clone(&q);
@@ -2169,7 +2468,7 @@ mod tests {
         assert_eq!(snap[0].kind, "import");
         assert_eq!(snap[0].status, ProcStatus::Queued);
 
-        let (id, kind, _cancel) = q.next_or_release().unwrap();
+        let (id, kind, _cancel) = q.next_or_release(&HoldFacts::default()).unwrap();
         assert!(matches!(kind, ProcTaskKind::Import { .. }));
         // 导入初始阶段 = Decoding。
         assert_eq!(
@@ -2213,7 +2512,7 @@ mod tests {
         );
         // 运行前即归属笔记（内联状态可按 note_rel 过滤）。
         assert_eq!(q.snapshot()[0].note_rel.as_deref(), Some("R/a.md"));
-        q.next_or_release().unwrap();
+        q.next_or_release(&HoldFacts::default()).unwrap();
         assert_eq!(
             q.snapshot()[0].status,
             ProcStatus::Running {
@@ -2239,7 +2538,7 @@ mod tests {
         assert!(!q.reorder(c, false));
         // 让 b 进入运行态后，运行项不参与调序：a 上移应与「排队序列里的前一项」交换——
         // 运行的 b 不在排队集，故 a 已是排队首，无法上移。
-        let (running_id, _, _) = q.next_or_release().unwrap();
+        let (running_id, _, _) = q.next_or_release(&HoldFacts::default()).unwrap();
         assert_eq!(running_id, b, "取到的运行项是当前排队首 b");
         assert!(!q.reorder(a, true), "a 已是排队首，无法上移越过运行项");
     }
@@ -2253,7 +2552,7 @@ mod tests {
         assert!(q.remove(a));
         assert_eq!(q.snapshot().len(), 1);
         // 运行项不可移除。
-        let (rid, _, _) = q.next_or_release().unwrap();
+        let (rid, _, _) = q.next_or_release(&HoldFacts::default()).unwrap();
         assert!(!q.remove(rid), "运行项不可移除");
         // 失败项可逐条移除（不打算重试的那种）。
         q.set_status(
@@ -2351,7 +2650,7 @@ mod tests {
         // 排队项不可「取消」（语义是移除，不是中断运行）。
         assert!(!q.request_cancel(a), "排队项不走取消路径");
 
-        let (running, _, cancel) = q.next_or_release().unwrap();
+        let (running, _, cancel) = q.next_or_release(&HoldFacts::default()).unwrap();
         assert_eq!(running, a);
         assert!(!cancel.is_cancelled());
         // 取消运行项 → 令牌置位（worker 与 pipeline 据此在阶段边界短路）。
@@ -2369,7 +2668,7 @@ mod tests {
         let b = q.enqueue(import("b"), "b".into());
         assert!(!q.retry(a), "排队项无需重试");
 
-        q.next_or_release().unwrap();
+        q.next_or_release(&HoldFacts::default()).unwrap();
         assert!(!q.retry(a), "运行中不可重试");
         q.set_status(
             a,
@@ -2413,7 +2712,7 @@ mod tests {
                 awaiting_review: 0,
             },
         );
-        q.next_or_release().unwrap(); // pending 进入运行态
+        q.next_or_release(&HoldFacts::default()).unwrap(); // pending 进入运行态
         q.persist_if_changed();
 
         // 重启：终态不恢复；运行中的回到排队（whisper 无检查点，只能整件重跑）。
@@ -2505,7 +2804,9 @@ mod tests {
 
         // 重启：同一 ID 回到排队，代际按新进程定基，不需要也不会重新调用模型。
         let restored = ProcessingQueue::new(Some(path.clone()));
-        let (_, kind, _) = restored.next_or_release().expect("restored apply intent");
+        let (_, kind, _) = restored
+            .next_or_release(&HoldFacts::default())
+            .expect("restored apply intent");
         match kind {
             ProcTaskKind::ApplyIngestPlan {
                 operation_id,
@@ -2532,7 +2833,7 @@ mod tests {
             !q.has_active_plan_apply(op),
             "未落盘的确认不能留在内存里伪装已排队"
         );
-        assert!(q.next_or_release().is_none());
+        assert!(q.next_or_release(&HoldFacts::default()).is_none());
         assert!(ProcessingQueue::new(None)
             .enqueue_plan_apply(plan_apply(op), "项目".into())
             .is_err());
@@ -2562,7 +2863,9 @@ mod tests {
         q.persist_if_changed();
         // 重启回到本库：代际按新进程定基，与生命周期、计划应用同一规则。
         let restored = ProcessingQueue::new(Some(path));
-        let (_, kind, _) = restored.next_or_release().expect("restored preparation");
+        let (_, kind, _) = restored
+            .next_or_release(&HoldFacts::default())
+            .expect("restored preparation");
         assert!(matches!(
             kind,
             ProcTaskKind::PrepareTopicPlan {
@@ -2617,7 +2920,7 @@ mod tests {
         let q = ProcessingQueue::new(Some(path.clone()));
         let op = "01900000-0000-7000-8000-00000000a003";
         let id = q.enqueue_plan_apply(plan_apply(op), "项目".into()).unwrap();
-        q.next_or_release().unwrap();
+        q.next_or_release(&HoldFacts::default()).unwrap();
         q.set_status(
             id,
             ProcStatus::Done {
@@ -2644,7 +2947,7 @@ mod tests {
             .enqueue_plan_apply(plan_apply(failed_op), "项目".into())
             .unwrap();
         assert_eq!(q.plan_apply_state(failed_op), Some(PlanApplyState::Active));
-        q.next_or_release().unwrap();
+        q.next_or_release(&HoldFacts::default()).unwrap();
         q.set_status(
             failed,
             ProcStatus::Failed {
@@ -2690,7 +2993,9 @@ mod tests {
             "崩溃恢复后由文件指纹门控决定继续或放弃"
         );
         assert!(restored.snapshot().is_empty(), "恢复后仍是隐藏任务");
-        let (_, kind, _) = restored.next_or_release().expect("restored lifecycle");
+        let (_, kind, _) = restored
+            .next_or_release(&HoldFacts::default())
+            .expect("restored lifecycle");
         assert!(matches!(
             kind,
             ProcTaskKind::KnowledgeLifecycle {
@@ -2708,7 +3013,7 @@ mod tests {
         let path = dir.path().join(QUEUE_STATE_FILENAME);
         let q = ProcessingQueue::new(Some(path.clone()));
         let id = q.enqueue(import("a.mp3"), "a.mp3".into());
-        q.next_or_release().unwrap();
+        q.next_or_release(&HoldFacts::default()).unwrap();
         q.persist_if_changed();
         let first = std::fs::read_to_string(&path).expect("state written");
 
@@ -2754,7 +3059,7 @@ mod tests {
         assert_eq!(snap[0].label, "会议分享");
         assert!(snap[0].note_rel.is_none(), "抓取完成建笔记前无归属");
 
-        let (taken, kind, _cancel) = q.next_or_release().unwrap();
+        let (taken, kind, _cancel) = q.next_or_release(&HoldFacts::default()).unwrap();
         assert_eq!(taken, id);
         match kind {
             ProcTaskKind::Fetch {
@@ -2840,7 +3145,9 @@ mod tests {
         q.persist_if_changed();
 
         let restored = ProcessingQueue::new(Some(path));
-        let (_, kind, _) = restored.next_or_release().expect("恢复出任务");
+        let (_, kind, _) = restored
+            .next_or_release(&HoldFacts::default())
+            .expect("恢复出任务");
         match kind {
             ProcTaskKind::Fetch { url, media, .. } => {
                 assert_eq!(url, "https://b.com/BV1");
@@ -2856,7 +3163,7 @@ mod tests {
         assert!(q.try_claim_worker());
         assert!(!q.try_claim_worker(), "已有 worker 时再认领失败");
         // 队列空 → next_or_release 释放认领。
-        assert!(q.next_or_release().is_none());
+        assert!(q.next_or_release(&HoldFacts::default()).is_none());
         assert!(q.try_claim_worker(), "释放后可再认领");
     }
 }

@@ -85,6 +85,12 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
         app.try_state::<luna_cloud::commands::CloudState>()
             .and_then(|cloud| cloud.0.deployment_facts()),
     );
+    // 这个账户的额度、套餐与任务表（ADR-193）：换账户、退出时随会话清空，下面各路装配按新的走。
+    let account = compute_facts(app).account;
+    state
+        .queue_handle()
+        .compute_policy()
+        .update(|policy| policy.account = account);
     // ② 目录客户端（含防回滚水位的服务端分桶）。**全部目录都要换**：每份各有自己的水位与
     // 缓存，漏掉一份的表现是上一台服务端的内容继续生效——屏幕上写的服务器与实际用的模板、
     // 可装的主题对不上。成组的动作只在 `Catalogs` 里写一次。
@@ -169,6 +175,56 @@ pub(crate) fn spawn_capabilities_refresh(app: &AppHandle) {
     });
 }
 
+/// 云客户端此刻记着的算力事实；没登录时是默认值。
+pub(crate) fn compute_facts(app: &AppHandle) -> luna_cloud::usage::ComputeFacts {
+    app.try_state::<luna_cloud::commands::CloudState>()
+        .map(|cloud| cloud.0.compute_facts())
+        .unwrap_or_default()
+}
+
+/// 账户的算力事实变了 → 改选路，并让跟着去向走的三处对齐：转写装配、嵌入装配、对话的上下文窗。
+pub(crate) fn apply_compute_facts(app: &AppHandle) {
+    let Some(state) = app.try_state::<crate::ipc::AppState>() else {
+        return;
+    };
+    let account = compute_facts(app).account;
+    if !state
+        .queue_handle()
+        .compute_policy()
+        .update(|policy| policy.account = account)
+    {
+        return;
+    }
+    state.refresh_task_model_providers();
+    if let Err(e) = state.refresh_asr_assembly(app) {
+        eprintln!("[cloud] 额度变化后转写装配对齐失败：{e}");
+    }
+    crate::ipc::embed::refresh_embed_provider_for_vault(app);
+    crate::ipc::chat::spawn_chat_context_window_refresh(app);
+    crate::ipc::create_actions::publish_create_action_states(app);
+    crate::ipc::emit_compute_status_changed(app);
+}
+
+/// 服务端以额度为由拒绝过一次，就重取用量：状态只认服务端的答复，这里只负责去问。
+pub(crate) fn start_quota_watch(app: &AppHandle) {
+    /// 同一阵拒绝只问一次。
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+    let Some(state) = app.try_state::<crate::ipc::AppState>() else {
+        return;
+    };
+    let policy = state.queue_handle().compute_policy();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            policy.quota_refused().await;
+            if evaluate_for(&app).allowed() {
+                fetch_usage_now(&app).await;
+            }
+            tokio::time::sleep(QUIET).await;
+        }
+    });
+}
+
 /// 装配层手里的部署事实落后于云客户端时重装一次。账户页、收单检查取回部署事实时不通知装配层，
 /// 之后权益刷新拿客户端缓存比、比不出变化——装配层就一直按启动时的「还不知道」跑（语音合成
 /// 只装本机腿，真机 2026-12-12）。通知是同步重装的，所以刚通知过的这里比出来相等，不会重装两次。
@@ -189,17 +245,19 @@ pub(crate) fn reconfigure_if_stale(app: &AppHandle) {
 /// [`luna_cloud::commands::fetch_usage`]，轮次变了由它通知 [`notice_usage_alerts`]。
 fn spawn_usage_refresh(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let (Some(cloud), Some(observer)) = (
-            app.try_state::<luna_cloud::commands::CloudState>(),
-            app.try_state::<luna_cloud::commands::AccountObserverState>(),
-        ) else {
-            return;
-        };
-        if let Err(err) = luna_cloud::commands::fetch_usage(&cloud.0, &observer).await {
-            eprintln!("[cloud] 启动预热取用量失败（下一次刷新再取）：{err}");
-        }
-    });
+    tauri::async_runtime::spawn(async move { fetch_usage_now(&app).await });
+}
+
+pub(crate) async fn fetch_usage_now(app: &AppHandle) {
+    let (Some(cloud), Some(observer)) = (
+        app.try_state::<luna_cloud::commands::CloudState>(),
+        app.try_state::<luna_cloud::commands::AccountObserverState>(),
+    ) else {
+        return;
+    };
+    if let Err(err) = luna_cloud::commands::fetch_usage(&cloud.0, &observer).await {
+        eprintln!("[cloud] 取用量失败（下一次刷新再取）：{err}");
+    }
 }
 
 /// 用量阈值通知已发到哪一步的落盘位置（此刻账户的提醒标记目录下，[`crate::account_scope::marker_dir`]；
@@ -211,6 +269,8 @@ struct UsageNoticeMarker {
     /// 预警轮次 id → 这一轮已提醒到的最高档（见 `luna_cloud::usage::UsageAlertEpisode`）。只留档位
     /// 高于 `none` 且仍出现在最近一次答复里的轮次：换周期 / 再买一包 / 新的自然月即新的一轮，旧的丢掉。
     notified: std::collections::BTreeMap<String, luna_cloud::client::UsageAlertDto>,
+    /// 上一次取数时云端额度是用完的（不论原因）：恢复那一刻据此说一声。
+    exhausted: bool,
 }
 
 /// 要发的一条用量阈值通知：关于哪一类、到了哪一档。
@@ -291,6 +351,31 @@ fn usage_notice_step(
     (next, notices)
 }
 
+/// 套餐额度到 80% 时这台电脑还没有能接手的本地模型：改说「先把本地模型准备好」（ADR-193 ③），并带上
+/// 推荐那个的下载大小（单位与界面 `formatBytes` 一致）。`None` = 不必提，或这台电脑跑不了。
+fn local_model_to_prepare(app: &AppHandle) -> Option<String> {
+    if !compute_facts(app).account.past_80 {
+        return None;
+    }
+    let state = app.try_state::<crate::ipc::AppState>()?;
+    let installed = crate::ipc::local_llm_for_slot(
+        &state.settings_snapshot(),
+        &state.engine_models_snapshot(),
+        "default_llm",
+    );
+    if installed.is_some() {
+        return None;
+    }
+    let id = crate::model_store::recommended_llm_for_tier(crate::model_store::DeviceTier::Low);
+    let bytes = crate::model_store::remote_model_spec(id)?
+        .weights
+        .size_bytes;
+    Some(format!(
+        "{:.1}\u{a0}GiB",
+        bytes as f64 / (1u64 << 30) as f64
+    ))
+}
+
 /// 用量预警轮次变了（`AccountChange::UsageAlerts`，判定在 `luna_cloud::commands::fetch_usage`）→ 按落盘
 /// 标记去重后发通知。先记下再发：写不进就不发，免得每次取数都弹同一条。几条取数路径（账户页、预热、
 /// 后台循环、同步）可能同时到这里，读改写整段串行。
@@ -318,14 +403,20 @@ pub fn notice_usage_alerts(app: &AppHandle) {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let (notified, notices) = usage_notice_step(&previous.notified, &episodes);
-    let recorded = if notified.is_empty() {
+    let account = compute_facts(app).account;
+    let exhausted = account.text_exhausted.is_some() || account.transcription_exhausted.is_some();
+    let restored = previous.exhausted && !exhausted;
+    let recorded = if notified.is_empty() && !exhausted {
         std::fs::remove_file(&path).is_ok() || !path.exists()
     } else {
-        serde_json::to_vec(&UsageNoticeMarker { notified })
-            .ok()
-            .is_some_and(|bytes| {
-                std::fs::create_dir_all(&config_dir).is_ok() && std::fs::write(&path, bytes).is_ok()
-            })
+        serde_json::to_vec(&UsageNoticeMarker {
+            notified,
+            exhausted,
+        })
+        .ok()
+        .is_some_and(|bytes| {
+            std::fs::create_dir_all(&config_dir).is_ok() && std::fs::write(&path, bytes).is_ok()
+        })
     };
     if !recorded {
         return;
@@ -333,9 +424,37 @@ pub fn notice_usage_alerts(app: &AppHandle) {
     let Some(center) = app.try_state::<crate::notifications::NotificationCenter>() else {
         return;
     };
+    // 预付与上限的文案里没有 `{{date}}`，多带这个参数无碍。
+    let resets_on = episodes
+        .iter()
+        .find_map(|episode| local_day(episode.resets_at.as_deref()?))
+        .unwrap_or_else(|| "—".to_owned());
     for notice in notices {
-        center.publish(notice.event(), app);
+        let size = (notice.subject == "subscription"
+            && notice.level == luna_cloud::client::UsageAlertDto::P80)
+            .then(|| local_model_to_prepare(app))
+            .flatten();
+        let event = size.map_or_else(
+            || notice.event(),
+            |size| crate::notifications::NotificationEvent::usage_prepare_local_model(&size),
+        );
+        center.publish(event.with_param("date", resets_on.clone()), app);
     }
+    if restored {
+        center.publish(
+            crate::notifications::NotificationEvent::usage_restored(),
+            app,
+        );
+    }
+}
+
+/// 通知里的日期：按本机时区只写到天（与同步只读宽限的提醒同一口径）；认不出 = `None`。
+fn local_day(rfc3339: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(rfc3339).ok().map(|t| {
+        t.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d")
+            .to_string()
+    })
 }
 
 /// 付款处境通知已发到哪一步的落盘位置（此刻账户的提醒标记目录下，[`crate::account_scope::marker_dir`]；
@@ -421,15 +540,9 @@ pub fn notice_billing_standing(app: &AppHandle) {
     };
     let event = match notice {
         BillingNotice::PastDue { grace_ends_at } => {
-            // 日期按本机时区只写到天（与同步只读宽限的提醒同一口径）；认不出就整串不写。
-            let date = chrono::DateTime::parse_from_rfc3339(&grace_ends_at)
-                .map(|t| {
-                    t.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            crate::notifications::NotificationEvent::billing_past_due(&date)
+            crate::notifications::NotificationEvent::billing_past_due(
+                &local_day(&grace_ends_at).unwrap_or_default(),
+            )
         }
         BillingNotice::Frozen => crate::notifications::NotificationEvent::billing_frozen(),
         BillingNotice::Restored => crate::notifications::NotificationEvent::billing_restored(),
@@ -811,11 +924,13 @@ mod tests {
                 kind: kind.to_owned(),
             },
             level,
+            resets_at: None,
         };
         let cap = |id: &str, level: L| UsageAlertEpisode {
             id: id.to_owned(),
             subject: AlertSubject::SpendCap,
             level,
+            resets_at: None,
         };
         let empty = std::collections::BTreeMap::new();
 
@@ -932,7 +1047,7 @@ mod tests {
         assert_eq!(info.target.as_deref(), Some("settings://account/usage"));
     }
 
-    /// 用量阈值通知的九个种类在中英两份通知文案里都齐（标题、正文、动作）——种类名是 Rust 拼的，
+    /// 用量通知的各个种类在中英两份通知文案里都齐（标题、正文、动作）——种类名是 Rust 拼的，
     /// 缺一条的表现是通知中心落回通用兜底句，而中英 parity 守护看不出两边**同样地**缺。
     #[test]
     fn every_usage_notice_kind_has_copy_in_both_locales() {
@@ -946,18 +1061,24 @@ mod tests {
             let raw = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()));
             let json: serde_json::Value = serde_json::from_str(&raw).expect("通知文案是合法 JSON");
-            for subject in ["subscription", "prepaid", "spend_cap"] {
-                for level in [L::P80, L::P95, L::Exhausted] {
-                    let dto = crate::notifications::NotificationEventDto::from(
-                        UsageNotice { subject, level }.event(),
+            let thresholds = ["subscription", "prepaid", "spend_cap"]
+                .into_iter()
+                .flat_map(|subject| {
+                    [L::P80, L::P95, L::Exhausted]
+                        .map(|level| UsageNotice { subject, level }.event())
+                });
+            let others = [
+                crate::notifications::NotificationEvent::usage_prepare_local_model("1.9 GiB"),
+                crate::notifications::NotificationEvent::usage_restored(),
+            ];
+            for event in thresholds.chain(others) {
+                let dto = crate::notifications::NotificationEventDto::from(event);
+                let kind = dto.i18n_key.trim_start_matches("notifications:");
+                for field in ["title", "body", "action"] {
+                    assert!(
+                        json[kind][field].is_string(),
+                        "{locale}/notifications.json 缺 {kind}.{field}"
                     );
-                    let kind = dto.i18n_key.trim_start_matches("notifications:");
-                    for field in ["title", "body", "action"] {
-                        assert!(
-                            json[kind][field].is_string(),
-                            "{locale}/notifications.json 缺 {kind}.{field}"
-                        );
-                    }
                 }
             }
         }

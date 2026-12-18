@@ -1423,7 +1423,7 @@ export const commands = {
 	 *  # Errors
 	 *  选了音视频而批量转写不可用时返回错误（文档已照常入队）。
 	 */
-	importMaterialPaths: (paths: string[]) => typedError<number, string>(__TAURI_INVOKE("import_material_paths", { paths })),
+	importMaterialPaths: (paths: string[], options: MediaImportOptionDto[]) => typedError<number, string>(__TAURI_INVOKE("import_material_paths", { paths, options })),
 	/**
 	 *  项目概览「剪藏网页…」：校验地址与护栏后排进处理队列。
 	 *
@@ -2642,7 +2642,12 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  # Errors
 	 *  批量档 Provider 不可用（模型缺失）时返回错误；无有效媒体返回 `Ok(0)`。
 	 */
-	importMediaPaths: (paths: string[]) => typedError<number, string>(__TAURI_INVOKE("import_media_paths", { paths })),
+	importMediaPaths: (paths: string[], options: MediaImportOptionDto[]) => typedError<number, string>(__TAURI_INVOKE("import_media_paths", { paths, options })),
+	/**
+	 *  这批文件里的音视频，各带一份按当前设置填好的参数，供逐个改（PRD-05-003）。
+	 *  筛选与入队同一判据：文档、不存在的文件不在其中。
+	 */
+	mediaImportOptions: (paths: string[]) => __TAURI_INVOKE<MediaImportOptionDto[]>("media_import_options", { paths }),
 	/**
 	 *  抓取工具状态（打开「从链接导入」对话框与设置页时各拉一次）。
 	 *
@@ -2821,6 +2826,8 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	processingQueueCancel: (id: string) => __TAURI_INVOKE<void>("processing_queue_cancel", { id }),
 	/**  重跑**失败 / 已取消**的任务（PRD-05-010）：原地回到队尾排队，载荷不变。 */
 	processingQueueRetry: (id: string) => __TAURI_INVOKE<void>("processing_queue_retry", { id }),
+	/**  「现在用云端做」：因本机忙等着的这一件不再等。 */
+	processingQueueUseCloud: (id: string) => __TAURI_INVOKE<void>("processing_queue_use_cloud", { id }),
 	/**  清除队列中的**已完成**项（只清成功；失败 / 取消留待重试，PRD-04-055 三段修订）。 */
 	processingQueueClearDone: () => __TAURI_INVOKE<void>("processing_queue_clear_done"),
 	/**  清除队列中的**未成功**项（失败 / 取消）。二次确认在前端；这里只执行。 */
@@ -3325,6 +3332,7 @@ export const events = {
 	chatChanged: makeEvent<ChatTurnEnded>("chat://changed"),
 	chatPrefill: makeEvent<ChatPrefillReady>("chat://prefill"),
 	checkupProgress: makeEvent<CheckupProgress>("checkup://progress"),
+	computeChanged: makeEvent<ComputeStatusChanged>("compute://changed"),
 	createActionsStatesChanged: makeEvent<CreateActionStatesChanged>("create-actions://states-changed"),
 	desktopLensChanged: makeEvent<DesktopLensChanged>("desktop-lens://changed"),
 	editorFlushCancelled: makeEvent<EditorFlushCancelled>("editor://flush-cancelled"),
@@ -3603,6 +3611,8 @@ export type AppReleaseDto = {
 
 /**  商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。 */
 export type AppStoreCopyDto = {
+	/**  要订阅才能用：列表与信息栏写明。 */
+	requires_subscription: boolean,
 	/**  详情页「权限与隐私」的首条。 */
 	privacy_lead: string,
 	/**  安装确认里在权限之后另列的条目。 */
@@ -4286,6 +4296,13 @@ subscription_terminated: boolean } |
 /**  客户端内部错误。 */
 { code: "internal"; detail: string };
 
+/**  「云端」「自定义」两档此刻能不能选（ADR-193 ①）。 */
+export type CloudModesAvailability = "available" |
+/**  没连服务端（未登录 / 严格本地）。 */
+"no_server" |
+/**  套餐没开。 */
+"not_in_plan";
+
 /**  「云端库」里的一行。时刻是 Unix 毫秒（`f64` 因 specta 不收 64 位整数）。 */
 export type CloudVaultDto = {
 	id: string,
@@ -4329,6 +4346,16 @@ export type ComponentPresenceDto = "missing" |
 export type ComponentUpdateDto = {
 	latest_version: string,
 	update_available: boolean,
+};
+
+/**  一类能力的云端额度用完了：为什么、什么时候自己恢复。 */
+export type ComputeExhaustedDto = {
+	/**  `text` / `transcription`。 */
+	group: string,
+	/**  `quota` / `spend_cap` / `free_quota_withheld`。 */
+	reason: string,
+	/**  RFC 3339；`None` = 不会自己恢复。 */
+	resets_at: string | null,
 };
 
 /**
@@ -4406,18 +4433,20 @@ export type ComputeRouteReason =
 "server_not_configured" |
 /**  已登录，但账户所在组织没开放这项能力（配额策略的能力开关，统一登录 R4b），在本机跑。 */
 "server_not_allowed" |
-/**  「优先在哪运行」设成了本机优先：服务端在，但这条能力先在本机跑。 */
-"strategy_local" |
-/**  「优先在哪运行」设成了仅本机：外部候选一律不进路由，连着服务端也不外发。 */
-"strategy_local_only" |
-/**  设成了本机优先，但本机解析不出可用模型，这条能力暂由服务端执行。 */
-"strategy_local_unavailable" |
-/**  「按任务分配」：这一项（短的翻译与措辞、语义索引）先在本机执行（ADR-187）。 */
+/**  这一类能力的云端额度用完了，改在本机运行（ADR-193 ③）。 */
+"quota_exhausted" |
+/**  运行方式选了「本机」（或「自定义」里这一格选了本机）：连着服务端也不外发。 */
+"mode_local" |
+/**  这一项（短的翻译与措辞、语义索引）按任务表先在本机执行（ADR-187）。 */
 "task_local" |
-/**  「按任务分配」，但本机没有可用模型，这一项暂由服务端执行。 */
+/**  同上，但本机没有可用模型，暂由服务端执行。 */
 "task_local_unavailable" |
+/**  平常先在本机执行，这台电脑过热，暂由服务端执行（ADR-193 ⑤）。 */
+"device_hot" |
+/**  同上，原因是电量低。 */
+"device_low_power" |
 /**
- *  「按任务分配」且本机装了嵌入模型，但当前库的语义索引建在服务端，继续由它生成
+ *  本机装了嵌入模型，但当前库的语义索引建在服务端，继续由它生成
  *  （换落点 = 全库重建，由用户在知识库页发起，ADR-187 ⑦）。
  */
 "index_on_server";
@@ -4433,6 +4462,9 @@ export type ComputeServiceDto = {
 	model_count: number,
 	latency_ms: number | null,
 };
+
+/**  算力的去向可能变了（额度状态、本机忙不忙）：算力卡与状态栏据此重取。 */
+export type ComputeStatusChanged = Record<string, never>;
 
 /**
  *  「AI 在哪跑」的一次性快照——设置首屏与首启引导**共用同一份事实**。
@@ -4481,8 +4513,15 @@ export type ComputeStatusDto = {
 	 *  同意本身不变（ADR-038 ④）：不答 = 没同意 = 音频不外发。
 	 */
 	transcription_offer: boolean,
-	/**  「优先在哪运行」设成了仅本机：连着服务端也不外发。卡头据此换说法。 */
-	outbound_blocked_by_strategy: boolean,
+	/**
+	 *  运行方式此刻实际生效的档（`local` / `auto` / `cloud` / `custom`）：套餐没开「云端」时与
+	 *  设置里存的那个可以不同。
+	 */
+	mode: string,
+	/**  「云端」「自定义」两档能不能选。 */
+	cloud_modes: CloudModesAvailability,
+	/**  云端额度用完的那几类；空 = 都还能用。 */
+	exhausted: ComputeExhaustedDto[],
 	/**
 	 *  连着的服务端一个上游都没登记（ADR-041 ①）：卡头如实说「尚未配置算力，在本机运行」，
 	 *  而不是「请求发往服务端」。
@@ -4548,6 +4587,8 @@ export type CreateActionEntryDto = {
 	id: CreateActionIdDto,
 	/**  此刻的状态。 */
 	state: CreateActionStateDto,
+	/**  按下去与点这一行**完全等价**的快捷键（设置里的原始值，ADR-095 ⑤）；没有或用不了为 `None`。 */
+	shortcut: string | null,
 };
 
 /**  五类创建动作的稳定 id（与 `luna_config::CREATE_ACTIONS` 穷尽映射）。 */
@@ -4707,6 +4748,10 @@ export type CuePointDto = {
 	issues: SubtitleIssueDto[],
 	/**  阅读速度（字符/秒）；`None` = 时长未知。供徽标显示"N 字/秒"，前端不自己算。 */
 	cps: number | null,
+	/**  来自哪几段：[`SyncPlaybackDto::segments`] 的首、末下标（都含）。原始段指向自己。 */
+	first_segment: number,
+	/**  见 `first_segment`。 */
+	last_segment: number,
 };
 
 /**  整篇转写编辑的一条 cue 文本改动（`update_playback_transcript` 入参）。 */
@@ -5133,7 +5178,7 @@ export type EmbedPreflightDto = {
 	server_hosted: boolean,
 	/**
 	 *  「改用本机并重建」的代价（ADR-187 ⑦）。`None` = 不给这个入口：索引不在服务端、本机没装
-	 *  嵌入模型、用户显式选过落点，或预设不是按任务分配。
+	 *  嵌入模型、用户显式选过落点，或运行方式是「云端」。
 	 */
 	switch_to_local: EmbedLocalSwitchDto | null,
 };
@@ -5177,8 +5222,8 @@ export type EstimateOutcomeDto =
 { state: "subscription" } |
 /**  从预付 credits 扣，约这么多。 */
 { state: "prepaid"; credits: number | null } |
-/**  不够：在起跑前说清，而不是跑到一半失败。 */
-{ state: "insufficient"; reason: EstimateShortfallDto };
+/**  不够：在起跑前说清。`on_device` = 不够的部分能不能由这台电脑接着做，由宿主填（它才知道本机装了什么）。 */
+{ state: "insufficient"; reason: EstimateShortfallDto; on_device: boolean };
 
 /**  不够的原因——两者的下一步不同：额度不够去升级或购买，撞上自设上限去调整上限。 */
 export type EstimateShortfallDto = "quota" | "spend_cap";
@@ -5688,7 +5733,7 @@ export type HardwareSummaryDto = {
 	recommended_llm_model: string,
 	/**
 	 *  服务端形态下预选的两个本机小模型（目录条目 id）：最小的专用翻译模型 + 默认嵌入模型。
-	 *  它们在「按任务分配」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
+	 *  它们在「自动」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
 	 *  那条路按档位推荐主力模型。
 	 */
 	recommended_short_task_models: string[],
@@ -5717,6 +5762,13 @@ export type HfRepoDto = {
 	/**  GGUF 文件。 */
 	files: HfGgufFileDto[],
 };
+
+/**  排着的这一件此刻为什么不开始（ADR-193 ③）。条件解除后自动接着做，不算失败。 */
+export type HoldReason =
+/**  云端额度用完，这台电脑上没有能接手的模型，或这类任务不改在本机做。 */
+"quota" |
+/**  这台电脑正过热或电量低；缓过来就做，等太久改走云端（ADR-193 ⑤）。 */
+"busy";
 
 export type HtmlPasteDto = {
 	markdown: string,
@@ -6344,6 +6396,16 @@ export type MarketThemeState =
 export type MatchSegmentDto = {
 	text: string,
 	hit: boolean,
+};
+
+/**  一批导入里某个文件自己的转写参数（PRD-05-003 单文件覆盖）。 */
+export type MediaImportOptionDto = {
+	/**  文件绝对路径（匹配键）。 */
+	path: string,
+	/**  说的语言（取值同 `transcribe.lang`）。 */
+	lang: string,
+	/**  转写后译成哪种语言；`None` = 不翻译。 */
+	translate_to: string | null,
 };
 
 /**  Media ref DTO。 */
@@ -7602,6 +7664,8 @@ export type ProcTaskDto = {
 	 *  「有区间没位次」这些不存在的组合。
 	 */
 	queue: ProcQueueDto | null,
+	/**  排着但此刻不开始的原因；`None` = 照常排队。 */
+	held: HoldReason | null,
 	/**  来自上次会话的历史（PRD-04-062）：没有载荷，不可重试，只供回看原因与移除。 */
 	restored: boolean,
 	/**  首屏任务自己的完成提醒，其他任务由通知策略统一处理。 */
@@ -9296,8 +9360,10 @@ export type SyncPhase =
 export type SyncPlaybackDto = {
 	/**  分片表（会话时间轴升序）。 */
 	parts: PlaybackPartDto[],
-	/**  全分片合并 cue 列表（绝对时钟升序）。 */
+	/**  给人读的字幕行（绝对时钟升序）：与字幕导出同一份重切分（PRD-04-023）。 */
 	cues: CuePointDto[],
+	/**  原始转写段（绝对时钟升序）：改字、拆分、合并、删除都按它来。 */
+	segments: CuePointDto[],
 	/**  录音书签（会话绝对 ms + 可选备注，PRD-04-005）。 */
 	bookmarks: BookmarkDto[],
 	/**  虚拟拼接资源 id（`/stream?composite=<id>`）；`None` = 走 fallback 直链。 */
@@ -10119,10 +10185,12 @@ export type TranscriptSourcesDto = {
 export type TranscriptionServerBlocker =
 /**  没有服务端可言（未登录 / 严格本地）。 */
 "no_server" |
-/**  「优先在哪运行」设成了仅本机。 */
-"local_only_strategy" |
+/**  运行方式选了「本机」。 */
+"local_mode" |
 /**  这台服务端没给转写配上游（ADR-041 ①）。 */
-"server_not_configured";
+"server_not_configured" |
+/**  云端转写额度用完（ADR-193 ③）。 */
+"quota_exhausted";
 
 /**
  *  翻译流的前端投影事件（`JobEvent` 的精简映射；避免在 Phase 2 就把整个 luna-core
@@ -10458,6 +10526,11 @@ export type UsageRecordDto = {
 	 *  provider id 与模型名，那是两个机器串（ADR-126 第 6 条）。
 	 */
 	provider_location: string | null,
+	/**
+	 *  为什么没在平常的那一侧跑（`heat` / `low_power` / `occupied` / `quota_exhausted` /
+	 *  `fallback`）；`null` = 就在平常那一侧，或补列之前的历史行。
+	 */
+	route_reason: string | null,
 	model_id: string | null,
 	audio_seconds: number | null,
 	tokens_in: number | null,

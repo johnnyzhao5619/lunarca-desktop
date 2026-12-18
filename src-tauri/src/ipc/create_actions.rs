@@ -146,12 +146,31 @@ pub enum CreateActionStateDto {
 }
 
 /// 一条动作状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CreateActionEntryDto {
     /// 动作 id。
     pub id: CreateActionIdDto,
     /// 此刻的状态。
     pub state: CreateActionStateDto,
+    /// 按下去与点这一行**完全等价**的快捷键（设置里的原始值，ADR-095 ⑤）；没有或用不了为 `None`。
+    pub shortcut: Option<String>,
+}
+
+/// 这一行能标的快捷键（ADR-095 ⑤：宁可少标也不标错）。
+///
+/// 只有「开始录音」等价：文字速记的全局键开的是独立面板、不是跳到「速记」，语音输入的全局键
+/// 落点跟用户设置走、不一定存成速记，另两个没有绑定。动作用不了时那个键也做不成这件事，不标。
+fn equivalent_shortcut(
+    id: CreateActionIdDto,
+    state: CreateActionStateDto,
+    settings: &luna_config::Settings,
+) -> Option<String> {
+    if id != CreateActionIdDto::StartRecording || state != CreateActionStateDto::Available {
+        return None;
+    }
+    settings
+        .get_str("shortcuts.recording_toggle")
+        .filter(|binding| !binding.is_empty())
 }
 
 /// 一次完整快照：**每个已支持 id 恰好一条**。
@@ -395,8 +414,8 @@ fn snapshot(app: &tauri::AppHandle, state: &AppState, revision: u32) -> CreateAc
 
     // 排列跟随「快速开始」设置里的顺序（PRD-07-068）：已选项按用户顺序在前，其余按目录顺序
     // 在后。菜单与概览消费的是同一份快照，用户不会在两处看到两种先后；设置写入会重发快照。
-    let preferred = state
-        .settings_snapshot()
+    let settings = state.settings_snapshot();
+    let preferred = settings
         .get("workspace.quick_start_actions")
         .and_then(|value| value.as_string_list().map(<[String]>::to_vec))
         .unwrap_or_default();
@@ -427,9 +446,11 @@ fn snapshot(app: &tauri::AppHandle, state: &AppState, revision: u32) -> CreateAc
                 // 导入资料只需要一个能写的库：选文件、落盘、排队转写，麦克风与它无关。
                 CreateActionIdDto::ImportMaterial => write_block,
             };
+            let state = state_dto.unwrap_or(CreateActionStateDto::Available);
             CreateActionEntryDto {
                 id,
-                state: state_dto.unwrap_or(CreateActionStateDto::Available),
+                state,
+                shortcut: equivalent_shortcut(id, state, &settings),
             }
         })
         .collect();
@@ -478,6 +499,28 @@ pub(crate) fn publish_create_action_states(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_recording_row_carries_a_shortcut_and_only_while_it_works() {
+        let mut settings = luna_config::Settings::with_defaults();
+        settings.set("shortcuts.recording_toggle", "cmd_or_ctrl+alt+r");
+        let available = CreateActionStateDto::Available;
+        let blocked = CreateActionStateDto::Unavailable {
+            reason: CreateActionReasonDto::AudioBusy,
+        };
+        for id in luna_config::CREATE_ACTION_IDS {
+            let id = CreateActionIdDto::from_str(id).unwrap();
+            let expected =
+                (id == CreateActionIdDto::StartRecording).then(|| "cmd_or_ctrl+alt+r".to_owned());
+            assert_eq!(equivalent_shortcut(id, available, &settings), expected);
+            assert_eq!(equivalent_shortcut(id, blocked, &settings), None);
+        }
+        settings.set("shortcuts.recording_toggle", "");
+        assert_eq!(
+            equivalent_shortcut(CreateActionIdDto::StartRecording, available, &settings),
+            None
+        );
+    }
 
     #[test]
     fn the_dto_and_the_config_catalog_are_an_exhaustive_round_trip() {

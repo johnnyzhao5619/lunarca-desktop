@@ -167,6 +167,15 @@
   "noMatchTitle": "没有匹配的转写",
   "noMatchBody": "换个关键词，或清除筛选查看全部。",
   "clearFilter": "清除筛选",
+  "importOptions": {
+    "title": "为 {{count}} 个文件选择语言和译文",
+    "all": "全部",
+    "langOf": "{{name}} 的语言",
+    "targetOf": "{{name}} 的译文",
+    "noTranslation": "不翻译",
+    "translateTo": "译成{{lang}}",
+    "start": "开始转写"
+  },
   "exportOptions": {
     "menu": "导出选项…",
     "menuCustomized": "导出选项…（已调整）",

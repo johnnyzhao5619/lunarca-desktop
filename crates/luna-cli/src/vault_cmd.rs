@@ -19,7 +19,7 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{EXIT_APP_RUNNING, EXIT_EMPTY, EXIT_INDEX, EXIT_NOTE, EXIT_USAGE};
+use crate::{EXIT_APP_RUNNING, EXIT_EMPTY, EXIT_INDEX, EXIT_UNREADABLE, EXIT_USAGE};
 
 /// 库命令共用的选项。
 #[derive(Args, Clone, Debug, Default)]
@@ -224,7 +224,7 @@ fn drift_notice(vault: &Vault) -> Option<Drift> {
     }
     let drift = vault.index_drift().ok()?;
     if !drift.is_current() {
-        eprintln!(
+        note!(
             "luna: 索引可能不是最新（{} 篇有改动、{} 篇已删除）——运行 `luna vault index` 或打开应用",
             drift.changed, drift.removed
         );
@@ -320,7 +320,7 @@ fn search(query: &str, match_case: bool, opts: &VaultOpts) -> Outcome {
         .search_matches(&parsed)
         .map_err(|e| Failure::new(1, format!("搜索失败：{e}")))?;
     if results.truncated {
-        eprintln!("luna: 结果太多，只列出了前一部分——把查询收窄一些");
+        note!("luna: 结果太多，只列出了前一部分——把查询收窄一些");
     }
     if opts.json {
         print_json(&SearchOutput {
@@ -399,9 +399,10 @@ fn index(full: bool, opts: &VaultOpts) -> Outcome {
             drift,
         })?;
     } else {
-        eprintln!(
+        note!(
             "luna: 索引已更新——共 {indexed} 篇（{} 篇有改动、{} 篇已删除）",
-            drift.changed, drift.removed
+            drift.changed,
+            drift.removed
         );
     }
     Ok(ExitCode::SUCCESS)
@@ -501,15 +502,15 @@ fn show(raw_target: &str, raw: bool, opts: &VaultOpts) -> Outcome {
     }
     let doc = vault.read(&path).map_err(|e| match e {
         VaultError::NotFound(_) | VaultError::CloudPlaceholder(_) => {
-            Failure::new(EXIT_NOTE, format!("库里没有这一篇：{path}"))
+            Failure::new(EXIT_UNREADABLE, format!("库里没有这一篇：{path}"))
         }
-        other => Failure::new(EXIT_NOTE, format!("读不出这一篇（{path}）：{other}")),
+        other => Failure::new(EXIT_UNREADABLE, format!("读不出这一篇（{path}）：{other}")),
     })?;
     let content = if raw {
         doc.content.clone()
     } else {
         luna_vault::embed::note_section(&doc.content, heading.as_deref())
-            .ok_or_else(|| Failure::new(EXIT_NOTE, "这一篇里没有这个标题"))?
+            .ok_or_else(|| Failure::new(EXIT_UNREADABLE, "这一篇里没有这个标题"))?
     };
     if opts.json {
         print_json(&ShowOutput {
@@ -560,7 +561,7 @@ fn new(name: &str, print: bool, opts: &VaultOpts) -> Outcome {
     if !print {
         open_link(&link).map_err(|e| Failure::new(1, format!("交给应用失败：{e}")))?;
         if !opts.json {
-            eprintln!("luna: 已交给 Lunarca——在应用里确认后才会新建");
+            note!("luna: 已交给 Lunarca——在应用里确认后才会新建");
         }
     }
     Ok(ExitCode::SUCCESS)

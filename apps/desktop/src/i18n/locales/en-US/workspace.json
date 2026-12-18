@@ -549,6 +549,12 @@
     "previousSession": "Previous session",
     "doneSection": "Completed",
     "queuedPosition": "#{{position}} in line",
+    "held": {
+      "quota": "Waiting for cloud quota",
+      "busy": "Waiting for this computer to cool down or charge"
+    },
+    "useCloudNow": "Run in the cloud now",
+    "prepareLocalModel": "Set up a local model",
     "done": "Done",
     "open": "Open",
     "awaitingReview": "{{count}} more pages awaiting your review",
@@ -2413,6 +2419,7 @@
       "licenseProprietary": "Proprietary",
       "platforms": "Platforms",
       "platformsValue": "macOS · Windows",
+      "price": "Price",
       "sizeIncluded": "Included with Lunarca",
       "sizeNothingExtra": "No extra space (uses programs already on this computer)"
     },
@@ -2441,6 +2448,7 @@
       "update_available": "Update available"
     },
     "meta": {
+      "subscription": "Subscription required",
       "version": "Version {{version}}",
       "size": "About {{size}}"
     },

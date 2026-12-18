@@ -260,7 +260,7 @@ pub struct RetranscribePart {
 #[allow(clippy::too_many_arguments)]
 async fn transcribe_file(
     queue: &Arc<JobQueue>,
-    provider_id: &ProviderId,
+    target: &AsrTarget,
     audio_abs: PathBuf,
     lang: Option<Lang>,
     dual_track: bool,
@@ -282,7 +282,7 @@ async fn transcribe_file(
         // 双声道各转一次；执行者取第一次的（同一 Provider，两次必然一致）。
         let (mut segs, executor) = transcribe_pcm(
             queue,
-            provider_id,
+            target,
             left,
             lang.clone(),
             glossary,
@@ -299,7 +299,7 @@ async fn transcribe_file(
         let diar_input = right.clone();
         let (mut remote, _) = transcribe_pcm(
             queue,
-            provider_id,
+            target,
             right,
             lang.clone(),
             glossary,
@@ -341,14 +341,7 @@ async fn transcribe_file(
     .map_err(|e| format!("DECODE_TASK_PANIC: {e}"))?
     .map_err(|e| format!("DECODE_FAILED: {e}"))?;
     transcribe_pcm(
-        queue,
-        provider_id,
-        pcm,
-        lang,
-        glossary,
-        local_only,
-        cancel,
-        on_queue,
+        queue, target, pcm, lang, glossary, local_only, cancel, on_queue,
     )
     .await
 }
@@ -359,9 +352,66 @@ async fn transcribe_file(
 /// 只在跑完时才有——那时排位早就没有意义了。形状与 `on_progress` 同构，理由也同构。
 pub(crate) type QueueObserver<'a> = &'a (dyn Fn(Option<luna_core::RemoteQueueStatus>) + Sync);
 
-/// 提交 `Transcribe{Pcm}` 到批量档 Provider 并 drain 出段。
+/// 一次批量转写交给谁，以及云端以额度为由拒绝时由谁接着做（ADR-193 ③）。
+pub struct AsrTarget {
+    pub provider: ProviderId,
+    /// 取本机那一档（首次要加载权重）；`None` = 这一次本就在本机。
+    pub on_device: Option<Arc<dyn Fn() -> Option<ProviderId> + Send + Sync>>,
+}
+
+/// 提交 `Transcribe{Pcm}` 到批量档 Provider 并 drain 出段。云端额度不够这一段时改在本机重做；本机
+/// 也接不了就把原来那个错误报出去。
 #[allow(clippy::too_many_arguments)]
 pub async fn transcribe_pcm(
+    queue: &Arc<JobQueue>,
+    target: &AsrTarget,
+    pcm: PcmBuffer,
+    lang: Option<Lang>,
+    glossary: &[GlossaryEntry],
+    local_only: bool,
+    cancel: &TaskCancel,
+    on_queue: QueueObserver<'_>,
+) -> Result<(Vec<Segment>, Option<luna_core::ExecutorInfo>), String> {
+    let on_device = target.on_device.clone();
+    let retry = on_device.as_ref().map(|_| (pcm.clone(), lang.clone()));
+    let first = transcribe_pcm_on(
+        queue,
+        &target.provider,
+        pcm,
+        lang,
+        glossary,
+        local_only,
+        cancel,
+        on_queue,
+    )
+    .await;
+    let (Err(refusal), Some(take), Some((pcm, lang))) = (&first, on_device, retry) else {
+        return first;
+    };
+    if !is_quota_refusal(refusal) {
+        return first;
+    }
+    let Ok(Some(local)) = tokio::task::spawn_blocking(move || take()).await else {
+        return first;
+    };
+    transcribe_pcm_on(
+        queue, &local, pcm, lang, glossary, local_only, cancel, on_queue,
+    )
+    .await
+}
+
+/// 失败文本以稳定码开头（`CODE: 说明`），蒸馏再包一层（`DISTILL_JOB: CODE`）。
+pub(crate) fn is_quota_refusal(error: &str) -> bool {
+    error.split(':').take(2).any(|part| {
+        matches!(
+            part.trim(),
+            "QUOTA_EXHAUSTED" | "SPEND_CAP_REACHED" | "FREE_QUOTA_WITHHELD"
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_pcm_on(
     queue: &Arc<JobQueue>,
     provider_id: &ProviderId,
     pcm: PcmBuffer,
@@ -481,7 +531,7 @@ pub(crate) fn translate_outcome_into_result(outcome: &BatchTranslateOutcome) -> 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transcribe_all_parts(
     queue: &Arc<JobQueue>,
-    provider_id: &ProviderId,
+    target: &AsrTarget,
     parts: Vec<RetranscribePart>,
     lang: Option<Lang>,
     glossary: &[GlossaryEntry],
@@ -492,14 +542,14 @@ pub(crate) async fn transcribe_all_parts(
 ) -> Result<(Vec<Segment>, Option<luna_core::ExecutorInfo>), String> {
     let total = parts.len() as u32;
     let mut all_segments: Vec<Segment> = Vec::new();
-    // 多分片共用同一个 Provider，执行者取首片的即可。
+    // 执行者取首片的：额度中途用完时后面几片改在本机，仍以开头那一片为准。
     let mut executor: Option<luna_core::ExecutorInfo> = None;
     for (done, part) in (1u32..).zip(parts) {
         cancel.bail_if_cancelled()?;
         on_progress(done, total);
         let (mut segs, part_executor) = transcribe_file(
             queue,
-            provider_id,
+            target,
             part.audio_abs,
             lang.clone(),
             part.dual_track,
@@ -529,6 +579,25 @@ pub(crate) async fn transcribe_all_parts(
 mod tests {
     use super::*;
     use luna_core::SegmentId;
+
+    #[test]
+    fn only_quota_refusals_move_a_transcription_to_this_device() {
+        for code in [
+            "QUOTA_EXHAUSTED: 额度不足",
+            "SPEND_CAP_REACHED",
+            "FREE_QUOTA_WITHHELD: …",
+            "DISTILL_JOB: QUOTA_EXHAUSTED",
+        ] {
+            assert!(is_quota_refusal(code), "{code}");
+        }
+        for code in [
+            "ACCOUNT_FROZEN: 冻结",
+            "SIGN_IN_REQUIRED",
+            "DECODE_FAILED: 坏文件",
+        ] {
+            assert!(!is_quota_refusal(code), "{code}");
+        }
+    }
 
     fn seg(start_ms: u64, end_ms: u64, speaker: Option<&str>) -> Segment {
         Segment {

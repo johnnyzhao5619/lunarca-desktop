@@ -331,6 +331,19 @@ impl Settings {
         let mut retired = Vec::new();
         for (key, raw) in file.values {
             let Some(spec) = spec(&key) else {
+                // 运行方式从五档收成四档（ADR-193 ①）：旧值换算一次，随退役键一起回写后就没有了。
+                // 只有明确表示「放得出去」的旧档落到「自动」，其余（含认不出的）落到「本机」。
+                if key == "ai.route_strategy" {
+                    let sends = matches!(
+                        raw.as_str(),
+                        Some("by_task" | "cloud_first" | "local_first_fallback")
+                    );
+                    values
+                        .entry("ai.compute_mode".to_owned())
+                        .or_insert_with(|| {
+                            SettingValue::Str(if sends { "auto" } else { "local" }.to_owned())
+                        });
+                }
                 retired.push(key);
                 continue;
             };
@@ -1002,6 +1015,39 @@ schema_version = 1
         let rewritten = std::fs::read_to_string(&path).unwrap();
         assert!(!rewritten.contains("cloud."), "{rewritten}");
         assert_eq!(Settings::load_path(&path).1, LoadOutcome::Loaded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 旧的「优先在哪运行」换算一次：原来不外发的两档与认不出的值都落到「本机」。
+    #[test]
+    fn the_old_route_preference_converts_once_without_widening() {
+        let dir = temp_dir("route_preference");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        for (old, new) in [
+            ("by_task", "auto"),
+            ("cloud_first", "auto"),
+            ("local_first_fallback", "auto"),
+            ("local_first", "local"),
+            ("local_only", "local"),
+            ("local-only", "local"),
+        ] {
+            std::fs::write(
+                &path,
+                format!("schema_version = 1\n[values]\n\"ai.route_strategy\" = \"{old}\"\n"),
+            )
+            .unwrap();
+            let (settings, outcome) = Settings::load_path(&path);
+            assert!(matches!(outcome, LoadOutcome::LoadedWithRetired(_)));
+            settings.save_path(&path).unwrap();
+            let (again, outcome) = Settings::load_path(&path);
+            assert_eq!(outcome, LoadOutcome::Loaded);
+            assert_eq!(
+                again.get_str("ai.compute_mode").as_deref(),
+                Some(new),
+                "{old}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

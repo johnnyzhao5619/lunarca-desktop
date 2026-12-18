@@ -349,11 +349,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str) -> ModelEntry {
-        crate::bundled()
-            .iter()
-            .find(|e| e.id == id)
-            .unwrap()
-            .clone()
+        crate::find(id).unwrap().clone()
     }
 
     fn chat_report(entry: &ModelEntry, failing: Option<&str>) -> EvalReport {

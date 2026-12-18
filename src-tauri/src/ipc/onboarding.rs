@@ -526,7 +526,7 @@ pub(crate) fn onboarding_transcribe_sample(
         .ok_or_else(|| format!("ONBOARDING_SAMPLE_MISSING: {ONBOARDING_SAMPLE_REL}"))?;
     let paths = vec![path.to_string_lossy().into_owned()];
     let root = state.vault_root().ok_or_else(|| state.vault_not_open())?;
-    super::transcribe::enqueue_media_import_tasks(&app, &state, paths, None, None, Some(&root))
+    super::transcribe::enqueue_media_import_tasks(&app, &state, paths, None, None, &[], Some(&root))
         .map(|ids| ids.len() as u32)
 }
 
@@ -557,6 +557,7 @@ pub(crate) fn onboarding_transcribe_first(
         vec![path.to_string_lossy().into_owned()],
         None,
         None,
+        &[],
         Some(Path::new(&expected_root)),
     )?
     .into_iter()
@@ -605,7 +606,8 @@ pub(crate) async fn hardware_summary(
     state: tauri::State<'_, AppState>,
 ) -> Result<crate::hardware::HardwareSummaryDto, String> {
     let location = current_chat_compute_location(&app, &state);
-    tokio::task::spawn_blocking(move || crate::hardware::probe(location))
+    let second_pass = state.second_pass_models();
+    tokio::task::spawn_blocking(move || crate::hardware::probe(location, second_pass.as_deref()))
         .await
         .map_err(|e| e.to_string())
 }

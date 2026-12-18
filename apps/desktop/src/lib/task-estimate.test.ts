@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { t } from "../i18n/i18n-test-fixture";
 import type { UsageEstimateDto } from "../ipc/bindings";
-import { estimateLine, shortfallFailureCode } from "./task-estimate";
+import { estimateLine, shortfallFailureCode, shortfallText } from "./task-estimate";
 
 /**
  * 任务前预估的那一句话（纵切 3 C4，PRD-13-040 ②）：分钟 / credits 由 Rust 换算好，这里只拼句；
@@ -47,12 +47,27 @@ describe("预估的那一句话", () => {
   it("不够或服务端没列出消耗：这一句不说（不足另有提示）", () => {
     expect(
       estimateLine(
-        { amounts: [{ unit: "minutes", minutes: 3 }], outcome: { state: "insufficient", reason: "quota" } },
+        { amounts: [{ unit: "minutes", minutes: 3 }], outcome: { state: "insufficient", reason: "quota", on_device: false } },
         t,
         "zh-CN",
       ),
     ).toBeNull();
     expect(estimateLine({ amounts: [], outcome: { state: "subscription" } }, t, "zh-CN")).toBeNull();
+  });
+
+  it("不够：说需要多少；这台电脑接得了就说由它完成，接不了才说没有开始", () => {
+    const short = (onDevice: boolean): UsageEstimateDto => ({
+      amounts: [{ unit: "minutes", minutes: 60 }],
+      outcome: { state: "insufficient", reason: "quota", on_device: onDevice },
+    });
+    const need = t("cloud:estimate.consumption", {
+      amounts: t("cloud:estimate.amount_minutes", { minutes: "60" }),
+    });
+    expect(shortfallText(short(true), t, "zh-CN")).toBe(t("cloud:estimate.on_device.body", { need }));
+    expect(shortfallText(short(false), t, "zh-CN")).toBe(t("cloud:estimate.short.quota.body", { need }));
+    expect(
+      shortfallText({ amounts: [], outcome: { state: "subscription" } }, t, "zh-CN"),
+    ).toBeNull();
   });
 
   it("不足的原因 → 失败码：修复按钮与失败卡同一张表", () => {

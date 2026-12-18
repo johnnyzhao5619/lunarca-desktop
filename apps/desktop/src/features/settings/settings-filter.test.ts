@@ -167,7 +167,7 @@ describe("settings-filter", () => {
 
   it("本页恢复数量消费 Rust 范围，不计入领域专属配置", () => {
     const specs = [
-      spec({ key: "ai.route_strategy", group: "ai_services", modified: true }),
+      spec({ key: "ai.compute_mode", group: "ai_services", modified: true }),
       spec({ key: "ai.assignment.default_llm", group: "ai_services", modified: true, resettable: false }),
     ];
     expect(modifiedCountByPage(specs)).toEqual({ ai_services: 1 });

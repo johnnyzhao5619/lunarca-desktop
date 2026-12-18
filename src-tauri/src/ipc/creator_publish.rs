@@ -206,7 +206,7 @@ pub(crate) async fn creator_import_final_cut(
                 "creator-not-a-project",
             ));
         }
-        super::transcribe::enqueue_media_imports(app, state, paths, Some(folder), None)
+        super::transcribe::enqueue_media_imports(app, state, paths, Some(folder), None, &[])
     })
     .await
 }

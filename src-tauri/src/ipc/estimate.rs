@@ -43,8 +43,8 @@ const ESTIMATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const TRANSCRIBE_CAPABILITY: &str = "transcribe";
 /// 蒸馏走 `JobKind::Summarize`（distill 模块头注）。
 const DISTILL_CAPABILITY: &str = "summarize";
-/// 总结类任务在「按任务分配」下恒是云端优先（ADR-187 ②）。
-const DISTILL_PREFERENCE: luna_core::ComputePreference = luna_core::ComputePreference::CloudFirst;
+/// 总结归「对话与总结」那一类（ADR-187 ②）。
+const DISTILL_TASK: luna_core::ComputeTask = luna_core::ComputeTask::Interactive;
 
 /// 一件转写任务该问的量：各段音频秒数之和。**任何一段时长不知道就不问**——少算一段的预估比
 /// 没有预估更糟（「约 3 分钟」而实际是一小时）；零时长同样没什么可问。
@@ -139,7 +139,7 @@ async fn plan(
             asr_quantity(true, &durations).map(|q| (TRANSCRIBE_CAPABILITY, q))
         }
         PendingTaskDto::DistillScope { scope, full_text } => {
-            if !llm_capability_on_server(app, &state, DISTILL_CAPABILITY, DISTILL_PREFERENCE) {
+            if !llm_capability_on_server(app, &state, DISTILL_CAPABILITY, DISTILL_TASK) {
                 return None;
             }
             let targets = distill_scope_targets(&state, scope.as_deref())?;
@@ -150,7 +150,7 @@ async fn plan(
             note_rels,
             full_text,
         } => {
-            if !llm_capability_on_server(app, &state, DISTILL_CAPABILITY, DISTILL_PREFERENCE) {
+            if !llm_capability_on_server(app, &state, DISTILL_CAPABILITY, DISTILL_TASK) {
                 return None;
             }
             distill_quantity(true, distill_token_need(app, &note_rels, full_text))
@@ -168,17 +168,38 @@ pub(crate) async fn task_estimate(
     app: tauri::AppHandle,
     task: PendingTaskDto,
 ) -> Option<UsageEstimateDto> {
+    let transcribing = matches!(
+        task,
+        PendingTaskDto::Retranscribe { .. } | PendingTaskDto::ImportMedia { .. }
+    );
     let (capability, quantity) = plan(&app, task).await?;
     let client = app
         .try_state::<luna_cloud::commands::CloudState>()
         .map(|state| Arc::clone(&state.0))?;
-    tokio::time::timeout(
+    let mut estimate = tokio::time::timeout(
         ESTIMATE_TIMEOUT,
         client.usage_estimate(capability, quantity),
     )
     .await
     .ok()?
-    .ok()
+    .ok()?;
+    // 云端额度不够的部分由这台电脑接着做（ADR-193 ③）：做得了就不拦，只说清楚。
+    if let luna_cloud::usage::EstimateOutcomeDto::Insufficient { on_device, .. } =
+        &mut estimate.outcome
+    {
+        let state = app.state::<AppState>();
+        *on_device = if transcribing {
+            state.local_batch_asr_installed(&app)
+        } else {
+            local_llm_for_slot(
+                &state.settings_snapshot(),
+                &state.engine_models_snapshot(),
+                "default_llm",
+            )
+            .is_some()
+        };
+    }
+    Some(estimate)
 }
 
 #[cfg(test)]

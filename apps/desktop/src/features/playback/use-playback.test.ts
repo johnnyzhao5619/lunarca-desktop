@@ -9,9 +9,9 @@ import { findActiveCueIndex, followReducer, keyboardSeekMs } from "./use-playbac
 import type { CuePoint } from "../recording/recording-cue";
 
 const CUES: CuePoint[] = [
-  { start_ms: 0, end_ms: 3000, text: "First", translation: null, speaker: null, issues: [], cps: null },
-  { start_ms: 3000, end_ms: 6000, text: "Second", translation: null, speaker: null, issues: [], cps: null },
-  { start_ms: 6000, end_ms: 9000, text: "Third", translation: null, speaker: null, issues: [], cps: null },
+  { start_ms: 0, end_ms: 3000, text: "First", translation: null, speaker: null, issues: [], cps: null, first_segment: 0, last_segment: 0 },
+  { start_ms: 3000, end_ms: 6000, text: "Second", translation: null, speaker: null, issues: [], cps: null, first_segment: 0, last_segment: 0 },
+  { start_ms: 6000, end_ms: 9000, text: "Third", translation: null, speaker: null, issues: [], cps: null, first_segment: 0, last_segment: 0 },
 ];
 
 describe("playback cue binary search (re-export sanity)", () => {

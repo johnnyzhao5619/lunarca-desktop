@@ -227,6 +227,8 @@ pub struct AppDto {
 /// 商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 pub struct AppStoreCopyDto {
+    /// 要订阅才能用：列表与信息栏写明。
+    pub requires_subscription: bool,
     /// 详情页「权限与隐私」的首条。
     pub privacy_lead: String,
     /// 安装确认里在权限之后另列的条目。
@@ -240,6 +242,7 @@ pub struct AppStoreCopyDto {
 impl From<luna_config::apps::StoreCopy> for AppStoreCopyDto {
     fn from(copy: luna_config::apps::StoreCopy) -> Self {
         Self {
+            requires_subscription: copy.requires_subscription,
             privacy_lead: copy.privacy_lead.to_owned(),
             install_notes: copy.install_notes.iter().map(|k| (*k).to_owned()).collect(),
             disable_description: copy.disable_description.map(str::to_owned),

@@ -114,6 +114,7 @@ function AppRow({ app, showVersion }: { app: AppDto; showVersion: boolean }) {
     onEnabled: hasSetup(app.id) ? () => goTo(`apps://${app.id}`) : undefined,
   });
   const meta = [
+    app.store_copy.requires_subscription ? t("apps.meta.subscription") : null,
     showVersion ? t("apps.meta.version", { version: app.version }) : null,
     app.size_bytes !== null ? t("apps.meta.size", { size: formatBytes(app.size_bytes, i18n.language) }) : null,
   ].filter((part): part is string => part !== null);
@@ -450,6 +451,9 @@ function AppInfo({ app }: { app: AppDto }) {
     <aside className="luna-apps__info" aria-label={t("apps.info.label")}>
       <FactRow label={t("apps.info.version")} value={app.version} />
       <FactRow label={t("apps.info.size")} value={size} />
+      {app.store_copy.requires_subscription ? (
+        <FactRow label={t("apps.info.price")} value={t("apps.meta.subscription")} />
+      ) : null}
       <FactRow label={t("apps.info.developer")} value={app.developer} />
       <FactRow label={t("apps.info.license")} value={app.license ?? t("apps.info.licenseProprietary")} />
       <FactRow label={t("apps.info.platforms")} value={t("apps.info.platformsValue")} />

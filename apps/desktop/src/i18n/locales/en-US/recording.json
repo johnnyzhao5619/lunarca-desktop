@@ -47,10 +47,10 @@
   "transcribe_reconnecting": "Connection unstable — reconnecting to the server; recording and local audio are unaffected",
   "transcribe_stopped": {
     "generic": "Live captions stopped; recording continues — audio is saved in full and will be transcribed again after you stop",
-    "quota_exhausted": "Server transcription quota is used up; live captions stopped. Recording continues and will be transcribed after you stop",
+    "quota_exhausted": "Cloud transcription quota is used up; live captions stopped. Recording continues and will be transcribed after you stop",
     "account_frozen": "Your account is read-only, so server transcription stopped. Recording continues and will be transcribed after you stop",
     "account_erasing": "Your account is being deleted, so server transcription is paused. Recording continues and the audio is saved locally",
-    "spend_cap_reached": "You've reached the monthly prepaid spending cap you set, so server transcription stopped. Recording continues and will be transcribed after you stop",
+    "spend_cap_reached": "You've reached the monthly prepaid spending cap you set, so cloud transcription stopped. Recording continues and will be transcribed after you stop",
     "rate_limited": "The transcription service is temporarily rate-limiting requests; live captions stopped. Recording continues and will be transcribed after you stop",
     "sign_in_required": "Your session expired, so server transcription stopped. Recording continues and will be transcribed after you stop",
     "strict_local_blocked": "Switched to local-only, so server transcription stopped. Recording continues and will be transcribed locally after you stop",
@@ -58,13 +58,13 @@
     "model_missing": "The transcription model isn't available; live captions stopped. Recording continues and will be transcribed after you stop",
     "timeout": "Transcription timed out; live captions stopped. Recording continues and will be transcribed after you stop",
     "local_session_busy": "The local realtime session slots are busy, so live captions never started. Recording continues — a second pass will transcribe it after you stop.",
-    "free_quota_withheld": "This account can't receive free quota right now, so server transcription stopped. Recording continues and will be transcribed after you stop"
+    "free_quota_withheld": "This account can't receive free quota right now, so cloud transcription stopped. Recording continues and will be transcribed after you stop"
   },
   "translate_stopped": {
     "generic": "Live translation stopped; transcription and recording continue — the second pass after you stop will fill in the full bilingual text",
     "model_missing": "The translation model isn't available, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
     "sign_in_required": "Your session expired, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "quota_exhausted": "Server translation quota is used up, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
+    "quota_exhausted": "Cloud translation quota is used up, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
     "account_frozen": "Your account is read-only, so server translation and live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
     "account_erasing": "Your account is being deleted, so server translation and live translation are paused. Transcription continues",
     "spend_cap_reached": "You've reached the monthly prepaid spending cap you set, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",

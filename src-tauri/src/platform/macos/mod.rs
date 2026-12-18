@@ -11,6 +11,7 @@ mod coreaudio_hal;
 pub mod gpu;
 pub mod injector;
 pub mod keytap;
+pub mod login_item;
 pub mod nspanel;
 pub mod ocr;
 pub mod permissions;

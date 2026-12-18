@@ -9,6 +9,7 @@ function usageRecord(overrides: Partial<UsageRecordDto> = {}): UsageRecordDto {
     capability: "translate",
     provider_id: "local-llm",
     provider_location: "local_service",
+    route_reason: null,
     model_id: "qwen3",
     audio_seconds: null,
     tokens_in: 12,

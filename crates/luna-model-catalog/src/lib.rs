@@ -328,6 +328,9 @@ pub struct CatalogFile {
 pub const SCHEMA: u32 = 1;
 
 const BUNDLED_JSON: &str = include_str!("../bundled.json");
+/// 已撤下的条目：不再推荐、不可新装，只供已装的模型查名称、许可与运行参数。从 `bundled.json`
+/// 撤一条就挪到这里，直接删会让装着它的机器认不出它。
+const WITHDRAWN_JSON: &str = include_str!("../withdrawn.json");
 
 /// 随包目录。解析失败或校验不过是构建缺陷（本 crate 的测试会先红），故 panic。
 ///
@@ -336,23 +339,30 @@ const BUNDLED_JSON: &str = include_str!("../bundled.json");
 #[must_use]
 pub fn bundled() -> &'static [ModelEntry] {
     static ENTRIES: OnceLock<Vec<ModelEntry>> = OnceLock::new();
-    ENTRIES.get_or_init(|| {
-        let file: CatalogFile =
-            serde_json::from_str(BUNDLED_JSON).expect("bundled.json is not a valid catalog");
-        assert_eq!(file.schema, SCHEMA, "bundled.json schema mismatch");
-        let problems = validate(&file.entries);
-        assert!(
-            problems.is_empty(),
-            "bundled.json fails validation: {problems:?}"
-        );
-        file.entries
-    })
+    ENTRIES.get_or_init(|| parse_embedded("bundled.json", BUNDLED_JSON))
 }
 
-/// 按 id 查随包目录。
+fn withdrawn_entries() -> &'static [ModelEntry] {
+    static ENTRIES: OnceLock<Vec<ModelEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| parse_embedded("withdrawn.json", WITHDRAWN_JSON))
+}
+
+fn parse_embedded(name: &str, json: &str) -> Vec<ModelEntry> {
+    let file: CatalogFile =
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("{name} is not a valid catalog: {e}"));
+    assert_eq!(file.schema, SCHEMA, "{name} schema mismatch");
+    let problems = validate(&file.entries);
+    assert!(problems.is_empty(), "{name} fails validation: {problems:?}");
+    file.entries
+}
+
+/// 按 id 查编进本版的条目，含已撤下的。
 #[must_use]
 pub fn find(id: &str) -> Option<&'static ModelEntry> {
-    bundled().iter().find(|entry| entry.id == id)
+    bundled()
+        .iter()
+        .chain(withdrawn_entries())
+        .find(|entry| entry.id == id)
 }
 
 /// 形状校验，返回问题清单（空 = 通过）。客户端与服务端发布链同一套规则。
@@ -615,6 +625,18 @@ pub fn discoverable() -> Vec<&'static ModelEntry> {
     }
 }
 
+/// 本版认得、但此刻不可发现的条目：随包已撤下的，加上远程目录生效后不在其中的。装着它们的
+/// 机器靠这份列出、使用与删除它们（PRD-13-035）。
+#[must_use]
+pub fn withdrawn() -> Vec<&'static ModelEntry> {
+    let offered = discoverable();
+    bundled()
+        .iter()
+        .chain(withdrawn_entries())
+        .filter(|e| !offered.iter().any(|o| o.id == e.id))
+        .collect()
+}
+
 /// 按 id 查条目：远程优先、随包兜底——撤出发现的条目对**已装**的模型照常可查（PRD-13-035：
 /// 已装的不删、已分配的不改写）。
 #[must_use]
@@ -831,22 +853,38 @@ mod tests {
             ids.contains(&"whisper-tiny-bundled"),
             "bundled entry always from the bundle"
         );
+        let gone = |id: &str| withdrawn().iter().any(|e| e.id == id);
         assert!(
-            !ids.contains(&"whisper-small-ggml"),
+            !ids.contains(&"whisper-small-q5_1-ggml") && gone("whisper-small-q5_1-ggml"),
             "absent from remote = withdrawn from discovery"
+        );
+        assert!(
+            !gone("whisper-base-ggml"),
+            "offered again by remote = no longer withdrawn"
         );
         assert_eq!(
             lookup("whisper-base-ggml").unwrap().name,
             "Whisper Base (remote)"
         );
         assert!(
-            lookup("whisper-small-ggml").is_some(),
+            lookup("whisper-small-q5_1-ggml").is_some(),
             "withdrawn entries stay resolvable for installed models"
         );
 
         remote::clear();
         assert_eq!(lookup("whisper-base-ggml").unwrap().name, "Whisper Base");
-        assert!(discoverable().iter().any(|e| e.id == "whisper-small-ggml"));
+        assert!(discoverable()
+            .iter()
+            .any(|e| e.id == "whisper-small-q5_1-ggml"));
+        assert!(withdrawn().iter().any(|e| e.id == "whisper-base-ggml"));
+    }
+
+    /// 一个 id 只在一份文件里：两份都有时撤下不生效。
+    #[test]
+    fn withdrawn_ids_do_not_overlap_the_bundle() {
+        assert!(withdrawn_entries()
+            .iter()
+            .all(|e| !e.bundled && bundled().iter().all(|b| b.id != e.id)));
     }
 
     #[test]

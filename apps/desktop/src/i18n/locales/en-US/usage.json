@@ -70,6 +70,13 @@
   },
   "ran_on": "{{location}} · {{model}}"
  },
+ "reason": {
+  "heat": "Computer running hot",
+  "low_power": "Battery low",
+  "occupied": "This device was busy",
+  "quota_exhausted": "Cloud quota used up",
+  "fallback": "Other side unavailable"
+ },
  "location": {
   "device": "This device",
   "local_service": "This device",

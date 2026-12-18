@@ -253,15 +253,71 @@ pub(crate) async fn pick_media_files(
 pub(crate) async fn import_media_paths(
     app: tauri::AppHandle,
     paths: Vec<String>,
+    options: Vec<MediaImportOptionDto>,
 ) -> Result<u32, String> {
     on_blocking_pool(app, move |app, state| {
-        enqueue_media_imports(app, state, paths, None, None)
+        enqueue_media_imports(app, state, paths, None, None, &options)
     })
     .await
 }
 
+/// 一批导入里某个文件自己的转写参数（PRD-05-003 单文件覆盖）。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub(crate) struct MediaImportOptionDto {
+    /// 文件绝对路径（匹配键）。
+    pub path: String,
+    /// 说的语言（取值同 `transcribe.lang`）。
+    pub lang: String,
+    /// 转写后译成哪种语言；`None` = 不翻译。
+    pub translate_to: Option<String>,
+}
+
+/// 这批文件里的音视频，各带一份按当前设置填好的参数，供逐个改（PRD-05-003）。
+/// 筛选与入队同一判据：文档、不存在的文件不在其中。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn media_import_options(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> Vec<MediaImportOptionDto> {
+    let lang = state
+        .settings_snapshot()
+        .get_str("transcribe.lang")
+        .unwrap_or_else(|| "auto".to_owned());
+    paths
+        .into_iter()
+        .filter(|path| is_media_file(Path::new(path)))
+        .map(|path| MediaImportOptionDto {
+            path,
+            lang: lang.clone(),
+            translate_to: None,
+        })
+        .collect()
+}
+
+fn is_media_file(path: &Path) -> bool {
+    path.is_file() && media_kind(&path.to_string_lossy()).is_some()
+}
+
+/// 某个文件的（语言，译成）。只认设置里有的语言，别的值当没选。
+fn media_option(options: &[MediaImportOptionDto], path: &Path) -> (Option<String>, Option<String>) {
+    let Some(option) = options.iter().find(|o| Path::new(&o.path) == path) else {
+        return (None, None);
+    };
+    let known = |lang: &&str| luna_config::TRANSCRIBE_LANG_HINTS.contains(lang);
+    (
+        Some(option.lang.as_str()).filter(known).map(str::to_owned),
+        option
+            .translate_to
+            .as_deref()
+            .filter(|lang| luna_config::TRANSLATE_TARGET_LANGS.contains(lang))
+            .map(str::to_owned),
+    )
+}
+
 /// 筛出认识的媒体文件并逐个排进导入队列；`folder` 是转写笔记要建进的文件夹（`None` = 默认的
-/// 转写文件夹），`link_from` 是转写成功后要链上它的研究笔记（`None` = 不链）。「转写」页、拖入、
+/// 转写文件夹），`link_from` 是转写成功后要链上它的研究笔记（`None` = 不链），`options` 是逐个文件
+/// 的参数（没列出的跟随设置）。「转写」页、拖入、
 /// 创作者发布包页与项目概览共用这一条。
 pub(crate) fn enqueue_media_imports(
     app: &tauri::AppHandle,
@@ -269,8 +325,9 @@ pub(crate) fn enqueue_media_imports(
     paths: Vec<String>,
     folder: Option<String>,
     link_from: Option<String>,
+    options: &[MediaImportOptionDto],
 ) -> Result<u32, String> {
-    enqueue_media_import_tasks(app, state, paths, folder, link_from, None)
+    enqueue_media_import_tasks(app, state, paths, folder, link_from, options, None)
         .map(|ids| ids.len() as u32)
 }
 
@@ -280,12 +337,13 @@ pub(crate) fn enqueue_media_import_tasks(
     paths: Vec<String>,
     folder: Option<String>,
     link_from: Option<String>,
+    options: &[MediaImportOptionDto],
     local_root: Option<&std::path::Path>,
 ) -> Result<Vec<String>, String> {
     let media: Vec<PathBuf> = paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|p| p.is_file() && media_kind(&p.to_string_lossy()).is_some())
+        .filter(|p| is_media_file(p))
         .collect();
     if media.is_empty() {
         return Ok(Vec::new());
@@ -301,12 +359,15 @@ pub(crate) fn enqueue_media_import_tasks(
             .and_then(|s| s.to_str())
             .unwrap_or("import")
             .to_string();
+        let (lang, translate_to) = media_option(options, &path);
         let kind = crate::processing_queue::ProcTaskKind::Import {
             path,
             local_only: local_root.is_some(),
             notify_in_background: false,
             folder: folder.clone(),
             link_from: link_from.clone(),
+            lang,
+            translate_to,
         };
         let id = match local_root {
             Some(root) => state.processing.enqueue_for_vault(root, kind, label)?,
@@ -1119,4 +1180,27 @@ pub(crate) async fn refetch_note_media(
     emit_processing_queue(&app);
     start_processing_worker_if_idle(&app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 没列出的文件跟随设置；列出的按它自己的来；认不得的语言当没选，不会带进任务。
+    #[test]
+    fn only_the_listed_file_carries_its_own_options() {
+        let option = |path: &str, lang: &str, to: Option<&str>| MediaImportOptionDto {
+            path: path.to_owned(),
+            lang: lang.to_owned(),
+            translate_to: to.map(str::to_owned),
+        };
+        let options = [
+            option("/a.mp4", "ja", Some("zh")),
+            option("/b.mp4", "xx", Some("auto")),
+        ];
+        let of = |path: &str| media_option(&options, Path::new(path));
+        assert_eq!(of("/a.mp4"), (Some("ja".into()), Some("zh".into())));
+        assert_eq!(of("/b.mp4"), (None, None));
+        assert_eq!(of("/c.mp4"), (None, None));
+    }
 }

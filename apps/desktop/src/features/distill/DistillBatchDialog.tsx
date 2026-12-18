@@ -17,7 +17,7 @@ import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { commands, type DistillTemplateChoiceDto, type UsageEstimateDto } from "../../ipc/bindings";
 import { useFailureGuidance } from "../../hooks/use-failure-guidance";
 import { goTo } from "../../lib/navigate";
-import { estimateLine, shortfallFailureCode } from "../../lib/task-estimate";
+import { estimateLine, shortfallFailureCode, shortfallText } from "../../lib/task-estimate";
 import type { DistillBatchController } from "./use-distill-batch";
 import { GetMoreTemplates } from "../../components/GetMoreTemplates";
 
@@ -55,7 +55,10 @@ export function DistillBatchDialog({ controller }: { controller: DistillBatchCon
       live = false;
     };
   }, [readyScope, estimateFullText]);
-  const shortfall = estimate?.outcome.state === "insufficient" ? estimate.outcome.reason : null;
+  // 不够、且这台电脑也接不了才拦；接得了只说清楚（ADR-193 ③）。
+  const shortfall =
+    estimate?.outcome.state === "insufficient" && !estimate.outcome.on_device ? estimate.outcome.reason : null;
+  const shortText = estimate === null ? null : shortfallText(estimate, t, i18n.language);
   // 不够时的修复按钮与失败卡同一取法：额度不够 → 升级或购买（卖的话）/ 打开账户；撞上自设上限 → 调整上限。
   const fix = useFailureGuidance(shortfall === null ? null : shortfallFailureCode(shortfall));
 
@@ -167,10 +170,10 @@ export function DistillBatchDialog({ controller }: { controller: DistillBatchCon
         {/* 约消耗多少、从哪本账扣——「约」字在文案里，最终以服务端计量为准。 */}
         {estimateText !== null && <p className="luna-dialog__note">{estimateText}</p>}
         {estimateText !== null && <p className="luna-dialog__note">{t("cloud:estimate.note")}</p>}
-        {/* 不够：开始之前就说清，而不是跑到一半失败（开始按钮随之不可点）。 */}
-        {shortfall !== null && (
+        {/* 不够：开始之前就说清需要多少、由谁接着做。 */}
+        {shortText !== null && (
           <p className="luna-dialog__note" role="status">
-            {t(`cloud:estimate.short.${shortfall}.body`)}
+            {shortText}
           </p>
         )}
         {preflight.pending === 0 && (

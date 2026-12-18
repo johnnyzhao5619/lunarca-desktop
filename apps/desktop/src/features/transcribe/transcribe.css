@@ -486,6 +486,35 @@
 }
 
 /* —— 导出选项对话框（PRD-11-004/007，应用级唯一一张） —— */
+/* 批量导入的逐文件参数（PRD-05-003）：文件名吃掉剩余宽度，多了在卡内滚动。 */
+.luna-confirm:has(.luna-import-options) {
+  inline-size: min(40rem, calc(100vw - var(--space-7)));
+}
+
+.luna-import-options {
+  display: grid;
+  gap: var(--space-2);
+  max-block-size: 50vh;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.luna-import-options__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem 10rem;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.luna-import-options__name {
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .luna-export-options {
   display: grid;
   gap: var(--space-4);

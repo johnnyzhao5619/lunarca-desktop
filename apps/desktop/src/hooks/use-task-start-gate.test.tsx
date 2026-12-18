@@ -30,6 +30,10 @@ function captureNavigation(): string[] {
 
 beforeEach(() => resetBindingsDouble());
 
+const NEED = {
+  need: i18n.t("cloud:estimate.consumption", { amounts: i18n.t("cloud:estimate.amount_minutes", { minutes: "60" }) }),
+};
+
 describe("任务前预估的门", () => {
   it("不需要预估（本机跑 / 未登录：Rust 回 null）与够用时一声不响地放行", async () => {
     const ask = vi.fn();
@@ -55,7 +59,7 @@ describe("任务前预估的门", () => {
 
   it("撞上自设上限：拦下、说清，修复按钮是「调整预付上限」并落在上限控件上——不是「购买」", async () => {
     const routes = captureNavigation();
-    setCommandReply("taskEstimate", { amounts: [], outcome: { state: "insufficient", reason: "spend_cap" } });
+    setCommandReply("taskEstimate", { amounts: [{ unit: "minutes", minutes: 60 }], outcome: { state: "insufficient", reason: "spend_cap", on_device: false } });
     setCommandReply("billingAvailable", { status: "ok", data: true });
     let seen: ConfirmOptions | null = null;
     const ask = vi.fn(async (options: ConfirmOptions) => {
@@ -65,7 +69,7 @@ describe("任务前预估的门", () => {
     expect(await clearToStart(TASK, ask)).toBe(false);
     expect(seen).toMatchObject({
       title: i18n.t("cloud:estimate.short.spend_cap.title"),
-      description: i18n.t("cloud:estimate.short.spend_cap.body"),
+      description: i18n.t("cloud:estimate.short.spend_cap.body", NEED),
       confirmLabel: i18n.t("common:failure.action.open_spend_cap"),
       destructive: false,
     });
@@ -73,9 +77,27 @@ describe("任务前预估的门", () => {
     expect(commandMock("billingAvailable"), "上限这一支与卖不卖无关，不该多问一次").not.toHaveBeenCalled();
   });
 
+  it("不够但这台电脑接得了：说清由它完成，确认即开始，不带去别处（ADR-193 ③）", async () => {
+    const routes = captureNavigation();
+    setCommandReply("taskEstimate", {
+      amounts: [{ unit: "minutes", minutes: 60 }],
+      outcome: { state: "insufficient", reason: "quota", on_device: true },
+    });
+    const ask = vi.fn(async () => true);
+    expect(await clearToStart(TASK, ask)).toBe(true);
+    expect(ask).toHaveBeenCalledWith({
+      title: i18n.t("cloud:estimate.on_device.title"),
+      description: i18n.t("cloud:estimate.on_device.body", NEED),
+      confirmLabel: i18n.t("cloud:estimate.on_device.start"),
+      destructive: false,
+    });
+    expect(await clearToStart(TASK, async () => false)).toBe(false);
+    expect(routes).toEqual([]);
+  });
+
   it("额度不够：卖额度的服务器上给「升级或购买额度」；用户取消就哪儿也不去", async () => {
     const routes = captureNavigation();
-    setCommandReply("taskEstimate", { amounts: [], outcome: { state: "insufficient", reason: "quota" } });
+    setCommandReply("taskEstimate", { amounts: [{ unit: "minutes", minutes: 60 }], outcome: { state: "insufficient", reason: "quota", on_device: false } });
     setCommandReply("billingAvailable", { status: "ok", data: true });
     const ask = vi.fn(async () => false);
     expect(await clearToStart(TASK, ask)).toBe(false);

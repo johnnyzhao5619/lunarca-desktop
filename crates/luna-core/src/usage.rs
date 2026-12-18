@@ -40,6 +40,8 @@ pub struct UsageRecord {
     /// `None` 只有一种来源：这一列出现之前写下的历史行（与 [`Self::service_class`] 同理，
     /// `usage.sqlite` 是 durable 历史事实，加一列不重建它）。不给历史行猜一个位置。
     pub provider_location: Option<crate::ProviderLocation>,
+    /// 为什么没在平常的那一侧跑（ADR-193 ⑤）；`None` = 就在平常那一侧，或补列之前的历史行。
+    pub route_reason: Option<crate::RouteReason>,
     /// 模型。
     pub model_id: Option<ModelId>,
     /// 用量计数。
@@ -73,6 +75,7 @@ impl UsageRecord {
             service_class: Some(job.service_class()),
             provider_id: result.provider_id.clone(),
             provider_location: Some(location),
+            route_reason: job.routing.reason,
             model_id: result.model_id.clone(),
             usage: result.usage,
             terminal_status: "finished".to_string(),
@@ -104,6 +107,7 @@ impl UsageRecord {
                 .map_or_else(|| ProviderId::from(UNRESOLVED_PROVIDER), |d| d.id.clone()),
             // 一条腿都没选出来时位置也无从谈起——那本身就是事实（「根本没路由到」）。
             provider_location: attribution.provider.map(|d| d.location),
+            route_reason: job.routing.reason,
             model_id: attribution
                 .provider
                 .and_then(|d| d.model.as_deref())

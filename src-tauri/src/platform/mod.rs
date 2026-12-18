@@ -33,6 +33,63 @@ pub fn gpu_utilization_percent() -> Option<f32> {
     }
 }
 
+/// 登录时启动没能改成的原因（TDD-05 §6）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginItemError {
+    /// 用户此前在系统设置里关掉过，只有他自己能重新允许。
+    NeedsApproval,
+    /// 系统没有接受（不是从应用包启动、被策略禁止等）。
+    Rejected,
+}
+
+impl LoginItemError {
+    /// 稳定码，前端据此取文案。
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NeedsApproval => "SETTING_LOGIN_ITEM_APPROVAL",
+            Self::Rejected => "SETTING_LOGIN_ITEM",
+        }
+    }
+}
+
+/// 系统此刻是否会在登录时启动本应用；`None` = 系统说不清（从未登记、开发用的裸进程）。
+#[must_use]
+pub fn login_item_state() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::login_item::state()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        self::windows::login_item::state()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// 登记 / 撤销登录时启动。
+pub fn set_login_item(on: bool) -> Result<(), LoginItemError> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::login_item::set(on)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        self::windows::login_item::set(on)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if on {
+            Err(LoginItemError::Rejected)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// 同步大文件的暂停条件（ADR-156 ③）：此刻的网络与电量。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LargeTransferConditions {
@@ -50,6 +107,19 @@ pub const LOW_BATTERY_PERCENT: u8 = 20;
 pub fn battery_is_low(battery: Option<(bool, u8)>, low_power_mode: bool) -> bool {
     low_power_mode
         || battery.is_some_and(|(on_battery, percent)| on_battery && percent < LOW_BATTERY_PERCENT)
+}
+
+/// 这台电脑此刻该不该省着用（ADR-193 ⑤）：过热先于电量低。Windows 不报过热，只看电量；
+/// 其它平台读不到，恒为不忙。
+#[must_use]
+pub fn strain() -> Option<luna_core::RouteReason> {
+    #[cfg(target_os = "macos")]
+    if macos::power_network::overheating() {
+        return Some(luna_core::RouteReason::Heat);
+    }
+    large_transfer_conditions()
+        .low_battery
+        .then_some(luna_core::RouteReason::LowPower)
 }
 
 /// 接着电源的判定（纯逻辑）：只有读到「用电池供电」才算没接；读不到（台式机没有电池）算接着。

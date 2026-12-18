@@ -30,6 +30,14 @@ describe("回放视图内查找（PRD-04-028 补记）", () => {
     expect(splitByMatch("nothing", "")).toEqual([{ text: "nothing", hit: false }]);
   });
 
+  it("折行落在词中间也找得到、高亮得出；符号按字面找", () => {
+    const wrapped = [{ text: "我们先看预\n算 (A/B-1)", translation: null }];
+    expect(findCueMatches(wrapped, "预算", "source")).toEqual([0]);
+    expect(splitByMatch(wrapped[0].text, "预算")[1]).toEqual({ text: "预\n算", hit: true });
+    expect(findCueMatches(wrapped, "(a/b-1)", "source")).toEqual([0]);
+    expect(findCueMatches(wrapped, ".", "source")).toEqual([]);
+  });
+
   it("命中之间环绕步进；没有命中恒为 -1", () => {
     expect(stepMatch(-1, 3, 1)).toBe(0);
     expect(stepMatch(-1, 3, -1)).toBe(2);

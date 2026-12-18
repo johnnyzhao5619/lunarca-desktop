@@ -428,34 +428,38 @@ impl AppState {
 pub(crate) async fn refresh_chat_context_window(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
-    let availability = crate::cloud::evaluate_for(app);
-    let window =
-        if chat_compute_location(&settings, availability, &state.cloud_server()).is_server() {
-            server_fleet_context_window(app).await
-        } else if let Some(super::LocalLlm(id)) =
-            super::local_llm_for_slot(&settings, &state.engine_models_snapshot(), "default_llm")
-        {
-            // 随包引擎：窗就是这次加载给它的上下文（preset `ctx-size`，内存预检定下、可能被退让
-            // 减小）。超出它的请求会被如实拒绝，故这是唯一真相，不再按设备档另封一次顶。
-            // 没进 preset（因内存被拒）就维持当前值——请求本身会报「未装进引擎」。
-            state
-                .local_engine_plan()
-                .lock()
-                .await
-                .models
-                .iter()
-                .find(|planned| planned.id == id)
-                .map(|planned| planned.preset.ctx)
-        } else {
-            // 本机档却没有引擎里的对话模型：没有窗可问，维持当前值（任务本身会如实报缺模型）。
-            None
-        };
+    let window = if super::current_chat_compute_location(app, &state).is_server() {
+        server_fleet_context_window(app).await
+    } else if let Some(super::LocalLlm(id)) =
+        super::local_llm_for_slot(&settings, &state.engine_models_snapshot(), "default_llm")
+    {
+        // 随包引擎：窗就是这次加载给它的上下文（preset `ctx-size`，内存预检定下、可能被退让
+        // 减小）。超出它的请求会被如实拒绝，故这是唯一真相，不再按设备档另封一次顶。
+        // 没进 preset（因内存被拒）就维持当前值——请求本身会报「未装进引擎」。
+        state
+            .local_engine_plan()
+            .lock()
+            .await
+            .models
+            .iter()
+            .find(|planned| planned.id == id)
+            .map(|planned| planned.preset.ctx)
+    } else {
+        // 本机档却没有引擎里的对话模型：没有窗可问，维持当前值（任务本身会如实报缺模型）。
+        None
+    };
     let Some(window) = window else {
         return;
     };
     // 脱敏诊断：只有数字，无模型名、无正文。真机排查「面板为什么没截断提示」靠这一行。
     eprintln!("[chat] 上下文窗已探测：{window} token");
     state.set_chat_ctx_window(window);
+}
+
+/// 对话换了地方跑（运行方式、额度、落点）：在后台把窗重新问一遍。
+pub(crate) fn spawn_chat_context_window_refresh(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { refresh_chat_context_window(&app).await });
 }
 
 /// 交互式 Job 提交前确保上下文窗已探测过（`0` = 还没有）。

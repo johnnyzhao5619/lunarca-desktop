@@ -58,7 +58,7 @@ const PLANS: BillingPlansDto = {
     ledger_order: ["subscription", "prepaid"],
     splits_across_ledgers: false,
     prepaid_credits_expire: false,
-    minimum_billable_units: [{ dimension: "asr_seconds", unit: 60 }],
+    minimum_billable_units: [{ dimension: "asr_minutes", unit: 1 }],
   },
 };
 
@@ -193,7 +193,7 @@ describe("升级与购买 · 呈现", () => {
     expect(text).toContain(t("cloud:billing.rules.no_split"));
     expect(text).toContain(t("cloud:billing.rules.prepaid_never_expires"));
     expect(text).toContain(
-      t("cloud:billing.rules.minimum_unit", { dimension: t("cloud:usage.dimension.asr_seconds"), unit: "60" }),
+      t("cloud:billing.rules.minimum_unit", { dimension: t("cloud:usage.dimension.asr_minutes"), unit: "1" }),
     );
   });
 

@@ -37,6 +37,7 @@ mod ipc_error_copy;
 mod knowledge_shadow;
 mod knowledge_source_grant;
 mod local_engine;
+mod local_load;
 mod log_redact;
 mod media_server;
 mod metrics;
@@ -272,6 +273,8 @@ enum GlobalShortcutAction {
     TeleprompterPanel(TeleprompterKey),
     /// 「停止说话」（PRD-22-037）：只在可发声的模式里注册，停的是此刻正在发声的克隆声。
     VoiceCloneStop,
+    /// 「说出当前稿」（PRD-22-066）：只在本场进行中注册，等同点「说出」。
+    VoiceCloneSpeak,
 }
 
 /// 提词器浮窗的按键动作（ADR-176 ⑥，PRD-20-011 / 012）。Rust 只负责注册与转交，动作本身是浮窗
@@ -349,9 +352,22 @@ fn voice_clone_stop_active(app: &tauri::AppHandle) -> bool {
         .is_some_and(|runtime| runtime.can_voice())
 }
 
-/// 公开快照没有语音克隆（ADR-182）：「停止说话」从不注册。
+/// 会议分身的本场此刻在不在进行。
+#[cfg(feature = "voice-clone")]
+fn voice_clone_twin_active(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager as _;
+    app.try_state::<voice_clone::VoiceCloneRuntime>()
+        .is_some_and(|runtime| runtime.twin_active())
+}
+
+/// 公开快照没有语音克隆（ADR-182）：「停止说话」与「说出当前稿」从不注册。
 #[cfg(not(feature = "voice-clone"))]
 fn voice_clone_stop_active(_app: &tauri::AppHandle) -> bool {
+    false
+}
+
+#[cfg(not(feature = "voice-clone"))]
+fn voice_clone_twin_active(_app: &tauri::AppHandle) -> bool {
     false
 }
 
@@ -411,6 +427,10 @@ const GLOBAL_SHORTCUT_SETTINGS: &[(&str, GlobalShortcutAction)] = &[
     (
         "shortcuts.voice_clone_stop",
         GlobalShortcutAction::VoiceCloneStop,
+    ),
+    (
+        "shortcuts.voice_clone_speak",
+        GlobalShortcutAction::VoiceCloneSpeak,
     ),
     (
         "shortcuts.teleprompter_play",
@@ -616,6 +636,10 @@ fn register_global_shortcuts(app: &tauri::AppHandle) {
         }
         // 「停止说话」只在可发声的模式里占（PRD-22-037）：其余时候不注册。
         if action == GlobalShortcutAction::VoiceCloneStop && !voice_clone_stop_active(app) {
+            continue;
+        }
+        // 「说出当前稿」只在本场进行中占（PRD-22-066）。
+        if action == GlobalShortcutAction::VoiceCloneSpeak && !voice_clone_twin_active(app) {
             continue;
         }
         // 设置快照已含注册表默认（未改键即默认 TDD-05 §3）；空串视为未绑定，跳过。
@@ -897,6 +921,12 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
                 twin.on_stop_key();
             }
         }
+        GlobalShortcutAction::VoiceCloneSpeak => {
+            #[cfg(feature = "voice-clone")]
+            if let Some(twin) = app.try_state::<voice_clone::twin_runtime::TwinController>() {
+                twin.on_speak_key();
+            }
+        }
         GlobalShortcutAction::TeleprompterSend => {
             // 读选区走辅助功能接口（可能慢），不卡快捷键回调；建稿与开窗回主线程。
             let app = app.clone();
@@ -1081,10 +1111,25 @@ pub fn default_assembly() -> AppAssembly {
             cloud::notice_usage_alerts(app);
             return;
         }
-        // 又验过一份租约：语音克隆按账户落盘，供本机合成离线判定（ADR-186 ①）。不重装、不广播。
+        // 额度用完 / 恢复、套餐或任务表变了（ADR-193）：改选路，再广播让算力卡重读。
+        if change == luna_cloud::account::AccountChange::Compute {
+            cloud::apply_compute_facts(app);
+            ipc::account::emit_account_changed(app);
+            return;
+        }
+        // 又取过一次权益：语音克隆按账户存下验过的租约、没有就删旧的（ADR-186 ①）。不重装、不广播。
         if change == luna_cloud::account::AccountChange::Lease {
             #[cfg(feature = "voice-clone")]
             voice_clone::lease_cache::on_lease(app);
+            return;
+        }
+        // 账户页删了一条声音：重取列表即删掉它的本机副本（TDD-18 §6.10）。不重装、不广播。
+        if change == luna_cloud::account::AccountChange::Voices {
+            #[cfg(feature = "voice-clone")]
+            {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { voice_clone::refresh_voices(&app).await });
+            }
             return;
         }
         // 「正在注销」变了（TDD-18 §4.4）：按账户落盘或清掉标记，再广播让界面重读。
@@ -1598,10 +1643,12 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             calendar::install_reminders(app);
             // 记忆条目的重复与冲突（ADR-185 ⑩ D4）：后台常驻，条目变了且接着电源才用本机模型判一轮。
             ipc::start_memory_pair_watch(app.handle().clone());
-            // 路由策略预设（PRD-10-008）：启动按设置投影一次，之后随设置副作用热切换。
+            // 运行方式（PRD-10-008）：启动按设置投影一次，之后随设置副作用热切换。
             if let Some(state) = app.try_state::<ipc::AppState>() {
-                ipc::apply_route_strategy(&state);
+                ipc::apply_compute_mode(&state);
             }
+            cloud::start_quota_watch(app.handle());
+            local_load::start(app.handle());
             // **启动装配 = 「从无到有换一次服务端」**，走与热切完全同一个入口
             // （`cloud::reconfigure_cloud_stack`：外发闸 → ASR 两条通道 → 对话两档 →
             // 上下文窗，顺序即在那里）。
@@ -1671,6 +1718,13 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                         Ok(false) => {}
                         Err(error) => eprintln!("[models] 随包转写档物化失败：{error}"),
                     }
+                });
+            }
+            {
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    use tauri::Manager as _;
+                    ipc::mirror_login_item(&app, &app.state::<ipc::AppState>());
                 });
             }
             // 抓取临时区清理（PRD-05-006）：上次崩溃/强退遗留的半个视频不该静默占着磁盘。

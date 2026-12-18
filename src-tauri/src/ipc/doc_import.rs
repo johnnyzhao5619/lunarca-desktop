@@ -81,11 +81,13 @@ pub(crate) async fn pick_material_files(app: tauri::AppHandle) -> Result<Vec<Str
 pub(crate) async fn import_material_paths(
     app: tauri::AppHandle,
     paths: Vec<String>,
+    options: Vec<super::transcribe::MediaImportOptionDto>,
 ) -> Result<u32, String> {
     super::transcribe::on_blocking_pool(app, move |app, state| {
         let (documents, media) = split_documents(paths);
         let documents = enqueue_document_imports(app, state, documents, None, None);
-        let media = super::transcribe::enqueue_media_imports(app, state, media, None, None)?;
+        let media =
+            super::transcribe::enqueue_media_imports(app, state, media, None, None, &options)?;
         Ok(documents + media)
     })
     .await

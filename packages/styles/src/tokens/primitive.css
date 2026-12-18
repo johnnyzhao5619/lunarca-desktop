@@ -115,6 +115,7 @@
   --hud-output-max-block-size: 22rem;
   /* 对话输入框封顶（之后在框内滚动）：此前是写在 JS 里的 180。 */
   --chat-composer-max-block-size: 11.25rem;
+  --voice-clone-phrases-max-block-size: 12rem;
   --editor-preview-max-block-size: 18rem;
   --hud-translate-preset-max-inline-size: 190px;
   --opacity-disabled: 0.55;

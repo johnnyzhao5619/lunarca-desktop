@@ -32,64 +32,6 @@
       "bundled": true
     },
     {
-      "id": "whisper-base-ggml",
-      "name": "Whisper Base",
-      "task": "asr",
-      "weights": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
-          }
-        ],
-        "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-        "size_bytes": 147951465
-      },
-      "est_on_disk_bytes": 147951465,
-      "license": {
-        "label": "MIT"
-      },
-      "coreml_encoder": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-encoder.mlmodelc.zip"
-          }
-        ],
-        "sha256": "7e6ab77041942572f239b5b602f8aaa1c3ed29d73e3d8f20abea03a773541089",
-        "size_bytes": 37922638
-      }
-    },
-    {
-      "id": "whisper-small-ggml",
-      "name": "Whisper Small",
-      "task": "asr",
-      "weights": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
-          }
-        ],
-        "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-        "size_bytes": 487601967
-      },
-      "est_on_disk_bytes": 487601967,
-      "license": {
-        "label": "MIT"
-      },
-      "coreml_encoder": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-encoder.mlmodelc.zip"
-          }
-        ],
-        "sha256": "de43fb9fed471e95c19e60ae67575c2bf09e8fb607016da171b06ddad313988b",
-        "size_bytes": 163083239
-      }
-    },
-    {
       "id": "whisper-small-q5_1-ggml",
       "name": "Whisper Small (q5_1)",
       "task": "asr",
@@ -116,93 +58,6 @@
         ],
         "sha256": "de43fb9fed471e95c19e60ae67575c2bf09e8fb607016da171b06ddad313988b",
         "size_bytes": 163083239
-      }
-    },
-    {
-      "id": "whisper-medium-ggml",
-      "name": "Whisper Medium",
-      "task": "asr",
-      "weights": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin"
-          }
-        ],
-        "sha256": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
-        "size_bytes": 1533763059
-      },
-      "est_on_disk_bytes": 1533763059,
-      "license": {
-        "label": "MIT"
-      },
-      "coreml_encoder": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-encoder.mlmodelc.zip"
-          }
-        ],
-        "sha256": "79b0b8d436d47d3f24dd3afc91f19447dd686a4f37521b2f6d9c30a642133fbd",
-        "size_bytes": 567829413
-      }
-    },
-    {
-      "id": "whisper-large-v3-turbo-ggml",
-      "name": "Whisper Large v3 Turbo",
-      "task": "asr",
-      "weights": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin"
-          }
-        ],
-        "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-        "size_bytes": 1624555275
-      },
-      "est_on_disk_bytes": 1624555275,
-      "license": {
-        "label": "MIT"
-      },
-      "coreml_encoder": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-encoder.mlmodelc.zip"
-          }
-        ],
-        "sha256": "84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a",
-        "size_bytes": 1173393014
-      }
-    },
-    {
-      "id": "whisper-large-v3-turbo-q5_0-ggml",
-      "name": "Whisper Large v3 Turbo (q5_0)",
-      "task": "asr",
-      "weights": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
-          }
-        ],
-        "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-        "size_bytes": 574041195
-      },
-      "est_on_disk_bytes": 574041195,
-      "license": {
-        "label": "MIT"
-      },
-      "coreml_encoder": {
-        "sources": [
-          {
-            "kind": "url",
-            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-encoder.mlmodelc.zip"
-          }
-        ],
-        "sha256": "84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a",
-        "size_bytes": 1173393014
       }
     },
     {
@@ -233,8 +88,10 @@
       "weights": {
         "sources": [
           {
-            "kind": "url",
-            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+            "kind": "huggingface",
+            "repo": "csukuangfj/speaker-embedding-models",
+            "revision": "0743f301363dec56491a490f6d6cbc9d67f9a3bf",
+            "file": "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
           }
         ],
         "sha256": "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11",
@@ -253,8 +110,10 @@
       "weights": {
         "sources": [
           {
-            "kind": "url",
-            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx"
+            "kind": "huggingface",
+            "repo": "csukuangfj/speaker-embedding-models",
+            "revision": "0743f301363dec56491a490f6d6cbc9d67f9a3bf",
+            "file": "wespeaker_en_voxceleb_CAM++.onnx"
           }
         ],
         "sha256": "c46fad10b5f81e1aa4a60c162714208577093655076c5450f8c469e522ec54ef",
@@ -285,43 +144,6 @@
         "label": "MIT"
       },
       "weight_rel": "vad/silero_vad.onnx"
-    },
-    {
-      "id": "qwen3.5-0.8b-q8_0-gguf",
-      "name": "Qwen3.5 0.8B (Q8_0)",
-      "task": "llm",
-      "weights": {
-        "sources": [
-          {
-            "kind": "huggingface",
-            "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-            "revision": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
-            "file": "Qwen3.5-0.8B-Q8_0.gguf"
-          },
-          {
-            "kind": "modelscope",
-            "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-            "file": "Qwen3.5-0.8B-Q8_0.gguf"
-          }
-        ],
-        "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c",
-        "size_bytes": 811843840
-      },
-      "est_on_disk_bytes": 811843840,
-      "license": {
-        "label": "Apache-2.0",
-        "upstream": "https://huggingface.co/Qwen/Qwen3.5-0.8B",
-        "quantized_by": "unsloth"
-      },
-      "gguf": {
-        "engine_min_build": 11429,
-        "quant": "Q8_0",
-        "max_context": 8192,
-        "role": {
-          "kind": "chat",
-          "thinking": true
-        }
-      }
     },
     {
       "id": "qwen3.5-2b-q8_0-gguf",
@@ -398,116 +220,41 @@
       }
     },
     {
-      "id": "qwen3.5-4b-q6_k-gguf",
-      "name": "Qwen3.5 4B (Q6_K)",
-      "task": "llm",
-      "weights": {
-        "sources": [
-          {
-            "kind": "huggingface",
-            "repo": "unsloth/Qwen3.5-4B-GGUF",
-            "revision": "e87f176479d0855a907a41277aca2f8ee7a09523",
-            "file": "Qwen3.5-4B-Q6_K.gguf"
-          },
-          {
-            "kind": "modelscope",
-            "repo": "unsloth/Qwen3.5-4B-GGUF",
-            "file": "Qwen3.5-4B-Q6_K.gguf"
-          }
-        ],
-        "sha256": "fdedd781c9ce676ab66b018ca247ff78e8a33c98098a822c1e2d5075e7718f66",
-        "size_bytes": 3525956768
-      },
-      "est_on_disk_bytes": 3525956768,
-      "license": {
-        "label": "Apache-2.0",
-        "upstream": "https://huggingface.co/Qwen/Qwen3.5-4B",
-        "quantized_by": "unsloth"
-      },
+      "est_on_disk_bytes": 1348432160,
       "gguf": {
         "engine_min_build": 11429,
-        "quant": "Q6_K",
-        "max_context": 16384,
-        "role": {
-          "kind": "chat",
-          "thinking": true
-        }
-      }
-    },
-    {
-      "id": "hy-mt2-1.8b-q8_0-gguf",
-      "name": "Hy-MT2 1.8B (Q8_0)",
-      "task": "llm",
-      "weights": {
-        "sources": [
-          {
-            "kind": "huggingface",
-            "repo": "tencent/Hy-MT2-1.8B-GGUF",
-            "revision": "a0c709d9fac510f2c807aa3af52872340dc37a4a",
-            "file": "Hy-MT2-1.8B-Q8_0.gguf"
-          },
-          {
-            "kind": "modelscope",
-            "repo": "Tencent-Hunyuan/Hy-MT2-1.8B-GGUF",
-            "file": "Hy-MT2-1.8B-Q8_0.gguf"
-          }
-        ],
-        "sha256": "5c3fe0b1408a5ceb0143184ef247b11b579c525f4b02b060e6c851bb76fef1a4",
-        "size_bytes": 1908528192
-      },
-      "est_on_disk_bytes": 1908528192,
-      "license": {
-        "label": "Apache-2.0",
-        "upstream": "https://huggingface.co/tencent/Hy-MT2-1.8B",
-        "quantized_by": "Tencent"
-      },
-      "gguf": {
-        "engine_min_build": 11429,
-        "quant": "Q8_0",
         "max_context": 8192,
-        "role": {
-          "kind": "chat",
-          "thinking": false
-        },
-        "translation_only": true
-      }
-    },
-    {
-      "id": "hy-mt2-1.8b-q4_k_m-gguf",
-      "name": "Hy-MT2 1.8B (Q4_K_M)",
-      "task": "llm",
-      "weights": {
-        "sources": [
-          {
-            "kind": "huggingface",
-            "repo": "tencent/Hy-MT2-1.8B-GGUF",
-            "revision": "a0c709d9fac510f2c807aa3af52872340dc37a4a",
-            "file": "Hy-MT2-1.8B-Q4_K_M.gguf"
-          },
-          {
-            "kind": "modelscope",
-            "repo": "Tencent-Hunyuan/Hy-MT2-1.8B-GGUF",
-            "file": "Hy-MT2-1.8B-Q4_K_M.gguf"
-          }
-        ],
-        "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
-        "size_bytes": 1133080448
-      },
-      "est_on_disk_bytes": 1133080448,
-      "license": {
-        "label": "Apache-2.0",
-        "upstream": "https://huggingface.co/tencent/Hy-MT2-1.8B",
-        "quantized_by": "Tencent"
-      },
-      "gguf": {
-        "engine_min_build": 11429,
         "quant": "Q4_K_M",
-        "max_context": 8192,
         "role": {
           "kind": "chat",
           "thinking": false
         },
         "translation_only": true
+      },
+      "id": "hy-mt3-1.8b-q4_k_m-gguf",
+      "license": {
+        "label": "Apache-2.0",
+        "quantized_by": "Tencent",
+        "upstream": "https://huggingface.co/tencent/Hy-MT3-1.8B"
+      },
+      "name": "Hy-MT3 1.8B (Q4_K_M)",
+      "task": "llm",
+      "weights": {
+        "sha256": "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+        "size_bytes": 1348432160,
+        "sources": [
+          {
+            "kind": "huggingface",
+            "repo": "tencent/Hy-MT3-1.8B-GGUF",
+            "revision": "02969629feae5b30a9c084179517a5de188f8862",
+            "file": "Hy-MT3-1.8B-Q4_K_M.gguf"
+          },
+          {
+            "kind": "modelscope",
+            "repo": "Tencent-Hunyuan/Hy-MT3-1.8B-GGUF",
+            "file": "Hy-MT3-1.8B-Q4_K_M.gguf"
+          }
+        ]
       }
     },
     {
@@ -549,42 +296,196 @@
       }
     },
     {
-      "id": "qwen3-embedding-0.6b-q8_0-gguf",
-      "name": "Qwen3-Embedding 0.6B (Q8_0)",
-      "task": "embed",
+      "id": "qwen3-tts-0.6b-8bit",
+      "name": "Qwen3-TTS 0.6B (8-bit)",
+      "task": "tts",
       "weights": {
         "sources": [
           {
             "kind": "huggingface",
-            "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
-            "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
-            "file": "Qwen3-Embedding-0.6B-Q8_0.gguf"
-          },
-          {
-            "kind": "modelscope",
-            "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
-            "file": "Qwen3-Embedding-0.6B-Q8_0.gguf"
+            "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+            "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+            "file": "model.safetensors"
           }
         ],
-        "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
-        "size_bytes": 639150592
+        "sha256": "9488e7005cc0cf44f8804eb543668d0763bb1c649ce6f1eddc663519524b3182",
+        "size_bytes": 1304461214
       },
-      "est_on_disk_bytes": 639150592,
+      "est_on_disk_bytes": 1991296593,
       "license": {
         "label": "Apache-2.0",
-        "upstream": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
-        "quantized_by": "Qwen"
+        "upstream": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        "quantized_by": "mlx-community"
       },
-      "gguf": {
-        "engine_min_build": 11429,
-        "quant": "Q8_0",
-        "max_context": 8192,
-        "role": {
-          "kind": "embed",
-          "pooling": "last",
-          "encoder": false
+      "weight_rel": "model.safetensors",
+      "files": [
+        {
+          "rel_path": "config.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "config.json"
+              }
+            ],
+            "sha256": "b404fb6f99dac6f7a81f3a03af5675b131ecf9936ac75a7c9d75e54044600044",
+            "size_bytes": 5522
+          }
+        },
+        {
+          "rel_path": "generation_config.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "generation_config.json"
+              }
+            ],
+            "sha256": "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa",
+            "size_bytes": 245
+          }
+        },
+        {
+          "rel_path": "merges.txt",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "merges.txt"
+              }
+            ],
+            "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+            "size_bytes": 1671839
+          }
+        },
+        {
+          "rel_path": "model.safetensors.index.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "model.safetensors.index.json"
+              }
+            ],
+            "sha256": "7829f1cc24f5cbd7d7a3ba888bb08c7cf52d82ba79a4f0f3756d41f8bf5e52b4",
+            "size_bytes": 77731
+          }
+        },
+        {
+          "rel_path": "preprocessor_config.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "preprocessor_config.json"
+              }
+            ],
+            "sha256": "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119",
+            "size_bytes": 127
+          }
+        },
+        {
+          "rel_path": "speech_tokenizer/config.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "speech_tokenizer/config.json"
+              }
+            ],
+            "sha256": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167",
+            "size_bytes": 2336
+          }
+        },
+        {
+          "rel_path": "speech_tokenizer/configuration.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "speech_tokenizer/configuration.json"
+              }
+            ],
+            "sha256": "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd",
+            "size_bytes": 76
+          }
+        },
+        {
+          "rel_path": "speech_tokenizer/model.safetensors",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "speech_tokenizer/model.safetensors"
+              }
+            ],
+            "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258",
+            "size_bytes": 682293092
+          }
+        },
+        {
+          "rel_path": "speech_tokenizer/preprocessor_config.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "speech_tokenizer/preprocessor_config.json"
+              }
+            ],
+            "sha256": "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb",
+            "size_bytes": 234
+          }
+        },
+        {
+          "rel_path": "tokenizer_config.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "tokenizer_config.json"
+              }
+            ],
+            "sha256": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670",
+            "size_bytes": 7344
+          }
+        },
+        {
+          "rel_path": "vocab.json",
+          "artifact": {
+            "sources": [
+              {
+                "kind": "huggingface",
+                "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+                "revision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+                "file": "vocab.json"
+              }
+            ],
+            "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+            "size_bytes": 2776833
+          }
         }
-      }
+      ],
+      "peak_mib": 3800
     }
   ]
 }

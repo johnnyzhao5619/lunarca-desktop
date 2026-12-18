@@ -28,6 +28,13 @@ use serde_json::Value;
 pub const LOCAL_LLM_PROVIDER_ID: &str = "local-llm";
 /// 随包引擎实时档 LLM Provider id（只接显式定向）。
 pub const LOCAL_LLM_REALTIME_PROVIDER_ID: &str = "local-llm-realtime";
+
+/// 任务表给这类任务限定的本机模型（`TaskPlacement::local_models`）的 Provider id；只接路由显式
+/// 排入（见 `Router`）。
+#[must_use]
+pub fn local_task_provider_id(task: luna_core::ComputeTask) -> ProviderId {
+    ProviderId::from(format!("local-llm-{}", task.as_str()))
+}
 /// 随包引擎嵌入 Provider id。
 pub const LOCAL_EMBED_PROVIDER_ID: &str = "local-embed";
 

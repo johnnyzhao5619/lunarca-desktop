@@ -135,10 +135,10 @@ impl EmbeddingReadiness {
     }
 }
 
-/// 「按任务分配」下本机能不能接手向量（ADR-187 ⑦）：没人显式选过（显式 `service:` 时解析不出
+/// 本机能不能接手向量（ADR-187 ⑦）：运行方式不是「云端」、没人显式选过（显式 `service:` 时解析不出
 /// 本机条目），且默认嵌入模型已经装在随包引擎里。
-fn by_task_local_embedding(state: &AppState, settings: &luna_config::Settings) -> bool {
-    crate::ipc::models::route_strategy(settings) == luna_provider::RouteStrategy::ByTask
+fn prefers_local_embedding(state: &AppState, settings: &luna_config::Settings) -> bool {
+    state.compute_policy(settings).effective_mode() != luna_core::ComputeMode::Cloud
         && embed_engine_entry(state).is_some()
 }
 
@@ -164,17 +164,21 @@ fn vault_has_server_index(state: &AppState) -> bool {
 
 /// 向量此刻该不该由服务端产出——**装配的唯一判据**，算力卡问的也是它。
 ///
-/// 没人显式选过、连着服务端、组织开放了嵌入时默认服务端（ADR-037）；「按任务分配」下本机装了
-/// 嵌入模型就改由本机，但**跟随当前库的索引身份**：库里已有服务端建的索引就继续用服务端，
-/// 不替用户发起一次全库重建（ADR-187 ⑦）。
+/// 没人显式选过、连着服务端、组织开放了嵌入时默认服务端（ADR-037）；本机装了嵌入模型、运行方式
+/// 又不是「云端」就改由本机，但**跟随当前库的索引身份**：库里已有服务端建的索引就继续用服务端，
+/// 不替用户发起一次全库重建（ADR-187 ⑦）。额度用完也不换：换落点等于全库重建，那段时间语义检索按
+/// 关键词降级（ADR-193 ③）。
 pub(crate) fn embedding_uses_server(
     state: &AppState,
     settings: &luna_config::Settings,
     target: &crate::cloud::ComputeEndpoint,
 ) -> bool {
     crate::ipc::models::assignment_uses_native_service(settings, "default_embedding", target)
-        && state.server_serves("embed")
-        && (!by_task_local_embedding(state, settings) || vault_has_server_index(state))
+        && matches!(
+            state.server_offer("embed"),
+            crate::ipc::ServerOffer::Serves | crate::ipc::ServerOffer::Exhausted
+        )
+        && (!prefers_local_embedding(state, settings) || vault_has_server_index(state))
 }
 
 /// 按**当前库**重新装配嵌入：落点跟随库的索引身份，所以换了库就得重判一次。
@@ -1038,7 +1042,7 @@ pub(crate) struct EmbedPreflightDto {
     /// 面板在标准模式下也给出建库入口（B1，所有者裁决 2026-12-08）。
     pub server_hosted: bool,
     /// 「改用本机并重建」的代价（ADR-187 ⑦）。`None` = 不给这个入口：索引不在服务端、本机没装
-    /// 嵌入模型、用户显式选过落点，或预设不是按任务分配。
+    /// 嵌入模型、用户显式选过落点，或运行方式是「云端」。
     pub switch_to_local: Option<EmbedLocalSwitchDto>,
 }
 
@@ -1119,7 +1123,7 @@ pub(crate) async fn embed_preflight(
         running,
         server_hosted: embeds_on_server(&state),
         switch_to_local: (embeds_on_server(&state)
-            && by_task_local_embedding(&state, &state.settings_snapshot()))
+            && prefers_local_embedding(&state, &state.settings_snapshot()))
         .then(|| {
             let chunks = scan.fresh_chunks.saturating_add(scan.pending_chunks);
             EmbedLocalSwitchDto {
@@ -1220,7 +1224,7 @@ pub(crate) async fn embed_switch_to_local(app: tauri::AppHandle) -> Result<u32, 
         let state = app.state::<AppState>();
         if !rebuild_running(&state)
             && embeds_on_server(&state)
-            && by_task_local_embedding(&state, &state.settings_snapshot())
+            && prefers_local_embedding(&state, &state.settings_snapshot())
         {
             if !local_embed_loadable(&app).await {
                 return Err(coded_error(
@@ -1812,11 +1816,11 @@ mod tests {
         );
     }
 
-    /// 按任务分配（ADR-187 ⑦）：连着服务端、没人显式选过时，本机装了嵌入模型就由本机生成向量；
+    /// 向量默认本机（ADR-187 ⑦）：连着服务端、没人显式选过时，本机装了嵌入模型就由本机生成向量；
     /// 但落点跟随库的索引身份——库里已有服务端建的索引就继续用服务端，删掉那批之后才回本机。
-    /// 其余预设不改落点。
+    /// 「云端」档交给服务端；额度用完也不换落点（ADR-193 ③）。
     #[tokio::test]
-    async fn by_task_embeds_locally_unless_the_vault_index_was_built_on_the_server() {
+    async fn vectors_stay_local_unless_the_vault_index_was_built_on_the_server() {
         let dir = tempfile::tempdir().unwrap();
         let state = build_state_with_settings_persistence(
             Settings::with_defaults(),
@@ -1879,8 +1883,12 @@ mod tests {
             .settings
             .lock()
             .unwrap()
-            .set("ai.route_strategy", "cloud_first");
-        assert!(on_server(), "云端优先不改向量的落点");
+            .set("ai.compute_mode", "cloud");
+        assert!(on_server(), "「云端」档：向量也交给服务端");
+        state.queue_handle().compute_policy().update(|policy| {
+            policy.account.text_exhausted = Some(luna_core::ExhaustedReason::Quota);
+        });
+        assert!(on_server(), "额度用完不触发换落点（那等于全库重建）");
     }
 
     #[tokio::test]
@@ -2023,8 +2031,10 @@ mod tests {
     /// 漏一条的表现是「装好了却说不支持」，多一条（目录删了映射还在）是死映射。
     #[test]
     fn every_catalog_embedding_entry_maps_to_a_profile() {
+        // 已撤下的也算：装着它的机器仍要查得到 profile。
         let embed_entries: Vec<&str> = luna_model_catalog::bundled()
             .iter()
+            .chain(luna_model_catalog::withdrawn())
             .filter(|e| {
                 matches!(
                     e.gguf.as_ref().map(|g| g.role),

@@ -264,6 +264,7 @@ async fn fill_quota() -> Value {
         "allowed_capabilities": null,
         "sync_max_file_bytes": 2_147_483_648_i64,
         "max_devices": null,
+        "cloud_modes": true,
     });
     let mut change = policy.clone();
     change["kind"] = json!("policy_upsert");

@@ -232,6 +232,7 @@ pub(crate) async fn creator_import_material(
             media,
             Some(folder),
             Some(research),
+            &[],
         )?;
         Ok(documents + media)
     })

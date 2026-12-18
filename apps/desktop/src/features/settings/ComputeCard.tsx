@@ -9,15 +9,19 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDownIcon } from "@lunarca/editor-core/Icon";
+import { formatDate } from "../../lib/format-datetime";
 import { goTo } from "../../lib/navigate";
 import { useAccount } from "../../hooks/use-account";
 import { serverName } from "../../lib/server-name";
 import { refreshComputeStatus, useComputeStatus } from "../../hooks/use-compute-status";
+import { useFailureGuidance } from "../../hooks/use-failure-guidance";
 import { PanelSettingRow } from "./PanelSettingRow";
+import type { BlockedOptions } from "./SettingControls";
 import { ComputeSelfCheck } from "./ComputeSelfCheck";
 import { TranscriptionConsentRow, TRANSCRIPTION_CONSENT_KEY } from "./TranscriptionConsentRow";
 import {
   commands,
+  type ComputeExhaustedDto,
   type ComputeLocation,
   type ComputeRouteDto,
   type ComputeStatusDto,
@@ -28,8 +32,14 @@ import {
   type SettingValueDto,
 } from "../../ipc/bindings";
 
-/** 优先落点：它决定的正是本卡上逐条能力的去向（ADR-122 第 1 条）。 */
-const ROUTE_STRATEGY_KEY = "ai.route_strategy";
+/** 运行方式：它决定的正是本卡上逐条能力的去向（ADR-122 第 1 条、ADR-193 ①）。 */
+const COMPUTE_MODE_KEY = "ai.compute_mode";
+/** 「自定义」展开的三格。 */
+const CUSTOM_KEYS = [
+  "ai.compute_custom_quick",
+  "ai.compute_custom_organize",
+  "ai.compute_custom_interactive",
+];
 /** 登录、退出、换服务器的唯一入口（ADR-155）。 */
 const ACCOUNT_ROUTE = "settings://account";
 /** 本机候选缺模型 / 引擎起不来时的去处：本地模型页的模型库。 */
@@ -45,7 +55,7 @@ export const LOCATION_COPY: Record<ComputeLocation, { name: string; body: string
   organization: { name: "compute_card.organization", body: "compute_card.organization_body" },
 };
 
-/** 连着服务端、但「优先在哪运行」设成了仅本机：卡头说的必须是这件事，而不是「请求发往云」。 */
+/** 连着服务端、但运行方式选了「本机」：卡头说的必须是这件事，而不是「请求发往云」。 */
 export const LOCAL_ONLY_COPY = {
   name: "compute_card.local_only",
   body: "compute_card.local_only_body",
@@ -57,13 +67,20 @@ export const SETUP_INCOMPLETE_COPY = {
   body: "compute_card.setup_incomplete_body",
 };
 
+/** 文本类的云端额度用完，都改在这台电脑上（ADR-193 ③）。 */
+export const EXHAUSTED_COPY = {
+  name: "compute_card.exhausted_head",
+  body: "compute_card.exhausted_head_body",
+};
+
 /**
- * 卡头说哪一句。服务端没配算力在前：那时连「仅本机」也无从谈起——请求本来就到不了它。
+ * 卡头说哪一句。服务端没配算力在前：那时连「本机」档也无从谈起——请求本来就到不了它。
  */
 export function headCopy(status: ComputeStatusDto): { name: string; body: string } {
   if (!runsOnServer(status.location)) return LOCATION_COPY[status.location];
   if (status.server_setup_incomplete) return SETUP_INCOMPLETE_COPY;
-  if (status.outbound_blocked_by_strategy) return LOCAL_ONLY_COPY;
+  if (status.mode === "local") return LOCAL_ONLY_COPY;
+  if (status.exhausted.some((item) => item.group === "text")) return EXHAUSTED_COPY;
   return LOCATION_COPY[status.location];
 }
 
@@ -177,6 +194,64 @@ function unreadyLines(
   return lines;
 }
 
+/** 用完的原因 → 对应的失败码：修复按钮与失败卡同一张表。 */
+const EXHAUSTED_CODE: Record<string, string> = {
+  quota: "QUOTA_EXHAUSTED",
+  spend_cap: "SPEND_CAP_REACHED",
+  free_quota_withheld: "FREE_QUOTA_WITHHELD",
+};
+
+/** 一类能力的云端额度用完了：哪一类、什么时候恢复、下一步。 */
+function ExhaustedRow({ item, organization }: { item: ComputeExhaustedDto; organization: boolean }) {
+  const { t, i18n } = useTranslation("settings");
+  const fix = useFailureGuidance(EXHAUSTED_CODE[item.reason] ?? null);
+  const date = resetDate(item, i18n.language);
+  const parts = [
+    t(`compute_card.exhausted.${item.group}`),
+    date ? t("compute_card.exhausted.resets", { date }) : "",
+    organization ? t("compute_card.exhausted.ask_admin") : "",
+  ].filter(Boolean);
+  return (
+    <p className="luna-compute-card__unready" role="note">
+      <span>{parts.join(" · ")}</span>
+      {fix && !organization ? (
+        <button
+          type="button"
+          className="luna-btn luna-btn--secondary luna-btn--sm"
+          onClick={() => goTo(fix.route)}
+        >
+          {t(fix.labelKey)}
+        </button>
+      ) : null}
+    </p>
+  );
+}
+
+function resetDate(item: ComputeExhaustedDto, language: string): string {
+  return item.resets_at ? formatDate(Date.parse(item.resets_at), language) : "";
+}
+
+/** 「云端」「自定义」此刻选不了的原因；能选就是空表。 */
+function blockedModes(
+  status: ComputeStatusDto,
+  t: (key: string, options?: Record<string, unknown>) => string,
+  language: string,
+): BlockedOptions {
+  const exhausted = status.exhausted.find((item) => item.group === "text");
+  const date = exhausted ? resetDate(exhausted, language) : "";
+  const reason =
+    status.cloud_modes === "no_server"
+      ? t("compute_card.mode_blocked.no_server")
+      : status.cloud_modes === "not_in_plan"
+        ? t("compute_card.mode_blocked.not_in_plan")
+        : !exhausted
+          ? null
+          : date
+            ? t("compute_card.mode_blocked.exhausted_until", { date })
+            : t("compute_card.mode_blocked.exhausted");
+  return reason === null ? {} : { cloud: reason, custom: reason };
+}
+
 export type ComputeCardProps = {
   /** 复用控制器的写入路径——错误落到行级、广播 `settings://changed`，与设置行同一套。 */
   setValue: (key: string, value: SettingValueDto) => Promise<SettingValueDto | null>;
@@ -245,6 +320,13 @@ export function ComputeCardView({
   );
   // 未登录：AI 全在本机。给一个去账户页的入口——登录了哪台服务器，AI 就由谁提供。
   const signedOut = status.location === "on_device";
+  const modeSpec = specOf(COMPUTE_MODE_KEY);
+  // 套餐不再含「云端」时按「自动」走：控件显示实际生效的那一档，不停在选不了的一格上。
+  const shownMode: SettingSpecDto | undefined =
+    modeSpec && status.cloud_modes === "not_in_plan"
+      ? { ...modeSpec, current_value: { kind: "str", value: status.mode } }
+      : modeSpec;
+  const exhausted = onServer && status.mode !== "local" ? status.exhausted : [];
 
   return (
     <section className="luna-settings-card luna-compute-card" aria-label={t("compute_card.title")}>
@@ -281,6 +363,10 @@ export function ComputeCardView({
           </p>
         ))}
       </div>
+
+      {exhausted.map((item) => (
+        <ExhaustedRow key={item.group} item={item} organization={status.location === "organization"} />
+      ))}
 
       {/* 「在这台设备上运行」不等于「能用」（2026-10-08 F15/F16）：落在本机、而本机候选缺模型或
           引擎起不来的能力，在折叠表之外常显一行，并就地给去处。判据是 Rust 的 readiness。 */}
@@ -344,11 +430,15 @@ export function ComputeCardView({
       {/* ── 设置带：两个可改项连续排列，右侧控件因此对齐成一条线 ──────── */}
       <div className="luna-compute-card__controls">
         <PanelSettingRow
-          spec={specOf(ROUTE_STRATEGY_KEY)}
+          spec={shownMode}
           setValue={setValue}
           disabled={strictLocal ? true : undefined}
           desc={strictLocal ? t("compute_card.strategy_strict_local") : undefined}
+          blockedOptions={blockedModes(status, t, i18n.language)}
         />
+        {status.mode === "custom" && !strictLocal
+          ? CUSTOM_KEYS.map((key) => <PanelSettingRow key={key} spec={specOf(key)} setValue={setValue} />)
+          : null}
         {/* 转写同意（ADR-038 第 4 条）不与「连接服务端」合并：麦克风上云是另一个量级的同意。 */}
         {onServer ? (
           <TranscriptionConsentRow

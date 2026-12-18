@@ -225,7 +225,7 @@ pub struct BillingRulesDto {
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct MinimumBillableUnitDto {
     pub dimension: String,
-    /// 该维度原生单位下的最小计费单元（如 `asr_seconds` 的 60 = 不足一分钟按一分钟）。
+    /// 界面单位下的最小计费单元（转写按分钟：1 = 不足一分钟按一分钟）。
     pub unit: f64,
 }
 
@@ -323,9 +323,12 @@ impl PlansWire {
                             .included
                             .dimensions
                             .into_iter()
-                            .map(|dim| IncludedDimensionDto {
-                                dimension: dim.dimension,
-                                limit: dim.limit.map(|limit| limit as f64),
+                            .map(|dim| {
+                                let (name, unit) = crate::usage::display_unit(&dim.dimension);
+                                IncludedDimensionDto {
+                                    dimension: name.to_owned(),
+                                    limit: dim.limit.map(|limit| limit as f64 / unit),
+                                }
                             })
                             .collect(),
                     },
@@ -350,9 +353,12 @@ impl PlansWire {
                     .minimum_billable_units
                     .into_iter()
                     .filter(|unit| unit.unit > 1)
-                    .map(|unit| MinimumBillableUnitDto {
-                        dimension: unit.dimension,
-                        unit: unit.unit as f64,
+                    .map(|unit| {
+                        let (name, divisor) = crate::usage::display_unit(&unit.dimension);
+                        MinimumBillableUnitDto {
+                            dimension: name.to_owned(),
+                            unit: unit.unit as f64 / divisor,
+                        }
                     })
                     .collect(),
             },
@@ -434,7 +440,7 @@ mod tests {
             .iter()
             .map(|u| u.dimension.as_str())
             .collect();
-        assert_eq!(units, vec!["asr_seconds"], "按 1 计的维度不列");
+        assert_eq!(units, vec!["asr_minutes"], "按 1 计的维度不列");
         assert_eq!(dto.rules.ledger_order, vec!["subscription", "prepaid"]);
     }
 

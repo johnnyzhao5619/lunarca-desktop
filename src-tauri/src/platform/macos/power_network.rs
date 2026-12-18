@@ -100,6 +100,21 @@ pub fn low_power_mode() -> bool {
     }
 }
 
+/// 系统因过热已经在降速（`NSProcessInfoThermalStateSerious` 及以上）。
+#[must_use]
+pub fn overheating() -> bool {
+    const SERIOUS: isize = 2;
+    // SAFETY: `+[NSProcessInfo processInfo]` 恒返回单例；`thermalState` 是 NSInteger 枚举属性。
+    unsafe {
+        let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+        if info.is_null() {
+            return false;
+        }
+        let state: isize = msg_send![info, thermalState];
+        state >= SERIOUS
+    }
+}
+
 /// 此刻是不是用电池供电、电量多少（百分比）。读不到 = `None`（台式机没有电池也是 `None`）。
 #[must_use]
 pub fn battery() -> Option<(bool, u8)> {

@@ -147,6 +147,7 @@ graph-tags-parse = 模型输出无法解析为标签列表。
 graph-tags-vault-switched = 生成期间笔记库已切换，本次结果不予保存。
 graph-tags-stale = 生成期间笔记已被修改，请重试。
 graph-rescan-empty = 没有需要重扫的笔记。
+graph-rescan-quota = 云端额度用完了，恢复后再重扫。
 graph-rescan-busy = 标签重扫正在进行，请等待当前任务完成。
 
 # ── 生成知识笔记与批量整理（PRD-06-054 / PRD-13）────────────────────────────

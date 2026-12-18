@@ -28,6 +28,7 @@ const PREPAID_WIRE_DIMENSION: &str = "micro_credits";
 pub const PREPAID_DIMENSION: &str = "credits";
 /// 预付账本的种类名（`UsageLedgerDto.kind`）。
 pub const PREPAID_LEDGER: &str = "prepaid";
+const SUBSCRIPTION_LEDGER: &str = "subscription";
 
 // ---- 线上形状（cp-api `GET /v1/usage`，协议 v12）----
 
@@ -35,6 +36,41 @@ pub const PREPAID_LEDGER: &str = "prepaid";
 pub(crate) struct UsageWire {
     ledgers: Vec<LedgerWire>,
     spend_cap: SpendCapWire,
+    /// 文本与转写此刻还能不能用云端（协议 v26，ADR-193 ②）。策略没开放、账户被冻结的不出现。
+    inference: Vec<InferenceWire>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InferenceWire {
+    group: InferenceGroup,
+    #[serde(flatten)]
+    state: InferenceState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InferenceGroup {
+    Text,
+    Transcription,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum InferenceState {
+    Available,
+    Exhausted {
+        reason: luna_core::ExhaustedReason,
+        resets_at: Option<String>,
+    },
+}
+
+/// 这个账户此刻的算力事实：选路要的那几格，加上界面要说的恢复时刻（RFC 3339，`None` = 不会自己
+/// 恢复）。额度取自 `GET /v1/usage`，套餐与任务表取自权益。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComputeFacts {
+    pub account: luna_core::AccountCompute,
+    pub text_resets_at: Option<String>,
+    pub transcription_resets_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,6 +80,8 @@ struct LedgerWire {
     /// 这一轮预警的标识，**不透明**：只拿来认「还是不是同一轮」（订阅账本是计数周期的起点——周期按
     /// 锚点滚动而不是按自然月，故不解析它；预付账本是累计购入，再买一包即新的一轮）。
     alert_key: String,
+    /// 这一期什么时候归零（协议 v26，RFC 3339）；`null` = 不重置，或还没开始计。
+    resets_at: Option<String>,
     /// 维度直接按界面形状解（档位 `alert` 必填，见 [`UsageDimensionDto::alert`]）。
     dimensions: Vec<UsageDimensionDto>,
 }
@@ -163,18 +201,29 @@ pub struct UsageAlertEpisode {
     pub id: String,
     pub subject: AlertSubject,
     pub level: UsageAlertDto,
+    /// 这本账下一期从何时起；不重置的账与预付上限为 `None`。
+    pub resets_at: Option<String>,
 }
 
-/// 一维在界面上的样子：预付那一维换算成 credit 并改名，其余（含档位）原样。
-fn dimension_dto(dim: &UsageDimensionDto) -> UsageDimensionDto {
-    if dim.dimension != PREPAID_WIRE_DIMENSION {
-        return dim.clone();
+/// 一维在界面上叫什么、按多少折算：预付按 credit，转写按分钟，其余原样。
+pub(crate) fn display_unit(dimension: &str) -> (&str, f64) {
+    match dimension {
+        PREPAID_WIRE_DIMENSION => (
+            PREPAID_DIMENSION,
+            crate::billing::MICRO_CREDITS_PER_CREDIT as f64,
+        ),
+        ASR_DIMENSION => ("asr_minutes", 60.0),
+        other => (other, 1.0),
     }
-    let credits = |micro: f64| micro / crate::billing::MICRO_CREDITS_PER_CREDIT as f64;
+}
+
+/// 一维在界面上的样子（档位原样）。
+fn dimension_dto(dim: &UsageDimensionDto) -> UsageDimensionDto {
+    let (name, unit) = display_unit(&dim.dimension);
     UsageDimensionDto {
-        dimension: PREPAID_DIMENSION.to_owned(),
-        limit: dim.limit.map(credits),
-        used: credits(dim.used),
+        dimension: name.to_owned(),
+        limit: dim.limit.map(|limit| limit / unit),
+        used: dim.used / unit,
         alert: dim.alert,
     }
 }
@@ -197,6 +246,33 @@ fn rank_usage_dimensions(dims: &[UsageDimensionDto]) -> Vec<UsageDimensionDto> {
 }
 
 impl UsageWire {
+    /// 把这一次答复里的额度状态写进去；套餐与任务表那两格不动（它们归权益）。
+    pub(crate) fn apply_quota(&self, facts: &mut ComputeFacts) {
+        let exhausted = |group: InferenceGroup| {
+            self.inference
+                .iter()
+                .find(|entry| entry.group == group)
+                .and_then(|entry| match &entry.state {
+                    InferenceState::Available => None,
+                    InferenceState::Exhausted { reason, resets_at } => {
+                        Some((*reason, resets_at.clone()))
+                    }
+                })
+                .map_or((None, None), |(reason, at)| (Some(reason), at))
+        };
+        (facts.account.text_exhausted, facts.text_resets_at) = exhausted(InferenceGroup::Text);
+        (
+            facts.account.transcription_exhausted,
+            facts.transcription_resets_at,
+        ) = exhausted(InferenceGroup::Transcription);
+        facts.account.past_80 = self
+            .ledgers
+            .iter()
+            .filter(|ledger| ledger.kind == SUBSCRIPTION_LEDGER)
+            .flat_map(|ledger| &ledger.dimensions)
+            .any(|dim| dim.dimension.starts_with("tokens_") && dim.alert >= UsageAlertDto::P80);
+    }
+
     /// 线上 → （界面 DTO，这一次认出的预警轮次）。两者出自同一份答复：页面与通知不可能各说一套。
     pub(crate) fn into_parts(self) -> (UsageDto, Vec<UsageAlertEpisode>) {
         let mut episodes = Vec::new();
@@ -208,6 +284,7 @@ impl UsageWire {
                         kind: ledger.kind.clone(),
                     },
                     level: dim.alert,
+                    resets_at: ledger.resets_at.clone(),
                 });
             }
         }
@@ -215,6 +292,7 @@ impl UsageWire {
             id: format!("spend_cap@{}", self.spend_cap.period_key()),
             subject: AlertSubject::SpendCap,
             level: self.spend_cap.level(),
+            resets_at: None,
         });
         let has_prepaid = self.ledgers.iter().any(|l| l.kind == PREPAID_LEDGER);
         let ledgers = self
@@ -223,6 +301,7 @@ impl UsageWire {
             .map(|ledger| UsageLedgerDto {
                 kind: ledger.kind.clone(),
                 period: ledger.period.clone(),
+                resets_at: ledger.resets_at.clone(),
                 dimensions: rank_usage_dimensions(&ledger.dimensions),
             })
             .collect();
@@ -300,8 +379,11 @@ pub enum EstimateOutcomeDto {
     Subscription,
     /// 从预付 credits 扣，约这么多。
     Prepaid { credits: f64 },
-    /// 不够：在起跑前说清，而不是跑到一半失败。
-    Insufficient { reason: EstimateShortfallDto },
+    /// 不够：在起跑前说清。`on_device` = 不够的部分能不能由这台电脑接着做，由宿主填（它才知道本机装了什么）。
+    Insufficient {
+        reason: EstimateShortfallDto,
+        on_device: bool,
+    },
 }
 
 /// 不够的原因——两者的下一步不同：额度不够去升级或购买，撞上自设上限去调整上限。
@@ -339,9 +421,10 @@ impl EstimateWire {
             EstimateOutcomeWire::Prepaid { micro_credits } => EstimateOutcomeDto::Prepaid {
                 credits: micro_to_credits(micro_credits),
             },
-            EstimateOutcomeWire::Insufficient { reason } => {
-                EstimateOutcomeDto::Insufficient { reason }
-            }
+            EstimateOutcomeWire::Insufficient { reason } => EstimateOutcomeDto::Insufficient {
+                reason,
+                on_device: false,
+            },
         };
         UsageEstimateDto { amounts, outcome }
     }
@@ -352,8 +435,12 @@ mod tests {
     use super::*;
 
     const USAGE: &str = r#"{
+        "inference":[
+            {"group":"text","state":"exhausted","reason":"quota","resets_at":"2026-11-07T14:00:00Z"},
+            {"group":"transcription","state":"available"}],
         "ledgers":[
-            {"kind":"subscription","period":"monthly","alert_key":"2026-10-07T14:00:00Z","dimensions":[
+            {"kind":"subscription","period":"monthly","alert_key":"2026-10-07T14:00:00Z",
+             "resets_at":"2026-11-07T14:00:00Z","dimensions":[
                 {"dimension":"tokens_in","limit":1000,"used":100,"alert":"none"},
                 {"dimension":"tokens_out","limit":1000,"used":960,"alert":"p95"},
                 {"dimension":"egress_bytes","limit":null,"used":5,"alert":"none"}]},
@@ -406,6 +493,43 @@ mod tests {
                 "{broken}"
             );
         }
+    }
+
+    /// 额度状态逐组写进选路事实；恢复后清掉，套餐与任务表那两格不动。
+    #[test]
+    fn quota_states_land_in_the_compute_facts() {
+        let apply = |raw: &serde_json::Value, facts: &mut ComputeFacts| {
+            serde_json::from_value::<UsageWire>(raw.clone())
+                .unwrap()
+                .apply_quota(facts);
+        };
+        let mut facts = ComputeFacts::default();
+        facts.account.cloud_modes = Some(true);
+        let mut raw = usage_json();
+        apply(&raw, &mut facts);
+        assert_eq!(
+            facts.account.text_exhausted,
+            Some(luna_core::ExhaustedReason::Quota)
+        );
+        assert_eq!(
+            facts.text_resets_at.as_deref(),
+            Some("2026-11-07T14:00:00Z")
+        );
+        assert_eq!(facts.account.transcription_exhausted, None);
+        assert!(facts.account.past_80, "tokens_out 已过 95%");
+
+        raw["inference"][0] = serde_json::json!({"group":"text","state":"available"});
+        raw["ledgers"][0]["dimensions"][1]["alert"] = "none".into();
+        raw["ledgers"][0]["dimensions"][2]["alert"] = "p95".into();
+        apply(&raw, &mut facts);
+        assert_eq!(facts.account.text_exhausted, None);
+        assert_eq!(facts.text_resets_at, None);
+        assert!(!facts.account.past_80, "只看文本那两维，出站流量不算");
+        assert_eq!(facts.account.cloud_modes, Some(true));
+
+        let mut missing = usage_json();
+        missing.as_object_mut().unwrap().remove("inference");
+        assert!(serde_json::from_value::<UsageWire>(missing).is_err());
     }
 
     /// 每一维的档位原样来自服务端（排序之后跟着它那一维走）；预付那一维换算成 credit 并改名。
@@ -512,6 +636,14 @@ mod tests {
             ]
         );
         assert_eq!(episodes[4].subject, AlertSubject::SpendCap);
+        // 通知里的恢复日期：订阅有，预付与上限没有。
+        assert_eq!(
+            episodes
+                .iter()
+                .map(|e| e.resets_at.is_some())
+                .collect::<Vec<_>>(),
+            [true, true, true, false, false]
+        );
         assert_eq!(
             episodes[3].subject,
             AlertSubject::Ledger {
@@ -557,7 +689,13 @@ mod tests {
             let short = decode(&format!(
                 r#"{{"dimensions":[],"outcome":{{"state":"insufficient","reason":"{raw}"}}}}"#
             ));
-            assert_eq!(short.outcome, EstimateOutcomeDto::Insufficient { reason });
+            assert_eq!(
+                short.outcome,
+                EstimateOutcomeDto::Insufficient {
+                    reason,
+                    on_device: false
+                }
+            );
         }
         assert!(serde_json::from_str::<EstimateWire>(
             r#"{"dimensions":[],"outcome":{"state":"insufficient","reason":"mystery"}}"#

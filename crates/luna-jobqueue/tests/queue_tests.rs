@@ -52,11 +52,11 @@ fn queue_with(providers: Vec<Arc<dyn AIProvider>>, concurrency: usize) -> JobQue
             speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
         },
     );
-    // 夹具钉在云端优先：这里的用例验的是调度与回落处置，不是默认预设（默认是按任务分配，
-    // 短翻译会先去本机，「云端不可达 → 本机」那几条就成了碰巧通过）。
+    // 夹具钉在「云端」：这里的用例验的是调度与回落处置，不是默认档（默认档下短翻译会先去
+    // 本机，「云端不可达 → 本机」那几条就成了碰巧通过）。
     queue
-        .route_strategy()
-        .set(luna_provider::RouteStrategy::CloudFirst);
+        .compute_policy()
+        .update(|p| p.mode = luna_core::ComputeMode::Cloud);
     queue
 }
 
@@ -308,12 +308,12 @@ async fn cloud_unreachable_falls_back_to_local_before_commit() {
     ));
 }
 
-/// 按任务分配（ADR-187 ③）：短翻译先去本机；本机**不可达**时交给云端，本机**已应答的错误**
-/// 原样报出、不换腿；而「本机优先」那一档下同样的不可达仍然停下（ADR-117 不变）。
+/// 自动（ADR-187 ③）：短翻译先去本机；本机**不可达**时交给云端，本机**已应答的错误**
+/// 原样报出、不换腿；而「本机」那一档下同样的不可达仍然停下。
 #[tokio::test]
-async fn by_task_escalates_a_short_local_first_job_only_when_local_is_unreachable() {
-    use luna_provider::RouteStrategy;
-    let queue = |local: JobError, strategy| {
+async fn auto_escalates_a_short_local_first_job_only_when_local_is_unreachable() {
+    use luna_core::ComputeMode;
+    let queue = |local: JobError, mode| {
         let q = queue_with(
             vec![
                 translate_provider_at(
@@ -329,14 +329,14 @@ async fn by_task_escalates_a_short_local_first_job_only_when_local_is_unreachabl
             ],
             2,
         );
-        q.route_strategy().set(strategy);
+        q.compute_policy().update(|p| p.mode = mode);
         q
     };
     let unreachable = || JobError::ProviderUnavailable {
         provider: "local".into(),
     };
 
-    let events = queue(unreachable(), RouteStrategy::ByTask)
+    let events = queue(unreachable(), ComputeMode::Auto)
         .submit(translate_job())
         .collect()
         .await;
@@ -354,7 +354,7 @@ async fn by_task_escalates_a_short_local_first_job_only_when_local_is_unreachabl
         code: Some("500".into()),
         message: "engine error frame".into(),
     };
-    let events = queue(answered, RouteStrategy::ByTask)
+    let events = queue(answered, ComputeMode::Auto)
         .submit(translate_job())
         .collect()
         .await;
@@ -366,7 +366,7 @@ async fn by_task_escalates_a_short_local_first_job_only_when_local_is_unreachabl
         "本机已应答的错误不换腿：{events:?}"
     );
 
-    let events = queue(unreachable(), RouteStrategy::LocalFirst)
+    let events = queue(unreachable(), ComputeMode::Local)
         .submit(translate_job())
         .collect()
         .await;
@@ -375,8 +375,62 @@ async fn by_task_escalates_a_short_local_first_job_only_when_local_is_unreachabl
             events.last(),
             Some(JobEvent::Failed(JobError::ProviderUnavailable { .. }))
         ),
-        "「本机优先」下本机失败仍不外发：{events:?}"
+        "「本机」下本机失败不外发：{events:?}"
     );
+}
+
+/// 额度用完（ADR-193 ③）：尚无输出时改在本机重做，并叫醒去重取额度的那一方；
+/// 没有本机腿时把服务端那句话原样给出。
+#[tokio::test]
+async fn a_quota_refusal_is_redone_locally_and_asks_for_a_fresh_quota() {
+    let refused = || {
+        translate_provider_at(
+            "cloud",
+            ProviderLocation::Cloud,
+            MockScript::Fail(JobError::QuotaExhausted { dimension: None }),
+        )
+    };
+    let local = translate_provider_at(
+        "local",
+        ProviderLocation::LocalService,
+        MockScript::TextResult("from local".into()),
+    );
+    let q = queue_with(vec![refused(), local], 2);
+    // 停录后的二次翻译不改在本机做：如实失败，由处理队列放回去等额度恢复。
+    let mut second_pass = translate_job();
+    second_pass.origin = JobOrigin::SecondPass;
+    second_pass.priority = luna_core::Priority::Normal;
+    let events = q.submit(second_pass).collect().await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(JobEvent::Failed(JobError::QuotaExhausted { .. }))
+        ),
+        "{events:?}"
+    );
+
+    let events = q.submit(translate_job()).collect().await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(JobEvent::Finished(result))
+                if matches!(&result.payload, ResultPayload::Text(text) if text == "from local")
+        ),
+        "{events:?}"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        q.compute_policy().quota_refused(),
+    )
+    .await
+    .expect("应叫醒去重取额度的那一方");
+
+    let q = queue_with(vec![refused()], 2);
+    let events = q.submit(translate_job()).collect().await;
+    assert!(matches!(
+        events.last(),
+        Some(JobEvent::Failed(JobError::QuotaExhausted { .. }))
+    ));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -519,6 +573,76 @@ async fn failover_matrix_only_switches_unreachable_routes_before_visible_output(
             assert!(matches!(events.last(), Some(JobEvent::Failed(actual)) if actual == &error));
         }
     }
+}
+
+/// 引擎因内存没收下这个模型时，先去本机的任务改由云端做，执行记录写明换过边；
+/// 「本机」档不因此外发。前一件报完终态，后一件就不再算本机有活（ADR-193 ⑤）。
+#[tokio::test]
+async fn a_local_first_task_the_engine_refuses_goes_to_the_cloud() {
+    let refused = JobError::ModelMissing {
+        model: luna_core::ModelId::from("chat"),
+        hint: String::new(),
+    };
+    let registry = |local: MockScript| {
+        let reg = ProviderRegistry::new();
+        for (id, location, script) in [
+            ("local", ProviderLocation::LocalService, local),
+            (
+                "cloud",
+                ProviderLocation::Cloud,
+                MockScript::TextResult("cloud".into()),
+            ),
+        ] {
+            reg.register(translate_provider_at(id, location, script));
+        }
+        Arc::new(reg)
+    };
+    let quick = || {
+        let mut job = translate_job();
+        job.origin = JobOrigin::PopupTranslate;
+        job
+    };
+    let capacity = AdmissionCapacity {
+        compute: 2,
+        session: 2,
+        speak: luna_jobqueue::SPEAK_SESSION_LIMIT,
+    };
+    let sink = Arc::new(CapturingUsageSink::default());
+    let q = JobQueue::with_usage_sink(
+        registry(MockScript::Fail(refused.clone())),
+        capacity,
+        sink.clone(),
+    );
+    let events = q.submit(quick()).collect().await;
+    assert!(matches!(events.last(), Some(JobEvent::Finished(_))));
+    let record = sink.records.lock().unwrap()[0].clone();
+    assert_eq!(record.provider_id.as_str(), "cloud");
+    assert_eq!(record.route_reason, Some(luna_core::RouteReason::Fallback));
+
+    q.compute_policy()
+        .update(|p| p.mode = luna_core::ComputeMode::Local);
+    let events = q.submit(quick()).collect().await;
+    assert!(matches!(events.last(), Some(JobEvent::Failed(e)) if e == &refused));
+
+    let sink = Arc::new(CapturingUsageSink::default());
+    let q = JobQueue::with_usage_sink(
+        registry(MockScript::TextResult("local".into())),
+        capacity,
+        sink.clone(),
+    );
+    for _ in 0..20 {
+        let mut handle = q.submit(quick());
+        while !matches!(
+            handle.recv().await,
+            Some(JobEvent::Finished(_) | JobEvent::Failed(_)) | None
+        ) {}
+    }
+    assert!(sink
+        .records
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| r.provider_id.as_str() == "local" && r.route_reason.is_none()));
 }
 
 #[tokio::test]

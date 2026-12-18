@@ -410,6 +410,9 @@ struct JobRequestBody<'a> {
     /// **恒发，且服务端无 `serde(default)`**：可选字段会把「调用方没想清楚」静默
     /// 变成「按批量跑」，表现是实时字幕莫名其妙变慢而没有任何东西报错。
     service_class: &'a str,
+    /// 任务类（协议 26，ADR-193 ④）：只供费用按类拆分，不参与选路与计费。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<luna_core::ComputeTask>,
     messages: Vec<WireMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
@@ -608,6 +611,7 @@ impl AIProvider for CloudLlmProvider {
         // 不是提交它的人自报的。`site` 同时是错误映射那侧要用的那一格——两处各推一次的
         // 表现是「请求按实时档发出去、错误却按批量档解释」。
         let service_class = job.service_class();
+        let task = job.routing.task;
         let site = CallSite {
             capability,
             class: service_class,
@@ -657,6 +661,7 @@ impl AIProvider for CloudLlmProvider {
             let body = JobRequestBody {
                 capability: wire_capability(capability),
                 service_class: service_class.as_str(),
+                task,
                 messages: messages
                     .into_iter()
                     .map(|m| WireMessage { role: m.role, content: m.content })
@@ -939,6 +944,7 @@ mod tests {
         let body = JobRequestBody {
             capability: "chat",
             service_class: "realtime",
+            task: Some(luna_core::ComputeTask::Quick),
             messages: vec![WireMessage {
                 role: "user".to_owned(),
                 content: "hello".to_owned(),
@@ -959,6 +965,7 @@ mod tests {
             Some(&serde_json::json!("realtime")),
             "service_class 必须恒发——v5 服务端对缺它的请求回 400"
         );
+        assert_eq!(json.get("task"), Some(&serde_json::json!("quick")));
         assert_eq!(
             json.get("prompt_version"),
             Some(&serde_json::json!(7)),
@@ -973,6 +980,7 @@ mod tests {
         let body = JobRequestBody {
             capability: "translate",
             service_class: "batch",
+            task: None,
             messages: vec![WireMessage {
                 role: "system".to_owned(),
                 content: "SYSTEM TEMPLATE".to_owned(),

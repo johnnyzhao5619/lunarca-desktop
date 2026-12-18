@@ -104,19 +104,23 @@ pub(crate) fn transcription_offer_due(
 /// 服务端转写此刻用不了的原因——算力卡的同意项与转写槽位的下拉共用这一处判定。
 pub(crate) fn transcription_server_blocker(
     location: crate::cloud::ComputeLocation,
-    local_only: bool,
+    local_mode: bool,
     transcribe_offer: crate::ipc::ServerOffer,
 ) -> Option<TranscriptionServerBlocker> {
     // 账户会话是转写这条路的凭据来源（`CloudBearer`）；没有它，勾上也只会拿到
     // `not_logged_in`。判据落在 Rust 是因为「凭据从哪来」是装配知识，不是界面知识。
     if !location.is_server() {
         Some(TranscriptionServerBlocker::NoServer)
-    } else if local_only {
-        Some(TranscriptionServerBlocker::LocalOnlyStrategy)
-    } else if transcribe_offer == crate::ipc::ServerOffer::NotConfigured {
-        Some(TranscriptionServerBlocker::ServerNotConfigured)
+    } else if local_mode {
+        Some(TranscriptionServerBlocker::LocalMode)
     } else {
-        None
+        match transcribe_offer {
+            crate::ipc::ServerOffer::NotConfigured => {
+                Some(TranscriptionServerBlocker::ServerNotConfigured)
+            }
+            crate::ipc::ServerOffer::Exhausted => Some(TranscriptionServerBlocker::QuotaExhausted),
+            crate::ipc::ServerOffer::Serves | crate::ipc::ServerOffer::NotAllowed => None,
+        }
     }
 }
 
@@ -182,17 +186,19 @@ pub enum ComputeRouteReason {
     ServerNotConfigured,
     /// 已登录，但账户所在组织没开放这项能力（配额策略的能力开关，统一登录 R4b），在本机跑。
     ServerNotAllowed,
-    /// 「优先在哪运行」设成了本机优先：服务端在，但这条能力先在本机跑。
-    StrategyLocal,
-    /// 「优先在哪运行」设成了仅本机：外部候选一律不进路由，连着服务端也不外发。
-    StrategyLocalOnly,
-    /// 设成了本机优先，但本机解析不出可用模型，这条能力暂由服务端执行。
-    StrategyLocalUnavailable,
-    /// 「按任务分配」：这一项（短的翻译与措辞、语义索引）先在本机执行（ADR-187）。
+    /// 这一类能力的云端额度用完了，改在本机运行（ADR-193 ③）。
+    QuotaExhausted,
+    /// 运行方式选了「本机」（或「自定义」里这一格选了本机）：连着服务端也不外发。
+    ModeLocal,
+    /// 这一项（短的翻译与措辞、语义索引）按任务表先在本机执行（ADR-187）。
     TaskLocal,
-    /// 「按任务分配」，但本机没有可用模型，这一项暂由服务端执行。
+    /// 同上，但本机没有可用模型，暂由服务端执行。
     TaskLocalUnavailable,
-    /// 「按任务分配」且本机装了嵌入模型，但当前库的语义索引建在服务端，继续由它生成
+    /// 平常先在本机执行，这台电脑过热，暂由服务端执行（ADR-193 ⑤）。
+    DeviceHot,
+    /// 同上，原因是电量低。
+    DeviceLowPower,
+    /// 本机装了嵌入模型，但当前库的语义索引建在服务端，继续由它生成
     /// （换落点 = 全库重建，由用户在知识库页发起，ADR-187 ⑦）。
     IndexOnServer,
 }
@@ -431,24 +437,38 @@ pub(crate) fn remote_asr_available(settings: &Settings) -> bool {
         .unwrap_or(false)
 }
 
-/// 「优先在哪运行」的唯一读点：设置串 → 策略；认不出的值按默认。
+/// 运行方式与「自定义」三格的唯一读点。
 #[must_use]
-pub(crate) fn route_strategy(settings: &Settings) -> luna_provider::RouteStrategy {
-    settings
-        .get_str("ai.route_strategy")
-        .and_then(|value| luna_provider::RouteStrategy::parse(&value))
-        .unwrap_or_default()
+pub(crate) fn compute_choice(
+    settings: &Settings,
+) -> (luna_core::ComputeMode, luna_core::CustomChoices) {
+    use luna_core::{ComputeMode, CustomChoice, CustomChoices};
+    let read = |key: &str| settings.get_str(key).unwrap_or_default();
+    let choice = |key: &str| CustomChoice::parse(&read(key));
+    (
+        ComputeMode::parse(&read("ai.compute_mode")),
+        CustomChoices {
+            quick: choice("ai.compute_custom_quick"),
+            organize: choice("ai.compute_custom_organize"),
+            interactive: choice("ai.compute_custom_interactive"),
+        },
+    )
 }
 
-/// 转写此刻允许交给服务端：同意开着、没开严格本地、策略不是仅本机。
+/// 用户选的运行方式是「本机」：内容一律不外发。
+#[must_use]
+pub(crate) fn local_mode(settings: &Settings) -> bool {
+    compute_choice(settings).0 == luna_core::ComputeMode::Local
+}
+
+/// 转写允许交给服务端：同意开着、没开严格本地、运行方式不是「本机」。额度够不够另问
+/// [`AppState::server_offer`]。
 ///
 /// 三个闸各自独立，判定只在这一处：装配（`device_policy_target`）、就绪判定、候选表与
 /// 算力卡都问它，否则会出现「界面说服务端转写、路由却把那条腿拦掉」。
 #[must_use]
 pub(crate) fn server_transcription_allowed(settings: &Settings) -> bool {
-    remote_asr_available(settings)
-        && !settings.strict_local()
-        && route_strategy(settings) != luna_provider::RouteStrategy::LocalOnly
+    remote_asr_available(settings) && !settings.strict_local() && !local_mode(settings)
 }
 
 /// 默认档 LLM 该打哪个端点（见 [`crate::cloud::ComputeEndpoint`]）。
@@ -496,11 +516,9 @@ pub(crate) fn assignment_readiness(
         if !matches!(slot, "realtime_asr" | "batch_asr") {
             return "incompatible";
         }
-        // 严格本地或「仅本机」与「交给服务端做」直接矛盾。报 `incompatible` 而不是
+        // 严格本地或「本机」档与「交给服务端做」直接矛盾。报 `incompatible` 而不是
         // 悄悄按本地跑：后者会让设置页一直显示「服务端转写」，而设备上从来没走过那条路。
-        if settings.strict_local()
-            || route_strategy(settings) == luna_provider::RouteStrategy::LocalOnly
-        {
+        if settings.strict_local() || local_mode(settings) {
             return "incompatible";
         }
         // 服务端目标不查本地模型库——那里当然没有它。
@@ -758,11 +776,38 @@ pub struct ComputeStatusDto {
     /// 第一次录音时的面板读的是这同一个布尔，应答走 `compute_resolve_transcription_offer`。
     /// 同意本身不变（ADR-038 ④）：不答 = 没同意 = 音频不外发。
     pub transcription_offer: bool,
-    /// 「优先在哪运行」设成了仅本机：连着服务端也不外发。卡头据此换说法。
-    pub outbound_blocked_by_strategy: bool,
+    /// 运行方式此刻实际生效的档（`local` / `auto` / `cloud` / `custom`）：套餐没开「云端」时与
+    /// 设置里存的那个可以不同。
+    pub mode: String,
+    /// 「云端」「自定义」两档能不能选。
+    pub cloud_modes: CloudModesAvailability,
+    /// 云端额度用完的那几类；空 = 都还能用。
+    pub exhausted: Vec<ComputeExhaustedDto>,
     /// 连着的服务端一个上游都没登记（ADR-041 ①）：卡头如实说「尚未配置算力，在本机运行」，
     /// 而不是「请求发往服务端」。
     pub server_setup_incomplete: bool,
+}
+
+/// 「云端」「自定义」两档此刻能不能选（ADR-193 ①）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudModesAvailability {
+    Available,
+    /// 没连服务端（未登录 / 严格本地）。
+    NoServer,
+    /// 套餐没开。
+    NotInPlan,
+}
+
+/// 一类能力的云端额度用完了：为什么、什么时候自己恢复。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ComputeExhaustedDto {
+    /// `text` / `transcription`。
+    pub group: String,
+    /// `quota` / `spend_cap` / `free_quota_withheld`。
+    pub reason: String,
+    /// RFC 3339；`None` = 不会自己恢复。
+    pub resets_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -778,10 +823,12 @@ pub enum ChatRouteKind {
 pub enum TranscriptionServerBlocker {
     /// 没有服务端可言（未登录 / 严格本地）。
     NoServer,
-    /// 「优先在哪运行」设成了仅本机。
-    LocalOnlyStrategy,
+    /// 运行方式选了「本机」。
+    LocalMode,
     /// 这台服务端没给转写配上游（ADR-041 ①）。
     ServerNotConfigured,
+    /// 云端转写额度用完（ADR-193 ③）。
+    QuotaExhausted,
 }
 
 /// 此刻**对话能力**的真实算力落点。端点只说明连接到了哪里，不能覆盖显式指向本机模型的
@@ -792,7 +839,14 @@ pub(crate) fn current_chat_compute_location(
 ) -> crate::cloud::ComputeLocation {
     let settings = state.settings_snapshot();
     let availability = crate::cloud::evaluate_for(app);
-    chat_compute_location(&settings, availability, &state.cloud_server())
+    let connected = chat_compute_location(&settings, availability, &state.cloud_server());
+    // 连着服务端、但对话此刻按运行方式或额度在本机跑：窗、就绪提醒与推荐都按本机说。
+    if connected.is_server()
+        && !llm_capability_on_server(app, state, "chat", luna_core::ComputeTask::Interactive)
+    {
+        return crate::cloud::ComputeLocation::OnDevice;
+    }
+    connected
 }
 
 #[must_use]
@@ -829,23 +883,23 @@ pub(crate) fn chat_runs_on_server(
 /// 一项文本生成能力（对话 / 摘要 / 改写…）此刻是不是交给服务端跑——设置页算力卡与任务前预估
 /// （PRD-13-040 ②，`ipc::estimate`）问的同一个问题，判据只此一份。
 ///
-/// 顺序同 Router：端点是服务端且默认档用原生服务；策略「仅本机」拦下；这项任务本机优先且本机
-/// 有腿时留在本机；账户所在组织没开放这项（R4b）时回本机。
-///
-/// `preference` 是这项任务自己的偏好（`ComputePreference::of`，ADR-187 ⑤）：只有「按任务分配」
-/// 读它，其余预设对所有任务一个答案。
+/// 去向问 [`luna_core::ComputePolicy::placement`]，与 Router 同一个函数；这里只补上装配事实：端点是
+/// 不是服务端、默认档用不用原生服务、本机有没有腿、服务端肯不肯跑这一项。
 pub(crate) fn llm_leg_on_server(
     settings: &Settings,
     endpoint: &crate::cloud::ComputeEndpoint,
-    preference: luna_core::ComputePreference,
+    placement: luna_core::Placement,
     local_leg: bool,
     server_serves: bool,
 ) -> bool {
-    let strategy = route_strategy(settings);
+    use luna_core::Placement;
     chat_runs_on_server(settings, endpoint)
-        && strategy != luna_provider::RouteStrategy::LocalOnly
-        && !(strategy.prefers_local(preference) && local_leg)
         && server_serves
+        && match placement {
+            Placement::LocalOnly => false,
+            Placement::LocalFirst => !local_leg,
+            Placement::CloudFirst => true,
+        }
 }
 
 /// 同 [`llm_leg_on_server`]，从运行态取齐输入（门控、端点、本机腿、组织开放清单）。
@@ -856,8 +910,30 @@ pub(crate) fn llm_capability_on_server(
     app: &tauri::AppHandle,
     state: &AppState,
     capability: &str,
-    preference: luna_core::ComputePreference,
+    task: luna_core::ComputeTask,
 ) -> bool {
+    let placement = state
+        .compute_policy(&state.settings_snapshot())
+        .placement(task);
+    llm_legs(app, state, capability, placement).1
+}
+
+/// 这项文本能力此刻本机与服务端都做得了：本机有模型，用户也没把它钉在本机。
+pub(crate) fn local_and_server_both_ready(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    capability: &str,
+) -> bool {
+    llm_legs(app, state, capability, luna_core::Placement::CloudFirst) == (true, true)
+}
+
+/// （本机有没有能做它的模型，按这个去向是不是由服务端做）。
+fn llm_legs(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    capability: &str,
+    placement: luna_core::Placement,
+) -> (bool, bool) {
     let settings = state.settings_snapshot();
     let availability = crate::cloud::evaluate_for(app);
     let server = state.cloud_server();
@@ -867,20 +943,33 @@ pub(crate) fn llm_capability_on_server(
         || (capability == "translate"
             && crate::ipc::short_task_translator(&settings, &installed, availability, &server)
                 .is_some());
-    llm_leg_on_server(
+    let on_server = llm_leg_on_server(
         &settings,
         &endpoint,
-        preference,
+        placement,
         local_leg,
         state.server_serves(capability),
-    )
+    );
+    (local_leg, on_server)
+}
+
+/// 算力的去向可能变了（额度状态、本机忙不忙）：算力卡与状态栏据此重取。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[tauri_specta(event_name = "compute://changed")]
+pub struct ComputeStatusChanged {}
+
+pub(crate) fn emit_compute_status_changed(app: &tauri::AppHandle) {
+    use tauri_specta::Event as _;
+    let _ = ComputeStatusChanged {}.emit(app);
 }
 
 /// 算力卡上「翻译与措辞（短文本）」那一格的能力名（ADR-187 ⑤）。
 const SHORT_TEXT_ROUTE: &str = "short_text";
 
+#[allow(clippy::too_many_arguments)]
 fn compute_route(
     settings: &Settings,
+    policy: &luna_core::ComputePolicy,
     endpoint: &crate::cloud::ComputeEndpoint,
     capability: &str,
     slot: &str,
@@ -889,38 +978,55 @@ fn compute_route(
     offer: crate::ipc::ServerOffer,
 ) -> ComputeRouteDto {
     use crate::ipc::ServerOffer;
-    use luna_provider::RouteStrategy;
+    use luna_core::{ComputeMode, ComputeTask, Placement, RouteReason};
     // 转写另需 ADR-038 的单独同意，那由 `on_server` 回答；这里只问端点是不是服务端、
     // 以及服务端肯不肯跑这项能力（部署配没配上游 ADR-041 ①、组织开没开放 R4b）。
     let server_can_serve = endpoint.is_server() && offer == ServerOffer::Serves;
-    let strategy = route_strategy(settings);
     let explicit = configured_assignment(settings, slot);
-    let by_task = strategy == RouteStrategy::ByTask;
-    // 这一格的任务在当前预设下是不是先去本机。短文本那一格只在「按任务分配」下出现。
-    let prefers_local = match capability {
-        "chat" => strategy.prefers_local(luna_core::ComputePreference::CloudFirst),
-        SHORT_TEXT_ROUTE => strategy.prefers_local(luna_core::ComputePreference::LocalFirst),
-        // 向量只在「按任务分配」下默认本机（ADR-187 ⑦）；其余预设不改它的落点。
-        "embedding" => by_task,
-        _ => false,
+    let placement = match capability {
+        "chat" => policy.placement(ComputeTask::Interactive),
+        SHORT_TEXT_ROUTE => policy.placement(ComputeTask::Quick),
+        // 向量默认本机（ADR-187 ⑦），只有「云端」把它也交出去。
+        "embedding" => match policy.effective_mode() {
+            ComputeMode::Local => Placement::LocalOnly,
+            ComputeMode::Cloud => Placement::CloudFirst,
+            ComputeMode::Auto | ComputeMode::Custom => Placement::LocalFirst,
+        },
+        _ if policy.mode == ComputeMode::Local => Placement::LocalOnly,
+        _ => Placement::CloudFirst,
     };
-    // 顺序即优先级，与 Router 一致：隐私闸 > 显式分配 > 路由策略 > 转写同意 > 连上即用。
-    // 策略驱动文本生成；嵌入同一时刻只装一个 Provider（只在「按任务分配」下默认本机），
-    // 转写由同意决定；仅本机则全部拦下。
+    let kept_local = placement == Placement::LocalOnly;
+    // 因本机忙改走了服务端，平常仍是先在本机。
+    let strained = match capability {
+        "chat" => policy.diverted(ComputeTask::Interactive),
+        SHORT_TEXT_ROUTE => policy.diverted(ComputeTask::Quick),
+        _ => None,
+    }
+    .filter(|reason| *reason != RouteReason::QuotaExhausted);
+    let prefers_local = placement == Placement::LocalFirst || strained.is_some();
+    // 顺序即优先级，与 Router 一致：隐私闸 > 额度 > 显式分配 > 运行方式 > 转写同意 > 连上即用。
     let reason = if settings.strict_local() {
         ComputeRouteReason::StrictLocal
     } else if endpoint.is_server() && offer == ServerOffer::NotConfigured {
         ComputeRouteReason::ServerNotConfigured
     } else if endpoint.is_server() && offer == ServerOffer::NotAllowed {
         ComputeRouteReason::ServerNotAllowed
+    } else if endpoint.is_server()
+        && offer == ServerOffer::Exhausted
+        && explicit.is_none()
+        && policy.mode != ComputeMode::Local
+    {
+        ComputeRouteReason::QuotaExhausted
     } else if on_server {
         if explicit.is_some() {
             ComputeRouteReason::ExplicitServer
         } else if prefers_local && !local_leg {
-            if by_task {
-                ComputeRouteReason::TaskLocalUnavailable
+            ComputeRouteReason::TaskLocalUnavailable
+        } else if let Some(reason) = strained {
+            if reason == RouteReason::Heat {
+                ComputeRouteReason::DeviceHot
             } else {
-                ComputeRouteReason::StrategyLocalUnavailable
+                ComputeRouteReason::DeviceLowPower
             }
         } else if prefers_local && capability == "embedding" {
             // 本机有模型却仍在服务端：只剩「这个库的索引建在服务端」这一种。
@@ -930,14 +1036,10 @@ fn compute_route(
         }
     } else if explicit.is_some() {
         ComputeRouteReason::ExplicitDevice
-    } else if strategy == RouteStrategy::LocalOnly && server_can_serve {
-        ComputeRouteReason::StrategyLocalOnly
+    } else if kept_local && endpoint.is_server() {
+        ComputeRouteReason::ModeLocal
     } else if prefers_local && server_can_serve {
-        if by_task {
-            ComputeRouteReason::TaskLocal
-        } else {
-            ComputeRouteReason::StrategyLocal
-        }
+        ComputeRouteReason::TaskLocal
     } else if capability == "transcription" && server_can_serve {
         // 转写没上服务端、又没有显式本机选择，唯一的原因就是那次同意还没给。
         ComputeRouteReason::NeedsConsent
@@ -957,9 +1059,7 @@ fn compute_route(
         },
         reason,
         setting_key: format!("ai.assignment.{slot}"),
-        can_use_server: server_can_serve
-            && !settings.strict_local()
-            && strategy != RouteStrategy::LocalOnly,
+        can_use_server: server_can_serve && !settings.strict_local() && !kept_local,
     }
 }
 
@@ -1020,7 +1120,7 @@ fn local_embedding_candidate(
     // 嵌入不参与自动换腿。本机事实有两种：用户显式钉在本机，或者根本没有服务端
     // 于是按设备策略在本机跑。有原生服务端而没显式选时，空配置由
     // 服务端 profile 接管——不能因为设备策略能给出 bge-m3 就把它说成「本机已配置」。
-    // `task_local`：「按任务分配」把向量落在了本机（ADR-187 ⑦），那时本机模型就是执行者。
+    // `task_local`：向量默认落在本机（ADR-187 ⑦），那时本机模型就是执行者。
     let explicit_target = configured_assignment(settings, "default_embedding");
     let is_explicit_local = explicit_target
         .as_deref()
@@ -1074,8 +1174,10 @@ pub(crate) fn compute_status(
     // 门控与状态共用同一套判据——各算一遍必然有一天两处说不一样的话。
     let availability = crate::cloud::evaluate_for(&app);
     let endpoint = compute_endpoint_source(availability, &state.cloud_server());
-    let strategy = route_strategy(&settings);
-    let local_only = strategy == luna_provider::RouteStrategy::LocalOnly;
+    let mut policy = state.compute_policy(&settings);
+    // 「前面还有一件」转眼就过，不写进一张取一次就停在那里的卡片。
+    policy.busy = policy.strained();
+    let local_only = policy.mode == luna_core::ComputeMode::Local;
     // 本机对话腿存不存在，与 `register_llm_provider` 同一判据：有效分配解析得出本机对话目标。
     // 有这条腿时本机优先的策略才改得了去向；没有它，Router 手里只有服务端那一个候选。
     let local_chat_leg =
@@ -1090,19 +1192,19 @@ pub(crate) fn compute_status(
     let chat_on_server = llm_leg_on_server(
         &settings,
         &endpoint,
-        luna_core::ComputePreference::CloudFirst,
+        policy.placement(luna_core::ComputeTask::Interactive),
         local_chat_leg,
         serves_chat,
     );
     // 与装配同一个判据（`embedding_uses_server`）：它已含组织开放清单与库的索引身份。
     let embedding_assembled_on_server =
         crate::ipc::embed::embedding_uses_server(&state, &settings, &endpoint);
-    let embedding_on_server = embedding_assembled_on_server && !local_only;
+    let embedding_on_server = embedding_assembled_on_server
+        && !local_only
+        && embed_offer == crate::ipc::ServerOffer::Serves;
     let local_embed_leg = crate::ipc::embed::local_embedding_installed(&state);
-    // 连着服务端、没人显式选过，而向量按任务分配落在本机：本机那个模型就是此刻的执行者。
-    let embedding_task_local = strategy == luna_provider::RouteStrategy::ByTask
-        && local_embed_leg
-        && !embedding_assembled_on_server;
+    // 连着服务端、没人显式选过，而向量落在本机：本机那个模型就是此刻的执行者。
+    let embedding_task_local = local_embed_leg && !embedding_assembled_on_server;
     let location = crate::cloud::compute_location(availability, &endpoint);
     // 兜底模型问的是「装配**会**用哪一个」，不是「此刻装了哪一个」——故直接问装配
     // 的输入（`desired_stream_asr_shape`，纯函数），而不是问已装的 Provider。ASR 是懒加载
@@ -1140,6 +1242,7 @@ pub(crate) fn compute_status(
         location.is_server() && server_transcription_allowed(&settings) && serves_transcribe;
     let chat_route = compute_route(
         &settings,
+        &policy,
         &endpoint,
         "chat",
         "default_llm",
@@ -1148,9 +1251,10 @@ pub(crate) fn compute_status(
         chat_offer,
     );
     let mut routes = vec![chat_route];
-    // 「按任务分配」把文本生成分成两格（ADR-187 ⑤）：短的翻译与措辞单列。只在它与对话那一格
-    // 可能不同处时出现——没连服务端、严格本地、或默认对话档被显式钉住时，两格是同一句话。
-    if strategy == luna_provider::RouteStrategy::ByTask
+    // 短的翻译与措辞单列（ADR-187 ⑤）：只在它与对话那一格去向不同、或本机缺它要的模型时出现。
+    // 没连服务端、严格本地、或默认对话档被显式钉住时，两格是同一句话。
+    if policy.placement_at_rest(luna_core::ComputeTask::Quick)
+        != policy.placement_at_rest(luna_core::ComputeTask::Interactive)
         && endpoint.is_server()
         && !settings.strict_local()
         && configured_assignment(&settings, "default_llm").is_none()
@@ -1166,13 +1270,14 @@ pub(crate) fn compute_status(
             .is_some();
         routes.push(compute_route(
             &settings,
+            &policy,
             &endpoint,
             SHORT_TEXT_ROUTE,
             "default_llm",
             llm_leg_on_server(
                 &settings,
                 &endpoint,
-                luna_core::ComputePreference::LocalFirst,
+                policy.placement(luna_core::ComputeTask::Quick),
                 short_leg,
                 translate_offer == crate::ipc::ServerOffer::Serves,
             ),
@@ -1183,6 +1288,7 @@ pub(crate) fn compute_status(
     routes.extend([
         compute_route(
             &settings,
+            &policy,
             &endpoint,
             "embedding",
             "default_embedding",
@@ -1192,6 +1298,7 @@ pub(crate) fn compute_status(
         ),
         compute_route(
             &settings,
+            &policy,
             &endpoint,
             "transcription",
             "realtime_asr",
@@ -1249,9 +1356,42 @@ pub(crate) fn compute_status(
         },
         transcription_server_blocker: transcription_blocker,
         transcription_offer,
-        outbound_blocked_by_strategy: local_only,
+        mode: policy.effective_mode().as_str().to_owned(),
+        cloud_modes: if !endpoint.is_server() {
+            CloudModesAvailability::NoServer
+        } else if policy.account.cloud_modes == Some(false) {
+            CloudModesAvailability::NotInPlan
+        } else {
+            CloudModesAvailability::Available
+        },
+        exhausted: exhausted_groups(&crate::cloud::compute_facts(&app)),
         server_setup_incomplete: location.is_server() && state.server_setup_incomplete(),
     })
+}
+
+fn exhausted_groups(facts: &luna_cloud::usage::ComputeFacts) -> Vec<ComputeExhaustedDto> {
+    [
+        ("text", facts.account.text_exhausted, &facts.text_resets_at),
+        (
+            "transcription",
+            facts.account.transcription_exhausted,
+            &facts.transcription_resets_at,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(group, reason, resets_at)| {
+        let reason = match reason? {
+            luna_core::ExhaustedReason::Quota => "quota",
+            luna_core::ExhaustedReason::SpendCap => "spend_cap",
+            luna_core::ExhaustedReason::FreeQuotaWithheld => "free_quota_withheld",
+        };
+        Some(ComputeExhaustedDto {
+            group: group.to_owned(),
+            reason: reason.to_owned(),
+            resets_at: resets_at.clone(),
+        })
+    })
+    .collect()
 }
 
 /// 「试跑一次」的结果（ADR-126 第 8 条）。
@@ -1413,7 +1553,7 @@ pub(crate) async fn model_management_snapshot(
     let gate = asr_server_gate(
         transcription_server_blocker(
             crate::cloud::compute_location(availability, &target),
-            route_strategy(&settings) == luna_provider::RouteStrategy::LocalOnly,
+            local_mode(&settings),
             state.server_offer("transcribe"),
         ),
         &settings,
@@ -1425,9 +1565,12 @@ pub(crate) async fn model_management_snapshot(
     }
     let mut models = store.list_with_assignments(&assignment_slots_by_target(&assignments));
     let location = current_chat_compute_location(&app, &state);
-    let hardware = tokio::task::spawn_blocking(move || crate::hardware::probe(location))
-        .await
-        .map_err(|error| format!("设备能力探测任务失败：{error}"))?;
+    let second_pass = state.second_pass_models();
+    let hardware = tokio::task::spawn_blocking(move || {
+        crate::hardware::probe(location, second_pass.as_deref())
+    })
+    .await
+    .map_err(|error| format!("设备能力探测任务失败：{error}"))?;
     // 每种落点都有本机 LLM 主力或最小兜底推荐；推荐清单不再用 `None` 隐藏云端用户的
     // 本地备用模型。
     let recommended = [
@@ -3602,138 +3745,134 @@ mod install_orchestration_tests {
         );
     }
 
-    /// 「优先在哪运行」必须进入执行位置的判定链（ADR-126 ①）。
-    ///
-    /// 此前 `compute_route` 只看隐私档、显式分配与端点，而 `ai.route_strategy` 真的改变
-    /// 去向（`Router` 按它排序、仅本机过滤外部候选）——用户调成「仅本机」，卡片仍写
-    /// 「服务端托管」，而那是隐私相关的方向。顺序在这里逐档钉住。
-    /// 按任务分配（ADR-187 ⑤）：同一份设置下，对话在服务端、短文本在本机；本机没有腿时短文本
-    /// 暂由服务端执行并如实说明。判据与 Router 读同一个 `prefers_local`。
+    fn policy_of(settings: &Settings) -> luna_core::ComputePolicy {
+        let (mode, custom) = compute_choice(settings);
+        luna_core::ComputePolicy {
+            mode,
+            custom,
+            ..Default::default()
+        }
+    }
+
+    /// 自动（ADR-187 ⑤、ADR-193 ④）：同一份设置下，对话在服务端、短文本在本机；本机没有腿时短文本
+    /// 暂由服务端执行并如实说明。去向与 Router 读同一个 `ComputePolicy::placement`。
     #[test]
-    fn by_task_splits_text_routes_by_the_tasks_own_preference() {
-        use luna_core::ComputePreference::{CloudFirst, LocalFirst};
+    fn auto_mode_splits_text_routes_by_task() {
+        use luna_core::ComputeTask::{Interactive, Quick};
 
         let server = crate::cloud::ComputeEndpoint::OfficialCloud("https://api.example".to_owned());
         let settings = Settings::with_defaults();
-        assert_eq!(
-            route_strategy(&settings),
-            luna_provider::RouteStrategy::ByTask,
-            "默认预设"
-        );
-        let on_server = |preference, local_leg| {
-            llm_leg_on_server(&settings, &server, preference, local_leg, true)
+        let policy = policy_of(&settings);
+        assert_eq!(policy.mode, luna_core::ComputeMode::Auto, "默认档");
+        let on_server = |task, local_leg| {
+            llm_leg_on_server(&settings, &server, policy.placement(task), local_leg, true)
         };
-        assert!(on_server(CloudFirst, true), "对话：云端优先");
-        assert!(!on_server(LocalFirst, true), "短文本：本机有腿就在本机");
-        assert!(on_server(LocalFirst, false), "短文本：本机没有腿");
+        assert!(on_server(Interactive, true), "对话：云端优先");
+        assert!(!on_server(Quick, true), "短文本：本机有腿就在本机");
+        assert!(on_server(Quick, false), "短文本：本机没有腿");
 
-        let route = |capability, on_server, local_leg| {
+        let route = |capability, slot, on_server, local_leg| {
             compute_route(
                 &settings,
+                &policy,
                 &server,
                 capability,
-                "default_llm",
+                slot,
                 on_server,
                 local_leg,
                 crate::ipc::ServerOffer::Serves,
             )
             .reason
         };
-        assert_eq!(route("chat", true, true), ComputeRouteReason::ServerDefault);
+        let text = |capability, on_server, local_leg| {
+            route(capability, "default_llm", on_server, local_leg)
+        };
+        assert_eq!(text("chat", true, true), ComputeRouteReason::ServerDefault);
         assert_eq!(
-            route(SHORT_TEXT_ROUTE, false, true),
+            text(SHORT_TEXT_ROUTE, false, true),
             ComputeRouteReason::TaskLocal
         );
         assert_eq!(
-            route(SHORT_TEXT_ROUTE, true, false),
+            text(SHORT_TEXT_ROUTE, true, false),
             ComputeRouteReason::TaskLocalUnavailable
         );
 
-        // 向量（ADR-187 ⑦）：本机有模型 → 本机；没有 → 服务端并说明；有模型而库的索引建在
-        // 服务端 → 继续服务端，理由指向知识库页的重建入口。
-        let embedding = |on_server, local_leg| {
+        // 电脑过热：短文本改在服务端并说明原因；本来就在服务端的对话不变（ADR-193 ⑤）。
+        let hot = luna_core::ComputePolicy {
+            busy: Some(luna_core::RouteReason::Heat),
+            ..policy.clone()
+        };
+        let hot_route = |capability, local_leg| {
             compute_route(
                 &settings,
+                &hot,
                 &server,
-                "embedding",
-                "default_embedding",
-                on_server,
+                capability,
+                "default_llm",
+                true,
                 local_leg,
                 crate::ipc::ServerOffer::Serves,
             )
             .reason
         };
-        assert_eq!(embedding(false, true), ComputeRouteReason::TaskLocal);
+        assert_eq!(
+            hot_route(SHORT_TEXT_ROUTE, true),
+            ComputeRouteReason::DeviceHot
+        );
+        assert_eq!(
+            hot_route(SHORT_TEXT_ROUTE, false),
+            ComputeRouteReason::TaskLocalUnavailable
+        );
+        assert_eq!(hot_route("chat", true), ComputeRouteReason::ServerDefault);
 
-        // 转写的询问前置（ADR-187 ⑤）：能用、没同意、这台没问过才问；任何一条不成立都不问。
-        let serves = crate::ipc::ServerOffer::Serves;
-        assert!(transcription_offer_due(None, serves, false, "a", ""));
-        assert!(
-            transcription_offer_due(None, serves, false, "b", "a"),
-            "换了服务端再问一次"
-        );
-        assert!(
-            !transcription_offer_due(None, serves, true, "a", ""),
-            "已同意"
-        );
-        assert!(
-            !transcription_offer_due(None, serves, false, "a", "a"),
-            "问过了"
-        );
-        assert!(
-            !transcription_offer_due(None, serves, false, "", ""),
-            "没连服务端"
-        );
-        assert!(!transcription_offer_due(
-            None,
-            crate::ipc::ServerOffer::NotAllowed,
-            false,
-            "a",
-            ""
-        ));
-        assert!(!transcription_offer_due(
-            Some(TranscriptionServerBlocker::LocalOnlyStrategy),
-            serves,
-            false,
-            "a",
-            ""
-        ));
+        // 向量（ADR-187 ⑦）：本机有模型 → 本机；没有 → 服务端并说明；有模型而库的索引建在
+        // 服务端 → 继续服务端，理由指向知识库页的重建入口。
+        let embedding =
+            |on_server, local_leg| route("embedding", "default_embedding", on_server, local_leg);
+        assert_eq!(embedding(false, true), ComputeRouteReason::TaskLocal);
         assert_eq!(
             embedding(true, false),
             ComputeRouteReason::TaskLocalUnavailable
         );
         assert_eq!(embedding(true, true), ComputeRouteReason::IndexOnServer);
-        let mut cloud_first = Settings::with_defaults();
-        cloud_first.set("ai.route_strategy", "cloud_first");
-        assert_eq!(
-            compute_route(
-                &cloud_first,
-                &server,
-                "embedding",
-                "default_embedding",
-                true,
-                true,
-                crate::ipc::ServerOffer::Serves,
-            )
-            .reason,
-            ComputeRouteReason::ServerDefault,
-            "其余预设不改向量的落点"
-        );
     }
 
+    /// 转写的询问前置（ADR-187 ⑤）：能用、没同意、这台没问过才问；任何一条不成立都不问。
     #[test]
-    fn route_strategy_enters_the_reason_chain_in_router_order() {
-        use luna_provider::RouteStrategy;
+    fn the_transcription_question_is_asked_once_per_server() {
+        use crate::ipc::ServerOffer;
+        let due = |blocker, offer, consented, server, asked| {
+            transcription_offer_due(blocker, offer, consented, server, asked)
+        };
+        let serves = ServerOffer::Serves;
+        assert!(due(None, serves, false, "a", ""));
+        assert!(due(None, serves, false, "b", "a"), "换了服务端再问一次");
+        assert!(!due(None, serves, true, "a", ""), "已同意");
+        assert!(!due(None, serves, false, "a", "a"), "问过了");
+        assert!(!due(None, serves, false, "", ""), "没连服务端");
+        assert!(!due(None, ServerOffer::NotAllowed, false, "a", ""));
+        assert!(!due(
+            Some(TranscriptionServerBlocker::LocalMode),
+            serves,
+            false,
+            "a",
+            ""
+        ));
+    }
 
+    /// 运行方式进入执行位置的判定链，顺序与 Router 一致（ADR-126 ①、ADR-193）。
+    #[test]
+    fn the_mode_enters_the_reason_chain_in_router_order() {
         let server = crate::cloud::ComputeEndpoint::OfficialCloud("https://api.example".to_owned());
-        let with_strategy = |value: &str| {
+        let with_mode = |value: &str| {
             let mut settings = Settings::with_defaults();
-            settings.set("ai.route_strategy", value);
+            settings.set("ai.compute_mode", value);
             settings
         };
         let chat = |settings: &Settings, on_server: bool, local_leg: bool| {
             compute_route(
                 settings,
+                &policy_of(settings),
                 &server,
                 "chat",
                 "default_llm",
@@ -3743,37 +3882,37 @@ mod install_orchestration_tests {
             )
         };
 
-        // 默认档：连上即用，理由是「连上服务端」而不是任何策略。
-        let cloud_first = with_strategy("cloud_first");
-        assert_eq!(route_strategy(&cloud_first), RouteStrategy::CloudFirst);
+        // 云端：连上即用；向量也交出去。
+        let cloud = with_mode("cloud");
         assert_eq!(
-            chat(&cloud_first, true, true).reason,
+            chat(&cloud, true, true).reason,
+            ComputeRouteReason::ServerDefault
+        );
+        assert_eq!(
+            compute_route(
+                &cloud,
+                &policy_of(&cloud),
+                &server,
+                "embedding",
+                "default_embedding",
+                true,
+                true,
+                crate::ipc::ServerOffer::Serves,
+            )
+            .reason,
             ComputeRouteReason::ServerDefault
         );
 
-        // 本机优先且本机腿在：在本机跑，理由说的是那个策略。
-        let local_first = with_strategy("local_first");
-        let local = chat(&local_first, false, true);
-        assert_eq!(local.reason, ComputeRouteReason::StrategyLocal);
-        assert_eq!(local.location, ModelExecutionLocation::Device);
-        assert!(local.can_use_server, "本机优先仍然可以改回服务端");
-
-        // 本机优先但本机解析不出模型：如实说「暂由服务端执行」，不假装是默认行为——
-        // 否则用户看到的是一句与他的设定相反、又没有原因的话。
-        assert_eq!(
-            chat(&local_first, true, false).reason,
-            ComputeRouteReason::StrategyLocalUnavailable
-        );
-
-        // 仅本机：三条能力都不外发，且「更改」入口不该出现（`can_use_server` 为假）。
-        let local_only = with_strategy("local_only");
+        // 本机：三条能力都不外发，且不给「交给服务端」的出口。
+        let local = with_mode("local");
         for (capability, slot) in [
             ("chat", "default_llm"),
             ("embedding", "default_embedding"),
             ("transcription", "realtime_asr"),
         ] {
             let route = compute_route(
-                &local_only,
+                &local,
+                &policy_of(&local),
                 &server,
                 capability,
                 slot,
@@ -3781,33 +3920,67 @@ mod install_orchestration_tests {
                 true,
                 crate::ipc::ServerOffer::Serves,
             );
-            assert_eq!(
-                route.reason,
-                ComputeRouteReason::StrategyLocalOnly,
-                "{capability} 在仅本机下的理由"
-            );
-            assert!(!route.can_use_server, "{capability} 仅本机下不给外发入口");
+            assert_eq!(route.reason, ComputeRouteReason::ModeLocal, "{capability}");
+            assert!(!route.can_use_server, "{capability} 不给外发入口");
         }
 
-        // 显式分配压过策略（与 `Router::preferred_for` 同序），隐私闸压过一切。
-        let mut pinned = with_strategy("local_only");
+        // 自定义里对话选了本机：只有这一格不外发。
+        let mut custom = with_mode("custom");
+        custom.set("ai.compute_custom_interactive", "local");
+        let route = chat(&custom, false, true);
+        assert_eq!(route.reason, ComputeRouteReason::ModeLocal);
+        assert!(!route.can_use_server);
+
+        // 显式分配压过运行方式（与 `Router::preferred_for` 同序），隐私闸压过一切。
+        let mut pinned = with_mode("local");
         pinned.set("ai.assignment.default_llm", "qwen3.5-0.8b-q8_0-gguf");
         assert_eq!(
             chat(&pinned, false, true).reason,
             ComputeRouteReason::ExplicitDevice
         );
-        let mut strict = with_strategy("local_only");
+        let mut strict = with_mode("local");
         strict.set("privacy.strict_local", true);
         assert_eq!(
             chat(&strict, false, true).reason,
             ComputeRouteReason::StrictLocal
         );
 
-        // 认不出的值退回默认，而不是让一个笔误静默改变去向。
-        let mut typo = Settings::with_defaults();
-        typo.set("ai.route_strategy", "local-only");
-        assert_eq!(route_strategy(&typo), RouteStrategy::default());
-        assert_eq!(RouteStrategy::default(), RouteStrategy::ByTask);
+        // 认不出的值按本机：一个笔误不能让内容开始外发。
+        assert!(local_mode(&with_mode("clouds")));
+    }
+
+    /// 额度用完（ADR-193 ③）：在本机跑并说明是额度；选了「本机」的人看到的仍是自己的选择。
+    #[test]
+    fn an_exhausted_quota_is_named_unless_the_user_already_chose_local() {
+        let server = crate::cloud::ComputeEndpoint::OfficialCloud("https://api.example".to_owned());
+        let reason = |mode: &str| {
+            let mut settings = Settings::with_defaults();
+            settings.set("ai.compute_mode", mode);
+            let mut policy = policy_of(&settings);
+            policy.account.text_exhausted = Some(luna_core::ExhaustedReason::Quota);
+            compute_route(
+                &settings,
+                &policy,
+                &server,
+                "chat",
+                "default_llm",
+                false,
+                true,
+                crate::ipc::ServerOffer::Exhausted,
+            )
+            .reason
+        };
+        assert_eq!(reason("auto"), ComputeRouteReason::QuotaExhausted);
+        assert_eq!(reason("cloud"), ComputeRouteReason::QuotaExhausted);
+        assert_eq!(reason("local"), ComputeRouteReason::ModeLocal);
+        assert_eq!(
+            transcription_server_blocker(
+                crate::cloud::ComputeLocation::OfficialCloud,
+                false,
+                crate::ipc::ServerOffer::Exhausted
+            ),
+            Some(TranscriptionServerBlocker::QuotaExhausted)
+        );
     }
 
     /// 组织没开放的能力（R4b）：服务端在，但这一条在本机跑，理由如实说「组织未开放」——
@@ -3817,6 +3990,7 @@ mod install_orchestration_tests {
         let server = crate::cloud::ComputeEndpoint::LunarcaServer("https://org.example".to_owned());
         let route = compute_route(
             &Settings::with_defaults(),
+            &luna_core::ComputePolicy::default(),
             &server,
             "transcription",
             "realtime_asr",
@@ -3835,6 +4009,7 @@ mod install_orchestration_tests {
         strict.set("privacy.strict_local", true);
         let route = compute_route(
             &strict,
+            &policy_of(&strict),
             &server,
             "chat",
             "default_llm",
@@ -3852,6 +4027,7 @@ mod install_orchestration_tests {
         let server = crate::cloud::ComputeEndpoint::OfficialCloud("https://api.example".to_owned());
         let route = compute_route(
             &Settings::with_defaults(),
+            &luna_core::ComputePolicy::default(),
             &server,
             "chat",
             "default_llm",
@@ -3879,10 +4055,10 @@ mod install_orchestration_tests {
         assert!(!server_transcription_allowed(&strict));
 
         let mut local_only = consented.clone();
-        local_only.set("ai.route_strategy", "local_only");
+        local_only.set("ai.compute_mode", "local");
         assert!(
             !server_transcription_allowed(&local_only),
-            "仅本机下不得把音频交给服务端"
+            "「本机」档不得把音频交给服务端"
         );
         assert_eq!(
             assignment_readiness(
@@ -3893,7 +4069,7 @@ mod install_orchestration_tests {
                 &local_only,
             ),
             "incompatible",
-            "仅本机与服务端转写目标直接矛盾，不能报就绪"
+            "「本机」档与服务端转写目标直接矛盾，不能报就绪"
         );
 
         assert!(

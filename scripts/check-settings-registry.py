@@ -832,7 +832,7 @@ def run_self_test() -> int:
         "surface": "panel",
         "section": "compute",
     }
-    row_row = dict(panel_row, key="ai.route_strategy", surface="row")
+    row_row = dict(panel_row, key="ai.compute_mode", surface="row")
     for name, rows, sources, should_error in [
         (
             "panel key with a hand-rolled checkbox",
@@ -857,7 +857,7 @@ def run_self_test() -> int:
             # 行承载的键不归这条判据：它本来就由 SettingsView 渲染。
             "row key is not this rule's business",
             [panel_row, row_row],
-            {"a.tsx": 'const K = "ai.route_strategy";\n<input type="checkbox" />'},
+            {"a.tsx": 'const K = "ai.compute_mode";\n<input type="checkbox" />'},
             False,
         ),
         (

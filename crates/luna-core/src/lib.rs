@@ -14,6 +14,7 @@ pub mod capability;
 pub mod chapters;
 pub mod chat;
 pub mod committed;
+pub mod compute;
 pub mod cue;
 pub mod distill_template;
 pub mod echo;
@@ -41,6 +42,11 @@ pub use cancel::{TaskCancel, CANCELLED_CODE};
 pub use capability::Capability;
 pub use chat::{ChatMessage, ChatRole, ToolSpec};
 pub use committed::CommittedLedger;
+pub use compute::{
+    is_text_task, AccountCompute, ComputeMode, ComputePolicy, ComputeSide, ComputeTask,
+    CustomChoice, CustomChoices, ExhaustedReason, Placement, RouteReason, TaskPlacement,
+    TaskPlacements, TaskTable,
+};
 pub use cue::{
     is_cjk_dominant, segments_to_cues, subtitle_cps, subtitle_issues, Cue, CueConstraints, CueId,
     SubtitleIssue,
@@ -65,9 +71,9 @@ pub use glossary::{
 };
 pub use ids::{JobId, ModelId, PresetId, ProviderId, SegmentId, StreamId, UploadId};
 pub use job::{
-    AdmissionLane, AudioRef, ComputePreference, EmbeddingPurpose, ImageRef, Job, JobKind,
-    JobOptions, JobOrigin, ModelSlot, PcmBuffer, Priority, QualityTier, RoutingHint, ServiceClass,
-    SummaryStyle, TextRef, WindowInput, SHORT_TEXT_MAX_CHARS,
+    AdmissionLane, AudioRef, EmbeddingPurpose, ImageRef, Job, JobKind, JobOptions, JobOrigin,
+    ModelSlot, PcmBuffer, Priority, QualityTier, RoutingHint, ServiceClass, SummaryStyle, TextRef,
+    WindowInput,
 };
 pub use lang::Lang;
 pub use preset::{builtin_chat_presets, builtin_preset, builtin_presets, PresetKind, PromptPreset};

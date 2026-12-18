@@ -205,6 +205,8 @@ pub struct UsageLedgerDto {
     /// 预付账本恒 `none`：它不重置。**字段恒在**，故消费者不必分辨「没有周期」与
     /// 「周期未知」两种缺失。
     pub period: String,
+    /// 这一期什么时候归零（RFC 3339）；`None` = 不重置，或还没开始计。
+    pub resets_at: Option<String>,
     pub dimensions: Vec<UsageDimensionDto>,
 }
 
@@ -236,6 +238,11 @@ pub const ENTITLEMENT_INFERENCE_CAPABILITIES: &str = "inference.capabilities";
 /// 权益键：同步的单文件上限（字节，与服务端 `cp_domain::entitlement::SYNC_MAX_FILE_BYTES` 一致；
 /// ADR-156 ④）。没有生效策略时为 null。
 pub const ENTITLEMENT_SYNC_MAX_FILE_BYTES: &str = "sync.max_file_bytes";
+
+/// 权益键：套餐开没开「云端」「自定义」两档（ADR-193 ①）。
+const ENTITLEMENT_COMPUTE_CLOUD_MODES: &str = "compute.cloud_modes";
+/// 权益键：「自动」档的任务表（ADR-193 ④）。
+const ENTITLEMENT_COMPUTE_POLICY: &str = "compute.policy";
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LogoutDto {
@@ -494,6 +501,9 @@ pub struct CloudClient {
     /// 上一次取用量时认出的预警轮次（PRD-13-040 ③，纵切 3 C4）。与能力清单同一生命周期：退出 /
     /// 换服务器时清。[`crate::commands::fetch_usage`] 据它判「变没变」并通知装配层按落盘标记发通知。
     usage_alerts: Mutex<Option<Vec<crate::usage::UsageAlertEpisode>>>,
+    /// 这个账户此刻的算力事实（ADR-193）。与能力清单同一生命周期；[`crate::commands`] 的两条取数路径
+    /// 据它判「变没变」并通知装配层改选路。
+    compute: Mutex<crate::usage::ComputeFacts>,
     /// 这台设备的指纹（纵切 3 C5，[`crate::fingerprint`]）：只随建设备会话的登录请求发给登录的那一台。
     fingerprint: FingerprintProvider,
     /// 登录撞上设备上限之后、用户选好移除哪一台之前挂着的状态（[`crate::device_limit`]）。只在内存里；
@@ -547,6 +557,7 @@ impl CloudClient {
             deployment: Mutex::new(None),
             billing_standing: Mutex::new(None),
             usage_alerts: Mutex::new(None),
+            compute: Mutex::default(),
             fingerprint: FingerprintProvider::platform(),
             device_limit: Mutex::new(None),
             session_write: Mutex::new(()),
@@ -715,7 +726,18 @@ impl CloudClient {
             self.set_sync_max_file_bytes(None);
             self.set_billing_standing(None);
             self.set_usage_alerts(None);
+            self.update_compute(|facts| *facts = crate::usage::ComputeFacts::default());
         }
+    }
+
+    /// 这个账户此刻的算力事实；没登录、还没取到时是默认值。
+    #[must_use]
+    pub fn compute_facts(&self) -> crate::usage::ComputeFacts {
+        self.compute.lock().expect("compute mutex poisoned").clone()
+    }
+
+    fn update_compute(&self, change: impl FnOnce(&mut crate::usage::ComputeFacts)) {
+        change(&mut self.compute.lock().expect("compute mutex poisoned"));
     }
 
     fn set_sync_max_file_bytes(&self, value: Option<u64>) {
@@ -1910,6 +1932,7 @@ impl CloudClient {
             .json()
             .await
             .map_err(|err| CloudError::body(&err, &self.config().api_base))?;
+        self.update_compute(|facts| wire.apply_quota(facts));
         let (dto, episodes) = wire.into_parts();
         self.set_usage_alerts(Some(episodes));
         Ok(dto)
@@ -1997,6 +2020,19 @@ impl CloudClient {
                 .find(|e| e.key == ENTITLEMENT_SYNC_MAX_FILE_BYTES)
                 .and_then(|e| e.value.as_u64()),
         );
+        let value_of = |key: &str| {
+            body.entitlements
+                .iter()
+                .find(|e| e.key == key)
+                .map(|e| &e.value)
+        };
+        self.update_compute(|facts| {
+            facts.account.cloud_modes =
+                value_of(ENTITLEMENT_COMPUTE_CLOUD_MODES).and_then(serde_json::Value::as_bool);
+            facts.account.table = value_of(ENTITLEMENT_COMPUTE_POLICY)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+        });
         self.set_billing_standing(Some(body.billing_standing.clone()));
         Ok(EntitlementsDto {
             billing_standing: body.billing_standing,
@@ -3831,7 +3867,10 @@ pub(crate) mod session_scope_tests {
         );
         assert_eq!(plans.subscriptions[0].id, "p-pro");
         assert_eq!(plans.prepaid_packs[0].credits, 600.0);
-        assert_eq!(plans.rules.minimum_billable_units[0].unit, 60.0);
+        assert_eq!(
+            plans.rules.minimum_billable_units[0].unit, 1.0,
+            "60 秒按 1 分钟显示"
+        );
         assert!(
             client.billing_enabled().await.unwrap(),
             "取价目时已记下「卖」，失败卡片不必再问"
@@ -4447,6 +4486,13 @@ pub(crate) mod session_scope_tests {
                 { "key": "devices.max", "value": 2 },
                 { "key": "inference.capabilities", "value": ["chat", "transcribe"] },
                 { "key": "sync.max_file_bytes", "value": 2_147_483_648_u64 },
+                { "key": "compute.cloud_modes", "value": false },
+                { "key": "compute.policy", "value": { "quick_max_chars": 500, "tasks": {
+                    "quick": { "prefer": "cloud", "after_80": "local" },
+                    "second_pass": { "prefer": "cloud", "after_80": "local" },
+                    "tagging": { "prefer": "local", "after_80": "local" },
+                    "interactive": { "prefer": "cloud", "after_80": "cloud" },
+                } } },
             ],
             "lease": "",
             "lease_ttl_secs": 0,
@@ -4483,9 +4529,20 @@ pub(crate) mod session_scope_tests {
             }
         );
         assert_eq!(client.billing_standing(), Some(past_due));
+        let compute = client.compute_facts().account;
+        assert_eq!(compute.cloud_modes, Some(false));
+        assert_eq!(compute.table.quick_max_chars, 500);
+        assert_eq!(
+            compute.table.tasks.tagging.prefer,
+            luna_core::ComputeSide::Local
+        );
 
         client.logout().await.expect("登出");
         assert_eq!(client.billing_standing(), None, "付款处境随账户一起忘掉");
+        assert_eq!(
+            client.compute_facts(),
+            crate::usage::ComputeFacts::default()
+        );
         assert_eq!(
             client.sync_max_file_bytes(),
             None,
@@ -4526,8 +4583,12 @@ pub(crate) mod session_scope_tests {
             .unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![crate::account::AccountChange::BillingStanding],
-            "第一次取到通知一次，同一处境再取不再通知，且不重装"
+            vec![
+                crate::account::AccountChange::BillingStanding,
+                crate::account::AccountChange::Lease,
+                crate::account::AccountChange::Lease,
+            ],
+            "处境第一次取到通知一次，同一处境再取不再通知，且不重装；租约每次都交宿主核对"
         );
 
         // 处境在别处变了（例如上一次取到的是 good）：再取到 frozen 又是一次变化。
@@ -4535,7 +4596,13 @@ pub(crate) mod session_scope_tests {
         crate::commands::fetch_entitlements(&client, &observer)
             .await
             .unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        let standings = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| **c == crate::account::AccountChange::BillingStanding)
+            .count();
+        assert_eq!(standings, 2);
         assert_eq!(client.billing_standing(), Some(BillingStandingDto::Frozen));
     }
 
@@ -4641,7 +4708,7 @@ pub(crate) mod session_scope_tests {
     async fn usage_survives_an_egress_limit_beyond_u32() {
         const FIVE_GIB: f64 = 5_368_709_120.0;
         let (base, server) = serve_json_once(
-            r#"{"ledgers":[{"kind":"subscription","period":"monthly","alert_key":"2026-08-01T00:00:00Z","dimensions":[
+            r#"{"inference":[],"ledgers":[{"kind":"subscription","period":"monthly","alert_key":"2026-08-01T00:00:00Z","dimensions":[
                 {"dimension":"tokens_in","limit":1000000,"used":1881,"alert":"none"},
                 {"dimension":"storage_byte_hours","limit":null,"used":0,"alert":"none"},
                 {"dimension":"egress_bytes","limit":5368709120,"used":1024591,"alert":"none"}]}],
@@ -4695,7 +4762,7 @@ pub(crate) mod session_scope_tests {
     async fn an_unreadable_body_is_not_reported_as_a_network_failure() {
         // 形状对不上：`used` 是字符串。服务端答了 200，只是我们读不懂。
         let (base, server) = serve_json_once(
-            r#"{"ledgers":[{"kind":"subscription","period":"monthly","alert_key":"unstarted",
+            r#"{"inference":[],"ledgers":[{"kind":"subscription","period":"monthly","alert_key":"unstarted",
                 "dimensions":[{"dimension":"tokens_in","limit":1,"used":"很多","alert":"none"}]}],
                 "spend_cap":{"state":"unset","spent_micro_credits":0,"period_key":"2026-10","period_ends_at":"2026-11-01T00:00:00Z"}}"#,
         );
@@ -4726,7 +4793,7 @@ pub(crate) mod session_scope_tests {
     #[tokio::test]
     async fn usage_decodes_both_ledgers_not_just_the_first() {
         let (base, server) = serve_json_once(
-            r#"{"ledgers":[
+            r#"{"inference":[],"ledgers":[
                 {"kind":"subscription","period":"monthly","alert_key":"2026-08-01T00:00:00Z","dimensions":[
                     {"dimension":"tokens_in","limit":1000000,"used":1881,"alert":"none"}]},
                 {"kind":"prepaid","period":"none","alert_key":"500000","dimensions":[
@@ -4766,7 +4833,7 @@ pub(crate) mod session_scope_tests {
     #[tokio::test]
     async fn an_empty_ledger_list_is_a_fact_not_a_failure() {
         let (base, server) = serve_json_once(
-            r#"{"ledgers":[],"spend_cap":{"state":"unset","spent_micro_credits":0,"period_key":"2026-10","period_ends_at":"2026-11-01T00:00:00Z"}}"#,
+            r#"{"inference":[],"ledgers":[],"spend_cap":{"state":"unset","spent_micro_credits":0,"period_key":"2026-10","period_ends_at":"2026-11-01T00:00:00Z"}}"#,
         );
         let client = client_for(&base, Box::new(MemoryStore::new()));
         client.cred_set(KEY_ACCESS, "access").unwrap();
@@ -4833,7 +4900,8 @@ pub(crate) mod session_scope_tests {
         assert_eq!(
             estimate.outcome,
             crate::usage::EstimateOutcomeDto::Insufficient {
-                reason: crate::usage::EstimateShortfallDto::SpendCap
+                reason: crate::usage::EstimateShortfallDto::SpendCap,
+                on_device: false,
             }
         );
     }
@@ -4895,6 +4963,7 @@ pub(crate) mod session_scope_tests {
             UsageLedgerDto {
                 kind: kind.to_owned(),
                 period: "monthly".to_owned(),
+                resets_at: None,
                 dimensions: dims,
             }
         }

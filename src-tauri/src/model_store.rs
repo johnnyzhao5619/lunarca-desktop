@@ -24,10 +24,6 @@ pub const WHISPER_BASE_REMOTE_ID: &str = "whisper-base-ggml";
 pub const WHISPER_SMALL_REMOTE_ID: &str = "whisper-small-ggml";
 /// small 量化档（q5_1，体积约 40%，精度近似）。
 pub const WHISPER_SMALL_Q5_REMOTE_ID: &str = "whisper-small-q5_1-ggml";
-/// 高精度档远程 ASR 权重（多语种 medium）。
-pub const WHISPER_MEDIUM_REMOTE_ID: &str = "whisper-medium-ggml";
-/// 最高精度/最快大模型档（large-v3-turbo，4 解码层裁剪版）。
-pub const WHISPER_LARGE_V3_TURBO_REMOTE_ID: &str = "whisper-large-v3-turbo-ggml";
 /// large-v3-turbo 量化档（q5_0，体积约 35%）。
 pub const WHISPER_LARGE_V3_TURBO_Q5_REMOTE_ID: &str = "whisper-large-v3-turbo-q5_0-ggml";
 pub const LUNA_MANAGED_WEIGHT_FILE: &str = "weights.bin";
@@ -57,15 +53,13 @@ pub enum DeviceTier {
 
 /// 档位 → 推荐 whisper 档（单一来源；首启引导与模型面板共用，PRD-14-010）。
 ///
-/// > 假设：低配 base、标准 small-q5_1（体积约 40% 精度近似）、高配 large-v3-turbo-q5_0
-/// >（理由：量化档以近似精度换显著更小的磁盘/内存占用，正是首启下载场景的最优权衡；
-/// > 非量化档仍可在模型面板自选）。
+/// > 低配用随包 tiny（零下载、跑得动），其余用 small-q5_1（约 190 MB，量化档以近似精度换
+/// > 小得多的磁盘与内存占用）。
 #[must_use]
 pub fn recommended_asr_for_tier(tier: DeviceTier) -> &'static ModelEntry {
     let id = match tier {
-        DeviceTier::Low => WHISPER_BASE_REMOTE_ID,
-        DeviceTier::Standard => WHISPER_SMALL_Q5_REMOTE_ID,
-        DeviceTier::High => WHISPER_LARGE_V3_TURBO_Q5_REMOTE_ID,
+        DeviceTier::Low => BUNDLED_WHISPER_ID,
+        DeviceTier::Standard | DeviceTier::High => WHISPER_SMALL_Q5_REMOTE_ID,
     };
     remote_model_spec(id)
         .expect("推荐档位 id 必须存在于随包目录（luna-model-catalog 的 bundled.json）")
@@ -93,45 +87,48 @@ pub fn recommended_asr_for(
 
 /// 档位 → 推荐的对话模型（随包引擎目录条目 id；单一来源，PRD-14-010/021；ADR-145）。
 ///
-/// Low 0.8B Q8_0、Standard 2B Q8_0、High 4B Q4_K_M（小模型 4-bit 损失大，故两小档取 Q8；
+/// Low 与 Standard 2B Q8_0、High 4B Q4_K_M（小模型 4-bit 损失大，故取 Q8；
 /// 4B 取 Q4_K_M：P0-4 出字快 27%、P0-5 质量不劣）。均为 Apache-2.0（ADR-005）。
 #[must_use]
 pub fn recommended_llm_for_tier(tier: DeviceTier) -> &'static str {
     match tier {
-        DeviceTier::Low => "qwen3.5-0.8b-q8_0-gguf",
-        DeviceTier::Standard => "qwen3.5-2b-q8_0-gguf",
+        DeviceTier::Low | DeviceTier::Standard => "qwen3.5-2b-q8_0-gguf",
         DeviceTier::High => "qwen3.5-4b-q4_k_m-gguf",
     }
 }
 
-/// 档位 → 推荐的专用翻译模型（「翻译与实时档」，ADR-145）：Low 档取 Q4_K_M
-/// （1.13 GB），其余 Q8_0（1.9 GB）。
-#[must_use]
-pub fn recommended_translation_for_tier(tier: DeviceTier) -> &'static str {
-    match tier {
-        DeviceTier::Low => "hy-mt2-1.8b-q4_k_m-gguf",
-        DeviceTier::Standard | DeviceTier::High => "hy-mt2-1.8b-q8_0-gguf",
-    }
-}
+/// 推荐的专用翻译模型（「翻译与实时档」，ADR-145），各档位同一个。
+pub const RECOMMENDED_TRANSLATION: &str = "hy-mt3-1.8b-q4_k_m-gguf";
 
 /// 推荐的嵌入模型（默认嵌入槽的设备策略：bge-m3 Q8_0，ADR-145）。
 pub const RECOMMENDED_EMBED: &str = "bge-m3-q8_0-gguf";
 
 /// 档位 + 算力落点 → 推荐的本机 LLM 标签。
 ///
-/// 服务端是主路由时，本机模型只承担不可达兜底，因此恒推荐目录中的最小档；完全本机时
-/// 才按设备档位推荐主力模型。这个函数只负责尚未安装时的引导；一旦存在已安装清单，
-/// [`device_policy_llm`] 会从中确定性选择最小、能力已确认的 Chat 模型。
+/// 服务端是主路由时，本机模型只承担不可达兜底，因此推荐目录中的最小档；但高配机器改推任务表
+/// 给二次翻译限定的那个（`second_pass`，按先后取目录里有的第一个）——额度用完时录音二次翻译
+/// 只交给它，最小档接不了（ADR-193 ③④）。完全本机时按设备档位推荐主力模型。这个函数只负责
+/// 尚未安装时的引导；一旦存在已安装清单，[`device_policy_llm`] 会从中确定性选择最小、能力已
+/// 确认的 Chat 模型。
 #[must_use]
 pub fn recommended_llm_for(
     tier: DeviceTier,
     location: crate::cloud::ComputeLocation,
-) -> &'static str {
-    if location.is_server() {
-        recommended_llm_for_tier(DeviceTier::Low)
-    } else {
-        recommended_llm_for_tier(tier)
+    second_pass: Option<&[String]>,
+) -> String {
+    if !location.is_server() {
+        return recommended_llm_for_tier(tier).to_owned();
     }
+    second_pass
+        .filter(|_| tier == DeviceTier::High)
+        .and_then(|ids| {
+            ids.iter().find(|id| {
+                remote_model_spec(id)
+                    .is_some_and(|entry| entry.task == luna_model_catalog::Task::Llm)
+            })
+        })
+        .cloned()
+        .unwrap_or_else(|| recommended_llm_for_tier(DeviceTier::Low).to_owned())
 }
 
 /// 设备策略档的本机 LLM：在**已装清单**里挑一个，而不是报一个可能不在机器上的名字。
@@ -157,7 +154,7 @@ pub fn recommended_llm_for(
 /// 默认只承担云端不可达时的可用性兜底，因此恒取**已安装、能力已确认的最小 Chat 模型**。
 /// 设备档位不参与这条默认策略；用户显式选择时仍严格尊重其目标，不在这里暗换。
 ///
-/// 专用翻译模型（Hy-MT2）不参选：它只会翻译，当成对话默认档就会答非所问。
+/// 专用翻译模型（Hy-MT）不参选：它只会翻译，当成对话默认档就会答非所问。
 ///
 /// `None` = 这台机器一个可用的本机对话模型都没有。那时「未配置」是**诚实**的。
 #[must_use]
@@ -370,6 +367,13 @@ fn visible(entry: &ModelEntry) -> bool {
 pub fn engine_build() -> Option<u32> {
     luna_engine::llama::runtime::current()
         .and_then(|rt| rt.build.trim_start_matches('b').parse().ok())
+}
+
+/// 装着、但目录里已撤下的条目：不再提供下载，仍要列得出、用得了、删得掉（PRD-13-035）。
+fn installed_withdrawn_specs(root: &Path) -> impl Iterator<Item = &'static ModelEntry> + '_ {
+    luna_model_catalog::withdrawn()
+        .into_iter()
+        .filter(|entry| visible(entry) && spec_weight_path(root, entry).is_file())
 }
 
 /// 可下载的目录条目（随包档除外——它的下载只用于恢复，不出现在可下载列表里）。
@@ -670,7 +674,7 @@ fn capabilities_for_asset_kind(asset_kind: &str) -> Vec<String> {
 /// 通用对话模型承担的文本能力。
 const GENERAL_LLM_CAPABILITIES: [&str; 4] = ["chat", "translate", "summarize", "refine"];
 
-/// 目录条目声明的能力：专用翻译模型（Hy-MT2）只声明「翻译」——它不是对话模型，进了
+/// 目录条目声明的能力：专用翻译模型（Hy-MT）只声明「翻译」——它不是对话模型，进了
 /// 对话 / 总结的候选就会被用户选上、然后答非所问。
 fn capabilities_for_spec(spec: &ModelEntry) -> Vec<String> {
     if spec.gguf.as_ref().is_some_and(|gguf| gguf.translation_only) {
@@ -694,7 +698,7 @@ impl ModelStore {
             records: vec![ModelRecord::bundled_whisper(&root)],
             root,
         };
-        for spec in remote_model_specs() {
+        for spec in remote_model_specs().chain(installed_withdrawn_specs(&store.root)) {
             store.records.push(ModelRecord::remote(&store.root, spec));
         }
         store.scan_downloaded();
@@ -1049,6 +1053,7 @@ pub fn fallback_asr_weight(root: &Path) -> Option<PathBuf> {
         return Some(bundled);
     }
     remote_model_specs()
+        .chain(installed_withdrawn_specs(root))
         .filter(|spec| spec.task == Task::Asr)
         .filter_map(|spec| {
             let weight = spec_weight_path(root, spec);
@@ -1366,20 +1371,53 @@ mod tests {
         assert_eq!(store.storage_info().installed_count, 0);
     }
 
+    /// 连着服务端时：高配机器推任务表给二次翻译限定的模型（目录里有的第一个），其余推最小档；
+    /// 本机算力不看任务表。
+    #[test]
+    fn server_compute_recommends_the_second_pass_model_on_high_tier_only() {
+        use crate::cloud::ComputeLocation::{OfficialCloud, OnDevice};
+        let small = recommended_llm_for_tier(DeviceTier::Low);
+        let big = "qwen3.5-4b-q4_k_m-gguf".to_owned();
+        let table = [String::from("not-in-catalog"), big.clone()];
+        assert_eq!(
+            recommended_llm_for(DeviceTier::High, OfficialCloud, Some(&table)),
+            big
+        );
+        assert_eq!(
+            recommended_llm_for(DeviceTier::Standard, OfficialCloud, Some(&table)),
+            small
+        );
+        assert_eq!(
+            recommended_llm_for(DeviceTier::High, OfficialCloud, Some(&[])),
+            small
+        );
+        assert_eq!(
+            recommended_llm_for(DeviceTier::High, OfficialCloud, None),
+            small
+        );
+        assert_eq!(
+            recommended_llm_for(DeviceTier::Low, OnDevice, Some(&table)),
+            recommended_llm_for_tier(DeviceTier::Low)
+        );
+    }
+
     #[test]
     fn tier_recommendations_stay_within_catalogs() {
         for tier in [DeviceTier::Low, DeviceTier::Standard, DeviceTier::High] {
             let asr = recommended_asr_for_tier(tier);
             assert_eq!(asr.task, Task::Asr);
-            assert!(remote_model_spec(&asr.id).is_some());
+            assert!(luna_model_catalog::bundled().iter().any(|e| e.id == asr.id));
             // 推荐档必须是随包目录里真实存在、能力对得上的条目——指向退役条目的推荐曾让
             // 翻译首用即模型缺失。
             for (id, capability) in [
                 (recommended_llm_for_tier(tier), "chat"),
-                (recommended_translation_for_tier(tier), "translate"),
+                (RECOMMENDED_TRANSLATION, "translate"),
                 (RECOMMENDED_EMBED, "embed"),
             ] {
-                let entry = luna_model_catalog::find(id).unwrap_or_else(|| panic!("{id} 不在目录"));
+                let entry = luna_model_catalog::bundled()
+                    .iter()
+                    .find(|e| e.id == id)
+                    .unwrap_or_else(|| panic!("{id} 不在随包目录（或已撤下）"));
                 assert!(
                     capabilities_for_spec(entry).iter().any(|c| c == capability),
                     "{id}"
@@ -1464,6 +1502,28 @@ mod tests {
         assert!(!dir.path().join("escape-win.bin").exists());
     }
 
+    /// 目录撤下的模型：装着的照常列出、当兜底、能删；没装的不出现（PRD-13-035）。
+    #[test]
+    fn withdrawn_models_stay_manageable_while_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let id = WHISPER_LARGE_V3_TURBO_Q5_REMOTE_ID;
+        assert!(ModelStore::load(root).entry(id).is_none());
+
+        let weight = luna_managed_weight_path(root, id);
+        std::fs::create_dir_all(weight.parent().unwrap()).unwrap();
+        std::fs::write(&weight, b"w").unwrap();
+        let mut store = ModelStore::load(root);
+        let entry = store.entry(id).unwrap();
+        assert_eq!(entry.status, "installed");
+        assert_eq!(entry.name, luna_model_catalog::find(id).unwrap().name);
+        assert_eq!(fallback_asr_weight(root), Some(weight.clone()));
+
+        store.delete(id).unwrap();
+        assert!(!weight.exists());
+        assert!(ModelStore::load(root).entry(id).is_none());
+    }
+
     #[test]
     fn tts_entries_stay_out_of_generic_model_management() {
         // 语音合成条目只经语音克隆模块按 id 取，通用列表与按 id 查都看不到（ADR-186）。
@@ -1477,15 +1537,14 @@ mod tests {
     fn remote_catalog_covers_speed_to_accuracy_tiers_with_integrity_specs() {
         let ids: Vec<&str> = remote_model_specs().map(|s| s.id.as_str()).collect();
         for id in [
-            WHISPER_BASE_REMOTE_ID,
-            WHISPER_SMALL_REMOTE_ID,
             WHISPER_SMALL_Q5_REMOTE_ID,
-            WHISPER_MEDIUM_REMOTE_ID,
-            WHISPER_LARGE_V3_TURBO_REMOTE_ID,
-            WHISPER_LARGE_V3_TURBO_Q5_REMOTE_ID,
+            RECOMMENDED_TRANSLATION,
+            RECOMMENDED_EMBED,
         ] {
             assert!(ids.contains(&id), "缺少远程档位：{id}");
         }
+        // 撤下的没装就不出现。
+        assert!(!ids.contains(&WHISPER_LARGE_V3_TURBO_Q5_REMOTE_ID));
         for spec in remote_model_specs() {
             assert_eq!(spec.weights.sha256.len(), 64, "{} sha256 缺失", spec.id);
             assert!(spec.weights.size_bytes > 0, "{} 体积缺失", spec.id);
@@ -1508,13 +1567,18 @@ mod tests {
                 }
                 // 来源钉提交号与 ModelScope 兜底由目录 crate 的测试守着；这里只守「是 GGUF 条目」。
                 Task::Llm | Task::Embed => assert!(spec.gguf.is_some(), "{}", spec.id),
-                Task::Tts => panic!("{} 语音合成不随包", spec.id),
+                // 归语音克隆模块按 id 自取（ADR-186），不进这份清单。
+                Task::Tts => panic!("{} 不该出现在本机模型管理里", spec.id),
                 Task::Diarize | Task::Vad => {
+                    let url = spec.weights.primary_url();
+                    // 上游发布页会原地换文件（2026-11 已换过两份声纹权重），换过的改钉提交号。
                     assert!(
-                        spec.weights
-                            .primary_url()
-                            .starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"),
-                        "{} 下载源须为 sherpa-onnx 官方发布页（S12 结论：分割模型须 sherpa 转换版）",
+                        url.starts_with(
+                            "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+                        ) || url.starts_with(
+                            "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/"
+                        ),
+                        "{} 下载源须为 sherpa-onnx 官方转换版（S12 结论）：{url}",
                         spec.id
                     );
                 }

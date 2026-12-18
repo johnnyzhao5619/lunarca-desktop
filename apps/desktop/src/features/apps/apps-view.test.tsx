@@ -24,6 +24,7 @@ const GENERIC_STORE_COPY: AppDto["store_copy"] = {
   install_notes: [],
   disable_description: null,
   uninstall_description: null,
+  requires_subscription: false,
 };
 
 /** 一方应用的公共字段（状态与主按钮由各用例按 Rust 的判定给出）。 */

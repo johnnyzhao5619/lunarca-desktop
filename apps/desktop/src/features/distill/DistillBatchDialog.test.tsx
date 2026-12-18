@@ -81,10 +81,14 @@ describe("批量整理卡上的预估", () => {
       event.preventDefault();
     };
     window.addEventListener(NAVIGATE_EVENT, onNavigate);
-    setCommandReply("taskEstimate", { amounts: [], outcome: { state: "insufficient", reason: "spend_cap" } });
+    setCommandReply("taskEstimate", { amounts: [{ unit: "minutes", minutes: 60 }], outcome: { state: "insufficient", reason: "spend_cap", on_device: false } });
     const ctl = controller();
     render(withI18n(<DistillBatchDialog controller={ctl} />));
-    await screen.findByText(t("cloud:estimate.short.spend_cap.body"));
+    await screen.findByText(t("cloud:estimate.short.spend_cap.body", {
+        need: t("cloud:estimate.consumption", {
+          amounts: t("cloud:estimate.amount_minutes", { minutes: "60" }),
+        }),
+      }));
     expect(startButton().disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: t("common:failure.action.open_spend_cap") }));
     expect(ctl.closeDialog).toHaveBeenCalled();

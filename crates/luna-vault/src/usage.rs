@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Result, VaultError};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE usage_records (
@@ -29,6 +29,7 @@ CREATE TABLE usage_records (
     output_truncated TEXT,
     service_class TEXT,
     error_code TEXT,
+    route_reason TEXT,
     finished_at_ms INTEGER NOT NULL
 );
 CREATE INDEX idx_usage_finished_at ON usage_records(finished_at_ms);
@@ -197,8 +198,9 @@ impl UsageStore {
             "INSERT INTO usage_records (
                 job_id, origin, capability, provider_id, model_id, audio_seconds,
                 tokens_in, tokens_out, est_cost_minor, terminal_status, output_truncated,
-                service_class, error_code, finished_at_ms, provider_location, characters
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                service_class, error_code, finished_at_ms, provider_location, characters,
+                route_reason
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 record.job_id.to_string(),
                 enum_to_str(&record.origin)?,
@@ -218,6 +220,7 @@ impl UsageStore {
                     .provider_location
                     .map(luna_core::ProviderLocation::as_str),
                 record.usage.characters.map(i64::from),
+                record.route_reason.map(luna_core::RouteReason::as_str),
             ],
         )
         .map_err(map_sqlite)?;
@@ -369,7 +372,8 @@ impl UsageStore {
             .prepare(
                 "SELECT job_id, origin, capability, provider_id, model_id, audio_seconds,
                     tokens_in, tokens_out, est_cost_minor, terminal_status, output_truncated,
-                    service_class, error_code, finished_at_ms, provider_location, characters
+                    service_class, error_code, finished_at_ms, provider_location, characters,
+                    route_reason
                  FROM usage_records
                  WHERE finished_at_ms >= ?1 AND finished_at_ms <= ?2
                  ORDER BY finished_at_ms DESC, id DESC
@@ -525,7 +529,7 @@ fn try_init_db(path: &Path) -> Result<()> {
 /// **是一张表而不是一串 `match` 分支**：分支写法要为每个起点版本各抄一遍后续步骤，
 /// 而抄漏一步的表现是「从 v1 直接升到 v3 的库少一列」——只有那一批用户会遇到，
 /// 且直到读取时才炸。表驱动让「从哪来」只影响筛选条件，不影响步骤本身。
-const SCHEMA_STEPS: [(i64, &str); 8] = [
+const SCHEMA_STEPS: [(i64, &str); 9] = [
     (
         2,
         "ALTER TABLE usage_records ADD COLUMN output_truncated TEXT",
@@ -577,6 +581,8 @@ const SCHEMA_STEPS: [(i64, &str); 8] = [
     ),
     // v8：语音合成的字符数（TDD-18 §6.3）。历史行留空。
     (8, "ALTER TABLE usage_records ADD COLUMN characters INTEGER"),
+    // v9：为什么没在平常的那一侧跑（ADR-193 ⑤）。历史行留空。
+    (9, "ALTER TABLE usage_records ADD COLUMN route_reason TEXT"),
 ];
 
 /// 这一步是不是「列已经在场」——加列必须幂等，理由见 [`add_missing_columns`]。
@@ -685,6 +691,10 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageRecord> {
             .get::<_, Option<String>>(14)?
             .as_deref()
             .and_then(luna_core::ProviderLocation::parse),
+        route_reason: row
+            .get::<_, Option<String>>(16)?
+            .as_deref()
+            .and_then(luna_core::RouteReason::parse),
         error_code: row.get(12)?,
         finished_at_ms: row.get(13)?,
     })
@@ -767,6 +777,7 @@ mod tests {
 
         let mut local = sample_record(100, 3);
         local.provider_location = Some(luna_core::ProviderLocation::LocalService);
+        local.route_reason = Some(luna_core::RouteReason::QuotaExhausted);
         local.usage.audio_seconds = Some(60.0);
         let mut cloud = sample_record(200, 11);
         cloud.provider_location = Some(luna_core::ProviderLocation::Cloud);
@@ -793,6 +804,11 @@ mod tests {
         // 位置真的读得回来（列写进去了、也读对了列序）。
         let records = store.list(UsageRange::default()).unwrap();
         assert_eq!(records[0].provider_location, None, "历史行不猜位置");
+        assert_eq!(records[1].route_reason, None);
+        assert_eq!(
+            records[2].route_reason,
+            Some(luna_core::RouteReason::QuotaExhausted)
+        );
         assert_eq!(
             records[2].provider_location,
             Some(luna_core::ProviderLocation::LocalService)

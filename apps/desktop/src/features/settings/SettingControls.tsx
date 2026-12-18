@@ -95,13 +95,17 @@ function useOptionLabel(spec: SettingSpecDto) {
   };
 }
 
+/** 分段控件里此刻选不了的选项 → 差哪一步（置灰并悬停说明）。 */
+export type BlockedOptions = Partial<Record<string, string>>;
+
 function SelectControl({
   spec,
   setValue,
   options,
   style,
   invalid,
-}: ControlProps & { options: string[]; style: string }) {
+  blockedOptions,
+}: ControlProps & { options: string[]; style: string; blockedOptions?: BlockedOptions }) {
   const { t } = useTranslation("settings");
   const label = useOptionLabel(spec);
   const current = strValue(spec);
@@ -113,7 +117,11 @@ function SelectControl({
       <SegmentedControl
         label={t(spec.i18n_key)}
         value={current}
-        options={options.map((option) => ({ value: option, label: label(option) }))}
+        options={options.map((option) => ({
+          value: option,
+          label: label(option),
+          disabledReason: blockedOptions?.[option],
+        }))}
         invalid={invalid}
         onChange={(value) => void setValue(spec.key, { kind: "str", value })}
       />
@@ -1166,7 +1174,8 @@ export function SettingControl({
   invalid,
   clearError,
   onVaultChanged,
-}: ControlProps & { onVaultChanged: () => void }) {
+  blockedOptions,
+}: ControlProps & { onVaultChanged: () => void; blockedOptions?: BlockedOptions }) {
   const control: SettingControlDto = spec.control;
   switch (control.kind) {
     case "toggle":
@@ -1179,6 +1188,7 @@ export function SettingControl({
           invalid={invalid}
           options={control.options}
           style={control.style}
+          blockedOptions={blockedOptions}
         />
       );
     case "number":

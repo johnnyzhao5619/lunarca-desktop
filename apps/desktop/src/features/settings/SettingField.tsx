@@ -5,7 +5,7 @@ import { ArrowClockwiseIcon, CheckIcon, ClockIcon, CopyIcon } from "@lunarca/edi
 import { HelpDetails } from "../../components/ui/HelpDetails";
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu, separator } from "../../lib/context-menu";
-import { SettingControl, type SetValue } from "./SettingControls";
+import { SettingControl, type BlockedOptions, type SetValue } from "./SettingControls";
 import { isModified } from "./settings-filter";
 import { settingErrorText, shortcutDiagnosticKey, shortcutDiagnosticNeedsAccessibility } from "./settings-errors";
 import { SettingsFieldContext } from "./settings-field-context";
@@ -42,6 +42,7 @@ export function SettingField({
   setValue,
   desc,
   disabled,
+  blockedOptions,
   panel = false,
 }: {
   spec: SettingSpecDto;
@@ -49,6 +50,7 @@ export function SettingField({
   setValue?: SetValue;
   desc?: string;
   disabled?: boolean;
+  blockedOptions?: BlockedOptions;
   panel?: boolean;
   /** 搜索结果里标注该项属于哪一页（否则命中一堆同名开关分不清出处）。 */
   showPage?: boolean;
@@ -210,6 +212,7 @@ export function SettingField({
           advancedMode={feedback?.advancedMode}
           setValue={setValue ?? feedback!.setValue}
           invalid={Boolean(error)}
+          blockedOptions={blockedOptions}
           clearError={() => feedback?.clearError(spec.key)}
           onVaultChanged={() => {
             void feedback?.refresh();

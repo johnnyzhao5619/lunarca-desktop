@@ -12,8 +12,15 @@ export interface FindableCue {
   translation: string | null;
 }
 
-function normalize(value: string): string {
-  return value.toLocaleLowerCase();
+/**
+ * 按字匹配、忽略空白：一行里的折行可能落在词中间（中文没有空格），照字面找会漏掉跨折行的词。
+ * 空 / 全空白查询为 `null`。
+ */
+function pattern(query: string): RegExp | null {
+  const chars = Array.from(query.replace(/\s+/gu, ""));
+  if (chars.length === 0) return null;
+  const escaped = chars.map((char) => char.replace(/[\\^$.*+?()[\]{}|/]/u, "\\$&"));
+  return new RegExp(escaped.join("\\s*"), "giu");
 }
 
 /** 命中的 cue 下标（升序）。空 / 全空白查询恒为空数组。 */
@@ -22,7 +29,7 @@ export function findCueMatches(
   query: string,
   mode: BilingualMode,
 ): number[] {
-  const needle = normalize(query.trim());
+  const needle = pattern(query);
   if (!needle) return [];
   const out: number[] = [];
   cues.forEach((cue, index) => {
@@ -30,8 +37,8 @@ export function findCueMatches(
     const inSource = mode !== "translation" || !cue.translation;
     const inTranslation = mode !== "source" && Boolean(cue.translation);
     if (
-      (inSource && normalize(cue.text).includes(needle)) ||
-      (inTranslation && normalize(cue.translation ?? "").includes(needle))
+      (inSource && cue.text.search(needle) >= 0) ||
+      (inTranslation && (cue.translation ?? "").search(needle) >= 0)
     ) {
       out.push(index);
     }
@@ -41,20 +48,14 @@ export function findCueMatches(
 
 /** 把一段文字按命中切成片段（`hit` = 该片段是命中）；无查询时整段一片。 */
 export function splitByMatch(text: string, query: string): Array<{ text: string; hit: boolean }> {
-  const needle = normalize(query.trim());
+  const needle = pattern(query);
   if (!needle) return [{ text, hit: false }];
-  const lower = normalize(text);
-  // 归一化后长度可能与原文不一致（个别字符大小写映射会变长）；那种情况下退回不高亮，
-  // 宁可少一处高亮也不能切错字。
-  if (lower.length !== text.length) return [{ text, hit: false }];
   const parts: Array<{ text: string; hit: boolean }> = [];
   let cursor = 0;
-  for (;;) {
-    const at = lower.indexOf(needle, cursor);
-    if (at < 0) break;
-    if (at > cursor) parts.push({ text: text.slice(cursor, at), hit: false });
-    parts.push({ text: text.slice(at, at + needle.length), hit: true });
-    cursor = at + needle.length;
+  for (const match of text.matchAll(needle)) {
+    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index), hit: false });
+    parts.push({ text: match[0], hit: true });
+    cursor = match.index + match[0].length;
   }
   if (cursor < text.length) parts.push({ text: text.slice(cursor), hit: false });
   return parts.length > 0 ? parts : [{ text, hit: false }];

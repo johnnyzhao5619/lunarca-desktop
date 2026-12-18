@@ -90,7 +90,7 @@ Lunarca/
 │   ├── luna-sync/       # 云端同步的客户端核心
 │   ├── luna-sync-core/  # 同步与合并共用的纯逻辑（桌面与网页同一份）
 │   ├── luna-web/        # 网页版笔记的 WASM 封装
-│   └── luna-cli/        # CLI 工具（luna translate 等）
+│   └── luna-cli/        # CLI 工具（luna transcribe、translate 等）
 ├── docs/legal/          # 贡献者许可协议（CLA）草案
 └── scripts/             # 构建、发布、门禁与开发脚本
 ```

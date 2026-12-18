@@ -342,6 +342,18 @@ export const SpeakingIcon = createIcon(
   </>,
 );
 
+/** 语音克隆 / 会议分身：一个人加声波。朗读仍用喇叭（[`SpeakIcon`]）。 */
+export const VoiceTwinIcon = createIcon(
+  "VoiceTwinIcon",
+  <>
+    <circle cx="8" cy="8" r="4" />
+    <path d="M2 20a6 6 0 0 1 10-4.47" />
+    <path d="M15.5 15v3" />
+    <path d="M19 12v9" />
+    <path d="M22.5 15v3" />
+  </>,
+);
+
 export const BookmarkIcon = createIcon(
   "BookmarkIcon",
   <path d="M6 3a2 2 0 0 0-2 2v16l8-5 8 5V5a2 2 0 0 0-2-2z" />,

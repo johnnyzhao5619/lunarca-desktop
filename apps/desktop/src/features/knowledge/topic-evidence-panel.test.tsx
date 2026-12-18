@@ -324,6 +324,7 @@ describe("TopicEvidencePanel", () => {
           status: { state: "running", data: { step: "filing", done: 0, total: 1 } },
           executed_by: null,
           queue: null,
+          held: null,
           restored: false,
           notify_in_background: null,
         },

@@ -250,6 +250,7 @@ describe("0 页空态的三态（PRD-16-016，判据在 Rust，前端只渲染�
       status: { state: "running", data: { step: "filing", done: 0, total: 1 } },
       executed_by: null,
       queue: null,
+      held: null,
       restored: false,
       notify_in_background: null,
     };

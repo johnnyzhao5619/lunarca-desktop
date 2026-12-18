@@ -328,8 +328,8 @@ pub struct JobQueue {
     submit_tx: UnboundedSender<QueuedJob>,
     seq: AtomicU64,
     load: AsrLoadGauge,
-    /// 路由策略句柄（与 worker 里的 `Router` 共享同一个原子，PRD-10-008）。
-    route_strategy: luna_provider::RouteStrategyHandle,
+    /// 选路依据（与 worker 里的 `Router` 共享同一份，ADR-193）。
+    compute_policy: luna_provider::ComputePolicyHandle,
 }
 
 impl JobQueue {
@@ -339,10 +339,10 @@ impl JobQueue {
         Self::with_usage_sink(registry, capacity, Arc::new(NoopUsageSink))
     }
 
-    /// 路由策略句柄（设置侧热切换预设，PRD-10-008）。
+    /// 选路依据的句柄（设置改动与账户刷新都写它，下一个 Job 起生效）。
     #[must_use]
-    pub fn route_strategy(&self) -> luna_provider::RouteStrategyHandle {
-        self.route_strategy.clone()
+    pub fn compute_policy(&self) -> luna_provider::ComputePolicyHandle {
+        self.compute_policy.clone()
     }
 
     /// 用一个 Provider 注册表、两条泳道的额度与用量 sink 构造。
@@ -354,7 +354,7 @@ impl JobQueue {
     ) -> Self {
         let (submit_tx, submit_rx) = mpsc::unbounded_channel();
         let router = Arc::new(Router::new(registry.clone()));
-        let route_strategy = router.strategy_handle();
+        let compute_policy = router.policy_handle();
         let load = AsrLoadGauge::new();
         tokio::spawn(dispatcher(
             submit_rx,
@@ -365,7 +365,7 @@ impl JobQueue {
             load.clone(),
         ));
         Self {
-            route_strategy,
+            compute_policy,
             submit_tx,
             seq: AtomicU64::new(0),
             load,
@@ -572,11 +572,12 @@ async fn run_job(
     usage_sink: Arc<dyn UsageSink>,
 ) {
     let QueuedJob {
-        job,
+        mut job,
         cancel,
         events_tx,
         ..
     } = queued;
+    job.routing.task = Some(router.task_of(&job));
 
     let candidates = match router.resolve(&job) {
         Ok(c) => c,
@@ -585,6 +586,7 @@ async fn run_job(
                 RouteError::NoLocalProvider(capability) => {
                     JobError::StrictLocalBlocked { capability }
                 }
+                RouteError::QuotaExhausted { reason, .. } => quota_error(reason),
                 // 会话所属 Provider 掉线（模型被换掉、服务端转写开关被关）：
                 // 归 `ProviderUnavailable` 而不是 `InvalidInput`——Job 本身没有问题，
                 // 是那条腿没了，UI 据此给的是"重试/换引擎"而不是"你的输入不合法"。
@@ -612,6 +614,9 @@ async fn run_job(
         }
     };
 
+    job.routing.reason = candidates
+        .first()
+        .and_then(|first| router.diverted(&job, first));
     let total = candidates.len();
     let mut last_failure: Option<JobError> = None;
     let mut usage = Usage::default();
@@ -620,24 +625,38 @@ async fn run_job(
         let Some(provider) = registry.get(pid) else {
             continue;
         };
+        // 先去本机的下一件据此知道前面还有没做完的（ADR-193 ⑤）。
+        let mut running = (luna_core::is_text_task(job.kind.capability())
+            && !provider.descriptor().location.is_external())
+        .then(|| router.policy_handle().local_text_running());
         let mut stream = provider.execute(job.clone(), cancel.clone()).await;
         // committed = 是否已向消费者转发过 Started（即已"选定"该 Provider）。
         let mut committed = false;
         let mut fell_back = false;
 
         while let Some(ev) = stream.next().await {
+            if matches!(
+                ev,
+                JobEvent::Finished(_) | JobEvent::Failed(_) | JobEvent::Cancelled
+            ) {
+                drop(running.take()); // 先算做完再报终态：调用方紧接着交来的下一件不该看到它还在跑
+            }
             match ev {
                 // Started 暂不转发，待首个实质事件再发（杜绝兜底时的重复 Started）。
                 JobEvent::Started => {}
                 JobEvent::Failed(err) => {
-                    if !committed && i + 1 < total {
+                    if err.is_quota_refusal() {
+                        router.policy_handle().note_quota_refusal();
+                    }
+                    let waits = err.is_quota_refusal() && router.waits_for_quota(&job);
+                    if !committed && !waits && i + 1 < total {
                         let current_location = provider.descriptor().location;
                         let next_location = candidates[i + 1..]
                             .iter()
                             .find_map(|next_id| registry.get(next_id))
                             .map(|next| next.descriptor().location);
-                        // 「本机优先，不可用时用服务端」与「按任务分配」里没被钉住的本机优先任务放开
-                        // 本地 → 外部这一条（ADR-117、ADR-187 ③）；判据现读，改设置即刻生效。
+                        // 按任务表先去本机、又没被钉住的任务放开本地 → 外部这一条（ADR-187 ③）；
+                        // 判据现读，改设置即刻生效。
                         let allow_local_to_cloud = router.allows_local_to_cloud(&job);
                         if next_location.is_some_and(|next| {
                             err.failover_disposition_with(
@@ -647,6 +666,11 @@ async fn run_job(
                             )
                             .continues()
                         }) {
+                            job.routing.reason = Some(if err.is_quota_refusal() {
+                                luna_core::RouteReason::QuotaExhausted
+                            } else {
+                                luna_core::RouteReason::Fallback
+                            });
                             last_failure = Some(err);
                             fell_back = true;
                             break;
@@ -745,6 +769,21 @@ async fn run_job(
         TerminalAttribution::unrouted(&err),
     ));
     let _ = events_tx.send(JobEvent::Failed(err));
+}
+
+/// 额度已知用完、又没有本机腿：与服务端当场拒绝说同一句话，界面不必认两种来源。
+fn quota_error(reason: luna_core::ExhaustedReason) -> JobError {
+    use luna_core::ExhaustedReason;
+    let provider = || luna_core::ProviderId::from(luna_provider::CLOUD_LLM_PROVIDER_ID);
+    match reason {
+        ExhaustedReason::Quota => JobError::QuotaExhausted { dimension: None },
+        ExhaustedReason::SpendCap => JobError::SpendCapReached {
+            provider: provider(),
+        },
+        ExhaustedReason::FreeQuotaWithheld => JobError::FreeQuotaWithheld {
+            provider: provider(),
+        },
+    }
 }
 
 fn now_timestamp() -> Timestamp {

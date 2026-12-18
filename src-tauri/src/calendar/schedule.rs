@@ -270,6 +270,8 @@ struct Scheduler {
     path: PathBuf,
     changed: tokio::sync::Notify,
     countdown: Mutex<Option<(Countdown, bool)>>,
+    // 已提前备过转写模型的那一场。
+    warmed: Mutex<Option<String>>,
     book: Mutex<Book>,
     // 只有本次运行实际发起的会话才能拥有自动截止。
     active: Mutex<Option<Active>>,
@@ -753,6 +755,44 @@ pub(crate) fn capture_clock(
     Some(a.clock.clone())
 }
 
+/// 该提前备转写模型的那一场。开着实时转写的预约到点要先把权重读进内存才开麦，
+/// 冷启动要好几秒；末 10 秒不再备，免得和到点那次装载撞在一起。
+fn warm_candidate(book: &Book, now: i64) -> Option<&Plan> {
+    book.plans
+        .values()
+        .filter(|p| {
+            !book.paused
+                && p.purpose == Purpose::Live
+                && p.status == BookingState::Armed
+                && (10_000..=60_000).contains(&p.window.start.saturating_sub(now))
+        })
+        .min_by_key(|p| p.window.start)
+}
+
+/// 只备模型：不开麦克风。失败不处理——到点那次会再试一遍并照常只存录音。
+fn warm_transcriber(app: &tauri::AppHandle, state: &AppState, scheduler: &Scheduler) {
+    let plan = scheduler
+        .book
+        .lock()
+        .ok()
+        .and_then(|book| warm_candidate(&book, Utc::now().timestamp_millis()).cloned());
+    let Some(plan) = plan else { return };
+    let Ok(mut warmed) = scheduler.warmed.lock() else {
+        return;
+    };
+    if warmed.as_ref() == Some(&plan.session)
+        || state.recording().state().session_open()
+        || resolve(app, state, &plan).is_none()
+    {
+        return;
+    }
+    *warmed = Some(plan.session);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = app.state::<AppState>().ensure_asr_provider_ready(&app);
+    });
+}
+
 fn tick(app: &tauri::AppHandle, uninterrupted: bool) {
     let state = app.state::<AppState>();
     let s = app.state::<Scheduler>();
@@ -930,6 +970,7 @@ fn tick(app: &tauri::AppHandle, uninterrupted: bool) {
         }
         let _ = CalendarChanged.emit(app);
     }
+    warm_transcriber(app, &state, &s);
     update_countdown(app, &state, &s);
 }
 
@@ -959,6 +1000,7 @@ pub(crate) fn install(app: &tauri::App) {
         path,
         changed: Default::default(),
         countdown: Mutex::default(),
+        warmed: Mutex::default(),
         book: Mutex::new(book),
         active: Mutex::new(None),
     });
@@ -1012,6 +1054,26 @@ mod tests {
     }
 
     #[test]
+    fn only_an_armed_live_booking_warms_the_transcriber_and_not_in_the_last_seconds() {
+        let mut b = booking();
+        b.plans.get_mut("occurrence").unwrap().window.start = 100_000;
+        assert!(
+            warm_candidate(&b, 50_000).is_none(),
+            "只录音的预约用不上模型"
+        );
+        b.plans.get_mut("occurrence").unwrap().purpose = Purpose::Live;
+        assert!(warm_candidate(&b, 39_999).is_none());
+        assert!(warm_candidate(&b, 40_000).is_some());
+        assert!(warm_candidate(&b, 90_000).is_some());
+        assert!(warm_candidate(&b, 90_001).is_none());
+        b.paused = true;
+        assert!(warm_candidate(&b, 50_000).is_none());
+        b.paused = false;
+        b.plans.get_mut("occurrence").unwrap().status = BookingState::Skipped;
+        assert!(warm_candidate(&b, 50_000).is_none());
+    }
+
+    #[test]
     fn changing_the_processing_choice_invalidates_the_booking() {
         let mut plan = booking().plans.remove("occurrence").unwrap();
         let mut meeting = MeetingRecording {
@@ -1060,6 +1122,7 @@ mod tests {
             path: dir.path().join("missing/book.json"),
             changed: Default::default(),
             countdown: Mutex::default(),
+            warmed: Mutex::default(),
             book: Mutex::new(booking()),
             active: Mutex::new(None),
         };
@@ -1081,6 +1144,7 @@ mod tests {
                 path: PathBuf::from(root).join("book.json"),
                 changed: Default::default(),
                 countdown: Mutex::default(),
+                warmed: Mutex::default(),
                 book: Mutex::new(booking()),
                 active: Mutex::new(None),
             };
@@ -1126,6 +1190,7 @@ mod tests {
             path: dir.path().join("book.json"),
             changed: Default::default(),
             countdown: Mutex::default(),
+            warmed: Mutex::default(),
             book: Mutex::new(book),
             active: Mutex::new(Some(active)),
         };

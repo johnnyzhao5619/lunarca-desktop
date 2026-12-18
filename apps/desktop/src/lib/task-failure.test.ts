@@ -203,8 +203,8 @@ describe("额度文案说的是起跑线，不是半路中断", () => {
     // 起跑线语义的全部价值：用户知道没有半成品、没有被扣，且知道补完额度就能继续。
     expect(zhCommon.failure.QUOTA_EXHAUSTED).toMatch(/没有开始|未开始/);
     expect(enCommon.failure.QUOTA_EXHAUSTED).toMatch(/never started/i);
-    expect(zhCommon.failure.QUOTA_EXHAUSTED, "要给得出下一步：补额度 / 换本机模型").toMatch(
-      /本机模型/,
+    expect(zhCommon.failure.QUOTA_EXHAUSTED, "要给得出下一步：补额度 / 换本地模型").toMatch(
+      /本地模型/,
     );
   });
 });

@@ -116,15 +116,15 @@ pub async fn run(args: Args) -> ExitCode {
                 eprintln!("luna: 写不了 {}：{e}", path.display());
                 return ExitCode::from(2);
             }
-            eprintln!("报告已写到 {}", path.display());
+            note!("报告已写到 {}", path.display());
         }
         None => println!("{json}"),
     }
     for case in &report.cases {
-        eprintln!("  {} {}", if case.passed { "✓" } else { "✗" }, case.id);
+        note!("  {} {}", if case.passed { "✓" } else { "✗" }, case.id);
     }
     if let Some(m) = &report.embed {
-        eprintln!(
+        note!(
             "  维度 {} · 范数偏差 {:.1e} · 无关余弦 {:.3} · top-1 {:.3}{}",
             m.dimensions,
             m.norm_max_deviation,
@@ -137,7 +137,7 @@ pub async fn run(args: Args) -> ExitCode {
     }
     match verdict {
         Ok(()) => {
-            eprintln!("✓ 达标（服务端上传后会用同一判据重算）");
+            note!("✓ 达标（服务端上传后会用同一判据重算）");
             ExitCode::SUCCESS
         }
         Err(e) => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { commands } from "../../ipc/bindings";
 import { useTaskStartGate } from "../../hooks/use-task-start-gate";
+import { useMediaImportOptions } from "./media-import-options";
 import { dropOnEditor, editorSurfaceAt, logicalPoint, markEditorDropTarget } from "../../lib/editor-file-drop";
 import { dropOnProject, markProjectDropTarget, projectDropAt } from "../../lib/project-file-drop";
 import {
@@ -44,6 +45,9 @@ export function useMediaDrop(
   const gate = useTaskStartGate();
   const gateRef = useRef(gate);
   gateRef.current = gate;
+  const askOptions = useMediaImportOptions();
+  const askOptionsRef = useRef(askOptions);
+  askOptionsRef.current = askOptions;
   const webviewHeight = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -99,7 +103,11 @@ export function useMediaDrop(
       if (!(await gateRef.current({ kind: "import_media", paths }))) {
         return;
       }
-      const result = await commands.importMediaPaths(paths);
+      const options = await askOptionsRef.current(paths);
+      if (options === null) {
+        return;
+      }
+      const result = await commands.importMediaPaths(paths, options);
       if (result.status === "error") {
         onErrorRef.current(result.error);
         return;

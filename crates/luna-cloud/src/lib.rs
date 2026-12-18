@@ -199,7 +199,8 @@ const AUTO_REFRESH_CHECK_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// （`cloud::reconfigure_cloud_stack`），故循环先睡满一个间隔再取，不与预热撞在同一刻。
 const USAGE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-/// 后台用量刷新：不打开账户页也能在 80% / 95% / 用尽 / 上限时收到提醒。
+/// 后台账户刷新：不打开账户页也能在 80% / 95% / 用尽 / 上限时收到提醒；套餐与任务表的改动也在一个
+/// 间隔内生效（ADR-193）。
 async fn usage_refresh_loop(
     client: Arc<CloudClient>,
     observer: commands::AccountObserverState,
@@ -212,7 +213,8 @@ async fn usage_refresh_loop(
 }
 
 /// 后台用量刷新的一拍：**只在已登录且不在严格本地时**取（[`ConnectedProbe`]），否则一个字节都不发
-/// （ADR-037 零云网络不变量）。取数走唯一那条 [`commands::fetch_usage`]——预警判定与通知都在那里。
+/// （ADR-037 零云网络不变量）。取数走唯一那两条 [`commands::fetch_usage`] / [`commands::fetch_entitlements`]
+/// ——「变没变」的判定与通知都在那里。
 /// 返回这一拍有没有去取（测试用）。失败只当这一拍没取到：下一拍、账户页、同步都会再取。
 async fn usage_refresh_tick(
     client: &CloudClient,
@@ -223,6 +225,7 @@ async fn usage_refresh_tick(
         return false;
     }
     let _ = commands::fetch_usage(client, observer).await;
+    let _ = commands::fetch_entitlements(client, observer).await;
     true
 }
 

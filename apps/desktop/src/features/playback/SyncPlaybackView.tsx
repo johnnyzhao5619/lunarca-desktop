@@ -94,7 +94,12 @@ import { SpeakerRoster } from "./SpeakerRoster";
 import { speakerDisplayName, speakerSlot } from "./speaker-view";
 import { DistillBadge } from "../distill/DistillBadge";
 import { formatClock } from "../../lib/format-duration";
-import type { CuePoint } from "../recording/recording-cue";
+import {
+  findActiveCueIndex,
+  isWholeSegment,
+  rowsWhileEditing,
+  type CuePoint,
+} from "../recording/recording-cue";
 import type { BilingualMode, PlaybackRate } from "./use-playback";
 import { vaultErrorText } from "../../lib/vault-error";
 import { openNote } from "../../lib/navigate";
@@ -173,9 +178,9 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
       speakerN: (n) => tCommon("track.speakerN", { n }),
     });
   const {
-    cues,
+    cues: lines,
+    segments,
     bookmarks,
-    activeCueIndex,
     playing,
     positionMs,
     durationMs,
@@ -191,6 +196,22 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   } = playbackState;
   const downloadPercent = useCloudDownloadPercent(loading);
   const isVideo = mediaKind === "video";
+
+  // 单条编辑（双击）：就地改一句（PRD-04-031 轻量入口）。值是原始段的下标。
+  const [editingSegment, setEditingSegment] = useState<number | null>(null);
+  // 整篇校对编辑器（PRD-04-031）：逐行编辑全文 + 批量原子保存。
+  const [fullEditMode, setFullEditMode] = useState(false);
+  /** 此刻画出来的行：平时是给人读的断句，改字时是原始段（TDD-10 §2）。 */
+  const cues = useMemo(
+    () => (fullEditMode ? segments : rowsWhileEditing(lines, segments, editingSegment)),
+    [fullEditMode, lines, segments, editingSegment],
+  );
+  const activeCueIndex =
+    playbackState.activeCueIndex < 0 ? -1 : findActiveCueIndex(cues, positionMs);
+  const seekToRow = (index: number) => {
+    const row = cues[index];
+    if (row) actions.seekToMs(row.start_ms);
+  };
 
   // 整篇字幕质量汇总（PRD-05-033）：判定在 Rust（阈值与导出重切分同源），此处只数个数。
   const flaggedCount = useMemo(() => cues.filter((cue) => cue.issues.length > 0).length, [cues]);
@@ -209,12 +230,13 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     setFindIndex(findMatches.length > 0 ? 0 : -1);
   }, [findMatches]);
   useEffect(() => {
-    if (currentMatchCue < 0) return;
+    // 正在改字时行数会变，别把滚动从编辑的那一行拉走。
+    if (currentMatchCue < 0 || editingSegment !== null) return;
     const row = listRef.current?.querySelector<HTMLElement>(`#cue-${currentMatchCue}`);
     row?.scrollIntoView({ block: "center" });
     // 跳到命中处 = 用户接管了滚动：跟随回放的自动滚动让位（与手动滚动同一口径）。
     actions.onUserScroll();
-  }, [currentMatchCue, actions]);
+  }, [currentMatchCue, editingSegment, actions]);
   function stepFind(delta: 1 | -1) {
     setFindIndex((current) => stepMatch(current, findMatches.length, delta));
   }
@@ -233,8 +255,6 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   /** 整篇校对每行 textarea（拆分需读取 `selectionStart` = UTF-16 光标位置）。 */
   const draftRefs = useRef(new Map<number, HTMLTextAreaElement>());
 
-  // 单条编辑（双击）：就地编辑一句（PRD-04-031 轻量入口）。
-  const [editingCueIndex, setEditingCueIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [editingSaving, setEditingSaving] = useState(false);
   const [editingError, setEditingError] = useState<string | null>(null);
@@ -242,8 +262,6 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   /** 待确认删除的 cue 下标（PRD-04-031 两步确认；`null` = 无）。 */
   const [pendingDelete, setPendingDelete] = useState<number | null>(null);
 
-  // 整篇校对编辑器（PRD-04-031）：逐行编辑全文 + 批量原子保存。
-  const [fullEditMode, setFullEditMode] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [savingAll, setSavingAll] = useState(false);
 
@@ -324,12 +342,15 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
    * 结构性段校正（指派 / 拆分 / 合并 / 删除）的统一入口：先落定未保存的校对文本（拆分要按
    * **已落盘**文本的光标位置定位，草稿未存会错位），再发命令，成功后由 Hook 位置无损重载。
    */
-  async function runSegmentEdit(edit: SegmentEditDto, successKey: string): Promise<boolean> {
+  async function runSegmentEdit(
+    edit: SegmentEditDto | SegmentEditDto[],
+    successKey: string,
+  ): Promise<boolean> {
     if (speakerBusy) return false;
     if (fullEditMode && dirtyCount > 0 && !(await saveFullEdit())) return false;
     setSpeakerBusy(true);
     setEditStatus(null);
-    const error = await actions.editSegment(edit);
+    const error = await actions.editSegments([edit].flat());
     setSpeakerBusy(false);
     setEditStatus(error ? t("speaker.editFailed", { error }) : t(successKey));
     return error === null;
@@ -339,11 +360,13 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     const cue = cues[index];
     if (!cue) return;
     const isNew = speaker === nextSpeakerId;
+    // 「仅这一条」要盖住这一行合并的每一段；另两种范围本来就从第一段往外找同一个人。
+    const last = scope === "single" ? cue.last_segment : cue.first_segment;
     const ok = await runSegmentEdit(
-      {
+      segments.slice(cue.first_segment, last + 1).map(({ start_ms, end_ms }) => ({
         op: "assign",
-        data: { start_ms: cue.start_ms, end_ms: cue.end_ms, speaker, scope },
-      },
+        data: { start_ms, end_ms, speaker, scope },
+      })),
       `speaker.assigned.${scope}`,
     );
     // 新建的说话人先只有一个编号（「对方4」），紧接着给起名字才是完整动作——直接进改名。
@@ -412,6 +435,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   function openCueMenu(event: ReactMouseEvent<HTMLElement>, index: number, cue: CuePoint) {
     const row = event.currentTarget;
     const busy = speakerBusy || savingAll || editingSaving;
+    const whole = isWholeSegment(cue, segments);
     // 取**右键当下**的文档选区：字幕文本在选区白名单内（TDD-15 §3.6b），
     // 用户划中一个被认错的词再右键，正是这条功能的主路径。
     const glossaryTerm = glossaryTermFromDocumentSelection();
@@ -422,7 +446,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
           kind: "action",
           id: "seek",
           label: t("aria.seekTo", { time: formatClock(cue.start_ms) }),
-          onSelect: () => actions.seekToCue(index),
+          onSelect: () => seekToRow(index),
         },
         !fullEditMode && {
           kind: "action",
@@ -464,15 +488,15 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
           disabled: busy,
           onSelect: () => openSpeakerMenu(index, row),
         },
-        {
+        whole && {
           kind: "action",
           id: "merge",
           label: t("speaker.merge"),
           icon: <MergeIcon size={13} />,
-          disabled: index === 0 || busy,
+          disabled: cue.first_segment === 0 || busy,
           onSelect: () => mergeCueWithPrevious(index),
         },
-        {
+        whole && {
           kind: "action",
           id: "delete",
           label: t("edit.delete"),
@@ -631,15 +655,15 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   function startCueEdit(index: number) {
     const cue = cues[index];
     if (!cue) return;
-    actions.seekToCue(index);
-    setEditingCueIndex(index);
-    setEditingText(cue.text);
+    seekToRow(index);
+    setEditingSegment(cue.first_segment);
+    setEditingText(segments[cue.first_segment]?.text ?? "");
     setEditingError(null);
     setEditStatus(null);
   }
 
   function cancelCueEdit() {
-    setEditingCueIndex(null);
+    setEditingSegment(null);
     setEditingText("");
     setEditingError(null);
   }
@@ -661,7 +685,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     );
     setEditingSaving(false);
     if (result.status === "ok") {
-      setEditingCueIndex(null);
+      setEditingSegment(null);
       setEditingText("");
       setEditStatus(t("edit.saved"));
       actions.retry();
@@ -746,10 +770,10 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   }, [activeCueIndex, follow.mode]);
 
   useEffect(() => {
-    if (editingCueIndex === null) return;
+    if (editingSegment === null) return;
     editInputRef.current?.focus();
     editInputRef.current?.select();
-  }, [editingCueIndex]);
+  }, [editingSegment]);
 
   // cues 一变（删除/拆分/合并/重载）下标即换所指，待确认的删除必须作废——否则确认态会
   // 落到另一条身上。
@@ -795,18 +819,18 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
       case "ArrowDown":
         event.preventDefault();
         if (activeCueIndex < cues.length - 1) {
-          actions.seekToCue(activeCueIndex + 1);
+          seekToRow(activeCueIndex + 1);
         }
         break;
       case "ArrowUp":
         event.preventDefault();
         if (activeCueIndex > 0) {
-          actions.seekToCue(activeCueIndex - 1);
+          seekToRow(activeCueIndex - 1);
         }
         break;
       case "Enter":
         event.preventDefault();
-        if (activeCueIndex >= 0) actions.seekToCue(activeCueIndex);
+        if (activeCueIndex >= 0) seekToRow(activeCueIndex);
         break;
       case "Escape":
         event.preventDefault();
@@ -1274,7 +1298,10 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
           >
             {cues.map((cue, index) => {
               const isActive = index === activeCueIndex;
-              const isEditing = editingCueIndex === index;
+              const isEditing =
+                editingSegment !== null &&
+                cue.first_segment === editingSegment &&
+                cue.last_segment === editingSegment;
               const draft = drafts[index] ?? cue.text;
               // 字幕质量（PRD-05-033）：超标即在行尾给一个安静的角标，不改变行的可读性。
               return (
@@ -1294,7 +1321,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
                   title={fullEditMode ? undefined : t("edit.doubleClickHint")}
                   onClick={() => {
                     if (fullEditMode || isEditing) return;
-                    actions.seekToCue(index);
+                    seekToRow(index);
                   }}
                   onDoubleClick={() => {
                     if (fullEditMode) return;
@@ -1320,7 +1347,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
                       className="luna-playback__cue-time luna-playback__cue-time--seek"
                       onClick={(event) => {
                         event.stopPropagation();
-                        actions.seekToCue(index);
+                        seekToRow(index);
                       }}
                       aria-label={t("aria.seekTo", {
                         time: formatClock(cue.start_ms),

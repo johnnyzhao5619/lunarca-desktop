@@ -19,6 +19,7 @@ import { useConfirm } from "../../components/ConfirmHost";
 import { installApp, refreshApps, setAppEnabled, uninstallApp } from "../../hooks/use-apps";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { goTo } from "../../lib/navigate";
+import { appUi } from "./app-registry";
 import { InstallConfirmContent } from "./InstallConfirmContent";
 
 /** 严格本地开关的深链（要下载的安装、修复与更新都要先关掉它）。 */
@@ -92,6 +93,8 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
   /** 正在装的这一份计划里要下载的东西（进度按它们认领事件）；没在装为 `null`。 */
   const [installing, setInstalling] = useState<readonly PendingDownload[] | null>(null);
   const [progress, setProgress] = useState<DownloadProgress>({});
+  /** 刚装上、自己没有入门的应用：清单里一生效就进它的空间（没生效时进去会被送回「应用」）。 */
+  const [openWhenEnabled, setOpenWhenEnabled] = useState(false);
   const name = t(`apps.${app.id}.name`);
   const latestOptions = useRef(options);
   latestOptions.current = options;
@@ -100,6 +103,12 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
   useEffect(() => {
     pendingSetup.delete(app.id);
   }, [app.id]);
+
+  useEffect(() => {
+    if (!openWhenEnabled || !app.enabled || app.space === null) return;
+    setOpenWhenEnabled(false);
+    goTo(`${app.space}://`);
+  }, [openWhenEnabled, app.enabled, app.space]);
 
   useEffect(() => {
     if (installing === null || installing.length === 0) return;
@@ -183,6 +192,7 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
         return false;
       }
       if (result.limitedBy.length > 0) setNotice("apps.install.limited");
+      else if (!repair && appUi(app.id)?.Setup == null) setOpenWhenEnabled(true);
       if (app.id === "calendar" && !repair) void commands.calendarOpen(null);
       return true;
     }, true);

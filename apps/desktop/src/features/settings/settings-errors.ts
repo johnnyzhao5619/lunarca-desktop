@@ -36,6 +36,9 @@ const CODE_TO_KEY: Record<string, string> = {
   SETTING_SHORTCUT_CONFLICT: "error.shortcut_conflict",
   // 设置文件落盘失败（磁盘满 / 无写权限）：不是值不合法，值本身没问题。
   SETTING_PERSIST: "error.persist",
+  // 登录时启动：系统没有接受（TDD-05 §6）。
+  SETTING_LOGIN_ITEM: "error.login_item",
+  SETTING_LOGIN_ITEM_APPROVAL: "error.login_item_approval",
   SETTING_RESET_STALE: "error.reset_stale",
 };
 

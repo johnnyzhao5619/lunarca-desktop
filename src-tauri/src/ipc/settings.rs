@@ -6,6 +6,7 @@
 //! 跨模块可见性：命令与本域 DTO `pub(crate)`；共享 helper 经 `use super::*` 从 `mod.rs` 取。
 
 use super::*;
+use luna_config::registry::LAUNCH_AT_LOGIN_KEY;
 
 /// 设置值 DTO（TOML 基础类型：bool / int / string）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -322,10 +323,44 @@ pub(crate) fn list_settings(
         .map_err(|_| "Settings 锁中毒".to_string())?
 }
 
-/// 把设置里的路由策略预设投影到队列的 Router（启动一次 + 每次改动）。认不出的值按默认。
-pub(crate) fn apply_route_strategy(state: &AppState) {
-    let strategy = super::models::route_strategy(&state.settings_snapshot());
-    state.queue_handle().route_strategy().set(strategy);
+/// 把设置里的运行方式投影到队列的 Router（启动一次 + 每次改动）。
+pub(crate) fn apply_compute_mode(state: &AppState) {
+    let (mode, custom) = super::models::compute_choice(&state.settings_snapshot());
+    state.queue_handle().compute_policy().update(|policy| {
+        policy.mode = mode;
+        policy.custom = custom;
+    });
+}
+
+/// 系统里的登录项与设置不一致时该写回的值（系统说不清就不动）。
+fn login_item_drift(setting: bool, system: Option<bool>) -> Option<bool> {
+    system.filter(|on| *on != setting)
+}
+
+/// 「登录时启动」以系统登记为准（用户可以在系统设置里改）：把设置值对齐过去。
+pub(crate) fn mirror_login_item(app: &tauri::AppHandle, state: &AppState) {
+    let setting = state
+        .settings_snapshot()
+        .get_bool(LAUNCH_AT_LOGIN_KEY)
+        .unwrap_or(false);
+    let Some(on) = login_item_drift(setting, crate::platform::login_item_state()) else {
+        return;
+    };
+    let value = SettingValueDto::Bool(on);
+    if set_setting_value(
+        state.copy(),
+        &state.settings,
+        &state.settings_persistence,
+        LAUNCH_AT_LOGIN_KEY,
+        value,
+    )
+    .is_ok()
+    {
+        let _ = SettingsChanged {
+            key: LAUNCH_AT_LOGIN_KEY.to_owned(),
+        }
+        .emit(app);
+    }
 }
 
 /// 某项改动后的**热生效副作用**（改值与恢复默认共用；单项与整组恢复亦共用）。
@@ -341,11 +376,11 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
     // 键名白名单，就是把同一个判断写第二遍，且漏掉新键时表现为"改了设置界面还灰着"。
     // 重算是一次纯读（不弹权限、不联网、不加载权重），代价配得上这份省心。
     super::create_actions::publish_create_action_states(app);
-    // 路由策略预设（PRD-10-008）：改一次即热生效，下一个 Job 就按新顺序排候选。
-    if key == "ai.route_strategy" {
-        apply_route_strategy(state);
-        // 「按任务分配」会为短翻译单独装配专用翻译模型（ADR-187 ⑥），装卸跟着预设走。
-        state.refresh_realtime_llm_provider(crate::cloud::evaluate_for(app));
+    // 运行方式（PRD-10-008）：改一次即热生效，下一个 Job 就按新去向排候选。
+    if key.starts_with("ai.compute_") {
+        apply_compute_mode(state);
+        super::embed::refresh_embed_provider_for_vault(app);
+        super::chat::spawn_chat_context_window_refresh(app);
     }
     // 工作区观测的开关：关掉只停止新增，**不删历史**（删除是另一颗按钮，且要二次确认）。
     if key == "privacy.local_workspace_metrics" {
@@ -381,6 +416,14 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
         crate::reregister_global_shortcuts(app);
         crate::apply_double_tap_settings(app);
     }
+    // 登录时启动：逐项改动已先经系统接受（`set_setting`），这里补上恢复默认与导入两条路；
+    // 系统不接受就把设置改回实况。
+    if key == LAUNCH_AT_LOGIN_KEY {
+        let on = state.settings_snapshot().get_bool(key).unwrap_or(false);
+        if crate::platform::set_login_item(on).is_err() {
+            mirror_login_item(app, state);
+        }
+    }
     // 提词器「尽量不被录屏」→ 当场给面板上 / 撤内容保护（ADR-176 ⑤）。
     if key == "teleprompter.capture_hidden" {
         crate::apply_teleprompter_capture(app);
@@ -413,8 +456,8 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
     if key == "privacy.strict_local" {
         crate::cloud::reconfigure_cloud_stack(app, state);
     }
-    // 授权和算力策略同时约束正在发送的音频与后续转写。
-    if key == "provider.remote_asr_enabled" || key == "ai.route_strategy" {
+    // 授权和运行方式同时约束正在发送的音频与后续转写。
+    if key == "provider.remote_asr_enabled" || key == "ai.compute_mode" {
         state.sync_outbound_gate();
         if let Err(e) = state.refresh_asr_assembly(app) {
             // 重装失败不改变闸已经生效的事实；下次任务会如实报原因。
@@ -448,6 +491,9 @@ pub(crate) fn set_setting(
     let value = keep_unavailable_rail_slots(&state.settings_snapshot(), &key, value);
     if key == super::themes::THEME_FAMILY_KEY {
         super::themes::check_theme_family(&app, &value)?;
+    }
+    if let (LAUNCH_AT_LOGIN_KEY, SettingValueDto::Bool(on)) = (key.as_str(), &value) {
+        crate::platform::set_login_item(*on).map_err(|e| e.code().to_owned())?;
     }
     set_setting_value(
         state.copy(),
@@ -711,6 +757,15 @@ pub(crate) fn set_backend_language(app: tauri::AppHandle, language: String) -> R
 mod tests {
     use super::*;
 
+    /// 系统说不清（从未登记、裸进程）时不动设置；说得清且不一致才写回系统实况。
+    #[test]
+    fn login_item_follows_the_system_only_when_it_answers() {
+        assert_eq!(login_item_drift(true, Some(false)), Some(false));
+        assert_eq!(login_item_drift(false, Some(true)), Some(true));
+        assert_eq!(login_item_drift(true, Some(true)), None);
+        assert_eq!(login_item_drift(true, None), None);
+    }
+
     #[test]
     fn reset_preview_tracks_scope_values_and_vault_identity() {
         let mut settings = Settings::with_defaults();
@@ -827,7 +882,7 @@ mod tests {
         assert!(
             initial
                 .iter()
-                .find(|spec| spec.key == "ai.route_strategy")
+                .find(|spec| spec.key == "ai.compute_mode")
                 .unwrap()
                 .resettable
         );

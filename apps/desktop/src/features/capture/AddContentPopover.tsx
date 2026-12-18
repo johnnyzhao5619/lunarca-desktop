@@ -24,6 +24,7 @@ import {
 } from "../../ipc/bindings";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { useAppEnabled } from "../../hooks/use-apps";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { FilmIcon } from "@lunarca/editor-core/Icon";
 import { goTo } from "../../lib/navigate";
 import { appDetailRoute } from "../../lib/app-route";
@@ -214,6 +215,7 @@ function AddContentRow({
   const blocked = entry.state.kind !== "available";
   const reason = entry.state.kind === "available" ? null : entry.state.reason;
   const repair = entry.state.kind === "needs_attention" ? entry.state.repair : null;
+  const shortcut = entry.shortcut ? formatShortcut(entry.shortcut) : "";
 
   return (
     <li role="none" className="luna-add-content__row" data-blocked={blocked || undefined}>
@@ -241,6 +243,7 @@ function AddContentRow({
           {/* 产物去向恒在场，不只在不可用时才说（PRD-07-069）。 */}
           <span className="luna-add-content__destination">{t(spec.destinationKey)}</span>
         </span>
+        {shortcut ? <kbd>{shortcut}</kbd> : null}
       </button>
       {reason && (
         <p className="luna-add-content__reason">

@@ -544,6 +544,12 @@
     "previousSession": "上次会话",
     "doneSection": "已完成",
     "queuedPosition": "第 {{position}} 位",
+    "held": {
+      "quota": "等云端额度恢复",
+      "busy": "等电脑缓下来"
+    },
+    "useCloudNow": "现在用云端做",
+    "prepareLocalModel": "准备本地模型",
     "done": "已完成",
     "open": "打开",
     "awaitingReview": "另有 {{count}} 页等你确认",
@@ -2350,6 +2356,7 @@
       "licenseProprietary": "专有",
       "platforms": "平台",
       "platformsValue": "macOS · Windows",
+      "price": "价格",
       "sizeIncluded": "包含在 Lunarca 中",
       "sizeNothingExtra": "不占额外空间（用的是本机已有的程序）"
     },
@@ -2378,6 +2385,7 @@
       "update_available": "可更新"
     },
     "meta": {
+      "subscription": "需订阅",
       "version": "版本 {{version}}",
       "size": "约 {{size}}"
     },

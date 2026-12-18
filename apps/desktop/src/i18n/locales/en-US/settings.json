@@ -245,7 +245,22 @@
     "local_only_body": "AI requests are not sent to the server. Cloud sync is configured separately.",
     "setup_incomplete": "Signed in to a server, but it has no AI compute set up yet",
     "setup_incomplete_body": "AI requests are handled on this device and are not sent to the server until it is set up. Cloud sync is configured separately.",
-    "transcription_local_only": "With “Run it where first” set to local only, recording transcription is not handed to the server.",
+    "transcription_local_only": "With Run mode set to This device, recording transcription is not sent to the cloud.",
+    "transcription_exhausted": "Cloud transcription quota is used up, so recordings are transcribed on this computer.",
+    "exhausted_head": "Cloud quota is used up — now using this computer",
+    "exhausted_head_body": "When your quota comes back, your chosen run mode resumes automatically.",
+    "exhausted": {
+      "text": "Translation, chat and summaries: cloud quota used up",
+      "transcription": "Recording transcription: cloud quota used up",
+      "resets": "Back on {{date}}",
+      "ask_admin": "Ask your administrator for more quota"
+    },
+    "mode_blocked": {
+      "no_server": "Available after you sign in",
+      "not_in_plan": "Not included in your plan",
+      "exhausted": "Cloud quota is used up",
+      "exhausted_until": "Cloud quota is used up; back on {{date}}"
+    },
     "action": {
       "strict_local": "Open Privacy",
       "sign_in": "Sign in on the Account page",
@@ -261,11 +276,12 @@
       "server_unavailable": "The server does not offer this; using this device",
       "server_not_configured": "The server has not set this up yet; running on this device",
       "server_not_allowed": "Your organization has not enabled this on the server; running on this device",
-      "strategy_local": "“Run it where first” is set to local first; this runs on this device first",
-      "strategy_local_only": "“Run it where first” is set to local only; nothing goes to the server",
-      "strategy_local_unavailable": "No local model is available. Currently running on the server.",
-      "task_local": "“AI execution preference” is set to by task; this runs on this device first",
+      "mode_local": "Run mode is set to this device; nothing goes to the server",
+      "quota_exhausted": "Cloud quota is used up; running on this computer",
+      "task_local": "“Auto” runs this on this device first",
       "task_local_unavailable": "No local model is available; this currently runs on the server",
+      "device_hot": "This computer is running hot; this currently runs on the server",
+      "device_low_power": "Battery is low; this currently runs on the server",
       "index_on_server": "This vault’s semantic index was built on the server, so the server keeps producing it. You can switch to this device and rebuild under Note vault › Semantic index"
     },
     "switch": "Change",
@@ -300,9 +316,15 @@
     "remote_asr_enabled_desc": "Recommended: usually faster and more accurate. Allows audio uploads for transcription; turning it off keeps audio processing on this device."
   },
   "ai": {
-    "route_strategy": "AI execution preference",
-    "route_strategy_aliases": "compute where ai runs cloud offline routing",
-    "route_strategy_desc": "Sets the preferred execution location when both the device and server are available. “By task” runs short translation and rewriting on this device first, and sends chat and long text to the server.",
+    "compute_mode": "Run mode",
+    "compute_mode_aliases": "compute where ai runs cloud offline routing local auto",
+    "compute_mode_desc": "“Auto” runs short translation and polishing on this device first and sends the rest to the cloud. Once your cloud quota is used up, everything continues on this computer.",
+    "compute_custom_quick": "Translation & polishing",
+    "compute_custom_quick_desc": "Short translation, rewriting and polishing.",
+    "compute_custom_organize": "Recording clean-up",
+    "compute_custom_organize_desc": "Second-pass translation and automatic tags after a recording stops.",
+    "compute_custom_interactive": "Chat & summaries",
+    "compute_custom_interactive_desc": "Chat, summaries and live translation.",
     "assignment": {
       "default_llm": "Default conversation model",
       "realtime_llm": "Translation & real-time model",
@@ -480,6 +502,8 @@
     "teleprompter_send_desc": "Sends the selected text to the teleprompter; when no selection can be read (as in Google Docs), sends the clipboard text instead. Only active when the Teleprompter app is installed.",
     "voice_clone_stop": "Stop speaking",
     "voice_clone_stop_desc": "Works only while a preview is playing or a Meeting Twin meeting is on: instantly silences the sentence being said.",
+    "voice_clone_speak": "Say the current line",
+    "voice_clone_speak_desc": "Works only while a Meeting Twin meeting is on: same as choosing Say, without switching apps. Unassigned by default.",
     "teleprompter_play": "Teleprompter: Start / pause",
     "teleprompter_play_desc": "While the teleprompter is shown: start or pause auto-scroll.",
     "teleprompter_line_up": "Teleprompter: Previous line",
@@ -619,12 +643,26 @@
   },
   "option": {
     "ai": {
-      "route_strategy": {
-        "by_task": "By task (short text here, the rest on the server)",
-        "cloud_first": "Server first",
-        "local_first": "Local first (stop if it can't run here)",
-        "local_first_fallback": "Local first, server when needed",
-        "local_only": "Local only (never sent to a server)"
+      "compute_mode": {
+        "local": "This device",
+        "auto": "Auto",
+        "cloud": "Cloud",
+        "custom": "Custom"
+      },
+      "compute_custom_quick": {
+        "auto": "Auto",
+        "local": "This device",
+        "cloud": "Cloud"
+      },
+      "compute_custom_organize": {
+        "auto": "Auto",
+        "local": "This device",
+        "cloud": "Cloud"
+      },
+      "compute_custom_interactive": {
+        "auto": "Auto",
+        "local": "This device",
+        "cloud": "Cloud"
       }
     },
     "popup_translate": {
@@ -1301,6 +1339,8 @@
     "shortcut_conflict": "{{attempted}} is already used by “{{detail}}” — pick another combination.",
     "persist": "Couldn't save: writing the settings file failed. Check disk space and file permissions. ({{detail}})",
     "unknown": "Could not save: {{detail}}",
+    "login_item": "The system didn't accept this change. Move Lunarca to Applications and try again.",
+    "login_item_approval": "Login is turned off for Lunarca in system settings. Allow it in the Login Items page that just opened.",
     "reset_stale": "Settings or the current vault changed. Review the reset plan again.",
     "text_too_long": "That is too long. Shorten it a little and try again."
   },
@@ -1714,6 +1754,11 @@
     "pause_large_on_battery": "Pause large files on low battery",
     "pause_large_on_battery_desc": "In Low Power Mode (Battery saver on Windows) or below 20% battery, recordings and other large files wait; notes keep syncing.",
     "pause_large_on_battery_aliases": "battery power saving low power"
+  },
+  "startup": {
+    "launch_at_login": "Launch at login",
+    "launch_at_login_desc": "Opens Lunarca after you log in to this computer.",
+    "launch_at_login_aliases": "startup autostart login items boot"
   },
   "update": {
     "policy": "App updates",

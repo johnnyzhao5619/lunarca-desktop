@@ -48,7 +48,7 @@
 
 /* 不可选的一项：置灰，原因写在悬停说明里。 */
 .luna-segmented-control__item:is(:disabled, [aria-disabled="true"]) {
-  color: var(--color-text-muted);
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 

@@ -369,17 +369,22 @@
   },
   "usage_subscription_p80": {
     "title": "Plan quota 80% used",
-    "body": "One item of this period's plan quota is 80% used. See remaining amounts and reset times under Account › Subscription & usage.",
+    "body": "One item of this period's plan quota is 80% used. When it runs out, work continues on this computer automatically until the quota resets on {{date}}.",
     "action": "View usage"
+  },
+  "usage_subscription_p80_prepare": {
+    "title": "Plan quota 80% used",
+    "body": "When it runs out, work continues on this computer until the quota resets on {{date}} — but there is no usable local model here yet. Set one up now (about {{size}}) to avoid an interruption.",
+    "action": "Set up a local model"
   },
   "usage_subscription_p95": {
     "title": "Plan quota almost used up",
-    "body": "One item of this period's plan quota is 95% used. Once it's used up, server tasks draw on prepaid credits, or are refused before they start if you have none, until the period resets.",
+    "body": "One item of this period's plan quota is 95% used. After that, prepaid credits are used first; without any, work continues on this computer until the quota resets on {{date}}.",
     "action": "View usage"
   },
   "usage_subscription_exhausted": {
     "title": "Plan quota used up",
-    "body": "One item of this period's plan quota is used up: server tasks now draw on prepaid credits, or are refused before they start if you have none, until the period resets. Upgrade, buy credits, or switch to an on-device model.",
+    "body": "One item of this period's plan quota is used up. Prepaid credits are used if you have any; otherwise work continues on this computer until the quota resets on {{date}}.",
     "action": "View usage"
   },
   "usage_prepaid_p80": {
@@ -389,28 +394,33 @@
   },
   "usage_prepaid_p95": {
     "title": "Prepaid credits almost used up",
-    "body": "You've used 95% of the prepaid credits you bought. Once they're gone, tasks beyond your plan quota are refused before they start.",
+    "body": "You've used 95% of the prepaid credits you bought. Once they're gone, tasks beyond your plan quota continue on this computer.",
     "action": "View usage"
   },
   "usage_prepaid_exhausted": {
     "title": "Prepaid credits used up",
-    "body": "Your prepaid credits are used up: tasks beyond your plan quota are refused before they start. Buy more credits or switch to an on-device model.",
+    "body": "Your prepaid credits are used up, so tasks beyond your plan quota continue on this computer.",
     "action": "View usage"
   },
   "usage_spend_cap_p80": {
     "title": "Prepaid spending at 80% of your cap",
-    "body": "This month's prepaid spending has reached 80% of the cap you set. Once the cap is reached, tasks that need prepaid credits stop; subscription-included quota isn't affected.",
+    "body": "Once you reach the cap you set, tasks that need prepaid credits continue on this computer. Plan quota isn't affected.",
     "action": "View cap"
   },
   "usage_spend_cap_p95": {
     "title": "Prepaid spending close to your cap",
-    "body": "This month's prepaid spending has reached 95% of the cap you set. Once the cap is reached, tasks that need prepaid credits stop; subscription-included quota isn't affected.",
+    "body": "You're at 95% of the cap you set. Once you reach it, tasks that need prepaid credits continue on this computer. Plan quota isn't affected.",
     "action": "Adjust cap"
   },
   "usage_spend_cap_exhausted": {
     "title": "Monthly prepaid cap reached",
-    "body": "This month's prepaid spending has reached the cap you set: tasks that need prepaid credits won't start, and running ones stop where they are — output so far is kept and billed for what was used. Subscription-included quota isn't affected; adjust the cap on the Account page.",
+    "body": "Tasks that need prepaid credits now continue on this computer. Plan quota isn't affected; adjust the cap on the Account page.",
     "action": "Adjust cap"
+  },
+  "usage_restored": {
+    "title": "Cloud quota is back",
+    "body": "Your chosen run mode is active again.",
+    "action": "View usage"
   },
   "signed_in": {
     "title": "Signed in",

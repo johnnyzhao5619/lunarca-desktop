@@ -163,6 +163,7 @@ function running(id: string, noteRel: string, done: number): ProcTaskDto {
     status: { state: "running", data: { step: "transcribing", done, total: 100 } },
     executed_by: null,
     queue: null,
+    held: null,
     restored: false,
     notify_in_background: null,
   } as ProcTaskDto;

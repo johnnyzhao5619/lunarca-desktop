@@ -197,6 +197,8 @@ pub struct TranslationConfig {
     pub glossary: Arc<[GlossaryEntry]>,
     /// 这批文字只能在本机翻译（ADR-042 ①：所属笔记标了「只在本机处理」，或严格本地）。
     pub local_only: bool,
+    /// 本机忙、已经等够了：这批改走云端的原因（ADR-193 ⑤）。整批用开始时那一次的判断。
+    pub reason: Option<luna_core::RouteReason>,
 }
 
 impl TranslationConfig {
@@ -217,6 +219,7 @@ impl TranslationConfig {
             max_live_backlog: 3,
             glossary: Arc::from(Vec::new()),
             local_only: false,
+            reason: None,
         }
     }
 
@@ -517,6 +520,7 @@ async fn translate_unit(
             origin: JobOrigin::Recording,
             cancel: None,
             local_only: cfg.local_only,
+            reason: cfg.reason,
         },
     )
     .await
@@ -626,6 +630,7 @@ struct TranslateJobSpec<'a> {
     /// 任务级取消（批量路径传 `Some`，实时管线自有会话级取消故传 `None`）。
     cancel: Option<&'a TaskCancel>,
     local_only: bool,
+    reason: Option<luna_core::RouteReason>,
 }
 
 /// 一次逐句翻译的结局。
@@ -655,6 +660,7 @@ async fn run_translate_job(
         origin,
         cancel,
         local_only,
+        reason,
     } = spec;
     let mut job = Job::new(
         JobKind::Translate {
@@ -668,6 +674,7 @@ async fn run_translate_job(
     );
     job.priority = Priority::Normal;
     job.routing.local_only = local_only;
+    job.routing.reason = reason;
     // **本函数不填 `routing.preferred_provider`**（ADR-083 ⑥）：档位由
     // `Job::service_class()` 推导、由路由层按「泳道 → 模型槽位」总映射填。此前它由调用点
     // 传下来，于是「实时档」这个区分在算力交给服务端之后当场消失（解析出来的只可能是本机
@@ -842,6 +849,7 @@ pub async fn translate_segments_batch(
                     origin: JobOrigin::SecondPass,
                     cancel: Some(cancel),
                     local_only: cfg.local_only,
+                    reason: cfg.reason,
                 },
             )
             .await;

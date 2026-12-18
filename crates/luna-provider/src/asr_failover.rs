@@ -19,12 +19,11 @@
 //! # 哪些失败会降级
 //!
 //! ADR-038 ⑤ 说的是**连接中断**。故只有「这条链路当下不通」才切：
-//! [`JobError::ProviderUnavailable`] / [`JobError::Timeout`]。服务端 5xx、限流、鉴权与
-//! 额度错误都说明端点可达，必须原样告诉用户，不能静默改变算力与质量。
+//! [`JobError::ProviderUnavailable`] / [`JobError::Timeout`]。服务端 5xx、限流与鉴权
+//! 错误都说明端点可达，必须原样告诉用户，不能静默改变算力与质量。
 //!
-//! 额度用尽与未登录**不降级**，尽管那样能让转写继续跑。这两个错误各有一个用户
-//! **必须知道并且能处理**的动作（去账户页 / 去登录）；把它们悄悄用本机算力盖过去，
-//! 用户会在几周后才发现自己的云额度早就没了，而中间那些会议的转写质量已经变了。
+//! 额度用完是例外（ADR-193 ③）：字幕由本机接着出，同时叫醒去重取额度的那一方
+//! （[`crate::ComputePolicyHandle::note_quota_refusal`]），由通知与算力卡说明原因与恢复时间。
 
 use std::sync::{Arc, Mutex};
 
@@ -111,6 +110,8 @@ pub struct FailoverAsrProvider {
     fallback: Arc<dyn StreamingAsr>,
     /// 回收语义在 [`StreamRegistry`] 里只写一次（三个流式实现共用）。
     sessions: StreamRegistry<Session>,
+    /// 因额度用完换腿时要叫醒的那一方。
+    policy: crate::ComputePolicyHandle,
 }
 
 impl FailoverAsrProvider {
@@ -121,7 +122,15 @@ impl FailoverAsrProvider {
             primary,
             fallback,
             sessions: StreamRegistry::new(),
+            policy: crate::ComputePolicyHandle::default(),
         }
+    }
+
+    /// 与路由共用同一份选路依据。
+    #[must_use]
+    pub fn with_policy(mut self, policy: crate::ComputePolicyHandle) -> Self {
+        self.policy = policy;
+        self
     }
 }
 
@@ -217,6 +226,7 @@ impl AIProvider for FailoverAsrProvider {
         let primary = Arc::clone(&self.primary);
         let fallback = Arc::clone(&self.fallback);
         let fallback_executor = executor_of(fallback.as_ref());
+        let policy = self.policy.clone();
 
         Box::pin(stream! {
             // `_primary_release` 必须活到本事件流收场：它是主腿那条登记的回收句柄，
@@ -248,6 +258,9 @@ impl AIProvider for FailoverAsrProvider {
                         // 云端换成了本机」那一刻，而界面上它只表现为一个小圆点变暗——
                         // 2026-08-18 的现场诊断里，"到底切没切"只能靠服务端连接表反推。
                         eprintln!("[asr/failover] 切到本机兜底 code={}", error.code());
+                        if error.is_quota_refusal() {
+                            policy.note_quota_refusal();
+                        }
                         // 切腿：兜底腿此刻才注册，采集侧的投窗随下一个窗口自动改道。
                         //
                         // `reg` 剩下的那半（登记的回收句柄）交给流级的 `fallback_release`
@@ -338,7 +351,8 @@ fn should_fail_over(error: &JobError) -> bool {
         JobError::StrictLocalBlocked { .. } => true,
         // 组织没开放服务端转写（R4b）：本机 whisper 正是这时候该接手的那一条腿。
         JobError::CapabilityNotAllowed { .. } => true,
-        _ => false,
+        // 额度用完：字幕由本机接着出（ADR-193 ③）。
+        _ => error.is_quota_refusal(),
     }
 }
 
@@ -699,26 +713,15 @@ mod tests {
         assert_eq!(all.len(), 3, "终态丢了降级之前的转写：{all:?}");
     }
 
-    /// 额度用尽/未登录**不降级**——见模块头。悄悄用本机盖过去，用户几周后才发现。
+    /// 未登录与冻结**不降级**（见模块头）：各有一个用户必须知道并处理的动作。
     #[tokio::test]
-    async fn quota_and_auth_failures_surface_instead_of_being_papered_over() {
+    async fn auth_failures_surface_instead_of_being_papered_over() {
         for error in [
-            JobError::QuotaExhausted {
-                dimension: Some("asr_seconds".into()),
-            },
             JobError::Unauthorized {
                 provider: ProviderId::from("cloud"),
             },
-            // 账户被冻结（C3）：与额度用尽同一处置——云腿停、录音继续，不悄悄换成本机。
+            // 账户被冻结（C3）：云腿停、录音继续，不悄悄换成本机。
             JobError::AccountFrozen {
-                provider: ProviderId::from("cloud"),
-            },
-            // 本月预付上限（C4）：同一处置——云腿停在已产出处、录音继续，不悄悄换成本机。
-            JobError::SpendCapReached {
-                provider: ProviderId::from("cloud"),
-            },
-            // 免费额度被扣下（C5）：同一处置。
-            JobError::FreeQuotaWithheld {
                 provider: ProviderId::from("cloud"),
             },
         ] {
@@ -745,6 +748,34 @@ mod tests {
                 error.code()
             );
         }
+    }
+
+    /// 额度用完：字幕由本机接着出，并叫醒去重取额度的那一方（ADR-193 ③）。
+    #[tokio::test]
+    async fn an_exhausted_quota_hands_the_captions_to_the_device() {
+        let (stream_id, job) = stream_job();
+        let cloud = FakeLeg::new(
+            "cloud",
+            ProviderLocation::Cloud,
+            vec![
+                JobEvent::Started,
+                JobEvent::Failed(JobError::QuotaExhausted {
+                    dimension: Some("asr_seconds".into()),
+                }),
+            ],
+        );
+        let local = FakeLeg::new("local", ProviderLocation::Device, vec![finished(&job)]);
+        let policy = crate::ComputePolicyHandle::default();
+        let provider = FailoverAsrProvider::new(cloud, local).with_policy(policy.clone());
+        let _reg = provider.register_stream(stream_id);
+        let events = run(&provider, job).await;
+        assert!(
+            matches!(events.last(), Some(JobEvent::Finished(_))),
+            "{events:?}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(1), policy.quota_refused())
+            .await
+            .expect("应叫醒去重取额度的那一方");
     }
 
     /// **`execute` 没跑到时，本组合与主腿的登记必须一起消失。**
@@ -1000,9 +1031,9 @@ mod tests {
         );
     }
 
-    /// 降级判据本身：只有「链路当下不通」才切。
+    /// 降级判据本身：链路当下不通，或额度用完。
     #[test]
-    fn only_connectivity_failures_fail_over() {
+    fn connectivity_and_quota_failures_fail_over() {
         assert!(should_fail_over(&JobError::Timeout));
         assert!(should_fail_over(&JobError::ProviderUnavailable {
             provider: ProviderId::from("x")
@@ -1016,16 +1047,17 @@ mod tests {
         assert!(should_fail_over(&JobError::CapabilityNotAllowed {
             provider: luna_core::ProviderId::from("remote-asr-stream"),
         }));
-        assert!(!should_fail_over(&JobError::QuotaExhausted {
+        // 额度用完 → 字幕由本机接着出（ADR-193 ③）。
+        assert!(should_fail_over(&JobError::QuotaExhausted {
             dimension: None
         }));
         assert!(!should_fail_over(&JobError::AccountFrozen {
             provider: luna_core::ProviderId::from("remote-asr-stream"),
         }));
-        assert!(!should_fail_over(&JobError::SpendCapReached {
+        assert!(should_fail_over(&JobError::SpendCapReached {
             provider: luna_core::ProviderId::from("remote-asr-stream"),
         }));
-        assert!(!should_fail_over(&JobError::FreeQuotaWithheld {
+        assert!(should_fail_over(&JobError::FreeQuotaWithheld {
             provider: luna_core::ProviderId::from("remote-asr-stream"),
         }));
     }

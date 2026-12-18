@@ -26,6 +26,8 @@ export interface UsageRow {
    * （ADR-126 第 6 条）。判定在 Rust，前端不从 id 前缀猜。
    */
   location: string | null;
+  /** 为什么没在平常那一侧跑；`null` = 就在平常那一侧。 */
+  reason: string | null;
   model: string;
   /**
    * 这一次打的是哪一档服务（`realtime` / `batch`）；`null` = 补列之前写下的历史行。
@@ -59,6 +61,7 @@ export function toUsageRows(records: UsageRecordDto[]): UsageRow[] {
       terminalStatus: record.terminal_status,
       providerId: record.provider_id,
       location: record.provider_location,
+      reason: record.route_reason,
       model,
       serviceClass: record.service_class,
       errorCode: record.error_code,

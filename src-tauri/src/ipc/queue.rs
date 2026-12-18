@@ -86,6 +86,22 @@ pub(crate) fn processing_queue_retry(
     }
 }
 
+/// 「现在用云端做」：因本机忙等着的这一件不再等。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn processing_queue_use_cloud(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) {
+    if let Ok(id) = id.parse::<u64>() {
+        if state.processing.skip_busy(id) {
+            emit_processing_queue(&app);
+            start_processing_worker_if_idle(&app);
+        }
+    }
+}
+
 /// 清除队列中的**已完成**项（只清成功；失败 / 取消留待重试，PRD-04-055 三段修订）。
 #[tauri::command]
 #[specta::specta]

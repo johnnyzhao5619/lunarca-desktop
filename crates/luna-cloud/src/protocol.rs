@@ -141,7 +141,11 @@ use serde::{Deserialize, Serialize};
 /// **v25（ADR-180 ⑥、ADR-181，助手听问题，破坏性）**：开场与续租必带 `answering`（收哪个助手的稿、给不给它
 /// 听问题、回答语言）；没在用的助手送稿回 409 `twin_assistant_not_selected`；草稿带 `credential_id`；新增
 /// `POST /inference/v1/twin/sessions/{id}/questions`（[`crate::twin`]）。与服务端 `MIN_CLIENT_PROTOCOL` 同升到 25。
-pub const CLIENT_PROTOCOL: u32 = 25;
+/// **v26（ADR-193，运行方式分档与额度用完切本机，破坏性）**：`GET /v1/usage` 恒带 `inference`（文本 /
+/// 转写各自可用还是用完、原因、恢复时刻）、每本账恒带 `resets_at`（[`crate::usage`]）；权益新增
+/// `compute.cloud_modes` 与 `compute.policy`；`POST /inference/v1/jobs` 收 `task`。与服务端
+/// `MIN_CLIENT_PROTOCOL` 同升到 26。
+pub const CLIENT_PROTOCOL: u32 = 26;
 
 /// 协商结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,17 +349,17 @@ mod tests {
         assert_eq!(negotiate(5, 1, 2), Compatibility::Ok);
     }
 
-    /// v25 双向检查（TDD-18 §7）：本客户端连 v24 服务端判服务端太旧（它不认「谁来写」，也不收问题）；
-    /// v25 服务端最低要求 25 时 v24 客户端判太旧；同为 25 才通过。
+    /// v26 双向检查：本客户端连 v25 服务端判服务端太旧（它不报额度状态）；v26 服务端最低要求 26 时
+    /// v25 客户端判太旧；同为 26 才通过。
     #[test]
-    fn v25_is_checked_in_both_directions() {
-        assert_eq!(CLIENT_PROTOCOL, 25);
+    fn v26_is_checked_in_both_directions() {
+        assert_eq!(CLIENT_PROTOCOL, 26);
         assert_eq!(
-            negotiate(24, 24, CLIENT_PROTOCOL),
+            negotiate(25, 25, CLIENT_PROTOCOL),
             Compatibility::ServerTooOld
         );
-        assert_eq!(negotiate(25, 25, 24), Compatibility::ClientTooOld);
-        assert_eq!(negotiate(25, 25, CLIENT_PROTOCOL), Compatibility::Ok);
+        assert_eq!(negotiate(26, 26, 25), Compatibility::ClientTooOld);
+        assert_eq!(negotiate(26, 26, CLIENT_PROTOCOL), Compatibility::Ok);
     }
 
     /// 边界：恰好等于最低要求即通过（`<` 而非 `<=`）。

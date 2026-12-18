@@ -290,6 +290,8 @@ export function UsageExecutionView({ visit, pricing }: UsageExecutionViewProps) 
                   location: t(`location.${item.location}`, { defaultValue: item.location }),
                   model: item.model,
                 }),
+            // 没在平常那一侧跑的原因（ADR-193 ⑤）。
+            item.reason ? t(`reason.${item.reason}`, { defaultValue: "" }) : null,
             // 档位（ADR-083 ②）：同一个能力的两档在服务端是两条独立的链，可以一条好
             // 一条坏。没有这一格时，「弹窗翻译全失败而资料蒸馏全正常」在这张表上读起来
             // 像是同一件事的成功与失败——真机 2026-08-31 的排查就卡在这里。

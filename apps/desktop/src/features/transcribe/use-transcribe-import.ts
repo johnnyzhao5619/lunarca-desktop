@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { commands } from "../../ipc/bindings";
 import { useTaskStartGate } from "../../hooks/use-task-start-gate";
+import { useMediaImportOptions } from "./media-import-options";
 
 /**
  * 媒体导入动作（PRD-05-030）。
@@ -14,6 +15,7 @@ import { useTaskStartGate } from "../../hooks/use-task-start-gate";
  * 创作者发布包页传 `creatorImportFinalCut`，转写笔记直接建进项目文件夹（ADR-162 ⑪）。
  * `pick` 决定选择框认哪些文件：缺省只认音视频；项目概览「导入素材…」传 `pickMaterialFiles`，
  * 音视频与文档都能选（ADR-164 ③，分流在 Rust）。
+ * `perFile` = 一次选了几个音视频时逐个问语言与译文（PRD-05-003）；`enqueue` 收不下它们的入口传 `false`。
  */
 export interface TranscribeImport {
   /** 对话框已打开、命令未返回（按钮禁用与文案切换用）。 */
@@ -26,9 +28,11 @@ export function useTranscribeImport(
   onError: (message: string) => void,
   enqueue: typeof commands.importMediaPaths = commands.importMediaPaths,
   pick: typeof commands.pickMediaFiles = commands.pickMediaFiles,
+  perFile = true,
 ): TranscribeImport {
   const [importing, setImporting] = useState(false);
   const gate = useTaskStartGate();
+  const askOptions = useMediaImportOptions();
 
   async function start(): Promise<number> {
     if (importing) {
@@ -45,7 +49,11 @@ export function useTranscribeImport(
       if (paths.length === 0 || !(await gate({ kind: "import_media", paths }))) {
         return 0;
       }
-      const result = await enqueue(paths);
+      const options = perFile ? await askOptions(paths) : [];
+      if (options === null) {
+        return 0;
+      }
+      const result = await enqueue(paths, options);
       if (result.status === "error") {
         onError(result.error);
         return 0;

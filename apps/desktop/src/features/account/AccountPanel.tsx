@@ -37,7 +37,7 @@ import {
   type VoiceCleanupDto,
 } from "../../ipc/cloud-bindings";
 import { formatBytes, isByteDimension } from "@lunarca/editor-core/format-bytes";
-import { formatCount, formatInstant } from "../../lib/format-datetime";
+import { formatCount, formatDate, formatInstant } from "../../lib/format-datetime";
 import { goTo } from "../../lib/navigate";
 import { errorMessage } from "../../lib/cloud-error";
 import { ServerIdentity } from "./ServerIdentity";
@@ -834,7 +834,7 @@ export function UsageSection({
   /** 「验证付款方式」的状态与动作（面板持有）；免费额度说明本身按 `entitlements.free_quota` 渲染。 */
   freeQuotaVerify?: FreeQuotaVerify | null;
 }) {
-  const { t } = useTranslation("cloud");
+  const { t, i18n } = useTranslation("cloud");
   const lookup = (key: string) => t(key, { defaultValue: "" });
   return (
     <section
@@ -866,8 +866,10 @@ export function UsageSection({
           // 认不出的周期就不提重置：把 `quarterly` 原样写上去既是裸标识符，也等于替服务端
           // 宣布了一件我们并不知道的事。`none` 按账本种类分说——预付是「不过期」（卖点），
           // 订阅只是「不按周期重置」。
-          const period =
-            ledger.period === "none"
+          const resets = ledger.resets_at ? formatDate(Date.parse(ledger.resets_at), i18n.language) : "";
+          const period = resets
+            ? t("usage.resets_on", { date: resets })
+            : ledger.period === "none"
               ? lookup(`usage.period_none_${ledger.kind}`) || lookup("usage.period_none")
               : lookup(`usage.period_${ledger.period}`);
           const name = lookup(`usage.ledger_${ledger.kind}`) || t("usage.ledger_other");

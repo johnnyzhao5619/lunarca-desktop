@@ -28,7 +28,9 @@ function status(overrides: Partial<ComputeStatusDto> = {}): ComputeStatusDto {
     chat_route_kind: "on_device",
     transcription_server_blocker: "no_server",
     transcription_offer: false,
-    outbound_blocked_by_strategy: false,
+    mode: "auto",
+    cloud_modes: "available",
+    exhausted: [],
     server_setup_incomplete: false,
     ...overrides,
   };

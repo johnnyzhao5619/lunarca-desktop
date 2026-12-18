@@ -91,6 +91,7 @@ export function ProcessingQueueEntry({ open, setOpen, visit, onSelectNote }: Pro
           onRemove={(id) => void commands.processingQueueRemove(id)}
           onCancel={(id) => void commands.processingQueueCancel(id)}
           onRetry={(id) => void commands.processingQueueRetry(id)}
+          onUseCloud={(id) => void commands.processingQueueUseCloud(id)}
           onClearDone={() => void commands.processingQueueClearDone()}
           onClearUnsuccessful={() => void commands.processingQueueClearUnsuccessful()}
           onSelectNote={onSelectNote}

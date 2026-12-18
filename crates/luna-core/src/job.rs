@@ -484,6 +484,12 @@ pub struct RoutingHint {
     pub preferred_provider: Option<ProviderId>,
     /// 质量档位。
     pub quality: QualityTier,
+    /// 这次调用的任务类（ADR-193 ④）。由队列在选路前按任务表归类填入，随请求报给服务端供费用
+    /// 按类拆分；调用点不填。
+    pub task: Option<crate::ComputeTask>,
+    /// 这次没按平常的去向走的原因（ADR-193 ⑤）。由队列填，进本机的执行记录；后台任务
+    /// 等够了要改走云端时由调用方先填。
+    pub reason: Option<crate::RouteReason>,
 }
 
 /// Job 选项（语言/模板/温度/流式开关…）。
@@ -595,74 +601,6 @@ impl ServiceClass {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.as_str() == raw)
-    }
-}
-
-/// 「按任务分配」下**这次调用先去哪**（ADR-187 ②，逐项的表在 TDD-01 §2.1c）。
-///
-/// 与 [`ServiceClass`] 是两个问题：服务档说「要快还是要全」，偏好说「先去本机还是先去云端」。
-/// 推导纪律相同——按任务形状、穷尽 match、调用点不声明。路由与「这项任务此刻在不在服务端」
-/// 的界面判据读的是这同一个函数；各写一份，屏幕说的与字节去向就会分叉。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ComputePreference {
-    /// 短的交互式文本任务：本机有模型就先在本机跑。
-    LocalFirst,
-    /// 其余：先交给服务端。
-    CloudFirst,
-}
-
-/// 「短文本」的上限（字符）。取自本机对话模型上下文窗的下限 4,096 token：
-/// 1,000 字输入 + 等长输出 + 提示词放得下，超过它的任务不该先交给本机小模型。
-pub const SHORT_TEXT_MAX_CHARS: usize = 1_000;
-
-impl ComputePreference {
-    /// 一项任务的偏好：能力 × 来源 × 输入长度。
-    ///
-    /// 只按来源分不够：[`JobOrigin::FloatingMenu`] 同时承载整篇总结、表格填列与创作发布，
-    /// 所以本机优先还要求能力是翻译或措辞、输入是短的。
-    ///
-    /// **`JobOrigin` 那一支穷尽 match、不写 `_ =>`**：新增来源必须在这里显式归档。
-    #[must_use]
-    pub fn of(capability: Capability, origin: JobOrigin, input_chars: usize) -> Self {
-        match capability {
-            Capability::Translate | Capability::Refine => match origin {
-                // 用户选了一小段、等着就地出结果。
-                JobOrigin::PopupTranslate | JobOrigin::FloatingMenu | JobOrigin::VoiceInput
-                    if input_chars <= SHORT_TEXT_MAX_CHARS =>
-                {
-                    Self::LocalFirst
-                }
-                JobOrigin::PopupTranslate | JobOrigin::FloatingMenu | JobOrigin::VoiceInput => {
-                    Self::CloudFirst
-                }
-                // 实时转译要跟上语速，且与本机转写抢内存；二次翻译与批量要全文一致。
-                JobOrigin::Recording
-                | JobOrigin::SecondPass
-                | JobOrigin::Batch
-                | JobOrigin::Cli => Self::CloudFirst,
-                // 「试跑一次」验的是登录后服务端那条链。
-                JobOrigin::SelfCheck => Self::CloudFirst,
-                JobOrigin::Chat
-                | JobOrigin::Screenshot
-                | JobOrigin::GraphTags
-                | JobOrigin::Distill
-                | JobOrigin::Settle
-                | JobOrigin::Ingest
-                | JobOrigin::Embed
-                | JobOrigin::Checkup
-                | JobOrigin::VoiceClone => Self::CloudFirst,
-            },
-            // 对话与总结类要质量；其余能力的落点不由预设排序决定（嵌入只装一个 Provider、
-            // 转写看同意与槽位、合成看自己的设置、OCR 与说话人细分只有本机）。
-            Capability::Chat
-            | Capability::Summarize
-            | Capability::Custom
-            | Capability::Transcribe
-            | Capability::Embed
-            | Capability::Speak
-            | Capability::Ocr
-            | Capability::Diarize => Self::CloudFirst,
-        }
     }
 }
 
@@ -805,10 +743,10 @@ impl Job {
         }
     }
 
-    /// 「按任务分配」下这次调用先去哪（[`ComputePreference::of`]，ADR-187 ②）。
+    /// 翻译与措辞的正文字符数（归类短任务用，[`crate::ComputePolicy::task_of`]）；其余恒 0。
     #[must_use]
-    pub fn compute_preference(&self) -> ComputePreference {
-        let input_chars = match &self.kind {
+    pub fn input_chars(&self) -> usize {
+        match &self.kind {
             JobKind::Translate {
                 text: TextRef::Inline(text),
                 ..
@@ -826,8 +764,7 @@ impl Job {
             | JobKind::Embed { .. }
             | JobKind::Speak { .. }
             | JobKind::Custom { .. } => 0,
-        };
-        ComputePreference::of(self.kind.capability(), self.origin, input_chars)
+        }
     }
 
     /// 本 Job 该落到哪个**客户端模型槽位**——「路由泳道 → 槽位」总映射的唯一一处
@@ -1262,86 +1199,6 @@ mod tests {
     }
 
     // ── 服务档 `ServiceClass`（ADR-083 ②③④，逐 origin 的表在 TDD-01 §2.1b）────────
-
-    /// **每个来源在「按任务分配」下都被显式回答**（ADR-187 ②，表逐字来自 TDD-01 §2.1c）：
-    /// 短的翻译与措辞只在弹窗、悬浮菜单、语音输入三个来源上本机优先，其余全部云端优先。
-    #[test]
-    fn compute_preference_is_local_first_only_for_short_interactive_text() {
-        use super::{ComputePreference, JobOrigin, SHORT_TEXT_MAX_CHARS};
-        use crate::Capability;
-
-        let local_origins = [
-            JobOrigin::PopupTranslate,
-            JobOrigin::FloatingMenu,
-            JobOrigin::VoiceInput,
-        ];
-        for origin in JobOrigin::ALL {
-            for capability in [Capability::Translate, Capability::Refine] {
-                let want = if local_origins.contains(&origin) {
-                    ComputePreference::LocalFirst
-                } else {
-                    ComputePreference::CloudFirst
-                };
-                assert_eq!(
-                    ComputePreference::of(capability, origin, SHORT_TEXT_MAX_CHARS),
-                    want,
-                    "{origin:?} × {capability:?}（短）"
-                );
-                // 超过上限：哪怕来源是交互式的，也先交给服务端（整篇翻译不给本机小模型）。
-                assert_eq!(
-                    ComputePreference::of(capability, origin, SHORT_TEXT_MAX_CHARS + 1),
-                    ComputePreference::CloudFirst,
-                    "{origin:?} × {capability:?}（长）"
-                );
-            }
-            // 划词「总结」、对话、标签等：来源再交互也是云端优先。
-            for capability in [
-                Capability::Chat,
-                Capability::Summarize,
-                Capability::Custom,
-                Capability::Transcribe,
-                Capability::Embed,
-                Capability::Speak,
-                Capability::Ocr,
-                Capability::Diarize,
-            ] {
-                assert_eq!(
-                    ComputePreference::of(capability, origin, 1),
-                    ComputePreference::CloudFirst,
-                    "{origin:?} × {capability:?}"
-                );
-            }
-        }
-    }
-
-    /// 偏好读的是 Job 自己的正文长度，不是调用方报的。
-    #[test]
-    fn job_compute_preference_reads_the_text_length_from_the_job() {
-        use super::{ComputePreference, Job, JobKind, JobOrigin, TextRef, SHORT_TEXT_MAX_CHARS};
-        let refine = |chars: usize, origin| {
-            Job::new(
-                JobKind::Refine {
-                    text: TextRef::Inline("字".repeat(chars)),
-                    instruction: None,
-                },
-                origin,
-            )
-            .compute_preference()
-        };
-        assert_eq!(
-            refine(SHORT_TEXT_MAX_CHARS, JobOrigin::FloatingMenu),
-            ComputePreference::LocalFirst,
-            "按字符数而不是字节数：1,000 个汉字仍是短文本"
-        );
-        assert_eq!(
-            refine(SHORT_TEXT_MAX_CHARS + 1, JobOrigin::FloatingMenu),
-            ComputePreference::CloudFirst
-        );
-        assert_eq!(
-            refine(10, JobOrigin::SecondPass),
-            ComputePreference::CloudFirst
-        );
-    }
 
     #[test]
     fn service_class_wire_values_round_trip() {

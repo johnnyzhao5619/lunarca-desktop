@@ -11,6 +11,8 @@
 //! 跨模块可见性：命令与本域 DTO `pub(crate)`；共享 helper 经 `use super::*` 从 `mod.rs` 取。
 
 use super::*;
+use luna_core::Segment;
+use std::time::Duration;
 
 /// 加载同步回放聚合包（TDD-06 §2.1 / PRD-04 §3.4）。
 ///
@@ -82,27 +84,7 @@ pub(crate) async fn load_sync_playback(
         })
         .collect();
     let next_speaker_id = luna_core::next_speaker_id(&segments);
-    // 字幕规范阈值按**整篇语系**选档（PRD-05-033）：与导出重切分同一套数，避免出现
-    // "校验说超标、导出却已自动修好"的自相矛盾提示。
-    let constraints = luna_core::CueConstraints::for_segments(&segments);
-    let cues: Vec<CuePointDto> = segments
-        .into_iter()
-        .map(|seg| {
-            let duration = seg.end.saturating_sub(seg.start);
-            CuePointDto {
-                start_ms: seg.start.as_millis() as f64,
-                end_ms: seg.end.as_millis() as f64,
-                issues: luna_core::subtitle_issues(&seg.text, duration, &constraints)
-                    .into_iter()
-                    .map(SubtitleIssueDto::from)
-                    .collect(),
-                cps: luna_core::subtitle_cps(&seg.text, duration).map(f64::from),
-                text: seg.text,
-                translation: seg.translation,
-                speaker: seg.speaker,
-            }
-        })
-        .collect();
+    let (cues, segments) = playback_lines(segments);
 
     // 3. 虚拟拼接注册：仅 WAV 分片满足 PCM 直拼前提（视频/压缩容器不进这条路，
     //    否则每次加载都要先失败一次才降级）；路径先过 Vault 越界校验再解析 RIFF 头。
@@ -126,6 +108,7 @@ pub(crate) async fn load_sync_playback(
     Ok(SyncPlaybackDto {
         parts,
         cues,
+        segments,
         bookmarks: bookmarks
             .into_iter()
             .map(|b| BookmarkDto {
@@ -1202,6 +1185,67 @@ pub struct CuePointDto {
     pub issues: Vec<SubtitleIssueDto>,
     /// 阅读速度（字符/秒）；`None` = 时长未知。供徽标显示"N 字/秒"，前端不自己算。
     pub cps: Option<f64>,
+    /// 来自哪几段：[`SyncPlaybackDto::segments`] 的首、末下标（都含）。原始段指向自己。
+    pub first_segment: u32,
+    /// 见 `first_segment`。
+    pub last_segment: u32,
+}
+
+/// 同一份转写的两种粒度：给人读的行（重切分，与字幕导出一致）与可改的原始段（TDD-10 §2）。
+///
+/// 字幕规范阈值按整篇语系选档（PRD-05-033），与导出用同一套数。
+fn playback_lines(segments: Vec<Segment>) -> (Vec<CuePointDto>, Vec<CuePointDto>) {
+    let constraints = luna_core::CueConstraints::for_segments(&segments);
+    let point = |start: Duration,
+                 end: Duration,
+                 text: String,
+                 translation: Option<String>,
+                 speaker: Option<String>,
+                 (first, last): (usize, usize)| {
+        let duration = end.saturating_sub(start);
+        CuePointDto {
+            start_ms: start.as_millis() as f64,
+            end_ms: end.as_millis() as f64,
+            issues: luna_core::subtitle_issues(&text, duration, &constraints)
+                .into_iter()
+                .map(SubtitleIssueDto::from)
+                .collect(),
+            cps: luna_core::subtitle_cps(&text, duration).map(f64::from),
+            text,
+            translation,
+            speaker,
+            first_segment: first as u32,
+            last_segment: last as u32,
+        }
+    };
+    // 空白段不进字幕（导出同样滤掉），但下标要指回没滤过的那一份。
+    let (kept, presentable): (Vec<usize>, Vec<Segment>) = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, seg)| !seg.text.trim().is_empty())
+        .map(|(at, seg)| (at, seg.clone()))
+        .unzip();
+    let cues = luna_core::segments_to_cues(&presentable, &constraints)
+        .into_iter()
+        .map(|cue| {
+            let from = &kept[cue.source_segments];
+            let span = (from[0], from[from.len() - 1]);
+            point(
+                cue.start,
+                cue.end,
+                cue.text,
+                cue.translation,
+                cue.speaker,
+                span,
+            )
+        })
+        .collect();
+    let segments = segments
+        .into_iter()
+        .enumerate()
+        .map(|(at, s)| point(s.start, s.end, s.text, s.translation, s.speaker, (at, at)))
+        .collect();
+    (cues, segments)
 }
 
 /// 录音分片（会话绝对时间轴上的区间，PRD-04 §5）。
@@ -1227,8 +1271,10 @@ pub struct BookmarkDto {
 pub struct SyncPlaybackDto {
     /// 分片表（会话时间轴升序）。
     pub parts: Vec<PlaybackPartDto>,
-    /// 全分片合并 cue 列表（绝对时钟升序）。
+    /// 给人读的字幕行（绝对时钟升序）：与字幕导出同一份重切分（PRD-04-023）。
     pub cues: Vec<CuePointDto>,
+    /// 原始转写段（绝对时钟升序）：改字、拆分、合并、删除都按它来。
+    pub segments: Vec<CuePointDto>,
     /// 录音书签（会话绝对 ms + 可选备注，PRD-04-005）。
     pub bookmarks: Vec<BookmarkDto>,
     /// 虚拟拼接资源 id（`/stream?composite=<id>`）；`None` = 走 fallback 直链。
@@ -1280,6 +1326,39 @@ pub struct SpeakerStatDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回放的行就是字幕导出的行；空白段不成行，但下标仍指回未过滤的原始段。
+    #[test]
+    fn playback_lines_match_the_subtitle_export_and_point_back_at_segments() {
+        let seg = |start: u64, end: u64, text: &str| Segment {
+            id: luna_core::SegmentId::new(),
+            start: Duration::from_millis(start),
+            end: Duration::from_millis(end),
+            text: text.to_owned(),
+            translation: None,
+            speaker: None,
+            confidence: None,
+            words: None,
+        };
+        let source = vec![
+            seg(0, 300, "好"),
+            seg(300, 600, "  "),
+            seg(600, 1_500, "我们开始"),
+            seg(9_000, 19_000, &"字".repeat(80)),
+        ];
+        let srt = luna_export::Exporter::export(
+            &luna_export::SrtExporter,
+            &luna_export::Exportable::Segments(source.clone()),
+            &luna_export::ExportOptions::default(),
+        )
+        .unwrap();
+        let (lines, segments) = playback_lines(source);
+        assert_eq!(segments.len(), 4);
+        assert_eq!((lines[0].first_segment, lines[0].last_segment), (0, 2));
+        assert_eq!((lines[1].first_segment, lines[2].last_segment), (3, 3));
+        assert_eq!(srt.matches(" --> ").count(), lines.len());
+        assert!(lines.iter().all(|line| srt.contains(&line.text)));
+    }
 
     /// 预览与导出走同一个渲染：示例名进得去、扩展名固定为 .srt；不合法的模板不给预览
     /// （原因由设置写入那条路径说），也不回落成默认模板去冒充预览。

@@ -150,6 +150,7 @@ mod tests {
         ("popup.rs", "划词弹窗：输入是任意应用里选中的文字"),
         ("models.rs", "自检：固定的一句话"),
         ("memory_pairs.rs", "恒在本机跑"),
+        ("background_eval.rs", "只在测试里编译：固定的样例文本"),
     ];
 
     #[test]

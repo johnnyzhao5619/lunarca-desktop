@@ -437,6 +437,7 @@ mod tests {
             service_class: Some(job.service_class()),
             provider_id: ProviderId::from("test"),
             provider_location: Some(luna_core::ProviderLocation::Device),
+            route_reason: None,
             model_id: None,
             usage: Usage {
                 tokens_out: Some(1),

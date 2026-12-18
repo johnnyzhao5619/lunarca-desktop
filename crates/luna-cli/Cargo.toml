@@ -38,6 +38,8 @@ serde_json.workspace = true
 sha2.workspace = true
 chrono.workspace = true
 clap.workspace = true
+# `luna transcribe / batch` 的通配输入（Windows 的终端不替人展开）。已在依赖树内，MIT/Apache-2.0。
+glob = "0.3"
 tokio.workspace = true
 
 [dev-dependencies]

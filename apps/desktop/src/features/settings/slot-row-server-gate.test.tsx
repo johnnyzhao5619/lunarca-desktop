@@ -51,7 +51,7 @@ it("还没同意：下拉里有灰掉的服务端项，下面说差的是同意�
 });
 
 it("同意项勾不动：照搬算力卡的原因，不叫人去勾一个勾不动的开关", () => {
-  const html = render(asrSlot({ kind: "blocked", blocker: "local_only_strategy" }));
+  const html = render(asrSlot({ kind: "blocked", blocker: "local_mode" }));
   expect(html).toContain(translateForTest("settings:models.managed.gate.blocked_option"));
   expect(html).toContain(translateForTest("settings:compute_card.transcription_local_only"));
   expect(html).toContain(translateForTest("settings:models.managed.gate.change_strategy"));

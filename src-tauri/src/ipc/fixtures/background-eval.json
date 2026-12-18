@@ -1,0 +1,858 @@
+{
+ "vocabulary": {
+  "zh": [
+   "会议纪要",
+   "支付",
+   "数据库",
+   "招聘",
+   "读书笔记",
+   "健身",
+   "旅行",
+   "机器学习",
+   "产品评审",
+   "故障复盘",
+   "预算",
+   "访谈"
+  ],
+  "en": [
+   "meeting-notes",
+   "payments",
+   "database",
+   "hiring",
+   "reading",
+   "fitness",
+   "travel",
+   "machine-learning",
+   "product-review",
+   "postmortem",
+   "budget",
+   "interview"
+  ]
+ },
+ "notes": [
+  {
+   "language": "zh",
+   "title": "支付周会 10-14",
+   "body": "讨论退款回调延迟。结论：超时从 60 秒改 300 秒，新增每 15 分钟一次的对账任务；李敏周四前交付对账脚本。证书下月 8 日到期，由我续。",
+   "reuse": [
+    "会议纪要",
+    "支付"
+   ],
+   "wrong": [
+    "健身",
+    "旅行"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "搜索服务中断 47 分钟",
+   "body": "周二 14:03 搜索服务开始报错，14:50 恢复。根因：一次配置变更删掉了一个仍在使用的索引。改进：发布前回放真实查询样本；配置变更要两人确认。",
+   "reuse": [
+    "故障复盘"
+   ],
+   "wrong": [
+    "招聘",
+    "读书笔记"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "《思考，快与慢》第 1–5 章",
+   "body": "系统 1 快而自动，系统 2 慢而费力。锚定效应：先看到的数字会影响后面的估计。书里用法官量刑的实验说明锚点可以完全无关。",
+   "reuse": [
+    "读书笔记"
+   ],
+   "wrong": [
+    "支付",
+    "数据库"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "后端工程师面试记录 3 号",
+   "body": "候选人做过五年订单系统，数据库索引与事务讲得清楚，分布式锁答得一般。建议进入下一轮，重点问故障处理。",
+   "reuse": [
+    "招聘"
+   ],
+   "wrong": [
+    "旅行",
+    "健身"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "京都四日计划",
+   "body": "第一天伏见稻荷和清水寺，第二天岚山，第三天奈良一日往返，第四天锦市场买手信后去机场。交通买两日券更划算。",
+   "reuse": [
+    "旅行"
+   ],
+   "wrong": [
+    "招聘",
+    "故障复盘"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "Q3 花费复盘",
+   "body": "实际花费 48 万，比计划少 6 万，主要因为两个后端岗位没招到人。云服务费涨了 12%，原因是日志保留期改成了 90 天。",
+   "reuse": [
+    "预算"
+   ],
+   "wrong": [
+    "读书笔记",
+    "旅行"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "梯度下降学习笔记",
+   "body": "学习率太大会震荡，太小收敛慢。动量法累积过去的梯度方向；Adam 再按二阶矩缩放每个参数的步长。练习：用 numpy 写一个线性回归。",
+   "reuse": [
+    "机器学习"
+   ],
+   "wrong": [
+    "会议纪要",
+    "支付"
+   ]
+  },
+  {
+   "language": "zh",
+   "title": "深蹲计划 8 周",
+   "body": "每周三练，第一周 60 公斤 5×5，每周加 2.5 公斤；第四周减量。膝盖不适就换成箱式深蹲。",
+   "reuse": [
+    "健身"
+   ],
+   "wrong": [
+    "支付",
+    "数据库"
+   ]
+  },
+  {
+   "language": "en",
+   "title": "Postgres index bloat",
+   "body": "The orders table had 40% index bloat. Ran REINDEX CONCURRENTLY during low traffic; p95 for order lookup dropped from 80 ms to 22 ms. Next: tune autovacuum scale factor for the three largest tables.",
+   "reuse": [
+    "database"
+   ],
+   "wrong": [
+    "fitness",
+    "travel"
+   ]
+  },
+  {
+   "language": "en",
+   "title": "User interview: Dana, freelance translator",
+   "body": "Dana works across four clients and keeps a glossary in a spreadsheet. Biggest pain: terms drift between projects. Would pay for a tool that flags inconsistent terms while typing.",
+   "reuse": [
+    "interview"
+   ],
+   "wrong": [
+    "fitness",
+    "budget"
+   ]
+  },
+  {
+   "language": "en",
+   "title": "Onboarding review, October",
+   "body": "Sign-ups up 18%, but only a third finish setup. People leave at the permission screen. Decision: ask for the microphone when they press record; keep the test at 50% of traffic until month end.",
+   "reuse": [
+    "product-review"
+   ],
+   "wrong": [
+    "travel",
+    "reading"
+   ]
+  },
+  {
+   "language": "en",
+   "title": "Lisbon long weekend",
+   "body": "Friday: Alfama and the tram 28 loop. Saturday: Sintra by train, go before 9 to avoid queues. Sunday: LX Factory, then the 18:40 flight. Book Pena Palace tickets two weeks ahead.",
+   "reuse": [
+    "travel"
+   ],
+   "wrong": [
+    "hiring",
+    "postmortem"
+   ]
+  }
+ ],
+ "transcripts": [
+  {
+   "target": "en",
+   "lines": [
+    {
+     "text": "我们先对一下上周的进度，支付模块已经联调完了，还剩退款这一条路径没测。",
+     "keep": [
+      "refund"
+     ]
+    },
+    {
+     "text": "退款那边的问题是银行回调有时候会晚到两三分钟，我们的订单状态就卡住了。",
+     "keep": [
+      "bank"
+     ]
+    },
+    {
+     "text": "所以我建议把超时从60秒改成300秒，同时加一个对账任务，每15分钟跑一次。",
+     "keep": [
+      "300",
+      "15",
+      "reconcil"
+     ]
+    },
+    {
+     "text": "李敏你这边什么时候能把对账脚本给我？",
+     "keep": [
+      "Li Min|Limin|Li, Min"
+     ]
+    },
+    {
+     "text": "最晚周四下班前。",
+     "keep": [
+      "Thursday"
+     ]
+    },
+    {
+     "text": "另外客户那边反馈说导出的报表金额跟后台对不上，差了大概1.2%。",
+     "keep": [
+      "1.2"
+     ]
+    },
+    {
+     "text": "我查了一下，是汇率取了不同的时间点，后台用的是成交时的汇率，报表用的是当天收盘的。",
+     "keep": [
+      "exchange rate"
+     ]
+    },
+    {
+     "text": "这个不算缺陷，但是要在报表上写清楚，不然每个月都会有人来问。",
+     "keep": [
+      "report"
+     ]
+    },
+    {
+     "text": "预算方面，第三季度我们花了48万，比计划少了6万，主要是招聘推迟了。",
+     "keep": [
+      "480,000|480K|480 thousand|0.48 million|480000",
+      "60,000|60K|60 thousand|60000"
+     ]
+    },
+    {
+     "text": "两个后端的岗位现在还没有合适的人，猎头推荐的三个候选人都没过技术面。",
+     "keep": [
+      "three",
+      "technical"
+     ]
+    },
+    {
+     "text": "要不要考虑先让外包顶三个月？",
+     "keep": [
+      "three month|3 month|three-month"
+     ]
+    },
+    {
+     "text": "我不太赞成，外包不了解我们的账务逻辑，出了错代价更大。",
+     "keep": [
+      "outsourc|contract"
+     ]
+    },
+    {
+     "text": "那就先把门槛放宽一点，不要求做过支付，只要数据库功底好就行。",
+     "keep": [
+      "database"
+     ]
+    },
+    {
+     "text": "好，那我今天下午就去改职位描述。",
+     "keep": [
+      "afternoon"
+     ]
+    },
+    {
+     "text": "还有一件事，新加坡机房的证书下个月8号到期，别忘了续。",
+     "keep": [
+      "Singapore",
+      "8"
+     ]
+    },
+    {
+     "text": "这个是谁负责的？上次就是到期当天才发现。",
+     "keep": [
+      "expir"
+     ]
+    },
+    {
+     "text": "我来吧，我顺便把到期提醒接到告警群里。",
+     "keep": [
+      "alert|alarm|notification"
+     ]
+    },
+    {
+     "text": "行，那今天的结论是三条：超时改300秒、报表加说明、证书我来续。",
+     "keep": [
+      "300",
+      "certificate"
+     ]
+    },
+    {
+     "text": "下次会议改到下周三上午十点，因为周二我要去客户现场。",
+     "keep": [
+      "Wednesday",
+      "10|ten",
+      "Tuesday"
+     ]
+    },
+    {
+     "text": "没有别的事就散会吧，辛苦大家。",
+     "keep": []
+    }
+   ]
+  },
+  {
+   "target": "zh",
+   "lines": [
+    {
+     "text": "Thanks for joining. Let's start with the onboarding numbers from October.",
+     "keep": [
+      "10月|十月"
+     ]
+    },
+    {
+     "text": "Sign-ups went up by 18 percent, but only a third of new users finished the setup.",
+     "keep": [
+      "18",
+      "三分之一"
+     ]
+    },
+    {
+     "text": "Most people drop off at the permissions screen because it asks for the microphone too early.",
+     "keep": [
+      "麦克风",
+      "权限"
+     ]
+    },
+    {
+     "text": "Can we move that request to the moment they actually press record?",
+     "keep": [
+      "录"
+     ]
+    },
+    {
+     "text": "Yes, Priya already has a prototype, and it took the completion rate from 34 to 52 percent in the test group.",
+     "keep": [
+      "34",
+      "52"
+     ]
+    },
+    {
+     "text": "That's a big jump. How large was the test group?",
+     "keep": [
+      "测试"
+     ]
+    },
+    {
+     "text": "About 1,400 people over nine days, so I'm fairly confident it's not noise.",
+     "keep": [
+      "1,400|1400|1，400|一千四百",
+      "九|9"
+     ]
+    },
+    {
+     "text": "I'd still like to see it hold for returning users before we roll it out to everyone.",
+     "keep": []
+    },
+    {
+     "text": "Fair point. We'll keep it at half of the traffic until the end of the month.",
+     "keep": [
+      "一半|50",
+      "月底"
+     ]
+    },
+    {
+     "text": "Next, the outage on Tuesday. It lasted 47 minutes and affected the search service only.",
+     "keep": [
+      "周二|星期二",
+      "47",
+      "搜索"
+     ]
+    },
+    {
+     "text": "The root cause was a config change that removed an index nobody knew was still in use.",
+     "keep": [
+      "索引",
+      "配置"
+     ]
+    },
+    {
+     "text": "Why didn't the canary catch it?",
+     "keep": []
+    },
+    {
+     "text": "Because the canary runs on synthetic queries, and none of them touched that index.",
+     "keep": [
+      "索引"
+     ]
+    },
+    {
+     "text": "So we'll record a sample of real queries, strip anything personal, and replay them before each deploy.",
+     "keep": [
+      "部署|发布|上线"
+     ]
+    },
+    {
+     "text": "Marcus will own that, and it should be ready by the 14th.",
+     "keep": [
+      "Marcus|马库斯|马克斯",
+      "14"
+     ]
+    },
+    {
+     "text": "One more thing: legal hasn't signed off on the new data retention terms.",
+     "keep": [
+      "法务|法律",
+      "保留|留存|保存"
+     ]
+    },
+    {
+     "text": "They want us to cut the default from 24 months to 12.",
+     "keep": [
+      "24",
+      "12"
+     ]
+    },
+    {
+     "text": "I don't see a problem with that, as long as paying customers can still choose longer.",
+     "keep": [
+      "付费"
+     ]
+    },
+    {
+     "text": "I'll write it up and send it around tomorrow, and please don't share it outside the team yet.",
+     "keep": [
+      "明天",
+      "团队"
+     ]
+    },
+    {
+     "text": "Great, that's everything. Let's end five minutes early.",
+     "keep": [
+      "五|5"
+     ]
+    }
+   ]
+  },
+  {
+   "target": "en",
+   "lines": [
+    {
+     "text": "这周的设计评审主要过两件事：新版首页和会员续费页。",
+     "keep": [
+      "home|landing",
+      "renew"
+     ]
+    },
+    {
+     "text": "首页那边，王磊做了两个方案，A 方案保留搜索框，B 方案把搜索收进右上角。",
+     "keep": [
+      "Wang Lei|Wanglei",
+      "A",
+      "B",
+      "search"
+     ]
+    },
+    {
+     "text": "我倾向 A，因为老用户一半以上是靠搜索进来的。",
+     "keep": [
+      "A",
+      "half|50"
+     ]
+    },
+    {
+     "text": "但是 B 方案首屏能多放三张卡片，点击率在内测里高了 9%。",
+     "keep": [
+      "three|3",
+      "9"
+     ]
+    },
+    {
+     "text": "内测样本才两百多人，我不太敢下结论。",
+     "keep": [
+      "200|two hundred"
+     ]
+    },
+    {
+     "text": "那就灰度吧，先给 10% 的新用户上 B，老用户全部保持 A。",
+     "keep": [
+      "10",
+      "B",
+      "A"
+     ]
+    },
+    {
+     "text": "灰度跑满两周再看留存，不只看点击。",
+     "keep": [
+      "two weeks|2 weeks|14 days",
+      "retention"
+     ]
+    },
+    {
+     "text": "续费页的问题更急，上个月自动续费失败的有 1,320 单。",
+     "keep": [
+      "1,320|1320"
+     ]
+    },
+    {
+     "text": "大部分是信用卡过期，少数是银行风控拦了。",
+     "keep": [
+      "credit card",
+      "expir"
+     ]
+    },
+    {
+     "text": "卡过期的我们能提前提醒，到期前七天发一次，前一天再发一次。",
+     "keep": [
+      "seven|7",
+      "day before|one day|1 day"
+     ]
+    },
+    {
+     "text": "风控那部分我们没办法，只能失败后引导用户换一张卡。",
+     "keep": [
+      "card"
+     ]
+    },
+    {
+     "text": "文案上不要写“支付失败”，用户会以为被扣了钱。",
+     "keep": [
+      "payment fail|failed payment|payment has failed|payment didn't go through"
+     ]
+    },
+    {
+     "text": "可以写成“这次没有扣款，换一张卡就能继续”。",
+     "keep": [
+      "charg|debit"
+     ]
+    },
+    {
+     "text": "另外法务提醒，续费前的通知邮件不能晚于扣款前 72 小时。",
+     "keep": [
+      "72"
+     ]
+    },
+    {
+     "text": "这个是硬性要求，不是建议。",
+     "keep": [
+      "requirement|mandatory|must"
+     ]
+    },
+    {
+     "text": "那邮件模板谁来改？张婷这周在休假。",
+     "keep": [
+      "Zhang Ting|Zhangting",
+      "vacation|leave|off"
+     ]
+    },
+    {
+     "text": "我来改吧，周五之前给大家过一遍。",
+     "keep": [
+      "Friday"
+     ]
+    },
+    {
+     "text": "还有，海外版的价格要不要跟着调？",
+     "keep": [
+      "price|pricing"
+     ]
+    },
+    {
+     "text": "先不调，汇率波动太大，等季度末再说。",
+     "keep": [
+      "quarter",
+      "exchange rate|currency"
+     ]
+    },
+    {
+     "text": "最后说一下埋点，现在续费页少了一个“取消续费”的事件。",
+     "keep": [
+      "cancel"
+     ]
+    },
+    {
+     "text": "没有这个事件，我们根本算不出流失率。",
+     "keep": [
+      "churn"
+     ]
+    },
+    {
+     "text": "这个我上周就提过，到现在还没排期。",
+     "keep": [
+      "last week"
+     ]
+    },
+    {
+     "text": "好，我记下来，下个迭代第一个做。",
+     "keep": [
+      "next sprint|next iteration"
+     ]
+    },
+    {
+     "text": "A 方案和 B 方案的设计稿今天下班前发到群里。",
+     "keep": [
+      "A",
+      "B",
+      "today"
+     ]
+    },
+    {
+     "text": "灰度开关我来配，默认关着，周一上午十点打开。",
+     "keep": [
+      "Monday",
+      "10"
+     ]
+    },
+    {
+     "text": "如果周一出了问题，直接关掉开关，不用等我。",
+     "keep": [
+      "Monday",
+      "switch|toggle|flag"
+     ]
+    },
+    {
+     "text": "续费提醒的短信费用每条四分钱，一个月大概多花两千块。",
+     "keep": [
+      "0.04|4 cents|four cents",
+      "2,000|2000|two thousand"
+     ]
+    },
+    {
+     "text": "这个钱比流失的用户少多了，可以花。",
+     "keep": [
+      "worth|spend|cheaper|less"
+     ]
+    },
+    {
+     "text": "那今天就到这儿，大家有问题在群里说。",
+     "keep": [
+      "group|chat"
+     ]
+    },
+    {
+     "text": "对了，下周的评审挪到周四下午两点。",
+     "keep": [
+      "Thursday",
+      "2"
+     ]
+    }
+   ]
+  },
+  {
+   "target": "zh",
+   "lines": [
+    {
+     "text": "Hi Sarah, thanks for taking the call. I know your renewal is coming up at the end of March.",
+     "keep": [
+      "Sarah|莎拉",
+      "三月|3月",
+      "续"
+     ]
+    },
+    {
+     "text": "Before we talk numbers, can you tell me how the team has been using the product?",
+     "keep": [
+      "团队"
+     ]
+    },
+    {
+     "text": "Sure. About forty people use it daily, mostly for meeting notes and translation.",
+     "keep": [
+      "40|四十",
+      "会议",
+      "翻译"
+     ]
+    },
+    {
+     "text": "The translation part is great, but the transcripts sometimes mix up speakers.",
+     "keep": [
+      "说话人|发言人|讲话人"
+     ]
+    },
+    {
+     "text": "That usually happens when two people talk over each other. We're working on it.",
+     "keep": [
+      "两个人|两人|同时"
+     ]
+    },
+    {
+     "text": "Our bigger concern is the price. Your quote went up by 15 percent this year.",
+     "keep": [
+      "15",
+      "价格|报价"
+     ]
+    },
+    {
+     "text": "I understand. The increase covers the new storage limit, which doubled from 50 to 100 gigabytes.",
+     "keep": [
+      "50",
+      "100",
+      "存储"
+     ]
+    },
+    {
+     "text": "We barely use 20 gigabytes, so the extra storage doesn't help us at all.",
+     "keep": [
+      "20",
+      "存储"
+     ]
+    },
+    {
+     "text": "That's fair. I could keep last year's price if you commit to two years instead of one.",
+     "keep": [
+      "两年|2年",
+      "去年"
+     ]
+    },
+    {
+     "text": "Two years is a hard sell internally. Our budget is approved one year at a time.",
+     "keep": [
+      "预算",
+      "一年|1年"
+     ]
+    },
+    {
+     "text": "Okay, then let me check whether we can drop the storage upgrade and keep your current plan.",
+     "keep": [
+      "存储",
+      "当前|现有|目前"
+     ]
+    },
+    {
+     "text": "That would work for us, as long as nothing else changes.",
+     "keep": [
+      "只要"
+     ]
+    },
+    {
+     "text": "One thing I'd like to add is single sign-on. Our IT team has been asking for it since last summer.",
+     "keep": [
+      "单点登录|SSO",
+      "去年夏天"
+     ]
+    },
+    {
+     "text": "SSO is included in the business plan, which is about 8 dollars more per seat.",
+     "keep": [
+      "SSO|单点登录",
+      "8",
+      "每个席位|每席|每个座位|每人|每位用户"
+     ]
+    },
+    {
+     "text": "How many seats are we talking about? Forty or the whole department?",
+     "keep": [
+      "40|四十",
+      "部门"
+     ]
+    },
+    {
+     "text": "Just the forty for now. Maybe sixty by the end of the year.",
+     "keep": [
+      "40|四十",
+      "60|六十",
+      "年底"
+     ]
+    },
+    {
+     "text": "Got it. I'll send you two quotes by Wednesday, one with SSO and one without.",
+     "keep": [
+      "两份|两个",
+      "周三|星期三",
+      "SSO|单点登录"
+     ]
+    },
+    {
+     "text": "Please also include the cancellation terms. Last time they weren't clear.",
+     "keep": [
+      "取消|解约"
+     ]
+    },
+    {
+     "text": "Of course. You can cancel with 30 days' notice, and unused months are refunded.",
+     "keep": [
+      "30",
+      "退"
+     ]
+    },
+    {
+     "text": "Is that refund prorated, or only for full months?",
+     "keep": [
+      "按比例|折算|按天"
+     ]
+    },
+    {
+     "text": "Only full months, unfortunately. That's the same for every customer.",
+     "keep": [
+      "整月|完整月"
+     ]
+    },
+    {
+     "text": "Alright. Who should I contact if there's an outage during a board meeting?",
+     "keep": [
+      "董事会",
+      "故障|中断|宕机"
+     ]
+    },
+    {
+     "text": "Your account manager is Tom, and support is available around the clock.",
+     "keep": [
+      "Tom|汤姆",
+      "全天|24"
+     ]
+    },
+    {
+     "text": "Tom left last month, actually. We haven't heard from anyone since.",
+     "keep": [
+      "Tom|汤姆",
+      "上个月"
+     ]
+    },
+    {
+     "text": "I'm sorry about that. I'll make sure a new manager reaches out this week.",
+     "keep": [
+      "本周|这周|这个星期"
+     ]
+    },
+    {
+     "text": "Thanks. I don't want to make this sound worse than it is; the product itself has been solid.",
+     "keep": [
+      "稳定|可靠|扎实|不错"
+     ]
+    },
+    {
+     "text": "Good to hear. Is there anything that would stop you from renewing?",
+     "keep": [
+      "续"
+     ]
+    },
+    {
+     "text": "Only the price. If it stays where it was, I don't see a reason to switch.",
+     "keep": [
+      "价格"
+     ]
+    },
+    {
+     "text": "Understood. I'll keep that in mind when I prepare the quotes.",
+     "keep": [
+      "报价"
+     ]
+    },
+    {
+     "text": "Great. Talk to you on Wednesday, and please copy my colleague Ahmed on the email.",
+     "keep": [
+      "周三|星期三",
+      "Ahmed|艾哈迈德|阿迈德|艾哈迈"
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -515,9 +515,12 @@ pub async fn account_voices(
 #[specta::specta]
 pub async fn account_delete_voice(
     state: State<'_, CloudState>,
+    observer: State<'_, AccountObserverState>,
     id: String,
 ) -> Result<crate::voice::VoiceDto, CloudError> {
-    state.0.delete_voice(&id).await
+    let deleted = state.0.delete_voice(&id).await?;
+    observer.notify(AccountChange::Voices);
+    Ok(deleted)
 }
 
 /// 「已连接的应用」（TDD-19 §6，PRD-23-002）：本账户的有效接入凭据、可签发的作用域与接法。不依赖
@@ -636,17 +639,19 @@ pub async fn fetch_entitlements(
     let before = client.allowed_capabilities();
     let deployment_before = client.deployment_facts();
     let standing_before = client.billing_standing();
+    let compute_before = client.compute_facts();
     let dto = client.entitlements().await?;
     let _ = client.refresh_deployment_facts().await;
     if client.allowed_capabilities() != before || client.deployment_facts() != deployment_before {
         observer.notify(AccountChange::Session);
     }
+    if client.compute_facts() != compute_before {
+        observer.notify(AccountChange::Compute);
+    }
     if client.billing_standing() != standing_before {
         observer.notify(AccountChange::BillingStanding);
     }
-    if client.verified_lease().is_some() {
-        observer.notify(AccountChange::Lease);
-    }
+    observer.notify(AccountChange::Lease);
     Ok(dto)
 }
 
@@ -662,7 +667,8 @@ pub async fn usage(
 }
 
 /// 取一次用量；这一次认出的预警轮次与上一次不同就通知装配层（[`AccountChange::UsageAlerts`]），由它
-/// 按落盘标记去重后发 80% / 95% / 用尽 / 上限通知（PRD-13-040 ③，纵切 3 C4）。
+/// 按落盘标记去重后发 80% / 95% / 用尽 / 上限通知（PRD-13-040 ③，纵切 3 C4）；额度用完或恢复则通知
+/// 它改选路（[`AccountChange::Compute`]，ADR-193 ③）。
 ///
 /// **`/v1/usage` 只经这一处取**：账户页、登录后的预热、后台定时刷新、同步的容量读取、蒸馏的余量
 /// 预检都调它——各取各的，就必有一处取到了 95% 却没人提醒（同 [`fetch_entitlements`] 的理由）。
@@ -674,7 +680,11 @@ pub async fn fetch_usage(
     observer: &AccountObserverState,
 ) -> Result<UsageDto, CloudError> {
     let before = client.usage_alerts();
+    let compute_before = client.compute_facts();
     let dto = client.usage().await?;
+    if client.compute_facts() != compute_before {
+        observer.notify(AccountChange::Compute);
+    }
     if client.usage_alerts() != before {
         observer.notify(AccountChange::UsageAlerts);
     }

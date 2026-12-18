@@ -48,7 +48,10 @@ export interface PlaybackBookmark {
 }
 
 export interface PlaybackState {
+  /** 给人读的行（与字幕导出同一份断句，PRD-04-023）。 */
   cues: CuePoint[];
+  /** 原始转写段：改字与结构改动按它来。 */
+  segments: CuePoint[];
   /** 录音书签（会话绝对 ms，升序）。 */
   bookmarks: PlaybackBookmark[];
   activeCueIndex: number;
@@ -100,7 +103,6 @@ export type BilingualMode = "source" | "translation" | "both";
 
 export interface PlaybackActions {
   seekToMs: (ms: number) => void;
-  seekToCue: (index: number) => void;
   togglePlay: () => void;
   returnToCurrent: () => void;
   setBilingualMode: (mode: BilingualMode) => void;
@@ -115,7 +117,7 @@ export interface PlaybackActions {
    * 转写段人工校正（PRD-04-031 删除 / PRD-04-056 重指派·拆分·合并）——命令为自写静默改
    * （不发 `vault://changed`），成功后本 Hook 主动重载聚合包（位置无损）。返回错误串或 null。
    */
-  editSegment: (edit: SegmentEditDto) => Promise<string | null>;
+  editSegments: (edits: SegmentEditDto[]) => Promise<string | null>;
 }
 
 export interface UsePlaybackResult {
@@ -142,6 +144,7 @@ function persistPosition(noteRel: string | null, media: HTMLMediaElement) {
  */
 export function usePlayback(noteRel: string | null): UsePlaybackResult {
   const [cues, setCues] = useState<CuePoint[]>([]);
+  const [segments, setSegments] = useState<CuePoint[]>([]);
   const [bookmarks, setBookmarks] = useState<PlaybackBookmark[]>([]);
   const [activeCueIndex, setActiveCueIndex] = useState(-1);
   const [playing, setPlaying] = useState(false);
@@ -198,6 +201,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
         media.load();
       }
       setCues([]);
+      setSegments([]);
       setBookmarks([]);
       setActiveCueIndex(-1);
       setPositionMs(0);
@@ -227,6 +231,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
       }
       const pack = result.data;
       setCues(normaliseCues(pack.cues));
+      setSegments(normaliseCues(pack.segments));
       // specta f64 → number|null（NaN 序列化语义）：过滤 null 后升序；备注随行带上。
       setBookmarks(
         pack.bookmarks
@@ -471,18 +476,26 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
     [noteRel],
   );
 
-  const editSegment = useCallback(
-    async (edit: SegmentEditDto): Promise<string | null> => {
+  const editSegments = useCallback(
+    async (edits: SegmentEditDto[]): Promise<string | null> => {
       if (noteRel === null) return null;
-      const result = await commands.editPlaybackSegment(noteRel, edit);
-      if (result.status === "error") return result.error;
+      let error: string | null = null;
+      for (const edit of edits) {
+        const result = await commands.editPlaybackSegment(noteRel, edit);
+        if (result.status === "error") {
+          error = result.error;
+          break;
+        }
+      }
+      // 第一条就没成：盘上没变，不必重载。
+      if (error !== null && edits.length === 1) return error;
       // 段界/归属已在 Rust 权威落盘（静默自写不发 vault://changed）→ 主动位置无损重载。
       const media = mediaRef.current;
       pendingRestoreRef.current = media
         ? { ms: media.currentTime * 1000, playing: !media.paused }
         : null;
       setReloadEpoch((epoch) => epoch + 1);
-      return null;
+      return error;
     },
     [noteRel],
   );
@@ -490,6 +503,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
   return {
     playbackState: {
       cues,
+      segments,
       bookmarks,
       activeCueIndex,
       playing,
@@ -510,7 +524,6 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
     },
     actions: {
       seekToMs,
-      seekToCue,
       togglePlay,
       returnToCurrent,
       onUserScroll,
@@ -518,7 +531,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
       setPlaybackRate,
       retry,
       renameSpeaker,
-      editSegment,
+      editSegments,
     },
     mediaRef,
   };

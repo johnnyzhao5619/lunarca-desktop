@@ -242,7 +242,22 @@
     "local_only_body": "AI 请求不发往服务端；云同步另行设置。",
     "setup_incomplete": "已登录服务器，但它尚未配置算力",
     "setup_incomplete_body": "AI 请求在这台设备上处理，服务端配好之前不会发往它；云同步另行设置。",
-    "transcription_local_only": "「AI 运行偏好」设为仅本机时，录音转写不会交给服务端。",
+    "transcription_local_only": "运行方式为「本机」时，录音转写不会交给云端。",
+    "transcription_exhausted": "云端转写额度已用完，录音在这台电脑上转写。",
+    "exhausted_head": "云端额度已用完，已改用这台电脑",
+    "exhausted_head_body": "额度恢复后，自动回到你选的运行方式。",
+    "exhausted": {
+      "text": "翻译、对话与总结：云端额度已用完",
+      "transcription": "录音转写：云端额度已用完",
+      "resets": "{{date}} 恢复",
+      "ask_admin": "请联系管理员增加额度"
+    },
+    "mode_blocked": {
+      "no_server": "登录后可用",
+      "not_in_plan": "当前套餐不含",
+      "exhausted": "云端额度已用完",
+      "exhausted_until": "云端额度已用完，{{date}} 恢复"
+    },
     "action": {
       "strict_local": "打开隐私设置",
       "sign_in": "去账户登录",
@@ -258,11 +273,12 @@
       "server_unavailable": "服务端不提供这一项，已改用本机",
       "server_not_configured": "服务端尚未配置这一项，在本机运行",
       "server_not_allowed": "组织未开放这一项在服务端运行，在本机运行",
-      "strategy_local": "「AI 运行偏好」设为本机优先，先在本机执行",
-      "strategy_local_only": "「AI 运行偏好」设为仅本机，不发往服务端",
-      "strategy_local_unavailable": "本机模型不可用，暂由服务端执行。",
-      "task_local": "「AI 运行偏好」为按任务分配，这一项先在本机执行",
+      "mode_local": "运行方式选了本机，不发往服务端",
+      "quota_exhausted": "云端额度已用完，改在这台电脑上运行",
+      "task_local": "「自动」让这一项先在本机执行",
       "task_local_unavailable": "本机没有可用模型，这一项暂由服务端执行",
+      "device_hot": "这台电脑过热，这一项暂由服务端执行",
+      "device_low_power": "电量低，这一项暂由服务端执行",
       "index_on_server": "这个库的语义索引建在服务端，继续由它生成。可在「笔记库 › 语义索引」改用本机并重建"
     },
     "switch": "更改",
@@ -297,9 +313,15 @@
     "remote_asr_enabled_desc": "推荐开启：通常更快也更准。允许上传音频进行转写；关闭后音频仅在本机处理。"
   },
   "ai": {
-    "route_strategy": "AI 运行偏好",
-    "route_strategy_aliases": "算力 算力落点 在哪跑 上云 联网 离线",
-    "route_strategy_desc": "设置本机与服务端均可用时的优先执行位置。「按任务分配」让短的翻译与措辞先在本机执行，对话与长文本交给服务端。",
+    "compute_mode": "运行方式",
+    "compute_mode_aliases": "算力 算力落点 在哪跑 上云 联网 离线 云端 本机 自动",
+    "compute_mode_desc": "「自动」让短的翻译与润色先在本机执行，其余交给云端；云端额度用完后都在这台电脑上继续。",
+    "compute_custom_quick": "翻译与润色",
+    "compute_custom_quick_desc": "短的翻译、改写与润色。",
+    "compute_custom_organize": "录音整理",
+    "compute_custom_organize_desc": "停止录音后的二次翻译与自动标签。",
+    "compute_custom_interactive": "对话与总结",
+    "compute_custom_interactive_desc": "对话、总结与实时转译。",
     "assignment": {
       "default_llm": "默认对话模型",
       "realtime_llm": "翻译与实时模型",
@@ -477,6 +499,8 @@
     "teleprompter_send_desc": "把选中的文字送进提词器；读不到选中文字（如 Google Docs）时送剪贴板里的文字。只在装了「提词器」应用时生效。",
     "voice_clone_stop": "停止说话",
     "voice_clone_stop_desc": "只在试听播放中或会议分身本场进行中生效：立即静音正在说的那一句。",
+    "voice_clone_speak": "说出当前稿",
+    "voice_clone_speak_desc": "只在会议分身本场进行中生效：等同点「说出」，不切换前台应用。默认未绑定。",
     "teleprompter_play": "提词器：开始 / 暂停",
     "teleprompter_play_desc": "浮窗显示时可用：开始或暂停匀速滚动。",
     "teleprompter_line_up": "提词器：上一行",
@@ -616,12 +640,26 @@
   },
   "option": {
     "ai": {
-      "route_strategy": {
-        "by_task": "按任务分配（短文本在本机，其余用服务端）",
-        "cloud_first": "服务端优先",
-        "local_first": "本机优先（本机跑不了就停下）",
-        "local_first_fallback": "本机优先，必要时用服务端",
-        "local_only": "仅本机（绝不发往服务端）"
+      "compute_mode": {
+        "local": "本机",
+        "auto": "自动",
+        "cloud": "云端",
+        "custom": "自定义"
+      },
+      "compute_custom_quick": {
+        "auto": "自动",
+        "local": "本机",
+        "cloud": "云端"
+      },
+      "compute_custom_organize": {
+        "auto": "自动",
+        "local": "本机",
+        "cloud": "云端"
+      },
+      "compute_custom_interactive": {
+        "auto": "自动",
+        "local": "本机",
+        "cloud": "云端"
       }
     },
     "popup_translate": {
@@ -1294,6 +1332,8 @@
     "shortcut_conflict": "{{attempted}} 已被「{{detail}}」占用，换一个组合。",
     "persist": "没能保存：设置文件写入失败，请检查磁盘空间与文件权限（{{detail}}）",
     "unknown": "保存失败：{{detail}}",
+    "login_item": "系统没有接受这项改动，请把 Lunarca 放进「应用程序」后再试。",
+    "login_item_approval": "系统关闭了 Lunarca 的登录项。请在刚打开的「登录项」里允许它。",
     "reset_stale": "设置或当前笔记库已改变，请重新查看恢复默认的范围。",
     "text_too_long": "太长了，请删减一些再保存。"
   },
@@ -1707,6 +1747,11 @@
     "pause_large_on_battery": "电量低时暂停大文件",
     "pause_large_on_battery_desc": "低电量模式（Windows 上是节电模式）或电量低于 20% 时，录音等大文件先不传，笔记照常同步。",
     "pause_large_on_battery_aliases": "电池 省电 低电量"
+  },
+  "startup": {
+    "launch_at_login": "登录时启动",
+    "launch_at_login_desc": "登录电脑后自动打开 Lunarca。",
+    "launch_at_login_aliases": "开机启动 自启动 登录项"
   },
   "update": {
     "policy": "应用更新",

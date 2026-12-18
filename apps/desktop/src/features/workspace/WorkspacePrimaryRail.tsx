@@ -26,7 +26,7 @@ import {
   SearchIcon,
   SettingsIcon,
   SparklesIcon,
-  SpeakingIcon,
+  VoiceTwinIcon,
   StickyNoteIcon,
   TrashIcon,
 } from "@lunarca/editor-core/Icon";
@@ -71,8 +71,8 @@ const SPACE_ICONS: Record<WorkspaceSpace, ReactNode> = {
   creator: <FilmIcon />,
   // 提词器 = 卷起的稿子（ADR-176 ①）。
   teleprompter: <ScrollTextIcon />,
-  // 语音克隆 = 用你的声音说话（PRD-22）：说话的人。
-  voice_clone: <SpeakingIcon />,
+  // 语音克隆 = 用你的声音说话（PRD-22）：一个人加声波，与朗读的喇叭区分开。
+  voice_clone: <VoiceTwinIcon />,
   // 应用 = 一组可启用的能力（ADR-165 ⑤）：四宫格，与「设置」的齿轮区分开。
   apps: <LayoutGridIcon />,
   trash: <TrashIcon />,

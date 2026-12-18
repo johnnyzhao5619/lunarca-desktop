@@ -62,7 +62,7 @@ mod backend_copy;
 pub(crate) use backend_copy::*;
 mod caption;
 use caption::*;
-mod create_actions;
+pub(crate) mod create_actions;
 use create_actions::*;
 mod checkup;
 use checkup::*;
@@ -78,7 +78,7 @@ use estimate::*;
 pub(crate) mod graph;
 pub(crate) use graph::spawn_graph_tag_refresh;
 use graph::*;
-mod embed;
+pub(crate) mod embed;
 // 落点装配要在 `ipc` 之外用它（`cloud::reconfigure_cloud_stack`）。
 use embed::*;
 pub(crate) use embed::{refresh_embed_provider, spawn_auto_backfill};
@@ -135,6 +135,7 @@ pub(crate) mod models;
 // 只这一个给 `ipc` 之外用（`lib.rs` 的启动核查）；其余留在模块内，见 models.rs。
 pub(crate) use models::compute_endpoint_source;
 pub(crate) use models::current_chat_compute_location;
+pub(crate) use models::emit_compute_status_changed;
 use models::*;
 mod onboarding;
 pub(crate) use onboarding::SetupStatusChanged;
@@ -158,7 +159,7 @@ pub(crate) mod themes;
 use settings::*;
 use themes::*;
 // 启动投影入口给 lib.rs 用（glob 导入是私有的，显式再导一次）。
-pub(crate) use settings::apply_route_strategy;
+pub(crate) use settings::{apply_compute_mode, mirror_login_item};
 mod metrics;
 use metrics::*;
 pub(crate) use metrics::{
@@ -1405,6 +1406,9 @@ pub struct UsageRecordDto {
     /// 面板导语一直写着「在哪跑的」，而此前这张表上没有任何一格回答它——行里只有
     /// provider id 与模型名，那是两个机器串（ADR-126 第 6 条）。
     pub provider_location: Option<String>,
+    /// 为什么没在平常的那一侧跑（`heat` / `low_power` / `occupied` / `quota_exhausted` /
+    /// `fallback`）；`null` = 就在平常那一侧，或补列之前的历史行。
+    pub route_reason: Option<String>,
     pub model_id: Option<String>,
     pub audio_seconds: Option<f32>,
     pub tokens_in: Option<u32>,
@@ -1448,6 +1452,7 @@ impl From<luna_core::UsageRecord> for UsageRecordDto {
             provider_location: record
                 .provider_location
                 .map(|location| location.as_str().to_owned()),
+            route_reason: record.route_reason.map(|reason| reason.as_str().to_owned()),
             model_id: record.model_id.map(|model| model.to_string()),
             audio_seconds: record.usage.audio_seconds,
             tokens_in: record.usage.tokens_in,
@@ -2600,13 +2605,14 @@ impl DesktopLensSession {
 }
 
 /// 服务端肯不肯跑某项能力（见 [`AppState::server_offer`]）。不肯时分清是谁的决定：
-/// 部署方没给它配上游（ADR-041 ①），还是组织没给这个账户开放（统一登录 R4b）——两者的
-/// 下一步分别在运营与管理员手里，界面要说出是哪一个。
+/// 部署方没给它配上游（ADR-041 ①），还是组织没给这个账户开放（统一登录 R4b），还是这个账户的
+/// 额度用完了（ADR-193 ③）——下一步分别在运营、管理员与用户自己手里，界面要说出是哪一个。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerOffer {
     Serves,
     NotConfigured,
     NotAllowed,
+    Exhausted,
 }
 
 pub struct AppState {
@@ -3022,10 +3028,27 @@ impl AppState {
                 .as_ref()
                 .is_none_or(|list| list.iter().any(|c| c == capability))
         });
-        if allowed {
-            ServerOffer::Serves
+        if !allowed {
+            return ServerOffer::NotAllowed;
+        }
+        let exhausted = luna_core::Capability::ALL
+            .into_iter()
+            .find(|known| known.name() == capability)
+            .and_then(|known| self.queue.compute_policy().get().exhausted_for(known));
+        if exhausted.is_some() {
+            ServerOffer::Exhausted
         } else {
-            ServerOffer::NotAllowed
+            ServerOffer::Serves
+        }
+    }
+
+    /// 此刻的选路依据：运行方式取自这份设置，账户与负载两侧取自队列手里那份。
+    pub(crate) fn compute_policy(&self, settings: &Settings) -> luna_core::ComputePolicy {
+        let (mode, custom) = models::compute_choice(settings);
+        luna_core::ComputePolicy {
+            mode,
+            custom,
+            ..self.queue.compute_policy().get()
         }
     }
 
@@ -3837,6 +3860,30 @@ impl LocalLlm {
         Arc::new(LlmHttpProvider::new(config))
     }
 
+    /// 装进注册表、只接某类任务的 Provider（任务表限定的本机模型，ADR-193 ③）。
+    #[must_use]
+    pub(crate) fn task_provider(
+        &self,
+        state: &AppState,
+        task: luna_core::ComputeTask,
+    ) -> Arc<dyn luna_core::AIProvider> {
+        use luna_provider::{LlmHttpConfig, LlmHttpProvider};
+        Arc::new(LlmHttpProvider::new(LlmHttpConfig::local_engine_for_task(
+            task,
+            state.local_engine_source(),
+            self.0.clone(),
+        )))
+    }
+
+    /// 按先后取第一个已装的（目录条目 id）。
+    #[must_use]
+    pub(crate) fn first_installed(
+        ids: &[String],
+        engine: &[crate::local_engine::EngineModelRef],
+    ) -> Option<Self> {
+        ids.iter().find_map(|id| Self::from_target(id, engine))
+    }
+
     /// 实时档定向用的 Provider id。
     #[must_use]
     pub(crate) fn realtime_provider_id(&self) -> luna_core::ProviderId {
@@ -3885,11 +3932,11 @@ pub(crate) fn realtime_local_llm(
     Some(realtime)
 }
 
-/// 「按任务分配」下**只接短翻译**的专用翻译模型（ADR-187 ⑥）。`None` = 不单独装配。
+/// **只接先去本机的翻译**的专用翻译模型（ADR-187 ⑥）。`None` = 不单独装配。
 ///
 /// 与 [`realtime_local_llm`] 互补：那一个回答「整个翻译与实时档定向到谁」，默认档由服务端
-/// 执行、又没人显式选过时答 `None`；这一个只在那种情形下补一条**只对本机优先任务生效**的定向，
-/// 实时转译与二次翻译仍走服务端。
+/// 执行、又没人显式选过时答 `None`；这一个只在那种情形下补一条**只对先去本机的任务生效**的定向
+/// （哪些任务是，由路由按运行方式、任务表与额度当场判）。
 #[must_use]
 pub(crate) fn short_task_translator(
     settings: &Settings,
@@ -3897,8 +3944,7 @@ pub(crate) fn short_task_translator(
     availability: crate::cloud::CloudAvailability,
     server: &crate::cloud::ServerRef,
 ) -> Option<LocalLlm> {
-    if models::route_strategy(settings) != luna_provider::RouteStrategy::ByTask
-        || configured_assignment(settings, "realtime_llm").is_some()
+    if configured_assignment(settings, "realtime_llm").is_some()
         || !models::chat_compute_location(settings, availability, server).is_server()
     {
         return None;
@@ -4613,6 +4659,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             list_audio_input_devices,
             pick_media_files,
             import_media_paths,
+            media_import_options,
             fetch_tool_status,
             external_tool_guides,
             fetch_install_plan,
@@ -4634,6 +4681,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             processing_queue_remove,
             processing_queue_cancel,
             processing_queue_retry,
+            processing_queue_use_cloud,
             processing_queue_clear_done,
             processing_queue_clear_unsuccessful,
             tts_available,
@@ -4780,6 +4828,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             VaultLinkReceived,
             OAuthApprovalReceived,
             AccountChanged,
+            ComputeStatusChanged,
             KnowledgeMetricsAvailabilityChanged,
             WorkspaceMetricsAvailabilityChanged,
             SettingsChanged,
@@ -6225,8 +6274,11 @@ mod tests {
             "实时档钉了本机，离线档清掉继承的是本机模型，标成服务端托管就是屏幕与字节去向相反"
         );
 
-        settings.set("ai.route_strategy", "local_only");
-        assert!(!follow(&settings, "realtime_asr"), "仅本机时清掉也落在本机");
+        settings.set("ai.compute_mode", "local");
+        assert!(
+            !follow(&settings, "realtime_asr"),
+            "「本机」档时清掉也落在本机"
+        );
     }
 
     /// 转写槽位下拉为什么没有「服务端托管」：与算力卡同一份阻断原因，另加「还没同意」。
@@ -6245,12 +6297,9 @@ mod tests {
             None
         );
         assert_eq!(
-            asr_server_gate(
-                Some(TranscriptionServerBlocker::LocalOnlyStrategy),
-                &settings
-            ),
+            asr_server_gate(Some(TranscriptionServerBlocker::LocalMode), &settings),
             Some(AsrServerGate::Blocked {
-                blocker: TranscriptionServerBlocker::LocalOnlyStrategy
+                blocker: TranscriptionServerBlocker::LocalMode
             }),
             "同意项勾不动时照搬算力卡的原因，而不是叫用户去勾一个勾不动的开关"
         );
@@ -6445,10 +6494,10 @@ mod tests {
         );
     }
 
-    /// 「按任务分配」+ 默认档在服务端（ADR-187 ⑥）：整槽不定向（实时转译与二次翻译走服务端），
-    /// 但为短翻译单独装配专用翻译模型；切到别的预设、或用户显式选过实时档时不装。
+    /// 默认档在服务端（ADR-187 ⑥）：整槽不定向（实时转译与二次翻译走服务端），但为先去本机的短翻译
+    /// 单独装配专用翻译模型；用户显式选过实时档时不装。
     #[test]
-    fn by_task_assembles_the_translator_for_short_tasks_only() {
+    fn the_translator_is_assembled_for_short_tasks_only() {
         use crate::local_engine::{EngineModelKind, EngineModelRef};
         let installed = vec![EngineModelRef {
             id: "hy-mt2-1.8b-q8_0-gguf".to_owned(),
@@ -6482,10 +6531,6 @@ mod tests {
             ),
             None
         );
-
-        let mut cloud_first = Settings::with_defaults();
-        cloud_first.set("ai.route_strategy", "cloud_first");
-        assert_eq!(short(&cloud_first, &installed, allowed), None);
 
         let mut explicit = Settings::with_defaults();
         explicit.set("ai.assignment.realtime_llm", "hy-mt2-1.8b-q8_0-gguf");

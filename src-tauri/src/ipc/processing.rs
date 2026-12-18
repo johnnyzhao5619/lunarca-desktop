@@ -12,6 +12,7 @@
 //! 隐私铁律：进度事件仅计数/阶段/错误码，绝不含转写或译文正文（TDD-12）。
 
 use super::*;
+use crate::processing_queue::{HoldFacts, HoldReason, ProcTaskKind};
 use luna_core::cancel::TaskCancel;
 
 /// 解析离线转写所用的 ASR 模型路径；空槽由模型分配领域继承实时转写槽。
@@ -26,6 +27,15 @@ pub(crate) fn batch_transcribe_lang(settings: &Settings) -> Option<Lang> {
         .get_str("transcribe.lang")
         .filter(|s| !s.trim().is_empty() && s != "auto")
         .map(|s| Lang::from(s.as_str()))
+}
+
+/// 一件导入按什么语言转写：这个文件自己的选择优先（`auto` = 自动检测），没选跟随设置。
+fn import_lang(choice: Option<&str>, settings: &Settings) -> Option<Lang> {
+    match choice {
+        Some("auto") => None,
+        Some(lang) => Some(Lang::from(lang)),
+        None => batch_transcribe_lang(settings),
+    }
 }
 
 /// 二次翻译（PRD-04-034）目标语言 → 转译配置：显式语种 → `Fixed`（「翻译成 X」，全轨归一到
@@ -92,8 +102,11 @@ pub(crate) fn safe_media_stem(raw: &str) -> String {
 /// 完成置 Done / 取消置 Cancelled / 失败置 Failed 并广播；二次转写/细分完成补发完成通知
 /// （PRD-04-032/055、PRD-05-010）。
 pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
-    use crate::processing_queue::{ProcPhase, ProcStatus, ProcTaskKind};
-    while let Some((id, kind, cancel)) = app.state::<AppState>().processing.next_or_release() {
+    use crate::processing_queue::{ProcPhase, ProcStatus};
+    while let Some((id, kind, cancel)) = {
+        let facts = hold_facts(&app);
+        app.state::<AppState>().processing.next_or_release(&facts)
+    } {
         emit_processing_queue(&app);
         let tag = kind.tag();
         let lifecycle_receipt = match &kind {
@@ -149,6 +162,7 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
         // 在 `match` **之前**取，因为 `kind` 马上就要被移进去；耗时也在这里起表——
         // 排队等待不算在里面（用户感知的是"我发起之后多久能搜到"，而它从执行那一刻起算）。
         let kind_tag = kind.tag();
+        let retry_kind = kind.clone();
         let material_import = matches!(
             kind,
             ProcTaskKind::Import { .. } | ProcTaskKind::Fetch { .. }
@@ -178,14 +192,27 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 local_only,
                 folder,
                 link_from,
+                lang,
+                translate_to,
                 ..
             } => {
                 let mut source = ImportSource::local(path, folder);
                 source.local_only = local_only;
+                source.lang = lang;
                 let done = process_import(&app, source, &report, &cancel).await;
                 // 「导入素材」（ADR-162 ⑯）：转写成功才在研究笔记里链上它；链不上只记日志。
                 if let (Ok(Some(note_rel)), Some(research)) = (&done, &link_from) {
                     super::creator_quote::link_material(&app, research, note_rel);
+                }
+                // 这一个文件选了译文（PRD-05-003）：另排一件翻译，译不出来不连累已经写好的转写。
+                if let (Ok(Some(note_rel)), Some(target_lang)) = (&done, translate_to) {
+                    app.state::<AppState>().processing.enqueue(
+                        ProcTaskKind::Translate {
+                            note_rel: note_rel.clone(),
+                            target_lang,
+                        },
+                        note_task_label(note_rel),
+                    );
                 }
                 done.map(TaskDone::maybe)
             }
@@ -365,6 +392,15 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
         };
         // 终态**单一判定点**：取消已请求即归 Cancelled，无论任务是「被 abort 而报错」还是
         // 「恰好赶在取消前跑完」——避免两种竞态各自留下自相矛盾的终态。
+        if let Err(code) = &result {
+            if !cancel.is_cancelled() && held_by_fresh_quota(&app, &retry_kind, code).await {
+                app.state::<AppState>()
+                    .processing
+                    .hold_running(id, HoldReason::Quota);
+                emit_processing_queue(&app);
+                continue;
+            }
+        }
         let status = if cancel.is_cancelled() {
             ProcStatus::Cancelled
         } else {
@@ -452,9 +488,112 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
     }
     // next_or_release 在无待处理项时已释放 worker 认领。
     emit_processing_queue(&app);
+    recheck_held_later(&app);
     // 处理忙着时推迟的换账户切库：队列刚静下来，看看能不能接着做。
     crate::vault_lists::retry_pending(&app);
 }
+
+/// 此刻哪几类任务不该开始（ADR-193 ③⑤）：云端额度用完，而这台电脑上没有能接手的模型、或
+/// 这类任务不改在本机做；或这台电脑正忙，而先去本机的后台任务可以等。
+pub(crate) fn hold_facts(app: &tauri::AppHandle) -> HoldFacts {
+    let state = app.state::<AppState>();
+    let settings = state.settings_snapshot();
+    let policy = state.compute_policy(&settings);
+    if settings.strict_local() || policy.effective_mode() == luna_core::ComputeMode::Local {
+        return HoldFacts::default();
+    }
+    let mut facts = HoldFacts::default();
+    if policy.account.transcription_exhausted.is_some() && !state.local_batch_asr_installed(app) {
+        facts.transcription = Some(HoldReason::Quota);
+    }
+    if policy.account.text_exhausted.is_some() {
+        use luna_core::ComputeTask;
+        let installed = state.engine_models_snapshot();
+        let local = super::local_llm_for_slot(&settings, &installed, "default_llm").is_some();
+        if !local {
+            facts.text = Some(HoldReason::Quota);
+        }
+        // 与 `Router::waits_for_quota` 同一判据：任务表限定的本机模型装着就交给它，不等。
+        let task_model = |task| {
+            state
+                .provider_registry
+                .get(&luna_provider::local_task_provider_id(task))
+                .is_some()
+        };
+        if !local
+            || (!task_model(ComputeTask::Tagging) && policy.waits_for_quota(ComputeTask::Tagging))
+        {
+            facts.tagging = Some(HoldReason::Quota);
+        }
+        let translator = local
+            || super::short_task_translator(
+                &settings,
+                &installed,
+                crate::cloud::evaluate_for(app),
+                &state.cloud_server(),
+            )
+            .is_some();
+        // 用户给翻译指定了本机模型也不等。
+        let pinned = state
+            .provider_registry
+            .slot_assignment(luna_core::ModelSlot::RealtimeLlm)
+            .is_some_and(|(_, local_first_only)| !local_first_only)
+            || task_model(ComputeTask::SecondPass);
+        if !translator || (!pinned && policy.waits_for_quota(ComputeTask::SecondPass)) {
+            facts.translation = Some(HoldReason::Quota);
+            facts.on_device_notes = state.processing.unfinished_notes();
+            facts
+                .on_device_notes
+                .retain(|note| routed_locally(&state, &[note]));
+        }
+    }
+    if policy.strained().is_some() && *crate::platform::network_path().borrow() {
+        facts.wait_out_busy = policy.account.past_80;
+        // 两边都能做才值得等：只有一边能做时，等不等都是它。
+        let waits = |task, capability| {
+            policy.placement_at_rest(task) == luna_core::Placement::LocalFirst
+                && super::models::local_and_server_both_ready(app, &state, capability)
+        };
+        if waits(luna_core::ComputeTask::SecondPass, "translate") {
+            facts.translation = Some(HoldReason::Busy);
+        }
+        if settings.get_bool("vault.graph_ai_tags").unwrap_or(true)
+            && waits(luna_core::ComputeTask::Tagging, "chat")
+        {
+            facts.tagging = Some(HoldReason::Busy);
+        }
+    }
+    facts
+}
+
+/// 云端刚以额度为由拒绝了这一件：取一次最新额度，确实用完、本机也接不了就放回去等。只是余量不够
+/// 这一件（额度没用完）仍算失败，否则它会一直重试。
+async fn held_by_fresh_quota(app: &tauri::AppHandle, kind: &ProcTaskKind, code: &str) -> bool {
+    if !crate::pipeline::is_quota_refusal(code) {
+        return false;
+    }
+    crate::cloud::fetch_usage_now(app).await;
+    kind.hold(&hold_facts(app)) == Some(HoldReason::Quota)
+}
+
+/// 有任务在等条件解除：隔一会儿再看一眼。装好模型、额度恢复、买了流量包都不必各挂一个唤醒点。
+fn recheck_held_later(app: &tauri::AppHandle) {
+    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !app.state::<AppState>().processing.has_held()
+        || SCHEDULED.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(HELD_RECHECK).await;
+        SCHEDULED.store(false, std::sync::atomic::Ordering::SeqCst);
+        start_processing_worker_if_idle(&app);
+    });
+}
+
+/// 等着的任务多久再看一眼。
+pub(crate) const HELD_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[allow(clippy::too_many_arguments)]
 async fn run_knowledge_lifecycle(
@@ -530,9 +669,13 @@ async fn run_knowledge_lifecycle(
         degraded_steps.push(super::knowledge::KnowledgeMaintenanceStep::Embed);
     }
     // BUSY 不算降级：撞忙 = 已合并进在跑的那一次、结束后按最新内容补跑
-    // （`graph::generate_and_apply` 的合并语义），标签结果一样会来。
-    if matches!(&tag_result, Err(code) if !super::graph::is_busy_code(code)) {
-        degraded_steps.push(super::knowledge::KnowledgeMaintenanceStep::Tag);
+    // （`graph::generate_and_apply` 的合并语义），标签结果一样会来。等额度恢复的同理。
+    if let Err(code) = &tag_result {
+        if !super::graph::is_busy_code(code)
+            && !super::graph::tag_after_quota_recovers(app, note_rel, code).await
+        {
+            degraded_steps.push(super::knowledge::KnowledgeMaintenanceStep::Tag);
+        }
     }
 
     if aggregate {
@@ -912,6 +1055,8 @@ pub(crate) struct ImportSource {
     /// 笔记建在哪个文件夹（库相对路径）；`None` = 转写笔记的默认文件夹。
     folder: Option<String>,
     local_only: bool,
+    /// 见 [`ProcTaskKind::Import`] 的 `lang`。
+    lang: Option<String>,
 }
 
 impl ImportSource {
@@ -929,6 +1074,7 @@ impl ImportSource {
             keep_media: true,
             folder,
             local_only: false,
+            lang: None,
         }
     }
 
@@ -947,6 +1093,7 @@ impl ImportSource {
             keep_media,
             folder,
             local_only: false,
+            lang: None,
         }
     }
 }
@@ -965,13 +1112,9 @@ async fn process_import(
     use crate::processing_queue::ProcPhase;
     let src = source.path.clone();
     // 同步解析所需输入（含批量档模型按需加载；State 在首个 await 前释放）。
-    let (provider_id, queue, vault_arc, transcripts_dir, model_name, lang, glossary) = {
+    let (target, queue, vault_arc, transcripts_dir, model_name, lang, glossary) = {
         let state = app.state::<AppState>();
-        let provider_id = if source.local_only {
-            state.ensure_local_batch_asr_provider(app)?
-        } else {
-            state.ensure_batch_asr_provider(app)?
-        };
+        let target = state.batch_asr_target(app, source.local_only)?;
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
         let transcripts_dir = source
@@ -980,9 +1123,9 @@ async fn process_import(
             .unwrap_or_else(|| note_type_dir(&settings, NoteType::Transcript));
         let model_name =
             resolve_batch_asr_model_path(&settings, &root).map(|p| model_display_name(&p));
-        let lang = batch_transcribe_lang(&settings);
+        let lang = import_lang(source.lang.as_deref(), &settings);
         (
-            provider_id,
+            target,
             state.queue_handle(),
             state.vault_arc(),
             transcripts_dir,
@@ -1026,7 +1169,7 @@ async fn process_import(
         ImportRun {
             queue: &queue,
             vault_arc: &vault_arc,
-            provider_id: &provider_id,
+            target: &target,
             model_name,
             // 导入**只转写不翻译**：翻译是显式动作，在回放视图按需点「翻译」
             // （PRD-05-031 修订——不由一个全局开关替用户决定整批是否翻译）。
@@ -1377,7 +1520,7 @@ pub(crate) fn purge_fetch_workspace(app: &tauri::AppHandle) {
 struct ImportRun<'a> {
     queue: &'a Arc<luna_jobqueue::JobQueue>,
     vault_arc: &'a Arc<Mutex<Option<Vault>>>,
-    provider_id: &'a luna_core::ProviderId,
+    target: &'a crate::pipeline::AsrTarget,
     model_name: Option<String>,
     translate_config: Option<TranslationConfig>,
     lang: Option<Lang>,
@@ -1431,7 +1574,7 @@ async fn import_after_plan(
     (report.progress)(ProcPhase::Transcribing, 0, 0);
     let (segments, executor) = crate::pipeline::transcribe_pcm(
         run.queue,
-        run.provider_id,
+        run.target,
         pcm,
         run.lang,
         run.glossary,
@@ -1573,25 +1716,21 @@ async fn process_retranscribe(
             return Ok(Some(note_rel));
         }
     }
-    let (
-        provider_id,
-        queue,
-        vault_arc,
-        lang,
-        translate_config,
-        model_name,
-        parts,
-        glossary,
-        local_only,
-    ) = {
+    // 译文此刻做不了（云端额度用完）：先把转写做完，译文另排一件等着。
+    let defer_translation = translate_to.clone().is_some_and(|target_lang| {
+        let note_rel = note_rel.clone();
+        ProcTaskKind::Translate {
+            note_rel,
+            target_lang,
+        }
+        .hold(&hold_facts(app))
+        .is_some()
+    });
+    let (target, queue, vault_arc, lang, translate_config, model_name, parts, glossary, local_only) = {
         let state = app.state::<AppState>();
         let local_only = routed_locally(&state, &[&note_rel]);
         // 严格本地且选了服务端转写时照旧报冲突；只有笔记自己的标记才改走本机引擎。
-        let provider_id = if local_only && !state.strict_local() {
-            state.ensure_local_batch_asr_provider(app)?
-        } else {
-            state.ensure_batch_asr_provider(app)?
-        };
+        let target = state.batch_asr_target(app, local_only && !state.strict_local())?;
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
         let lang = meeting.as_ref().map_or_else(
@@ -1600,15 +1739,18 @@ async fn process_retranscribe(
         );
         let glossary = load_glossary_entries(&state);
         // 翻译意图随任务走（`translate_to`）：停录后台重转写带目标语言，手动二次转写为 None。
-        let translate_config = translate_to.map(|target| {
-            note_translate_config(
-                &settings,
-                Arc::clone(&state.detector),
-                &target,
-                Arc::from(glossary.clone()),
-                local_only,
-            )
-        });
+        let translate_config = translate_to
+            .clone()
+            .filter(|_| !defer_translation)
+            .map(|target| {
+                note_translate_config(
+                    &settings,
+                    Arc::clone(&state.detector),
+                    &target,
+                    Arc::from(glossary.clone()),
+                    local_only,
+                )
+            });
         let model_name =
             resolve_batch_asr_model_path(&settings, &root).map(|p| model_display_name(&p));
         let parts = {
@@ -1620,7 +1762,7 @@ async fn process_retranscribe(
             build_retranscribe_parts(vault, &note_rel)?
         };
         (
-            provider_id,
+            target,
             state.queue_handle(),
             state.vault_arc(),
             lang,
@@ -1637,7 +1779,7 @@ async fn process_retranscribe(
     let translating = translate_config.is_some();
     let (segments, executor) = crate::pipeline::transcribe_all_parts(
         &queue,
-        &provider_id,
+        &target,
         parts,
         lang,
         &glossary,
@@ -1702,6 +1844,19 @@ async fn process_retranscribe(
     }
     // 停录重转写已权威写回：本设备授权录音/转写作为来源时，为把它当候选的主题准备建议。
     super::ingest::enqueue_topic_preparations(app, &note_rel);
+    // 云端翻译额度用完、本机也接不了：译文单排一件等着，转写照常算完成（ADR-193 ③）。
+    let refused = matches!(&translated, luna_jobqueue::BatchTranslateOutcome::Stopped { code }
+        if crate::pipeline::is_quota_refusal(code));
+    if let Some(target_lang) = translate_to.filter(|_| defer_translation || refused) {
+        app.state::<AppState>().processing.enqueue(
+            ProcTaskKind::Translate {
+                note_rel: note_rel.clone(),
+                target_lang,
+            },
+            note_task_label(&note_rel),
+        );
+        return Ok(Some(note_rel));
+    }
     // 折终态放在最后：上面那些跟着的是**转写**的落定（刷新前端 / 关系标签 / 语义索引 /
     // 蒸馏），与译文出没出来无关；用一个 `?` 顺手跳过它们，表现是笔记正文更新了而界面
     // 不知道、索引也不跟（ADR-083 ⑧）。
@@ -1721,13 +1876,15 @@ async fn process_translate(
     let (config, mut segments, queue, vault_arc) = {
         let state = app.state::<AppState>();
         let settings = state.settings_snapshot();
-        let config = note_translate_config(
+        let mut config = note_translate_config(
             &settings,
             Arc::clone(&state.detector),
             &target_lang,
             Arc::from(load_glossary_entries(&state)),
             routed_locally(&state, &[&note_rel]),
         );
+        // 轮到它时本机仍忙 = 已经等够了（或用户不想等）：整篇改走云端。
+        config.reason = state.compute_policy(&settings).strained();
         let segments = {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
             let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -2092,6 +2249,17 @@ fn record_material_import(
 
 #[cfg(test)]
 mod tests {
+    /// 这个文件自己选的语言压过设置，「自动检测」也算一种选择；没选才跟随设置。
+    #[test]
+    fn a_files_own_language_wins_over_the_setting() {
+        use super::{import_lang, Lang};
+        let mut settings = luna_config::Settings::with_defaults();
+        settings.set("transcribe.lang", "zh");
+        assert_eq!(import_lang(None, &settings), Some(Lang::from("zh")));
+        assert_eq!(import_lang(Some("ja"), &settings), Some(Lang::from("ja")));
+        assert_eq!(import_lang(Some("auto"), &settings), None);
+    }
+
     /// **打开库的两条路径都要回填历史**（PRD-04-062，真机取证 2026-09-07 暴露）。
     ///
     /// 启动装载不经 `bind_vault`（`build_state_with_settings_persistence` 直接按启动指针

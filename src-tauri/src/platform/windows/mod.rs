@@ -19,6 +19,9 @@ pub mod input;
 pub mod keys;
 /// 双击手势：低层键盘钩子。
 pub mod keytap;
+/// 登录时启动。
+#[cfg(target_os = "windows")]
+pub mod login_item;
 /// 非激活浮层的样式守卫。
 pub mod panel;
 /// 同步大文件的暂停条件（ADR-156 ③）：按流量计费的网络与电量。

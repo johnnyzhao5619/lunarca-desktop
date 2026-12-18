@@ -87,6 +87,8 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
   const importer = useTranscribeImport(
     (message) => setImportNotice(vaultErrorText(message)),
     (paths) => commands.creatorImportFinalCut(home, paths),
+    commands.pickMediaFiles,
+    false,
   );
   /** 最近一次取数（后到的旧结果不覆盖新结果）。 */
   const requestRef = useRef(0);

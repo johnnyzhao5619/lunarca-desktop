@@ -42,6 +42,7 @@ function task(id: string, status: ProcStatus, label = `note-${id}`): ProcTaskDto
     status,
     executed_by: null,
     queue: null,
+    held: null,
     restored: false,
     notify_in_background: null,
   };
@@ -64,6 +65,7 @@ function mount(items: ProcTaskDto[], overrides: Partial<React.ComponentProps<typ
         onRemove: noop,
         onCancel: noop,
         onRetry: noop,
+        onUseCloud: noop,
         onClearDone: noop,
         onClearUnsuccessful: noop,
         onSelectNote: noop,
@@ -104,6 +106,38 @@ describe("处理队列面板（三段）", () => {
     );
     expect(labels.some((label) => label.includes("会再次计费"))).toBe(true);
     expect(labels.filter((label) => label.includes("会再次计费"))).toHaveLength(1);
+  });
+
+  it("等云端额度的排队项写明在等什么，并给出准备本地模型；普通排队项没有（PRD-04-055）", () => {
+    const { container } = mount([
+      { ...task("1", { state: "queued" } as ProcStatus), held: "quota" },
+      task("2", { state: "queued" } as ProcStatus),
+    ]);
+    const [held, plain] = Array.from(container.querySelectorAll("li"));
+    expect(within(held!).getByText("等云端额度恢复")).toBeTruthy();
+    expect(within(held!).getByRole("button", { name: "准备本地模型" })).toBeTruthy();
+    expect(within(plain!).queryByRole("button", { name: "准备本地模型" })).toBeNull();
+  });
+
+  it("二次翻译等额度时不提示准备本地模型，给去账户的按钮（ADR-193 ③）", () => {
+    const { container } = mount([
+      { ...task("1", { state: "queued" } as ProcStatus), kind: "translate", held: "quota" },
+    ]);
+    const held = within(container.querySelector("li")!);
+    expect(held.getByRole("button", { name: "打开账户设置" })).toBeTruthy();
+    expect(held.queryByRole("button", { name: "准备本地模型" })).toBeNull();
+  });
+
+  it("因本机忙等着的排队项可以改由云端现在就做（ADR-193 ⑤）", () => {
+    const onUseCloud = vi.fn();
+    const { container } = mount(
+      [{ ...task("1", { state: "queued" } as ProcStatus), held: "busy" }],
+      { onUseCloud },
+    );
+    const held = container.querySelector("li")!;
+    expect(within(held).getByText("等电脑缓下来")).toBeTruthy();
+    fireEvent.click(within(held).getByRole("button", { name: "现在用云端做" }));
+    expect(onUseCloud).toHaveBeenCalledWith("1");
   });
 
   it("失败与取消归「未成功」段，成功归「已完成」段；两枚清除各自只在本段非空时出现", () => {

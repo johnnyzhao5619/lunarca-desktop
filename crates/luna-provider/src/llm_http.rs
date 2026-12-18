@@ -322,6 +322,19 @@ fn count_field(value: &Value, key: &str) -> Option<u32> {
     u32::try_from(value.get(key)?.as_u64()?).ok()
 }
 
+/// 翻译与打标签没另给温度时用 0：引擎默认的随机采样（0.7–0.8）让同一句每次译法不同，
+/// 本机模型评测里意思错的句数也随之忽多忽少（ADR-193 ④，2026-12-17）。
+fn with_task_temperature(job: &Job) -> JobOptions {
+    let mut options = job.options.clone();
+    if matches!(
+        job.kind,
+        JobKind::Translate { .. } | JobKind::ExtractTags { .. }
+    ) {
+        options.temperature.get_or_insert(0.0);
+    }
+    options
+}
+
 #[must_use]
 fn build_request_body(
     config: &LlmHttpConfig,
@@ -483,6 +496,20 @@ impl LlmHttpConfig {
         Self::local_engine_with_id(LOCAL_LLM_REALTIME_PROVIDER_ID, source, model)
     }
 
+    /// 随包推理引擎里任务表给某类任务限定的那个模型（ADR-193 ③）。
+    #[must_use]
+    pub fn local_engine_for_task(
+        task: luna_core::ComputeTask,
+        source: Arc<dyn LocalEngineSource>,
+        model: impl Into<String>,
+    ) -> Self {
+        Self::local_engine_with_id(
+            crate::local_engine::local_task_provider_id(task).as_str(),
+            source,
+            model,
+        )
+    }
+
     fn local_engine_with_id(
         id: &str,
         source: Arc<dyn LocalEngineSource>,
@@ -493,7 +520,7 @@ impl LlmHttpConfig {
             display_name: "本机推理引擎".into(),
             engine: source,
             model: model.into(),
-            explicit_only: id == LOCAL_LLM_REALTIME_PROVIDER_ID,
+            explicit_only: id != LOCAL_LLM_PROVIDER_ID,
         }
     }
 }
@@ -595,7 +622,7 @@ impl AIProvider for LlmHttpProvider {
         // 提示词目录是进程级产品配置（`luna_core::prompt::registry`）：本机这一档没有把版本
         // 上报到任何账本的去处（对面不是我们的服务端），故只取消息。
         let messages = build_chat_messages(luna_core::prompt::registry(), &job).messages;
-        let options = job.options.clone();
+        let options = with_task_temperature(&job);
 
         Box::pin(stream! {
             yield JobEvent::Started;
@@ -1214,6 +1241,28 @@ mod tests {
         // 未要求预算时不下发 max_tokens：其余任务沿用模型默认，不擅自改变既有行为。
         assert!(body.get("max_tokens").is_none());
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn translation_and_tagging_default_to_temperature_zero() {
+        let job = |kind| Job::new(kind, luna_core::JobOrigin::SecondPass);
+        let translate = job(JobKind::Translate {
+            text: luna_core::TextRef::Inline("你好".into()),
+            source: None,
+            target: luna_core::Lang::from("en"),
+            instruction: None,
+            template: None,
+        });
+        assert_eq!(with_task_temperature(&translate).temperature, Some(0.0));
+        let mut warm = translate.clone();
+        warm.options.temperature = Some(0.5);
+        assert_eq!(with_task_temperature(&warm).temperature, Some(0.5));
+        let chat = job(JobKind::Summarize {
+            text: luna_core::TextRef::Inline("长文".into()),
+            style: luna_core::SummaryStyle::Bullets,
+            instruction: None,
+        });
+        assert_eq!(with_task_temperature(&chat).temperature, None);
     }
 
     #[test]

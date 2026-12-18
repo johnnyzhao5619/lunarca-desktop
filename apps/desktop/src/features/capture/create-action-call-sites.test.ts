@@ -23,7 +23,7 @@
 
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 vi.mock("../../ipc/cloud-bindings", () => import("../../ipc/bindings-test-double"));
@@ -43,6 +43,7 @@ import {
 } from "../../ipc/bindings-test-double";
 import { commands } from "../../ipc/bindings";
 import { ConfirmHost } from "../../components/ConfirmHost";
+import { i18n } from "../../i18n/i18n";
 import { useRecording } from "../recording/use-recording";
 import { useTranscribeImport } from "../transcribe/use-transcribe-import";
 
@@ -209,12 +210,21 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
   it("选好文件后入队，并把 Rust 回的入队件数原样交回调用方", async () => {
     setCommandReply("pickMediaFiles", { status: "ok", data: ["/a.m4a", "/b.mp4", "/c.wav"] });
     setCommandReply("taskEstimate", null);
+    const options = ["/a.m4a", "/b.mp4", "/c.wav"].map((path) => ({ path, lang: "auto", translate_to: null }));
+    setCommandReply("mediaImportOptions", options);
     setCommandReply("importMediaPaths", { status: "ok", data: 3 });
     const { result } = renderHook(() => useTranscribeImport(() => {}), { wrapper });
 
-    let queued = 0;
+    let queued: Promise<number> = Promise.resolve(0);
+    act(() => {
+      queued = result.current.start();
+    });
+    // 一次选了几个音视频：先让用户逐个选语言与译文（PRD-05-003），确认才入队。
+    const confirm = await screen.findByText(i18n.t("transcribe:importOptions.start"));
+    expect(commandMock("importMediaPaths")).not.toHaveBeenCalled();
     await act(async () => {
-      queued = await result.current.start();
+      fireEvent.click(confirm);
+      await queued;
     });
 
     expect(commandMock("pickMediaFiles")).toHaveBeenCalledTimes(1);
@@ -222,13 +232,14 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
       kind: "import_media",
       paths: ["/a.m4a", "/b.mp4", "/c.wav"],
     });
-    expect(commandMock("importMediaPaths")).toHaveBeenCalledWith(["/a.m4a", "/b.mp4", "/c.wav"]);
-    expect(queued, "件数是入口到达率之外的另一半事实").toBe(3);
+    expect(commandMock("importMediaPaths")).toHaveBeenCalledWith(["/a.m4a", "/b.mp4", "/c.wav"], options);
+    expect(await queued, "件数是入口到达率之外的另一半事实").toBe(3);
   });
 
   it("「导入资料」（ADR-164 ⑩）：音视频与文档同一个选择框，整批交给 Rust 分流", async () => {
     setCommandReply("pickMaterialFiles", { status: "ok", data: ["/a.m4a", "/提纲.docx", "/论文.pdf"] });
     setCommandReply("taskEstimate", null);
+    setCommandReply("mediaImportOptions", [{ path: "/a.m4a", lang: "auto", translate_to: null }]);
     setCommandReply("importMaterialPaths", { status: "ok", data: 3 });
     const { result } = renderHook(
       () => useTranscribeImport(() => {}, commands.importMaterialPaths, commands.pickMaterialFiles),
@@ -241,7 +252,7 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
     });
 
     expect(commandMock("pickMediaFiles")).not.toHaveBeenCalled();
-    expect(commandMock("importMaterialPaths")).toHaveBeenCalledWith(["/a.m4a", "/提纲.docx", "/论文.pdf"]);
+    expect(commandMock("importMaterialPaths")).toHaveBeenCalledWith(["/a.m4a", "/提纲.docx", "/论文.pdf"], []);
     expect(commandMock("importMediaPaths")).not.toHaveBeenCalled();
     expect(queued).toBe(3);
   });

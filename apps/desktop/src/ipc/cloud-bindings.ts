@@ -847,7 +847,7 @@ export type LogoutDto = {
 
 export type MinimumBillableUnitDto = {
 	dimension: string,
-	/**  该维度原生单位下的最小计费单元（如 `asr_seconds` 的 60 = 不足一分钟按一分钟）。 */
+	/**  界面单位下的最小计费单元（转写按分钟：1 = 不足一分钟按一分钟）。 */
 	unit: number | null,
 };
 
@@ -1194,6 +1194,8 @@ export type UsageLedgerDto = {
 	 *  「周期未知」两种缺失。
 	 */
 	period: string,
+	/**  这一期什么时候归零（RFC 3339）；`None` = 不重置，或还没开始计。 */
+	resets_at: string | null,
 	dimensions: UsageDimensionDto[],
 };
 

@@ -35,12 +35,12 @@ pub use embed_http::{parse_embeddings, EmbedHttpConfig, EmbedHttpProvider};
 pub use lang_detect::LinguaDetector;
 pub use llm_http::{build_chat_messages, engine_base, parse_delta, LlmHttpConfig, LlmHttpProvider};
 pub use local_engine::{
-    LocalEngineEndpoint, LocalEngineSource, LOCAL_EMBED_PROVIDER_ID, LOCAL_LLM_PROVIDER_ID,
-    LOCAL_LLM_REALTIME_PROVIDER_ID,
+    local_task_provider_id, LocalEngineEndpoint, LocalEngineSource, LOCAL_EMBED_PROVIDER_ID,
+    LOCAL_LLM_PROVIDER_ID, LOCAL_LLM_REALTIME_PROVIDER_ID,
 };
 pub use mock::{capability_set, MockProvider, MockScript};
 pub use registry::ProviderRegistry;
-pub use router::{RouteError, RouteStrategy, RouteStrategyHandle, Router};
+pub use router::{ComputePolicyHandle, RouteError, Router};
 pub use token_counter::{
     HeuristicTokenCounter, TokenBudget, TokenCount, TokenCountMethod, TokenCounter,
 };

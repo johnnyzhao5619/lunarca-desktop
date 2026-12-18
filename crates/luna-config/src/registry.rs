@@ -647,6 +647,9 @@ pub const TRANSLATE_TARGET_LANGS: &[&str] =
 /// 通知上，零新增打扰面，而动作始终由用户点。
 pub const DISTILL_MODES: &[&str] = &["off", "prompt", "auto"];
 
+/// 登录时启动（TDD-05 §6）。
+pub const LAUNCH_AT_LOGIN_KEY: &str = "startup.launch_at_login";
+
 /// 应用更新策略（PRD-09-051，TDD-13 §5）：启动时检查、由用户确认安装（默认）/ 自动下载安装 /
 /// 只在用户点「检查更新」时联网。严格本地开着时三者都不联网。
 pub const UPDATE_POLICIES: &[&str] = &["check_and_confirm", "automatic", "manual"];
@@ -817,7 +820,7 @@ pub fn is_simple_setting(key: &str) -> bool {
             | "shortcuts.voice_input"
             | "shortcuts.popup_translate"
             | "shortcuts.recording_toggle"
-            | "ai.route_strategy"
+            | "ai.compute_mode"
             | "provider.remote_asr_enabled"
             | "voice_input.input_mode"
             | "voice_input.lang_hint"
@@ -1000,9 +1003,8 @@ pub fn is_panel_owned(key: &str) -> bool {
     if key == "appearance.theme_family" {
         return true;
     }
-    // 优先落点由算力卡承载：它决定的正是那张卡上逐条能力的去向，而它此前是这一页上
-    // **唯一**一行设置，夹在两张卡与一个面板之间（ADR-122 ①）。
-    if key == "ai.route_strategy" {
+    // 运行方式与「自定义」的三格由算力卡承载：它们决定的正是那张卡上逐条能力的去向。
+    if key.starts_with("ai.compute_") {
         return true;
     }
     // 两个参考单价只喂「执行记录」那一面的估算，别处没有任何一格在讲它们（ADR-122 ⑥）。
@@ -1221,32 +1223,60 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "settings:ai.assignment.default_embedding",
     },
-    // 路由策略预设（PRD-10-008 P1 落地形态，TDD-01 §4.1）：只改候选顺序与是否允许外发；
-    // 故障处置仍由类型化处置唯一裁决。三档而非规格里的四档：成本优先在定价表落地前与
-    // 本机优先无法区分（本机 = 0 费用是唯一可信的成本事实），并入一档不造假。
+    // 运行方式（ADR-193 ①）。「云端」「自定义」按套餐开放，能不能选由算力卡置灰，读取处另判：
+    // 套餐收回时云端回到自动、自定义里标为本机的仍只在本机。
     SettingSpec {
-        key: "ai.route_strategy",
+        key: "ai.compute_mode",
         group: SettingGroup::ProviderModel,
         section: None,
         scope: SettingScope::Device,
-        // 默认「按任务分配」（ADR-187）：短的翻译与措辞先在本机，其余先交给服务端。
-        default: SettingDefault::Str("by_task"),
-        // 下拉而不是分段：几档里有一档是整句话（「本机优先，兜底服务端」/ "Local first,
-        // server as fallback"），四个标签英文合计 63 个字符——分段控件按 `SelectStyle` 的
-        // 判据只收「≤ 4 个**短**标签」，撑不下就会换行成两排（真机 2026-09-10 的字幕字号
-        // 正是这么裂开的）。判据认标签长度，不认选项个数。
+        default: SettingDefault::Str("auto"),
         control: SettingControl::Select {
-            options: &[
-                "by_task",
-                "cloud_first",
-                "local_first",
-                "local_first_fallback",
-                "local_only",
-            ],
-            style: SelectStyle::Dropdown,
+            options: &["local", "auto", "cloud", "custom"],
+            style: SelectStyle::Segmented,
         },
         requires_restart: false,
-        i18n_key: "settings:ai.route_strategy",
+        i18n_key: "settings:ai.compute_mode",
+    },
+    // 「自定义」的三格：翻译与润色、录音整理（二次翻译与打标签）、对话与总结。
+    SettingSpec {
+        key: "ai.compute_custom_quick",
+        group: SettingGroup::ProviderModel,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("auto"),
+        control: SettingControl::Select {
+            options: &["auto", "local", "cloud"],
+            style: SelectStyle::Segmented,
+        },
+        requires_restart: false,
+        i18n_key: "settings:ai.compute_custom_quick",
+    },
+    SettingSpec {
+        key: "ai.compute_custom_organize",
+        group: SettingGroup::ProviderModel,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("auto"),
+        control: SettingControl::Select {
+            options: &["auto", "local", "cloud"],
+            style: SelectStyle::Segmented,
+        },
+        requires_restart: false,
+        i18n_key: "settings:ai.compute_custom_organize",
+    },
+    SettingSpec {
+        key: "ai.compute_custom_interactive",
+        group: SettingGroup::ProviderModel,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("auto"),
+        control: SettingControl::Select {
+            options: &["auto", "local", "cloud"],
+            style: SelectStyle::Segmented,
+        },
+        requires_restart: false,
+        i18n_key: "settings:ai.compute_custom_interactive",
     },
     // ── 算力落点（standard）────────────────────────────────────────────────────
     //
@@ -1742,6 +1772,17 @@ pub static SETTINGS: &[SettingSpec] = &[
         control: SettingControl::Toggle,
         requires_restart: false,
         i18n_key: "settings:appearance.high_contrast",
+    },
+    // 登录时启动（TDD-05 §6，默认关）。登记在系统里，写入先经系统接受才落盘，启动时按系统实况对齐。
+    SettingSpec {
+        key: LAUNCH_AT_LOGIN_KEY,
+        group: SettingGroup::General,
+        section: Some("launch_notify"),
+        scope: SettingScope::Device,
+        default: SettingDefault::Bool(false),
+        control: SettingControl::Toggle,
+        requires_restart: false,
+        i18n_key: "settings:startup.launch_at_login",
     },
     SettingSpec {
         key: "appearance.launch_overview",
@@ -3365,6 +3406,19 @@ pub static SETTINGS: &[SettingSpec] = &[
         requires_restart: false,
         i18n_key: "settings:shortcuts.voice_clone_stop",
     },
+    // 「说出当前稿」（PRD-22-066）：默认不绑，只在会议分身的本场里注册。
+    SettingSpec {
+        key: "shortcuts.voice_clone_speak",
+        group: SettingGroup::Shortcuts,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str(""),
+        control: SettingControl::Shortcut {
+            scope: ShortcutScope::Global,
+        },
+        requires_restart: false,
+        i18n_key: "settings:shortcuts.voice_clone_speak",
+    },
     // 提词器浮窗的按键（ADR-176 ⑥，PRD-20-011）：只在浮窗显示时注册，收起即解绑；带修饰，
     // 避开系统的输入法切换（⌃Space / ⌃⌥Space）与切换桌面（⌃← / ⌃→）。
     teleprompter_shortcut(
@@ -4561,7 +4615,8 @@ mod tests {
         // 逐键钉住「哪一面在讲它」——清单本身就是那条判据的可读形式；新增一个面板承载键
         // 而想不出它长在哪一面上，就是这条断言要拦下的那种改动。
         for (key, surface) in [
-            ("ai.route_strategy", "算力卡"),
+            ("ai.compute_mode", "算力卡"),
+            ("ai.compute_custom_quick", "算力卡"),
             ("provider.remote_asr_enabled", "算力卡"),
             ("provider.asr_cost_per_min", "执行记录面板"),
             ("provider.llm_cost_per_million_tokens", "执行记录面板"),

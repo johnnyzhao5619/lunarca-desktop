@@ -1,8 +1,8 @@
 /**
  * 「AI 在哪跑」快照的共享订阅。
  *
- * `compute_status` 是一份快照，由两条广播驱动重算：设置改动（隐私档 / 优先落点）与账户
- * 变化（登录了哪台）。多个消费者（算力卡、账户页、状态栏）各自取数各自监听的结果是同一帧
+ * `compute_status` 是一份快照，由三条广播驱动重算：设置改动（隐私档 / 优先落点）、账户
+ * 变化（登录了哪台）与去向变化（额度状态、本机忙不忙）。多个消费者（算力卡、账户页、状态栏）各自取数各自监听的结果是同一帧
  * 里多次 IPC，且它们可能停在不同的快照上。
  *
  * 订阅收在模块级：首个消费者拉一次并挂监听，最后一个卸载时撤掉。前端零业务（ADR-003）
@@ -53,6 +53,7 @@ function subscribe(listener: Listener): () => void {
     disposers = [
       events.settingsChanged.listen(() => void load(true)),
       events.accountChanged.listen(() => void load(true)),
+      events.computeChanged.listen(() => void load(true)),
     ];
   }
   void load(true);

@@ -157,9 +157,10 @@ impl AppState {
         match whisper {
             Some(whisper) => self.set_stream_asr(
                 shape,
-                Arc::new(luna_provider::asr_failover::FailoverAsrProvider::new(
-                    remote, whisper,
-                )),
+                Arc::new(
+                    luna_provider::asr_failover::FailoverAsrProvider::new(remote, whisper)
+                        .with_policy(self.queue.compute_policy()),
+                ),
             ),
             None => self.set_stream_asr(shape, remote),
         }
@@ -350,6 +351,42 @@ impl AppState {
         }
 
         self.ensure_local_batch_asr_provider(app)
+    }
+
+    /// 这一次批量转写交给谁；交给云端时带上「额度被拒就改用本机那一档」（ADR-193 ③）。
+    pub(crate) fn batch_asr_target(
+        &self,
+        app: &tauri::AppHandle,
+        local_only: bool,
+    ) -> Result<crate::pipeline::AsrTarget, String> {
+        let provider = if local_only {
+            self.ensure_local_batch_asr_provider(app)?
+        } else {
+            self.ensure_batch_asr_provider(app)?
+        };
+        let remote =
+            provider == ProviderId::from(luna_provider::asr_remote::REMOTE_ASR_PROVIDER_ID);
+        let app = app.clone();
+        Ok(crate::pipeline::AsrTarget {
+            provider,
+            on_device: remote.then(|| {
+                let take: Arc<dyn Fn() -> Option<ProviderId> + Send + Sync> = Arc::new(move || {
+                    app.state::<AppState>()
+                        .ensure_local_batch_asr_provider(&app)
+                        .ok()
+                });
+                take
+            }),
+        })
+    }
+
+    /// 批量转写能不能在本机做：装没装权重（不加载）。
+    pub(crate) fn local_batch_asr_installed(&self, app: &tauri::AppHandle) -> bool {
+        let settings = self.settings_snapshot();
+        let root = self.models_root(app);
+        whisper_model_path_for_assignment(&settings, &root, "batch_asr")
+            .or_else(|| crate::model_store::fallback_asr_weight(&root))
+            .is_some_and(|path| path.is_file())
     }
 
     pub(crate) fn ensure_local_batch_asr_provider(
@@ -676,7 +713,7 @@ impl AppState {
         let server = self.cloud_server();
         let whole_slot =
             crate::ipc::realtime_local_llm(&settings, &installed, availability, &server);
-        // 整个槽位没有本机定向时，「按任务分配」仍为短翻译装配专用翻译模型（ADR-187 ⑥）。
+        // 整个槽位没有本机定向时，仍为先去本机的短翻译装配专用翻译模型（ADR-187 ⑥）。
         let local_first_only = whole_slot.is_none();
         let realtime = whole_slot.or_else(|| {
             crate::ipc::short_task_translator(&settings, &installed, availability, &server)
@@ -699,6 +736,39 @@ impl AppState {
             None => {
                 self.provider_registry
                     .assign_slot(luna_core::ModelSlot::RealtimeLlm, None);
+            }
+        }
+        self.refresh_task_model_providers();
+    }
+
+    /// 任务表给录音二次翻译限定的本机模型（推荐下载时用）。
+    pub(crate) fn second_pass_models(&self) -> Option<Vec<String>> {
+        self.queue_handle()
+            .compute_policy()
+            .get()
+            .account
+            .table
+            .row(luna_core::ComputeTask::SecondPass)
+            .local_models
+            .clone()
+    }
+
+    /// 任务表给某类任务限定的本机模型（`TaskPlacement::local_models`）：装了才登记，由路由只派给
+    /// 那类任务（ADR-193 ③）。已装模型或任务表变了都要重跑。
+    pub(crate) fn refresh_task_model_providers(&self) {
+        let installed = self.engine_models_snapshot();
+        let table = self.queue_handle().compute_policy().get().account.table;
+        for task in luna_core::ComputeTask::ALL {
+            self.provider_registry
+                .remove(&luna_provider::local_task_provider_id(task));
+            if let Some(llm) = table
+                .row(task)
+                .local_models
+                .as_deref()
+                .and_then(|ids| crate::ipc::LocalLlm::first_installed(ids, &installed))
+            {
+                self.provider_registry
+                    .register_or_replace(llm.task_provider(self, task));
             }
         }
     }
@@ -1053,7 +1123,7 @@ pub(crate) mod tests {
             .settings
             .lock()
             .unwrap()
-            .set("ai.route_strategy", "local_only");
+            .set("ai.compute_mode", "local");
         consent(true);
         assert!(services.allows_outbound() && !audio.allows_outbound());
         state
@@ -1421,6 +1491,61 @@ pub(crate) mod tests {
             &state,
             luna_provider::LOCAL_LLM_REALTIME_PROVIDER_ID
         ));
+    }
+
+    /// 任务表限定的本机模型只在装了时登记，模型删了随之下线；换哪个模型由任务表定（ADR-193 ③）。
+    #[tokio::test]
+    async fn task_models_follow_the_table_and_the_installed_models() {
+        use crate::local_engine::{EngineModelKind, EngineModelRef};
+        let dir = tempfile::tempdir().unwrap();
+        let state = build_state_with_settings_persistence(
+            Settings::with_defaults(),
+            SettingsPersistence::Writable(dir.path().join("config.toml")),
+            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
+            None,
+        );
+        let chat = |id: &str| EngineModelRef {
+            id: id.into(),
+            kind: EngineModelKind::Chat,
+            digest: None,
+            translation_only: false,
+            size_bytes: 0,
+        };
+        let stand_in = |state: &AppState| {
+            state.refresh_realtime_llm_provider(CloudAvailability::SignedOut);
+            state
+                .provider_registry
+                .get(&luna_provider::local_task_provider_id(
+                    luna_core::ComputeTask::SecondPass,
+                ))
+                .and_then(|p| p.descriptor().model)
+        };
+
+        state.record_engine_models(vec![chat("qwen3.5-2b-q8_0-gguf")]);
+        assert_eq!(stand_in(&state), None, "2B 没过线");
+        state.record_engine_models(vec![
+            chat("qwen3.5-2b-q8_0-gguf"),
+            chat("qwen3.5-4b-q4_k_m-gguf"),
+        ]);
+        assert_eq!(stand_in(&state).as_deref(), Some("qwen3.5-4b-q4_k_m-gguf"));
+        state.record_engine_models(vec![chat("qwen3.5-2b-q8_0-gguf")]);
+        assert_eq!(stand_in(&state), None, "删了 4B 就下线");
+
+        // 运营在任务表里把 2B 也列上：不改客户端即生效。
+        state.queue_handle().compute_policy().update(|policy| {
+            policy.account.table.tasks.second_pass.local_models = Some(vec![
+                "qwen3.5-4b-q4_k_m-gguf".into(),
+                "qwen3.5-2b-q8_0-gguf".into(),
+            ]);
+        });
+        assert_eq!(stand_in(&state).as_deref(), Some("qwen3.5-2b-q8_0-gguf"));
+        // 打标签留空：哪个模型都不登记。
+        assert!(state
+            .provider_registry
+            .get(&luna_provider::local_task_provider_id(
+                luna_core::ComputeTask::Tagging
+            ))
+            .is_none());
     }
 
     /// **Lunarca 服务端走原生推理面**：走错的话能力全被记成 `chat`（按能力分维的计量与

@@ -25,8 +25,9 @@ export const TRANSCRIPTION_CONSENT_KEY = "provider.remote_asr_enabled";
  */
 export const BLOCKER_COPY: Record<TranscriptionServerBlocker, string> = {
   no_server: "compute_card.reason.device_policy",
-  local_only_strategy: "compute_card.transcription_local_only",
+  local_mode: "compute_card.transcription_local_only",
   server_not_configured: "compute_card.reason.server_not_configured",
+  quota_exhausted: "compute_card.transcription_exhausted",
 };
 
 export function TranscriptionConsentRow({
@@ -48,7 +49,8 @@ export function TranscriptionConsentRow({
           搜索命中显示的也是它。 */}
       <PanelSettingRow
         spec={spec}
-        disabled={blocker !== null}
+        // 额度用完只是此刻用不上：同意照旧能改，恢复后按它走。
+        disabled={blocker !== null && blocker !== "quota_exhausted"}
         desc={blocker === null ? undefined : t(BLOCKER_COPY[blocker])}
         setValue={(_key, value) => {
           onChange(value.kind === "bool" && value.value);

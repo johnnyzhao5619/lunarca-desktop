@@ -256,7 +256,7 @@ function ServerGateNote({ gate }: { gate: AsrServerGate }) {
   const { t } = useTranslation("settings");
   const route = gate.kind === "consent_off"
     ? `settings://ai_services/${TRANSCRIPTION_CONSENT_KEY}`
-    : gate.blocker === "local_only_strategy" ? "settings://ai_services/ai.route_strategy" : null;
+    : gate.blocker === "local_mode" ? "settings://ai_services/ai.compute_mode" : null;
   return (
     <p className="luna-settings-model__description" role="note">
       {gate.kind === "consent_off" ? t("models.managed.gate.consent_off") : t(BLOCKER_COPY[gate.blocker])}

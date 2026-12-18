@@ -286,13 +286,13 @@
     "consequence_subscription": "你的 {{tier}} 订阅会立即取消，本期已付的费用不退。",
     "consequence_credits": "剩余的 {{credits}} credits 会作废。14 天内购买且还没用过的流量包可以退款：请在删除之前联系支持。",
     "consequence_retention": "计费与用量记录按法律要求保留 {{count}} 年，不含你的邮箱。",
-    "consequence_voice_bank": "删除账户时，「我的录音」里的 {{count}} 段录音会立即删除，不可恢复。",
+    "consequence_voice_bank": "删除账户时，「我的录音」里的 {{count}} 段录音和这台设备上「说过的话」会立即删除，不可恢复。",
     "consequence_local": "这台设备上的笔记与录音不受影响。",
     "blocked": {
       "last_org_owner": "你是组织里唯一的所有者，组织还有其他成员。请先把所有者转给其他成员，或请管理员处理后再删除账户。"
     },
     "voice": {
-      "irreversible": "你账户里的声音会逐个请接收方删除，删除不可逆：",
+      "irreversible": "你账户里的声音会逐个请接收方删除，这台设备上「说过的话」也会一起删除，都不可恢复：",
       "item": "{{label}} · {{state}}",
       "state": {
         "pending": "待删",
@@ -399,7 +399,7 @@
     "dimension": {
       "tokens_in": "输入 token",
       "tokens_out": "输出 token",
-      "asr_seconds": "转写秒数",
+      "asr_minutes": "转写分钟",
       "storage_byte_hours": "存储量时",
       "egress_bytes": "出站流量",
       "requests": "请求数",
@@ -437,7 +437,8 @@
       "verification_required": "领取免费额度前需要验证一次付款方式。验证不扣费，也不会开通订阅；只用于防止滥用。预付 credits 和付费订阅不受影响。",
       "verify": "验证付款方式（不扣费）",
       "verify_opened": "已在浏览器中打开验证页面。完成后回到 Lunarca，这一页会自动刷新。"
-    }
+    },
+    "resets_on": "{{date}} 重置"
   },
   "estimate": {
     "amount_minutes": "{{minutes}} 分钟",
@@ -451,12 +452,17 @@
     "short": {
       "quota": {
         "title": "额度不够完成这项任务",
-        "body": "按预估，剩余的订阅额度与预付 credits 不够跑完这项任务。为免跑到一半失败，这次先不开始；补足额度后再试，或改用本机模型。"
+        "body": "{{need}}，剩余的套餐额度与预付 credits 不够，这台电脑上也没有能接手的模型，所以没有开始。"
       },
       "spend_cap": {
         "title": "会超过你设置的本月预付上限",
-        "body": "按预估，这项任务要从预付 credits 扣，而本月从预付扣的已接近你设置的上限。为免跑到一半停下，这次先不开始；调高上限后再试，或改用本机模型。"
+        "body": "{{need}}，会超过你设置的本月预付上限，这台电脑上也没有能接手的模型，所以没有开始。"
       }
+    },
+    "on_device": {
+      "title": "云端剩余额度不够",
+      "body": "{{need}}。云端额度不够的部分在这台电脑上完成，可能慢一些。",
+      "start": "开始"
     }
   },
   "entitlements": {
@@ -537,7 +543,7 @@
       "create": "开启同步",
       "join": "加入并合并",
       "upload_size": "这个库约 {{size}}，会全部加密上传。",
-      "over_capacity": "这个库约 {{size}}，超过云端剩余的 {{remaining}}：上传到上限后会停下，删掉文件或升级档位后继续。",
+      "over_capacity": "这个库约 {{size}}，超过云端剩余的 {{remaining}}：上传到上限后会停下，删掉文件或升级套餐后继续。",
       "details": "同步存储详情",
       "retry": "重新读取云端库"
     },
@@ -579,7 +585,7 @@
       "sync_folder_unavailable": "选的文件夹打不开。",
       "sync_folder_inside_vault": "选的位置在一个笔记库里面，库不能放进另一个库，换一个位置。",
       "sync_manage_forbidden": "只有组织的所有者或管理员能删除或恢复组织的云端库。",
-      "sync_restore_over_capacity": "恢复后会超出云端容量：先删掉一些内容或升级档位，再恢复。",
+      "sync_restore_over_capacity": "恢复后会超出云端容量：先删掉一些内容或升级套餐，再恢复。",
       "sync_restore_expired": "已过恢复期，这个云端库已彻底清除。",
       "vault_deleted": "这个云端库已被删除，这台设备已停止同步它；本地文件都在。"
     },
@@ -635,7 +641,7 @@
       "amount_unlimited": "已用 {{used}} · 不限",
       "alert_warning": "快满了",
       "alert_critical": "即将用完",
-      "full": "云端已满：已同步的内容照常可下载、可删除，新的改动暂停上传。删掉一些文件或升级档位后自动继续。",
+      "full": "云端已满：已同步的内容照常可下载、可删除，新的改动暂停上传。删掉一些文件或升级套餐后自动继续。",
       "alert_full": "已满",
       "amount_unknown": "已用 {{used}} · 上限未知",
       "amount_not_included": "已用 {{used}} · 不含同步容量",

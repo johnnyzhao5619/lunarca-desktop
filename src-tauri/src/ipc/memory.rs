@@ -405,24 +405,17 @@ pub(crate) fn memory_context_for(
     }
     // 这里还不知道输入多长：翻译与措辞按「可能在本机」取较小的常驻上限（ADR-187 ⑤），
     // 多留的余量不伤云端，反过来会撑爆本机的窗。
-    let preference = match purpose {
-        MemoryPurpose::Chat | MemoryPurpose::TemporaryChat => {
-            luna_core::ComputePreference::CloudFirst
-        }
+    let task = match purpose {
+        MemoryPurpose::Chat | MemoryPurpose::TemporaryChat => luna_core::ComputeTask::Interactive,
         // 从不注入，走不到这里；口径同 `JobOrigin::VoiceClone`。
         #[cfg(feature = "voice-clone")]
-        MemoryPurpose::SpokenAnswer => luna_core::ComputePreference::CloudFirst,
+        MemoryPurpose::SpokenAnswer => luna_core::ComputeTask::Interactive,
         MemoryPurpose::Translate | MemoryPurpose::NotePanel | MemoryPurpose::VoiceInput => {
-            luna_core::ComputePreference::LocalFirst
+            luna_core::ComputeTask::Quick
         }
     };
     let on_device = local_only
-        || !super::models::llm_capability_on_server(
-            app,
-            state,
-            purpose.server_capability(),
-            preference,
-        );
+        || !super::models::llm_capability_on_server(app, state, purpose.server_capability(), task);
     compose_memory_context(
         &rows,
         &memory_header(super::knowledge::is_zh(app)),

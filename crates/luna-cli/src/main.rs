@@ -1,27 +1,35 @@
 //! `luna` CLI——与 GUI **平级**的前端，复用同一 `JobQueue` 执行主干（ADR-003、TDD-09）。
 //!
-//! 已有：`luna translate`（Phase 2）、`luna export`（2026-09-06，PRD-11-006）、`luna bench-asr`
-//! （2026-09-06，ADR-115 收益量化）、只读的 `luna vault` / `luna note`（2026-10-05，ADR-141 ④，
-//! 见 [`vault_cmd`]）。其余命令
-//! （transcribe/batch/model/...，TDD-09 §2）为 P1。脚本约定：结果走 stdout、诊断/错误走
+//! 翻译 / 总结 / 转写 / 批量见 [`job_cmd`]，只读的库与笔记命令见 [`vault_cmd`]（ADR-141 ④）。
+//! 脚本约定：结果走 stdout、诊断/错误走
 //! stderr、退出码语义化（TDD-09 §3）。
 #![forbid(unsafe_code)]
 
+/// 说明过程的一行（stderr）；`--quiet` 时不说。错误不走这里，照样打印。
+macro_rules! note {
+    ($($arg:tt)*) => {
+        if !crate::QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!($($arg)*);
+        }
+    };
+}
+
+mod job_cmd;
 mod local_router;
 mod model_eval;
 mod vault_cmd;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use luna_core::{
-    AudioRef, CancelToken, Job, JobEvent, JobKind, JobOrigin, Lang, PartialPayload, ResultPayload,
-    TextRef,
-};
+use luna_core::{AudioRef, CancelToken, Job, JobEvent, JobKind, JobOrigin, Lang, ResultPayload};
 use luna_jobqueue::{AdmissionCapacity, JobQueue, JobSink};
-use luna_provider::{LlmHttpConfig, LlmHttpProvider, ProviderRegistry};
+use luna_provider::ProviderRegistry;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+static QUIET: AtomicBool = AtomicBool::new(false);
 
 /// Lunarca 命令行。
 #[derive(Parser)]
@@ -31,6 +39,9 @@ use std::sync::Arc;
     about = "Lunarca CLI（与 GUI 共享同一执行主干）"
 )]
 struct Cli {
+    /// 只打印结果与错误，不说过程。
+    #[arg(long, short, global = true)]
+    quiet: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -38,19 +49,13 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// 翻译一段文本（经 JobQueue → 随包推理引擎，本命令自己起一个路由器）。
-    Translate {
-        /// 待翻译文本。
-        text: String,
-        /// 目标语言（BCP-47，如 zh / en / ja）。
-        #[arg(long, default_value = "zh")]
-        target: String,
-        /// 对话模型 GGUF 文件。
-        #[arg(long)]
-        gguf: PathBuf,
-        /// 引擎资源根（其下 `llama/` 为引擎包；缺省工作树的 `src-tauri/resources`）。
-        #[arg(long)]
-        resources: Option<PathBuf>,
-    },
+    Translate(job_cmd::TranslateArgs),
+    /// 总结一篇文本或笔记（本命令自己起一个随包推理引擎）。
+    Summarize(job_cmd::SummarizeArgs),
+    /// 转写音视频。一个文件时写到标准输出；几个文件时各写在自己旁边，给了 `--out` 就写到那里。
+    Transcribe(job_cmd::TranscribeArgs),
+    /// 批量转写成字幕或文本文件。已有的同名文件不覆盖；有一个没做成就以退出码 1 结束。
+    Batch(job_cmd::BatchArgs),
     /// 转写基准：同一段音频跑 N 次，报模型加载、每次转写耗时与 RTF（CoreML 收益量化，ADR-115）。
     BenchAsr {
         /// 音频 / 视频文件（wav / mp3 / m4a / flac / … 由内置解码器解到 16k 单声道）。
@@ -209,10 +214,10 @@ enum ContentArg {
     Bilingual,
 }
 
-/// 退出码（TDD-09 §3）：0 成功；1 写出失败；2 用法 / Vault 无法确定；3 笔记读不出；
+/// 退出码（TDD-09 §3）：0 成功；1 没做成 / 写出失败；2 用法 / Vault 无法确定；3 笔记、输入文件或模型读不出；
 /// 4 没有内容（无可导出内容 / 搜索无命中）；5 库没有索引或索引读不出；6 应用在跑，拒绝更新索引。
 const EXIT_USAGE: u8 = 2;
-const EXIT_NOTE: u8 = 3;
+const EXIT_UNREADABLE: u8 = 3;
 const EXIT_EMPTY: u8 = 4;
 const EXIT_INDEX: u8 = 5;
 const EXIT_APP_RUNNING: u8 = 6;
@@ -316,7 +321,7 @@ fn export(
         Ok(d) => d,
         Err(e) => {
             eprintln!("luna: 读取笔记失败（{note}）：{e}");
-            return ExitCode::from(EXIT_NOTE);
+            return ExitCode::from(EXIT_UNREADABLE);
         }
     };
     let exportable = if format == ExportFormatArg::Md {
@@ -359,7 +364,7 @@ fn export(
                 eprintln!("luna: 写出失败（{}）：{e}", path.display());
                 return ExitCode::FAILURE;
             }
-            eprintln!("luna: 已写出 {}", path.display());
+            note!("luna: 已写出 {}", path.display());
         }
         None => {
             let mut stdout = std::io::stdout();
@@ -372,13 +377,13 @@ fn export(
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match Cli::parse().command {
-        Command::Translate {
-            text,
-            target,
-            gguf,
-            resources,
-        } => translate(text, &target, gguf, resources).await,
+    let cli = Cli::parse();
+    QUIET.store(cli.quiet, Ordering::Relaxed);
+    match cli.command {
+        Command::Translate(args) => job_cmd::translate(args).await,
+        Command::Summarize(args) => job_cmd::summarize(args).await,
+        Command::Transcribe(args) => job_cmd::transcribe(args).await,
+        Command::Batch(args) => job_cmd::batch(args).await,
         Command::BenchAsr {
             audio,
             model,
@@ -455,88 +460,13 @@ async fn main() -> ExitCode {
     }
 }
 
-/// 翻译用的对话上下文：一段命令行文本远到不了，小窗也省得内存。
-const TRANSLATE_CTX: u32 = 4096;
-
-async fn translate(
-    text: String,
-    target: &str,
-    gguf: PathBuf,
-    resources: Option<PathBuf>,
-) -> ExitCode {
-    let resources = resources.unwrap_or_else(local_router::default_resources);
-    let router = match local_router::LocalRouter::start(
-        &resources,
-        "chat",
-        &gguf,
-        // 按思考模型对待：关思考对不思考的模板无副作用，反过来正文会是空的（P0-1）。
-        luna_engine::llama::ModelRole::Chat { thinking: true },
-        TRANSLATE_CTX,
-    )
-    .await
-    {
-        Ok(router) => router,
-        Err(e) => {
-            eprintln!("luna: {e}");
-            return ExitCode::from(3);
-        }
-    };
-    let code = 'run: {
-        let registry = ProviderRegistry::new();
-        registry.register(Arc::new(LlmHttpProvider::new(LlmHttpConfig::local_engine(
-            router.source(),
-            "chat",
-        ))));
-        let queue = JobQueue::new(Arc::new(registry), AdmissionCapacity::for_capture_tracks(2));
-
-        let job = Job::new(
-            JobKind::Translate {
-                text: TextRef::Inline(text),
-                source: None,
-                target: Lang::from(target),
-                instruction: None,
-                template: None,
-            },
-            JobOrigin::Cli,
-        );
-
-        let mut handle = queue.submit(job);
-        let mut stdout = std::io::stdout();
-        let mut streamed = false;
-        while let Some(event) = handle.recv().await {
-            match event {
-                // 流式 token → stdout（即结果）。
-                JobEvent::Partial(PartialPayload::Token(token)) => {
-                    streamed = true;
-                    print!("{token}");
-                    let _ = stdout.flush();
-                }
-                JobEvent::Finished(result) => {
-                    // 非流式 Provider（一次性产出）时，补打最终文本。
-                    if !streamed {
-                        if let ResultPayload::Text(t) = &result.payload {
-                            print!("{t}");
-                        }
-                    }
-                    println!();
-                    break 'run ExitCode::SUCCESS;
-                }
-                JobEvent::Failed(err) => {
-                    eprintln!("\nluna: 失败 [{}] {err}", err.code());
-                    break 'run ExitCode::FAILURE;
-                }
-                JobEvent::Cancelled => {
-                    eprintln!("\nluna: 已取消");
-                    break 'run ExitCode::from(130);
-                }
-                // 其它（Queued/Started/Progress/Usage）走诊断，翻译场景静默。
-                _ => {}
-            }
-        }
-        ExitCode::SUCCESS
-    };
-    router.stop().await;
-    code
+/// 没点名后端时用哪个：macOS 用 Metal，其余平台 CPU。
+fn default_whisper_backend() -> luna_engine::WhisperBackend {
+    if cfg!(target_os = "macos") {
+        luna_engine::WhisperBackend::Metal
+    } else {
+        luna_engine::WhisperBackend::Cpu
+    }
 }
 
 /// `luna bench-asr`：解码 → 加载模型（计时，含 CoreML 首次编译）→ 经 JobQueue 跑 N 次批量转写。
@@ -576,8 +506,7 @@ async fn bench_asr(
     let backend = match backend {
         Some(BackendArg::Cpu) => WhisperBackend::Cpu,
         Some(BackendArg::Metal) => WhisperBackend::Metal,
-        None if cfg!(target_os = "macos") => WhisperBackend::Metal,
-        None => WhisperBackend::Cpu,
+        None => default_whisper_backend(),
     };
     let encoder = model
         .file_stem()

@@ -287,14 +287,14 @@
     "consequence_credits": "Your remaining {{credits}} credits are forfeited. Unused packs bought in the last 14 days can be refunded: contact support before you delete.",
     "consequence_retention": "Billing and usage records are kept for {{count}} years for legal compliance, without your email.",
     "consequence_retention_one": "Billing and usage records are kept for {{count}} year for legal compliance, without your email.",
-    "consequence_voice_bank": "The {{count}} recordings in My recordings are deleted right away and can't be restored.",
-    "consequence_voice_bank_one": "The recording in My recordings is deleted right away and can't be restored.",
+    "consequence_voice_bank": "The {{count}} recordings in My recordings and everything in Said on this device are deleted right away and can't be restored.",
+    "consequence_voice_bank_one": "The recording in My recordings and everything in Said on this device are deleted right away and can't be restored.",
     "consequence_local": "Your notes and recordings on this device are not touched.",
     "blocked": {
       "last_org_owner": "You're the only owner of an organization that still has other members. Transfer ownership to another member, or ask an administrator to handle it, before deleting your account."
     },
     "voice": {
-      "irreversible": "Each voice in your account will be deleted by its recipient. This can't be undone:",
+      "irreversible": "Each voice in your account will be deleted by its recipient, and Said on this device is deleted too. This can't be undone:",
       "item": "{{label}} · {{state}}",
       "state": {
         "pending": "To delete",
@@ -402,7 +402,7 @@
     "dimension": {
       "tokens_in": "Input tokens",
       "tokens_out": "Output tokens",
-      "asr_seconds": "Transcription seconds",
+      "asr_minutes": "Transcription minutes",
       "storage_byte_hours": "Storage hours",
       "egress_bytes": "Egress",
       "requests": "Requests",
@@ -440,7 +440,8 @@
       "verification_required": "Verify a payment method once to receive free quota. Verification charges nothing and starts no subscription; it only helps prevent abuse. Prepaid credits and paid plans are not affected.",
       "verify": "Verify payment method (no charge)",
       "verify_opened": "The verification page is open in your browser. Come back to Lunarca when you're done and this page will refresh."
-    }
+    },
+    "resets_on": "resets {{date}}"
   },
   "estimate": {
     "amount_minutes": "{{minutes}} min",
@@ -454,12 +455,17 @@
     "short": {
       "quota": {
         "title": "Not enough quota for this task",
-        "body": "Based on the estimate, your remaining subscription quota and prepaid credits won't cover this task. To avoid failing halfway, it hasn't started. Add quota and try again, or switch to an on-device model."
+        "body": "{{need}}. Your remaining plan quota and prepaid credits won't cover it, and there is no local model on this computer to take over, so it hasn't started."
       },
       "spend_cap": {
         "title": "This would go over your monthly prepaid cap",
-        "body": "Based on the estimate, this task would draw on prepaid credits, and this month's prepaid spending is already close to the cap you set. To avoid stopping halfway, it hasn't started. Raise the cap and try again, or switch to an on-device model."
+        "body": "{{need}}. That would go over the monthly prepaid cap you set, and there is no local model on this computer to take over, so it hasn't started."
       }
+    },
+    "on_device": {
+      "title": "Not enough cloud quota left",
+      "body": "{{need}}. Whatever the cloud quota can't cover finishes on this computer, which may be slower.",
+      "start": "Start"
     }
   },
   "entitlements": {

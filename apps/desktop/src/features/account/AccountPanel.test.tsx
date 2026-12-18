@@ -197,6 +197,7 @@ describe("账户 · 失败呈现", () => {
   const subscription: UsageLedgerDto = {
     kind: "subscription",
     period: "monthly",
+    resets_at: null,
     dimensions: [
       { dimension: "tokens_in", limit: 1000, used: 120, alert: "none" },
       { dimension: "egress_bytes", limit: null, used: 4096, alert: "none" },
@@ -259,6 +260,7 @@ describe("账户 · 失败呈现", () => {
     const prepaid: UsageLedgerDto = {
       kind: "prepaid",
       period: "none",
+      resets_at: null,
       dimensions: [{ dimension: "tokens_in", limit: 5000, used: 0, alert: "none" }],
     };
     const html = renderUsage([subscription, prepaid]);
@@ -292,6 +294,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
+        resets_at: null,
         dimensions: [
           { dimension: "egress_bytes", limit: 5_368_709_120, used: 1_024_591, alert: "none" },
           { dimension: "requests", limit: 10_000, used: 1234, alert: "none" },
@@ -321,7 +324,7 @@ describe("账户 · 失败呈现", () => {
    * 维度名与周期名都是**服务端下发的字符串**（ADR-034 五维 Meter；周期来自配额策略），
    * 渲染时走 `t(key, { defaultValue: 原字符串 })`——缺文案不会报错、不会红，只会把
    * `storage_byte_hours` 原样画在账单上。既有用例只碰过 `egress_bytes` / `requests` /
-   * `monthly` / `none` 四个，另外四个（`tokens_in`、`tokens_out`、`asr_seconds`、
+   * `monthly` / `none` 四个，另外四个（`tokens_in`、`tokens_out`、`asr_minutes`、
    * `daily`/`weekly`）在两个资源包里**从未被任何断言看过**。
    *
    * 清单逐字取自服务端 `MeterEvent` 的五维 + 请求数，与配额策略的四种周期。
@@ -330,7 +333,7 @@ describe("账户 · 失败呈现", () => {
     const dimensions = [
       "tokens_in",
       "tokens_out",
-      "asr_seconds",
+      "asr_minutes",
       "storage_byte_hours",
       "egress_bytes",
       "requests",
@@ -368,14 +371,15 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
-        dimensions: [{ dimension: "asr_seconds", limit: null, used: 804, alert: "none" }],
+        resets_at: null,
+        dimensions: [{ dimension: "asr_minutes", limit: null, used: 804, alert: "none" }],
       },
     ]);
-    const label = translateForTest("cloud:usage.dimension.asr_seconds");
-    expect(label).not.toBe("cloud:usage.dimension.asr_seconds");
-    expect(label).not.toBe("asr_seconds");
+    const label = translateForTest("cloud:usage.dimension.asr_minutes");
+    expect(label).not.toBe("cloud:usage.dimension.asr_minutes");
+    expect(label).not.toBe("asr_minutes");
     expect(html).toContain(label);
-    expect(html, "内部标识漏进了界面").not.toContain(">asr_seconds<");
+    expect(html, "内部标识漏进了界面").not.toContain(">asr_minutes<");
   });
 
   // ---- 权益与账本同处一段（ADR-121 ②③⑤⑥）----
@@ -443,6 +447,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
+        resets_at: null,
         dimensions: [
           { dimension: "tokens_in", limit: 1000, used: 10, alert: "none" },
           { dimension: "tokens_out", limit: 1000, used: 20, alert: "none" },
@@ -466,6 +471,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "fortnightly",
+        resets_at: null,
         dimensions: [{ dimension: "tokens_in", limit: 1000, used: 10, alert: "none" }],
       },
     ]);
@@ -482,6 +488,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
+        resets_at: null,
         dimensions: [{ dimension: "tokens_in", limit: 1000, used: 250, alert: "none" }],
       },
     ]);
@@ -495,6 +502,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
+        resets_at: null,
         dimensions: [{ dimension: "egress_bytes", limit: null, used: 4096, alert: "none" }],
       },
     ]);
@@ -510,6 +518,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
+        resets_at: null,
         dimensions: [
           { dimension: "tokens_in", limit: 1000, used: 970, alert: "p95" },
           { dimension: "tokens_out", limit: 1000, used: 900, alert: "p80" },
@@ -525,6 +534,7 @@ describe("账户 · 失败呈现", () => {
       {
         kind: "subscription",
         period: "monthly",
+        resets_at: null,
         dimensions: [{ dimension: "tokens_in", limit: 1000, used: 970, alert: "none" }],
       },
     ]);
@@ -865,13 +875,13 @@ describe("账户 · 失败呈现", () => {
    */
   it("period=none 按账本种类分说", () => {
     const sub = renderUsage([
-      { kind: "subscription", period: "none", dimensions: [{ dimension: "tokens_in", limit: null, used: 0, alert: "none" }] },
+      { kind: "subscription", period: "none", resets_at: null, dimensions: [{ dimension: "tokens_in", limit: null, used: 0, alert: "none" }] },
     ]);
     expect(sub).toContain(translateForTest("cloud:usage.period_none_subscription"));
     expect(sub).not.toContain(translateForTest("cloud:usage.period_none_prepaid"));
 
     const pre = renderUsage([
-      { kind: "prepaid", period: "none", dimensions: [{ dimension: "tokens_in", limit: null, used: 0, alert: "none" }] },
+      { kind: "prepaid", period: "none", resets_at: null, dimensions: [{ dimension: "tokens_in", limit: null, used: 0, alert: "none" }] },
     ]);
     expect(pre).toContain(translateForTest("cloud:usage.period_none_prepaid"));
   });

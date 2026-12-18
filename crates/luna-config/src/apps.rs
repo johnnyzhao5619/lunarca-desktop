@@ -146,6 +146,8 @@ pub struct AppComponent {
 /// 清单渲染，不按应用写分支。空着的那几项沿用通用文案。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreCopy {
+    /// 要订阅才能用：列表与信息栏写明「需订阅」。
+    pub requires_subscription: bool,
     /// 详情页「权限与隐私」的首条（通用：不收集数据）。
     pub privacy_lead: &'static str,
     /// 安装确认里在权限之后另列的条目（外发与保存的数据、接收方、供应商留存例外）。
@@ -159,6 +161,7 @@ pub struct StoreCopy {
 impl StoreCopy {
     /// 通用文案：没有外发例外、停用与卸载只收起入口的应用。
     pub const GENERIC: Self = Self {
+        requires_subscription: false,
         privacy_lead: "apps.privacy.noCollection",
         install_notes: &[],
         disable_description: None,
@@ -362,7 +365,11 @@ first_party_apps! {
         space: Some("voice_clone"),
         note_types: &[],
         // 保存音频的库内目录与「停止说话」快捷键分别投影到既有的库目录与快捷键页。
-        setting_keys: &["vault.voice_clone_dir", "shortcuts.voice_clone_stop"],
+        setting_keys: &[
+            "vault.voice_clone_dir",
+            "shortcuts.voice_clone_stop",
+            "shortcuts.voice_clone_speak",
+        ],
         // 设备级放输出设备、语速与「说过的话」保留条数（TDD-18 §6.1）；向导进度、常用句等按账户存。
         setting_prefixes: &["voice_clone."],
         permissions: &[
@@ -385,6 +392,7 @@ first_party_apps! {
         // 语音克隆模块闭源（ADR-182）。
         license: None,
         store_copy: StoreCopy {
+            requires_subscription: true,
             privacy_lead: "apps.voice_clone.store.privacy_lead",
             install_notes: &[
                 "apps.voice_clone.store.install.data",
@@ -1065,6 +1073,7 @@ mod tests {
             "voice_clone.countdown",
             "vault.voice_clone_dir",
             "shortcuts.voice_clone_stop",
+            "shortcuts.voice_clone_speak",
         ] {
             let owners: Vec<&str> = setting_owners(key).map(|app| app.id).collect();
             assert_eq!(owners, ["voice_clone"], "{key}");

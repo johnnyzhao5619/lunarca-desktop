@@ -22,6 +22,7 @@ function task(status: ProcStatus, queue: ProcTaskDto["queue"] = null): ProcTaskD
     status,
     executed_by: null,
     queue,
+    held: null,
     restored: false,
     notify_in_background: null,
   };
