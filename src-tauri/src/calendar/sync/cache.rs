@@ -1,6 +1,6 @@
 //! TDD-20 §2.2。只保存整轮提交的视图和游标，重开后必须重新核验。
 use super::{ExternalEvent, Feed, Mirror, PageRequest, Reply, SyncError};
-use crate::calendar::{Calendar, EventFields, Repeat, Series, DATE, WALL_TIME};
+use crate::calendar::{Calendar, EventFields, Series, DATE, WALL_TIME};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -675,7 +675,7 @@ impl ExternalEvent {
             end: wall(b)?,
             all_day,
             zone: "UTC".into(),
-            repeat: Repeat::Never,
+            repeat: None,
             meeting_url: String::new(),
             reminder_minutes: None,
             location: String::new(),

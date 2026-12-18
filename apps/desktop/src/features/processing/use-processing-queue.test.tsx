@@ -28,6 +28,7 @@ function running(id: string, noteRel: string, done: number): ProcTaskDto {
     held: null,
     restored: false,
     notify_in_background: null,
+    asr_model_fallback: false,
   } as ProcTaskDto;
 }
 

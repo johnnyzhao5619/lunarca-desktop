@@ -13,7 +13,7 @@ import type { ProjectCardDto } from "../../ipc/bindings";
 import { ChevronLeftIcon, ChevronRightIcon } from "@lunarca/editor-core/Icon";
 import { IconButton } from "../../components/ui/IconButton";
 import { cssVariables } from "../../lib/css-variables";
-import { formatMonthTitle, weekdayNames } from "../../lib/format-datetime";
+import { formatMonthTitle, weekStartsOn, weekdayNames } from "../../lib/format-datetime";
 import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "../../lib/pointer-drag";
 import {
   UNSCHEDULED_DROP_ID,
@@ -23,7 +23,6 @@ import {
   monthOf,
   monthWeeks,
   shiftMonth,
-  weekStartsOn,
   type CalendarMonth,
 } from "./creator-calendar";
 

@@ -32,6 +32,13 @@
   --calendar-form-size: 30rem;
   --calendar-field-label: 6rem;
   --calendar-panel-height: 80vh;
+  /* 周视图：一小时的高度、时刻列宽、窄窗下开始横向滚动的宽度与时段区的高度；月视图一格的最小高度。 */
+  --scrollbar-size: 6px;
+  --calendar-hour-size: 3rem;
+  --calendar-hour-label: 3.5rem;
+  --calendar-week-min-size: 40rem;
+  --calendar-week-height: 60vh;
+  --calendar-month-cell: 6rem;
   /* ── 笔记正文排版（PRD-06-017 三态视图）───────────────────────────────────
    * **编辑面（CM6）与阅读面（React 只读渲染）共用这一组定义**。两面各自生长出
    * 一套数值正是「同一篇笔记 ⌘E 切换、字号与纵向节奏跳变」的成因：编辑面从未声明过

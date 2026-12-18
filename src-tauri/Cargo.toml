@@ -88,11 +88,6 @@ uuid.workspace = true
 base64 = "0.22"
 # 设备私有知识度量密钥必须来自系统随机源；不得用时间戳、UUID 拼接或可预测种子代替。
 getrandom = "0.3"
-# 细分-分割模型安装（TDD-04 §2 / TDD-03 §10.2）：sherpa-onnx 官方发布物为 tar.bz2 归档，
-# 安装时提取其中的 model.onnx。tar（MIT/Apache-2.0）与 bzip2（MIT/Apache-2.0）已作为
-# sherpa-onnx-sys 的构建依赖在依赖树中（版本对齐锁文件，零新增传递依赖）。
-tar = "0.4"
-bzip2 = "0.4"
 # 受管 JS 运行时安装（TDD-03 §11.1f）：Deno 官方发布物是**单条目 deflate zip**
 # （核实过 v2.9.5 的中央目录：一个条目 `deno`，method=8），故只开 `deflate`——
 # 不要 bzip2/zstd/aes/lzma 那些默认特性，它们既没用上又扩大依赖面与许可面。
@@ -196,6 +191,9 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["C
 objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray", "NSDictionary", "NSError", "NSURL", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "block2"] }
 
 [dev-dependencies]
+# 安装编排测试造 tar.bz2 归档夹具（提取本身在 `luna-model-fetch`）。版本对齐锁文件，零新增。
+tar = "0.4"
+bzip2 = "0.4"
 tempfile = "3"
 # 语音克隆的租约缓存用例要自己签租约（运行时只验签，走 luna-cloud 重新导出的公钥类型）。
 ed25519-dalek = { workspace = true }

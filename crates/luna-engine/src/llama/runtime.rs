@@ -72,6 +72,13 @@ pub fn current() -> Option<&'static RuntimeSpec> {
     }
 }
 
+/// 本平台随包引擎的构建号（`b1234` → 1234）；没有引擎包为 `None`。目录条目的可见性门
+/// （ADR-145 ③）问它：应用与 `luna` CLI 同一个答案。
+#[must_use]
+pub fn engine_build() -> Option<u32> {
+    current().and_then(|rt| rt.build.trim_start_matches('b').parse().ok())
+}
+
 /// 资源目录里定位到的引擎。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimePaths {

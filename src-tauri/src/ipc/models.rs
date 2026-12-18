@@ -396,28 +396,11 @@ pub struct ModelDeletePlanDto {
 }
 
 fn assignment_source(settings: &Settings, slot: &str) -> &'static str {
-    if configured_assignment(settings, slot).is_some() {
-        "explicit"
-    } else if assignment_meta(slot)
-        .and_then(|(_, inherits, _)| inherits)
-        .is_some()
-    {
-        "inherited"
-    } else {
-        "device_policy"
-    }
+    luna_model_catalog::assignment::source(&|key| settings.get_str(key), slot)
 }
 
-/// 「服务端转写」这一档的保留分配目标。
-///
-/// **是一个保留 id 而不是某个模型名**：服务端跑哪个模型由部署方决定、随时可换，
-/// 客户端把它钉成具体模型就等于把运营决定写死在设备配置里。用户在这里选的是
-/// **「交给谁做」**，不是「用哪个权重」。
-///
-/// 前缀 `service:` 与模型 id 的命名空间（目录条目 id / `whisper-*`）不重叠，故老配置
-/// 不可能意外落进这一档；反过来，认不出这个前缀的旧客户端会把它当成"模型缺失"
-/// 而如实报 `missing`——诚实降级，不是静默走本地。
-pub(crate) const REMOTE_ASR_TARGET: &str = "service:asr";
+/// 「服务端转写」这一档的保留分配目标（见 [`luna_model_catalog::assignment::REMOTE_ASR_TARGET`]）。
+pub(crate) use luna_model_catalog::assignment::REMOTE_ASR_TARGET;
 
 /// 该分配目标是否指向服务端转写。
 #[must_use]
@@ -432,9 +415,7 @@ pub(crate) fn is_remote_asr_target(target: &str) -> bool {
 /// 服务端"都不知道。
 #[must_use]
 pub(crate) fn remote_asr_available(settings: &Settings) -> bool {
-    settings
-        .get_bool("provider.remote_asr_enabled")
-        .unwrap_or(false)
+    settings.remote_asr_enabled()
 }
 
 /// 运行方式与「自定义」三格的唯一读点。
@@ -442,11 +423,11 @@ pub(crate) fn remote_asr_available(settings: &Settings) -> bool {
 pub(crate) fn compute_choice(
     settings: &Settings,
 ) -> (luna_core::ComputeMode, luna_core::CustomChoices) {
-    use luna_core::{ComputeMode, CustomChoice, CustomChoices};
+    use luna_core::{CustomChoice, CustomChoices};
     let read = |key: &str| settings.get_str(key).unwrap_or_default();
     let choice = |key: &str| CustomChoice::parse(&read(key));
     (
-        ComputeMode::parse(&read("ai.compute_mode")),
+        settings.compute_mode(),
         CustomChoices {
             quick: choice("ai.compute_custom_quick"),
             organize: choice("ai.compute_custom_organize"),
@@ -468,7 +449,7 @@ pub(crate) fn local_mode(settings: &Settings) -> bool {
 /// 算力卡都问它，否则会出现「界面说服务端转写、路由却把那条腿拦掉」。
 #[must_use]
 pub(crate) fn server_transcription_allowed(settings: &Settings) -> bool {
-    remote_asr_available(settings) && !settings.strict_local() && !local_mode(settings)
+    settings.server_transcription_allowed()
 }
 
 /// 默认档 LLM 该打哪个端点（见 [`crate::cloud::ComputeEndpoint`]）。
@@ -588,6 +569,15 @@ impl ServerManagedFacts {
     }
 }
 
+/// 装着且声明了这项能力的本机模型：分配候选与导入卡片的逐文件模型（PRD-05-003）同一口径。
+pub(crate) fn installed_with_capability(entry: &ModelEntryDto, capability: &str) -> bool {
+    (entry.status == "installed" || entry.status == "bundled")
+        && entry
+            .effective_capabilities
+            .iter()
+            .any(|declared| declared == capability)
+}
+
 pub(crate) fn model_assignment_dtos(
     settings: &Settings,
     store: &ModelStore,
@@ -642,11 +632,7 @@ pub(crate) fn model_assignment_dtos(
             let candidates = entries
                 .iter()
                 .filter(|entry| {
-                    (entry.status == "installed" || entry.status == "bundled")
-                        && entry
-                            .effective_capabilities
-                            .iter()
-                            .any(|capability| capability == required_capability)
+                    installed_with_capability(entry, required_capability)
                         && (*slot != "default_embedding"
                             || embed::assignment_target_supported(&entry.id))
                 })
@@ -2614,194 +2600,9 @@ impl crate::model_store::ModelInstallProgressSink for TauriInstallProgressSink {
     }
 }
 
-/// LunaManaged 模型的安装编排（TDD-04 §2.3/§2.4）：下载 → 校验 → 提取 → 落地。
-///
-/// 进度经 [`crate::model_store::ModelInstallProgressSink`] 注入而**不收 `&AppHandle`**：
-/// app 在这条编排里唯一的用途就是发进度，收着它等于让整段编排只能在跑起来的 Tauri
-/// app 里被验证——于是这段最容易留下半成品、最难重来的代码此前零测试覆盖。
-pub(crate) async fn install_luna_managed_model(
-    root: PathBuf,
-    spec: &crate::model_store::ModelEntry,
-    progress: &dyn crate::model_store::ModelInstallProgressSink,
-    fetcher: &dyn crate::artifact_fetcher::ArtifactFetcher,
-    preference: luna_model_catalog::SourcePreference,
-) -> Result<(), String> {
-    use crate::model_store::ModelInstallProgress as Stage;
-
-    let final_dir = root.join(&spec.id);
-    let weight_final = spec_weight_path(&root, spec);
-    // 更新 = 已装那份的 sha256（manifest 里记的）与目录当前这条不同（ADR-145 ④）。
-    let is_update = weight_final.is_file()
-        && crate::model_store::installed_sha256(&root, spec)
-            .is_some_and(|sha| sha != spec.weights.sha256);
-    if weight_final.is_file() && !is_update {
-        // 幂等早退：权重已在最终路径上，什么都不做也什么都不报（重复点安装不该重下一遍）。
-        return Ok(());
-    }
-    std::fs::create_dir_all(&root).map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-    let tmp_dir = crate::model_store::install_staging_dir(&root, &spec.id);
-    tokio::fs::create_dir_all(&tmp_dir)
-        .await
-        .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-    let part_path = tmp_dir.join(crate::model_store::INSTALL_PART_FILE);
-    let weights_path = tmp_dir.join(crate::model_store::weight_file_name(spec));
-
-    progress.report(Stage::Started {
-        total_bytes: spec.weights.size_bytes,
-    });
-
-    // 「取字节到 part 文件 + sha256 终验」经 ArtifactFetcher 接缝（TDD-14 §3.2 ②）：
-    // OSS 默认直连实现的断点/覆盖语义与错误分类零变化；进度节奏 = 回调节奏 = 既有节奏
-    // （开始一次 + 每 chunk 一次）。
-    let on_progress = |received_bytes: u64| {
-        progress.report(Stage::Downloading {
-            received_bytes,
-            total_bytes: spec.weights.size_bytes,
-        });
-    };
-    if let Err(err) = fetcher
-        .fetch(
-            crate::artifact_fetcher::ArtifactRequest {
-                urls: &spec.weights.urls_preferring(preference),
-                dest: &part_path,
-                expected_size_bytes: spec.weights.size_bytes,
-                expected_sha256: &spec.weights.sha256,
-            },
-            &on_progress,
-        )
-        .await
-    {
-        // 下载段的残留由 fetcher 定夺，本层只收拾**空**暂存目录（`remove_dir` 非递归）：
-        // 大小/摘要不符时 fetcher 已删掉 `.part`，目录随即为空 → 这里删得掉，root 下零残留；
-        // 网络中断时 fetcher 刻意留下部分字节，目录非空 → `remove_dir` 失败，那些字节得以保住。
-        // 一行同时防住两个相反的错：「校验失败留下一个空壳目录」与
-        // 「一次断网就把已下载的 1.6 GB 全丢掉、下次从头再来」。
-        let _ = tokio::fs::remove_dir(&tmp_dir).await;
-        return Err(err);
-    }
-
-    let staged: Result<(), String> = async {
-        // 归档发布物（细分-分割模型 tar.bz2）：校验后提取成员为权重；直下发布物：part 即权重。
-        let staged_weight = if let Some(member) = &spec.weights.archive_member {
-            progress.report(Stage::Extracting);
-            let extracted = tmp_dir.join(crate::model_store::INSTALL_EXTRACTED_FILE);
-            let archive = part_path.clone();
-            let member = member.to_owned();
-            let out = extracted.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::model_store::extract_tar_bz2_member(&archive, &member, &out)
-            })
-            .await
-            .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?
-            .map_err(|e| e.to_string())?;
-            let _ = tokio::fs::remove_file(&part_path).await;
-            extracted
-        } else {
-            tokio::fs::rename(&part_path, &weights_path)
-                .await
-                .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-            weights_path.clone()
-        };
-
-        progress.report(Stage::Finalizing);
-        if let Some(gguf) = &spec.gguf {
-            let path = staged_weight.clone();
-            let gguf = gguf.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::model_store::check_gguf_header(&path, &gguf)
-            })
-            .await
-            .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))??;
-        }
-        let manifest = serde_json::json!({
-            "id": spec.id,
-            "name": spec.name,
-            "source_url": spec.weights.primary_url(),
-            "sha256": spec.weights.sha256,
-            "license": spec.license.label,
-            "license_upstream": spec.license.upstream,
-            "quantized_by": spec.license.quantized_by,
-            "size_bytes": spec.weights.size_bytes,
-        });
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-        if spec.weight_rel.is_some() {
-            // 文件式安装（约定路径，如 diarize/）：权重直落最终路径 + 邻接 manifest 边车，
-            // 同目录可容纳多个模型（删除互不影响）；临时目录整体清理。
-            if let Some(parent) = weight_final.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-            }
-            let sidecar = weight_manifest_path(&weight_final);
-            if is_update {
-                // 更新：新边车先落临时名，权重原子覆盖成功后才改名——中途失败时旧权重与
-                // 旧边车仍是一对，不会出现「边车说新版、权重还是旧版」于是再也提示不出更新。
-                let sidecar_tmp = sidecar.with_extension("json.updating");
-                tokio::fs::write(&sidecar_tmp, &manifest_bytes)
-                    .await
-                    .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-                if let Err(e) = tokio::fs::rename(&staged_weight, &weight_final).await {
-                    let _ = tokio::fs::remove_file(&sidecar_tmp).await;
-                    return Err(format!("MODEL_INSTALL_FAILED: {e}"));
-                }
-                tokio::fs::rename(&sidecar_tmp, &sidecar)
-                    .await
-                    .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-                let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-                return Ok(());
-            }
-            tokio::fs::write(&sidecar, &manifest_bytes)
-                .await
-                .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-            if let Err(e) = tokio::fs::rename(&staged_weight, &weight_final).await {
-                // 边车先写、权重后落地；改名失败就留下一个「有 License 溯源、没有模型」的
-                // 孤儿文件——而删除路径（§2.3）按权重是否存在去找伴生件，孤儿边车再没人清。
-                let _ = tokio::fs::remove_file(&sidecar).await;
-                return Err(format!("MODEL_INSTALL_FAILED: {e}"));
-            }
-            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-        } else {
-            tokio::fs::write(
-                tmp_dir.join(crate::model_store::INSTALL_DIR_MANIFEST_FILE),
-                &manifest_bytes,
-            )
-            .await
-            .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-            if is_update {
-                // 更新：旧目录先挪开、新目录就位后再删旧的；就位失败就挪回——任何一刻
-                // 最终路径上要么是完整的旧版、要么是完整的新版。
-                let replaced = root.join(format!(".{}.replaced", spec.id));
-                let _ = tokio::fs::remove_dir_all(&replaced).await;
-                tokio::fs::rename(&final_dir, &replaced)
-                    .await
-                    .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-                if let Err(e) = tokio::fs::rename(&tmp_dir, &final_dir).await {
-                    let _ = tokio::fs::rename(&replaced, &final_dir).await;
-                    return Err(format!("MODEL_INSTALL_FAILED: {e}"));
-                }
-                let _ = tokio::fs::remove_dir_all(&replaced).await;
-            } else {
-                tokio::fs::rename(&tmp_dir, &final_dir)
-                    .await
-                    .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
-            }
-        }
-        Ok(())
-    }
-    .await;
-    if let Err(err) = staged {
-        // 走到这里 sha256 **已经过了**，字节却依然不可用（归档损坏 / 缺成员 / 落地失败）：
-        // 续传救不了它——下次安装会看到一个「大小正好、摘要正确」的 `.part` 而直接重放同一个
-        // 失败，用户于是永远装不上，且没有任何迹象指向「上次的残骸」。这堆字节必须整包丢弃。
-        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-        return Err(err);
-    }
-    progress.report(Stage::Installed {
-        total_bytes: spec.weights.size_bytes,
-    });
-    Ok(())
-}
+/// LunaManaged 模型的安装编排（TDD-04 §2.3/§2.4）：下载 → 校验 → 提取 → 落地。定义在
+/// `luna-model-fetch`，`luna model download` 走同一条（PRD-08-002）。
+pub(crate) use luna_model_fetch::install::install_luna_managed_model;
 
 #[cfg(test)]
 mod gguf_header_check_tests {

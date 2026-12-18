@@ -2,10 +2,8 @@
 //! `JobQueue`，结果走 stdout 或文件，过程说明走 stderr（`--quiet` 不说）。
 //!
 //! 全在本机、本进程里跑：对话模型起随包推理引擎，转写模型直接载入。应用开着时两边各载一份
-//! （TDD-09 §4 的回退路径）。
-//!
-//! shortcut: 不读应用里选的模型——权重由参数给，转写缺省用随包的小模型；等模型解析从应用里
-//! 下沉成共享函数，再缺省跟随设置。
+//! （TDD-09 §4 的回退路径）。模型缺省跟应用里选的走（[`crate::device`]），选的那个这里用不了
+//! 才退回本机缺省，并在 stderr 说一句。
 
 use crate::{
     default_whisper_backend, export_format, export_options, local_router, ContentArg,
@@ -28,9 +26,9 @@ use std::sync::Arc;
 /// 对话模型从哪来。
 #[derive(Args)]
 pub(crate) struct ChatModel {
-    /// 对话模型 GGUF 文件。
+    /// 对话模型 GGUF 文件；缺省用应用里为这件事选的本机模型。
     #[arg(long)]
-    gguf: PathBuf,
+    gguf: Option<PathBuf>,
     /// 引擎资源根（其下 `llama/` 为引擎包；缺省工作树的 `src-tauri/resources`）。
     #[arg(long)]
     resources: Option<PathBuf>,
@@ -76,7 +74,7 @@ enum StyleArg {
 /// 转写用什么模型、按什么语言。
 #[derive(Args)]
 pub(crate) struct SpeechModel {
-    /// whisper ggml 模型文件；缺省用随包的小模型。
+    /// whisper ggml 模型文件；缺省用应用里选的转写模型（没装就用随包的小模型）。
     #[arg(long)]
     model: Option<PathBuf>,
     /// 说的语言（如 zh / en / ja）；缺省自动检测。
@@ -149,7 +147,7 @@ pub(crate) async fn translate(args: TranslateArgs) -> ExitCode {
         instruction: None,
         template: None,
     };
-    run_text(kind, args.model, TRANSLATE_CTX, args.json).await
+    run_text(kind, args.model, "realtime_llm", TRANSLATE_CTX, args.json).await
 }
 
 pub(crate) async fn summarize(args: SummarizeArgs) -> ExitCode {
@@ -173,7 +171,7 @@ pub(crate) async fn summarize(args: SummarizeArgs) -> ExitCode {
         style,
         instruction: Some(instruction),
     };
-    run_text(kind, args.model, SUMMARIZE_CTX, args.json).await
+    run_text(kind, args.model, "default_llm", SUMMARIZE_CTX, args.json).await
 }
 
 /// 与应用的总结同一份提示词。
@@ -205,8 +203,9 @@ fn read_stdin(omitted: bool) -> Result<String, ExitCode> {
     Ok(text)
 }
 
-/// 起一个路由器跑一件文本活；正文边生成边写 stdout，`json` 时最后写整份结果。
-async fn run_text(kind: JobKind, model: ChatModel, ctx: u32, json: bool) -> ExitCode {
+/// 起一个路由器跑一件文本活；正文边生成边写 stdout，`json` 时最后写整份结果。`slot` = 没给
+/// `--gguf` 时跟应用的哪个分配槽走。
+async fn run_text(kind: JobKind, model: ChatModel, slot: &str, ctx: u32, json: bool) -> ExitCode {
     if let JobKind::Translate { text, .. } | JobKind::Summarize { text, .. } = &kind {
         let TextRef::Inline(text) = text;
         if text.trim().is_empty() {
@@ -214,18 +213,25 @@ async fn run_text(kind: JobKind, model: ChatModel, ctx: u32, json: bool) -> Exit
             return ExitCode::from(EXIT_EMPTY);
         }
     }
+    let (gguf, role) = match model.gguf {
+        // 按思考模型对待：关思考对不思考的模板无副作用，反过来正文会是空的（P0-1）。
+        Some(gguf) => (gguf, luna_engine::llama::ModelRole::Chat { thinking: true }),
+        None => match crate::device::Device::load().engine_model(slot) {
+            Some(choice) => {
+                let (id, candidate) = choice.announce();
+                note!("luna: 对话模型 {id}");
+                (candidate.path, candidate.role.into())
+            }
+            None => {
+                eprintln!("luna: 这台机器上没有装本机对话模型——`luna model download <id>`，或用 --gguf 指一个");
+                return ExitCode::from(EXIT_UNREADABLE);
+            }
+        },
+    };
     let resources = model
         .resources
         .unwrap_or_else(local_router::default_resources);
-    let router = match local_router::LocalRouter::start(
-        &resources,
-        "chat",
-        &model.gguf,
-        // 按思考模型对待：关思考对不思考的模板无副作用，反过来正文会是空的（P0-1）。
-        luna_engine::llama::ModelRole::Chat { thinking: true },
-        ctx,
-    )
-    .await
+    let router = match local_router::LocalRouter::start(&resources, "chat", &gguf, role, ctx).await
     {
         Ok(router) => router,
         Err(e) => {
@@ -270,7 +276,7 @@ async fn run_text(kind: JobKind, model: ChatModel, ctx: u32, json: bool) -> Exit
 }
 
 /// 交给队列并等到它落定。
-async fn run_job(
+pub(crate) async fn run_job(
     queue: &JobQueue,
     job: Job,
     mut on_token: impl FnMut(&str),
@@ -319,9 +325,9 @@ struct FileReport {
 }
 
 #[derive(Debug, Serialize)]
-struct Failed {
-    code: String,
-    message: String,
+pub(crate) struct Failed {
+    pub code: String,
+    pub message: String,
 }
 
 impl Failed {
@@ -356,9 +362,10 @@ async fn run_files(
     // `transcribe` 单个文件写 stdout、`--json` 只给 JSON；其余写在源文件旁边或 `--out` 里。
     let to_files =
         speech.out.is_some() || concurrency.is_some() || (files.len() > 1 && !speech.json);
-    let model = speech
-        .model
-        .unwrap_or_else(|| local_router::default_resources().join("models/ggml-tiny-q5_1.bin"));
+    let model = match speech.model {
+        Some(model) => model,
+        None => crate::device::Device::load().asr_model().announce().1,
+    };
     note!("luna: 转写模型 {}", model.display());
     let provider = match WhisperProvider::load(
         WhisperConfig::new(&model)
@@ -613,7 +620,8 @@ mod tests {
     async fn the_bundled_sample_becomes_an_srt_file() {
         let resources = local_router::default_resources();
         let sample = resources.join("samples/lunarca-sample-en.wav");
-        if !resources.join("models/ggml-tiny-q5_1.bin").is_file() {
+        let tiny = resources.join("models/ggml-tiny-q5_1.bin");
+        if !tiny.is_file() {
             eprintln!("跳过：没有随包转写模型");
             return;
         }
@@ -623,7 +631,8 @@ mod tests {
             ExportFormatArg::Srt,
             Some(1),
             SpeechModel {
-                model: None,
+                // 显式给：缺省会去读这台机器上应用的设置。
+                model: Some(tiny),
                 lang: Some("en".into()),
                 out: Some(out.path().to_owned()),
                 json: false,

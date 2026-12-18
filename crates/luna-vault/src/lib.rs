@@ -94,9 +94,10 @@ pub use creator::{
     ProjectLayout, ProjectOverview, ProjectStage, PublishSource, SourceKind, PUBLISH_DATE_FORMAT,
 };
 pub use embedding_profile::{
-    embedding_profile, engine_entry_profile_key, normalize_embedding_vectors, profile_texts,
-    EmbeddingProfile, VectorContract, BGE_M3_PROFILE, QWEN3_EMBED_06_PROFILE,
-    QWEN3_EMBED_4_PROFILE, QWEN3_EMBED_8_PROFILE, QWEN3_EMBED_QUERY_INSTRUCTION,
+    embedding_profile, engine_entry_profile_key, normalize_embedding_vectors,
+    production_embedding_entry, profile_texts, EmbeddingProfile, VectorContract, BGE_M3_PROFILE,
+    QWEN3_EMBED_06_PROFILE, QWEN3_EMBED_4_PROFILE, QWEN3_EMBED_8_PROFILE,
+    QWEN3_EMBED_QUERY_INSTRUCTION,
 };
 pub use error::{Result, VaultError};
 pub use exclusions::{Exclusions, EXCLUDED_PATHS_META};

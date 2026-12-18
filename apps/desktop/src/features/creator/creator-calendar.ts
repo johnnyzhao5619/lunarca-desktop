@@ -33,11 +33,6 @@ export function isoDay(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** 一周从哪天开始：英语界面从周日，其余从周一。 */
-export function weekStartsOn(locale: string): 0 | 1 {
-  return locale.toLowerCase().startsWith("en") ? 0 : 1;
-}
-
 /** 某个日期所在的月份。 */
 export function monthOf(date: Date): CalendarMonth {
   return { year: date.getFullYear(), month: date.getMonth() };

@@ -1,8 +1,7 @@
 //! 制品面 `ArtifactFetcher` 适配器（ADR-037 后为本仓普通模块）。
 //!
-//! 分层裁决保持不变：`ArtifactFetcher` trait 定义在本 crate；luna-cloud 只提供纯 HTTP
-//! 制品客户端（`luna_cloud::artifact`）——本模块把两者缝在一起，避免 luna-cloud 背上
-//! 本 crate 的 whisper FFI 构建面（该分层与仓库归属无关，合并后依然成立）。
+//! `ArtifactFetcher` trait 在 `luna-model-fetch`；luna-cloud 只提供纯 HTTP 制品客户端
+//! （`luna_cloud::artifact`）——本模块把两者缝在一起，并接上严格本地探针与可热切的云地址。
 //!
 //! **本适配器只在下载这个显式动作里被调用**（[`crate::cloud::CloudAwareArtifactFetcher`]）：
 //! 已连接时问那台服务端，未连接时问内置的官方后端（ADR-145 ⑥ 修订 2026-10-07：模型存在

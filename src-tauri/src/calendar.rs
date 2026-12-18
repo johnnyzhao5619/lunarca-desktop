@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::sync::Mutex;
 
-use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use luna_content_schema::calendar::{MeetingPreset, Organize, PresetId, RecordingMode};
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,14 @@ use tauri_specta::Event as _;
 
 use crate::ipc::AppState;
 
+mod recurrence;
 pub(crate) mod schedule;
+use recurrence::{Frequency, Recurrence};
 pub mod sync;
 
 const FILE_NAME: &str = "calendar.json";
+/// 日历文件格式版本。没有该字段的是 1.9.0 之前的文件，载入时就地升级。
+const FILE_VERSION: u64 = 2;
 pub(crate) const WINDOW: &str = "calendar";
 const DATE: &str = "%Y-%m-%d";
 const WALL_TIME: &str = "%Y-%m-%dT%H:%M";
@@ -35,15 +39,6 @@ pub(crate) struct CalendarStore {
     selected_date: Mutex<Option<String>>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Repeat {
-    Never,
-    Daily,
-    Weekdays,
-    Weekly,
-}
-
 #[derive(Clone, Serialize, Deserialize, Type)]
 pub(crate) struct EventFields {
     title: String,
@@ -51,7 +46,8 @@ pub(crate) struct EventFields {
     end: String,
     zone: String,
     all_day: bool,
-    repeat: Repeat,
+    /// 空 = 不重复。
+    repeat: Option<Recurrence>,
     location: String,
     meeting_url: String,
     reminder_minutes: Option<u16>,
@@ -159,6 +155,15 @@ struct Series {
     exceptions: BTreeMap<String, Exception>,
 }
 
+impl Series {
+    /// 改整个系列：原实例已不在新规则里的单次例外随之丢弃（PRD-24-004）。
+    fn retarget(&mut self, fields: EventFields) {
+        self.exceptions
+            .retain(|day, _| parse_date(day).is_ok_and(|day| repeats(&fields, day)));
+        self.fields = fields;
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Exception {
     fields: Option<EventFields>,
@@ -186,6 +191,9 @@ pub(crate) struct Occurrence {
     settings_inherited: bool,
     start_utc: Option<String>,
     end_utc: Option<String>,
+    /// 看的人所在时区的墙钟（全天为日期本身），周视图按它摆放（TDD-20 §1）。
+    local_start: String,
+    local_end: String,
     can_record: bool,
     results: Vec<MeetingResult>,
     next: bool,
@@ -230,6 +238,66 @@ pub(crate) struct MonthDay {
     has_events: bool,
 }
 
+/// 完整窗口的视图（设置 `calendar.view`，PRD-24-018）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CalendarView {
+    Day,
+    Week,
+    Month,
+}
+
+impl CalendarView {
+    #[cfg(test)]
+    fn key(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+        }
+    }
+
+    /// 读不到或不认识（手改坏了的配置）→ 日视图。
+    fn from_setting(value: Option<&str>) -> Self {
+        match value {
+            Some("week") => Self::Week,
+            Some("month") => Self::Month,
+            _ => Self::Day,
+        }
+    }
+}
+
+/// 周 / 月视图里的一天及与它相交的日程。
+#[derive(Serialize, Type)]
+pub(crate) struct RangeDay {
+    date: String,
+    events: Vec<Occurrence>,
+}
+
+/// 周 / 月视图要显示的整周区间：起始日与天数。`week_start` 0 = 周日，跟界面语言走。
+fn visible_range(
+    view: CalendarView,
+    selected: NaiveDate,
+    week_start: u8,
+) -> Option<(NaiveDate, u64)> {
+    let lead = |date: NaiveDate| {
+        u64::from((date.weekday().num_days_from_sunday() + 7 - u32::from(week_start)) % 7)
+    };
+    match view {
+        CalendarView::Day => None,
+        CalendarView::Week => Some((selected.checked_sub_days(Days::new(lead(selected)))?, 7)),
+        CalendarView::Month => {
+            let first = selected.with_day(1)?;
+            let days =
+                (first.checked_add_months(chrono::Months::new(1))? - first).num_days() as u64;
+            Some((
+                first.checked_sub_days(Days::new(lead(first)))?,
+                (lead(first) + days).div_ceil(7) * 7,
+            ))
+        }
+    }
+}
+
 #[derive(Serialize, Type)]
 pub(crate) struct Preset {
     id: String,
@@ -249,6 +317,9 @@ pub(crate) struct Snapshot {
     first_weekday: u8,
     days: Vec<MonthDay>,
     events: Vec<Occurrence>,
+    view: CalendarView,
+    /// 仅完整窗口的周 / 月视图有内容。
+    range: Vec<RangeDay>,
     draft: EventFields,
     defaults: MeetingSettings,
     package_version: String,
@@ -310,6 +381,10 @@ fn valid_event(fields: &EventFields) -> bool {
         && fields.notes.len() <= 16 * 1024
         && fields.meeting_url.len() <= 4096
         && matches!(fields.reminder_minutes, None | Some(0 | 5 | 15 | 30))
+        && fields
+            .repeat
+            .as_ref()
+            .is_none_or(|rule| rule.valid(start.date()))
         && valid_url
         && (fields.all_day
             || zone
@@ -323,14 +398,10 @@ fn repeats(fields: &EventFields, date: NaiveDate) -> bool {
     let Some((start, _)) = bounds(fields) else {
         return false;
     };
-    if date < start.date() {
-        return false;
-    }
-    match fields.repeat {
-        Repeat::Never => date == start.date(),
-        Repeat::Daily => true,
-        Repeat::Weekdays => !matches!(date.weekday(), Weekday::Sat | Weekday::Sun),
-        Repeat::Weekly => date.weekday() == start.weekday(),
+    match &fields.repeat {
+        // 手改坏的文件（如间隔为 0）只显示首次，可编辑修正，不让展开除零崩溃。
+        Some(rule) if rule.valid(start.date()) => rule.occurs(start.date(), date),
+        _ => date == start.date(),
     }
 }
 
@@ -342,6 +413,27 @@ fn on_date(fields: &EventFields, original: NaiveDate) -> Option<EventFields> {
         start: start.checked_add_signed(delta)?.format(format).to_string(),
         end: end.checked_add_signed(delta)?.format(format).to_string(),
         ..fields.clone()
+    })
+}
+
+/// 起止各平移一段墙钟。比系列短的一次随系列缩短会倒挂，这时只平移、保留自己的时长。
+fn shifted(
+    fields: &EventFields,
+    by_start: chrono::Duration,
+    by_end: chrono::Duration,
+) -> Option<EventFields> {
+    let (start, end) = bounds(fields)?;
+    let format = if fields.all_day { DATE } else { WALL_TIME };
+    [by_end, by_start].into_iter().find_map(|by_end| {
+        let fields = EventFields {
+            start: start
+                .checked_add_signed(by_start)?
+                .format(format)
+                .to_string(),
+            end: end.checked_add_signed(by_end)?.format(format).to_string(),
+            ..fields.clone()
+        };
+        bounds(&fields).is_some().then_some(fields)
     })
 }
 
@@ -406,6 +498,13 @@ impl Calendar {
                 if !overlaps {
                     continue;
                 }
+                let wall = |at: chrono::DateTime<Utc>| {
+                    at.with_timezone(&viewer).format(WALL_TIME).to_string()
+                };
+                let (local_start, local_end) = utc.map_or_else(
+                    || (fields.start.clone(), fields.end.clone()),
+                    |(a, b)| (wall(a), wall(b)),
+                );
                 let settings = exception
                     .and_then(|e| e.settings.as_ref())
                     .or(series.settings.as_ref());
@@ -426,6 +525,8 @@ impl Calendar {
                     settings_inherited,
                     start_utc: utc.map(|(a, _)| a.to_rfc3339()),
                     end_utc: utc.map(|(_, b)| b.to_rfc3339()),
+                    local_start,
+                    local_end,
                 });
             }
         }
@@ -442,6 +543,121 @@ impl Calendar {
                 ))
         });
         result
+    }
+
+    /// 拖动改期（PRD-24-018，TDD-20 §1）：落点是看的人的墙钟，换回日程自己的时区；
+    /// 改整个系列时起止平移同样的量，规则（显式星期轮转）与各单次例外随之平移。
+    fn move_event(&mut self, edit: EventMove, viewer: Tz) -> Result<(), String> {
+        let series = self
+            .events
+            .get_mut(&edit.id)
+            .ok_or_else(|| CONFLICT.to_owned())?;
+        let day = parse_date(&edit.occurrence_date)?;
+        let exception = series.exceptions.get(&edit.occurrence_date);
+        if !repeats(&series.fields, day) || exception.is_some_and(|e| e.deleted) {
+            return Err(CONFLICT.into());
+        }
+        let instance = exception
+            .and_then(|e| e.fields.clone())
+            .or_else(|| on_date(&series.fields, day))
+            .ok_or_else(|| INVALID.to_owned())?;
+        let zone = instance
+            .zone
+            .parse::<Tz>()
+            .map_err(|_| INVALID.to_owned())?;
+        let place = |value: &str, zone: Tz| {
+            let at = time(value, instance.all_day)?;
+            if instance.all_day {
+                return Some(at);
+            }
+            Some(
+                viewer
+                    .from_local_datetime(&at)
+                    .earliest()?
+                    .with_timezone(&zone)
+                    .naive_local(),
+            )
+        };
+        let invalid = || INVALID.to_owned();
+        let (start, end) = place(&edit.start, zone)
+            .zip(place(&edit.end, zone))
+            .ok_or_else(invalid)?;
+        let format = if instance.all_day { DATE } else { WALL_TIME };
+        let dropped = EventFields {
+            start: start.format(format).to_string(),
+            end: end.format(format).to_string(),
+            repeat: None,
+            ..instance.clone()
+        };
+        if !valid_event(&dropped) {
+            return Err(INVALID.into());
+        }
+        let repeating = series.fields.repeat.is_some();
+        match edit.scope {
+            MoveScope::Instance if repeating => {
+                if series.exceptions.len() >= 1024
+                    && !series.exceptions.contains_key(&edit.occurrence_date)
+                {
+                    return Err(INVALID.into());
+                }
+                let exception = series.exceptions.entry(edit.occurrence_date).or_default();
+                exception.deleted = false;
+                exception.fields = Some(dropped);
+            }
+            MoveScope::Instance => return Err(INVALID.into()),
+            MoveScope::Series => {
+                let (first, _) = bounds(&series.fields).ok_or_else(invalid)?;
+                // 自规则排出的那一次量起：被拖的这一次可能单独改过时间。
+                let (rule_start, rule_end) = on_date(&series.fields, day)
+                    .as_ref()
+                    .and_then(bounds)
+                    .ok_or_else(invalid)?;
+                let (by_start, by_end) = if instance.all_day == series.fields.all_day {
+                    let zone = series.fields.zone.parse().map_err(|_| invalid())?;
+                    place(&edit.start, zone)
+                        .zip(place(&edit.end, zone))
+                        .map(|(start, end)| (start - rule_start, end - rule_end))
+                        .ok_or_else(invalid)?
+                } else {
+                    // 全天与定时互换过的一次只说得清挪了几天，系列保留自己的时刻。
+                    let by = start.date() - day;
+                    (by, by)
+                };
+                let days = (rule_start + by_start).date() - day;
+                let mut fields = shifted(&series.fields, by_start, by_end).ok_or_else(invalid)?;
+                if let Some(rule) = &fields.repeat {
+                    let rule = rule.shifted(first.date(), days.num_days());
+                    fields.repeat = Some(rule.ok_or_else(invalid)?);
+                }
+                // 每月的规则平移后可能落在别的日子：被拖的那一次不在新规则里就拒绝，不悄悄挪到别处。
+                if !valid_event(&fields) || !repeats(&fields, day + days) {
+                    return Err(INVALID.into());
+                }
+                let mut exceptions = BTreeMap::new();
+                for (key, exception) in &series.exceptions {
+                    let Some(moved) = parse_date(key)
+                        .ok()
+                        .and_then(|key| key.checked_add_signed(days))
+                    else {
+                        continue;
+                    };
+                    let mut exception = exception.clone();
+                    if let Some(own) = &exception.fields {
+                        exception.fields = if *key == edit.occurrence_date {
+                            Some(dropped.clone())
+                        } else if own.all_day == series.fields.all_day {
+                            Some(shifted(own, by_start, by_end).ok_or_else(invalid)?)
+                        } else {
+                            Some(shifted(own, days, days).ok_or_else(invalid)?)
+                        };
+                    }
+                    exceptions.insert(date_key(moved), exception);
+                }
+                series.exceptions = exceptions;
+                series.retarget(fields);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -637,6 +853,57 @@ pub(crate) fn calendar_record(
     .map_err(|_| CAPTURE_UNAVAILABLE.to_owned())
 }
 
+fn load(bytes: &[u8]) -> Result<Calendar, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| STORAGE.to_owned())?;
+    match value.get("version").map(serde_json::Value::as_u64) {
+        None => upgrade_v1(&mut value),
+        Some(Some(FILE_VERSION)) => (),
+        // 更新版本写的文件：宁可不可用，也不按旧格式改写它。
+        Some(_) => return Err(STORAGE.into()),
+    }
+    serde_json::from_value(value).map_err(|_| STORAGE.to_owned())
+}
+
+fn save(calendar: &Calendar) -> Result<Vec<u8>, String> {
+    let mut value = serde_json::to_value(calendar).map_err(|_| STORAGE.to_owned())?;
+    value["version"] = FILE_VERSION.into();
+    serde_json::to_vec(&value).map_err(|_| STORAGE.to_owned())
+}
+
+/// 版本 1 的 `repeat` 是 never / daily / weekdays / weekly 四个字符串，换成等价规则。
+fn upgrade_v1(value: &mut serde_json::Value) {
+    let upgrade = |fields: &mut serde_json::Value| {
+        let Some(repeat) = fields.get_mut("repeat") else {
+            return;
+        };
+        let rule = match repeat.as_str() {
+            Some("daily") => Recurrence::every(Frequency::Daily, Vec::new()),
+            Some("weekdays") => Recurrence::every(Frequency::Weekly, vec![0, 1, 2, 3, 4]),
+            Some("weekly") => Recurrence::every(Frequency::Weekly, Vec::new()),
+            _ => {
+                *repeat = serde_json::Value::Null;
+                return;
+            }
+        };
+        *repeat = serde_json::to_value(rule).unwrap_or_default();
+    };
+    let Some(events) = value.get_mut("events").and_then(|e| e.as_object_mut()) else {
+        return;
+    };
+    for series in events.values_mut() {
+        if let Some(fields) = series.get_mut("fields") {
+            upgrade(fields);
+        }
+        let exceptions = series.get_mut("exceptions").and_then(|e| e.as_object_mut());
+        for exception in exceptions.into_iter().flat_map(|e| e.values_mut()) {
+            if let Some(fields) = exception.get_mut("fields") {
+                upgrade(fields);
+            }
+        }
+    }
+}
+
 fn with_calendar<T>(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -649,7 +916,7 @@ fn with_calendar<T>(
     let dir = app.path().app_data_dir().map_err(|_| STORAGE.to_owned())?;
     let file = dir.join(FILE_NAME);
     let mut calendar = match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| STORAGE.to_owned())?,
+        Ok(bytes) => load(&bytes)?,
         Err(e) if e.kind() == ErrorKind::NotFound => Calendar::default(),
         Err(_) => return Err(STORAGE.into()),
     };
@@ -663,7 +930,7 @@ fn with_calendar<T>(
             .checked_add(1)
             .ok_or_else(|| STORAGE.to_owned())?;
         std::fs::create_dir_all(&dir).map_err(|_| STORAGE.to_owned())?;
-        let bytes = serde_json::to_vec(&calendar).map_err(|_| STORAGE.to_owned())?;
+        let bytes = save(&calendar)?;
         schedule::invalidate_changed(app, &calendar)?;
         luna_vault::atomic::write_atomic(&file, &bytes).map_err(|_| STORAGE.to_owned())?;
         drop(guard);
@@ -797,7 +1064,12 @@ pub(crate) fn calendar_snapshot(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     date: Option<String>,
+    // 只有完整窗口传：一周从哪天起（0 = 周日），周 / 月视图按它排整周。
+    week_start: Option<u8>,
 ) -> Result<Snapshot, String> {
+    if week_start.is_some_and(|day| day > 6) {
+        return Err(INVALID.into());
+    }
     let today = Local::now().date_naive();
     let selected = date
         .as_deref()
@@ -812,6 +1084,13 @@ pub(crate) fn calendar_snapshot(
         .checked_sub_months(chrono::Months::new(1))
         .ok_or_else(|| INVALID.to_owned())?;
     let zone = viewer_zone();
+    let view = CalendarView::from_setting(
+        state
+            .settings_snapshot()
+            .get_str("calendar.view")
+            .as_deref(),
+    );
+    let range = week_start.and_then(|start| visible_range(view, selected, start));
     let (identity, data) = crate::calendar_market::active(&app)
         .map_err(|_| "CALENDAR_PACKAGE_UNAVAILABLE".to_owned())?;
     with_calendar(&app, &state, None, |calendar| {
@@ -834,7 +1113,7 @@ pub(crate) fn calendar_snapshot(
             end: format!("{}T10:00", date_key(selected)),
             zone: zone.name().to_owned(),
             all_day: false,
-            repeat: Repeat::Never,
+            repeat: None,
             location: String::new(),
             meeting_url: String::new(),
             reminder_minutes: None,
@@ -869,6 +1148,18 @@ pub(crate) fn calendar_snapshot(
             first_weekday: first.weekday().num_days_from_monday() as u8,
             days,
             events,
+            view,
+            range: range
+                .map(|(from, days)| {
+                    from.iter_days()
+                        .take(days as usize)
+                        .map(|day| RangeDay {
+                            date: date_key(day),
+                            events: calendar.entries_for(day, zone),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             draft,
             defaults: calendar.defaults.clone(),
             package_version: identity.version.to_string(),
@@ -902,7 +1193,7 @@ pub(crate) fn calendar_edit(
     if let Some(fields) = &mut edit.fields {
         fields.title = fields.title.trim().to_owned();
         if edit.occurrence_date.is_some() {
-            fields.repeat = Repeat::Never;
+            fields.repeat = None;
         }
         if !valid_event(fields) {
             return Err(INVALID.into());
@@ -930,23 +1221,18 @@ pub(crate) fn calendar_edit(
                     .ok_or_else(|| CONFLICT.to_owned())?;
             }
             (Some(id), None, Some(fields)) => {
-                let series = calendar
+                calendar
                     .events
                     .get_mut(&id)
-                    .ok_or_else(|| CONFLICT.to_owned())?;
-                series
-                    .exceptions
-                    .retain(|day, _| parse_date(day).is_ok_and(|day| repeats(&fields, day)));
-                series.fields = fields;
+                    .ok_or_else(|| CONFLICT.to_owned())?
+                    .retarget(fields);
             }
             (Some(id), Some(day), fields) => {
                 let series = calendar
                     .events
                     .get_mut(&id)
                     .ok_or_else(|| CONFLICT.to_owned())?;
-                if series.fields.repeat == Repeat::Never
-                    || !repeats(&series.fields, parse_date(&day)?)
-                {
+                if series.fields.repeat.is_none() || !repeats(&series.fields, parse_date(&day)?) {
                     return Err(CONFLICT.into());
                 }
                 if series.exceptions.len() >= 1024 && !series.exceptions.contains_key(&day) {
@@ -959,6 +1245,40 @@ pub(crate) fn calendar_edit(
             _ => return Err(INVALID.into()),
         }
         Ok(())
+    })
+}
+
+#[derive(Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveScope {
+    /// 重复日程的这一次。
+    Instance,
+    /// 整个系列；不重复的日程只有这一种。
+    Series,
+}
+
+#[derive(Deserialize, Type)]
+pub(crate) struct EventMove {
+    revision: u32,
+    id: String,
+    /// 被拖动的那一次（原日期）。
+    occurrence_date: String,
+    scope: MoveScope,
+    /// 落点：看的人所在时区的墙钟，全天为日期（与 `Occurrence.local_*` 同形）。
+    start: String,
+    end: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn calendar_move(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    edit: EventMove,
+) -> Result<(), String> {
+    let viewer = viewer_zone();
+    with_calendar(&app, &state, Some(edit.revision), |calendar| {
+        calendar.move_event(edit, viewer)
     })
 }
 
@@ -984,6 +1304,25 @@ pub(crate) fn calendar_preview_preset(
     crate::ipc::apps::require_app(&app, &state, "calendar")?;
     apply_current_preset(&app, &preset, &package_version, &mut settings)?;
     Ok(settings)
+}
+
+/// 表单按当前起始日与规则预览接下来几次，并给出每月选项所需的星期与序数（PRD-24-018）。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn calendar_repeat_preview(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    start: String,
+    all_day: bool,
+    rule: Recurrence,
+) -> Result<recurrence::RepeatPreview, String> {
+    crate::ipc::apps::require_app(&app, &state, "calendar")?;
+    let start = time(&start, all_day).ok_or_else(|| INVALID.to_owned())?;
+    Ok(recurrence::preview(
+        &rule,
+        start.date(),
+        Local::now().date_naive(),
+    ))
 }
 
 fn apply_current_preset(
@@ -1033,9 +1372,7 @@ pub(crate) fn calendar_save_meeting(
                 .get_mut(&id)
                 .ok_or_else(|| CONFLICT.to_owned())?;
             if let Some(date) = edit.occurrence_date {
-                if series.fields.repeat == Repeat::Never
-                    || !repeats(&series.fields, parse_date(&date)?)
-                {
+                if series.fields.repeat.is_none() || !repeats(&series.fields, parse_date(&date)?) {
                     return Err(CONFLICT.into());
                 }
                 if series.exceptions.len() >= 1024 && !series.exceptions.contains_key(&date) {
@@ -1118,7 +1455,7 @@ mod tests {
             end: "2026-03-01T10:00".into(),
             zone: "America/Toronto".into(),
             all_day: false,
-            repeat: Repeat::Weekly,
+            repeat: Some(Recurrence::every(Frequency::Weekly, Vec::new())),
             location: String::new(),
             meeting_url: String::new(),
             reminder_minutes: None,
@@ -1252,7 +1589,7 @@ mod tests {
         let mut adjusted = fields.clone();
         adjusted.start = "2026-03-10T09:00".into();
         adjusted.end = "2026-03-10T10:00".into();
-        adjusted.repeat = Repeat::Never;
+        adjusted.repeat = None;
         let override_settings = MeetingSettings {
             mode: Mode::AudioOnly,
             ..MeetingSettings::default()
@@ -1281,6 +1618,848 @@ mod tests {
         assert_eq!(moved[0].occurrence_date, "2026-03-08");
         assert!(moved[0].settings.mode == Mode::AudioOnly);
         assert!(entries("2026-03-15")[0].settings.mode == Mode::Off);
+    }
+
+    fn series(fields: EventFields) -> Series {
+        Series {
+            fields,
+            settings: None,
+            exceptions: BTreeMap::new(),
+        }
+    }
+
+    fn monthly(by: recurrence::MonthlyBy) -> Option<Recurrence> {
+        Some(Recurrence {
+            monthly: Some(by),
+            ..Recurrence::every(Frequency::Monthly, Vec::new())
+        })
+    }
+
+    fn day(value: &str) -> NaiveDate {
+        parse_date(value).unwrap()
+    }
+
+    #[test]
+    fn version_one_files_load_as_the_same_rules_and_save_versioned() {
+        let legacy = |repeat: &str, start: &str| {
+            serde_json::json!({
+                "fields": {
+                    "title": "t", "start": format!("{start}T09:00"), "end": format!("{start}T10:00"),
+                    "zone": "UTC", "all_day": false, "repeat": repeat, "location": "",
+                    "meeting_url": "", "reminder_minutes": null, "notes": "",
+                },
+                "settings": null,
+                "exceptions": {},
+            })
+        };
+        // 2026-03-04 是周三。
+        let mut weekly = legacy("weekly", "2026-03-04");
+        let mut moved = legacy("never", "2026-03-12")["fields"].clone();
+        moved["title"] = "moved".into();
+        weekly["exceptions"] = serde_json::json!({
+            "2026-03-11": { "fields": moved, "settings": null, "deleted": false },
+            "2026-03-18": { "fields": null, "settings": null, "deleted": true },
+        });
+        let file = serde_json::json!({
+            "revision": 7,
+            "defaults": MeetingSettings::default(),
+            "events": {
+                "daily": legacy("daily", "2026-03-04"),
+                "weekdays": legacy("weekdays", "2026-03-04"),
+                "weekly": weekly,
+                "once": legacy("never", "2026-03-04"),
+            },
+        });
+        let calendar = load(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(calendar.revision, 7);
+        let on = |id: &str, date: &str| repeats(&calendar.events[id].fields, day(date));
+        for date in ["2026-03-04", "2026-03-07", "2026-04-01"] {
+            assert!(on("daily", date));
+        }
+        assert!(!on("daily", "2026-03-03"));
+        assert!(on("weekdays", "2026-03-06") && !on("weekdays", "2026-03-07"));
+        assert!(on("weekdays", "2026-03-09"));
+        assert!(on("weekly", "2026-03-25") && !on("weekly", "2026-03-26"));
+        assert!(on("once", "2026-03-04") && !on("once", "2026-03-11"));
+        let exceptions = &calendar.events["weekly"].exceptions;
+        assert!(exceptions["2026-03-11"]
+            .fields
+            .as_ref()
+            .unwrap()
+            .repeat
+            .is_none());
+        assert!(exceptions["2026-03-18"].deleted);
+        // 移走的那次仍按原实例键出现在新日期，删掉的那次不再出现。
+        let shown = calendar.entries_for(day("2026-03-12"), chrono_tz::UTC);
+        let ids: Vec<_> = shown.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["daily", "weekdays", "weekly"]);
+        assert!(shown[2].occurrence_date == "2026-03-11" && shown[2].fields.title == "moved");
+        assert!(calendar
+            .entries_for(day("2026-03-18"), chrono_tz::UTC)
+            .iter()
+            .all(|e| e.id != "weekly"));
+        let saved: serde_json::Value = serde_json::from_slice(&save(&calendar).unwrap()).unwrap();
+        assert_eq!(saved["version"], FILE_VERSION);
+        assert_eq!(
+            saved["events"]["weekdays"]["fields"]["repeat"]["weekdays"],
+            serde_json::json!([0, 1, 2, 3, 4])
+        );
+        let reloaded = load(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(reloaded.events["weekly"].fields.repeat == calendar.events["weekly"].fields.repeat);
+        let mut future = saved;
+        future["version"] = 3.into();
+        assert!(load(&serde_json::to_vec(&future).unwrap()).is_err());
+    }
+
+    #[test]
+    fn complex_rules_keep_the_wall_clock_across_daylight_saving() {
+        let mut calendar = Calendar::default();
+        // 每月第二个周日 09:00；2026-03-08 正是多伦多开始夏令时的那天。
+        let mut second_sunday = weekly_event();
+        second_sunday.start = "2026-02-08T09:00".into();
+        second_sunday.end = "2026-02-08T10:00".into();
+        second_sunday.repeat = monthly(recurrence::MonthlyBy::Weekday);
+        assert!(valid_event(&second_sunday));
+        calendar
+            .events
+            .insert("monthly".into(), series(second_sunday));
+        // 每两天 01:30；2026-11-01 结束夏令时，01:30 出现两次，取较早那次。
+        let mut night = weekly_event();
+        night.start = "2026-10-30T01:30".into();
+        night.end = "2026-10-30T02:00".into();
+        night.repeat = Some(Recurrence {
+            interval: 2,
+            ..Recurrence::every(Frequency::Daily, Vec::new())
+        });
+        calendar.events.insert("night".into(), series(night));
+        let start = |id: &str, date: &str| {
+            calendar
+                .entries_for(day(date), chrono_tz::America::Toronto)
+                .into_iter()
+                .find(|e| e.id == id && e.occurrence_date == date)
+                .and_then(|e| e.start_utc)
+        };
+        assert_eq!(
+            start("monthly", "2026-02-08").as_deref(),
+            Some("2026-02-08T14:00:00+00:00")
+        );
+        assert_eq!(
+            start("monthly", "2026-03-08").as_deref(),
+            Some("2026-03-08T13:00:00+00:00")
+        );
+        assert_eq!(
+            start("monthly", "2026-11-08").as_deref(),
+            Some("2026-11-08T14:00:00+00:00")
+        );
+        assert_eq!(start("monthly", "2026-03-15"), None);
+        assert_eq!(
+            start("night", "2026-10-30").as_deref(),
+            Some("2026-10-30T05:30:00+00:00")
+        );
+        assert_eq!(start("night", "2026-10-31"), None);
+        assert_eq!(
+            start("night", "2026-11-01").as_deref(),
+            Some("2026-11-01T05:30:00+00:00")
+        );
+        assert_eq!(
+            start("night", "2026-11-03").as_deref(),
+            Some("2026-11-03T06:30:00+00:00")
+        );
+    }
+
+    #[test]
+    fn invalid_rules_are_rejected_on_save_and_shown_once_when_loaded() {
+        // 2026-03-01 是周日，不是三月最后一个周日。
+        let mut fields = weekly_event();
+        fields.repeat = monthly(recurrence::MonthlyBy::LastWeekday);
+        assert!(!valid_event(&fields));
+        assert!(!repeats(&fields, day("2026-03-29")));
+        fields.repeat = Some(Recurrence {
+            interval: 0,
+            ..Recurrence::every(Frequency::Daily, Vec::new())
+        });
+        assert!(!valid_event(&fields));
+        assert!(repeats(&fields, day("2026-03-01")));
+        assert!(!repeats(&fields, day("2026-03-02")));
+    }
+
+    #[test]
+    fn changing_the_rule_keeps_only_exceptions_whose_instance_still_exists() {
+        // 2026-03-01 是三月第一个周日。
+        let mut series = series(weekly_event());
+        for (date, deleted) in [
+            ("2026-03-01", false),
+            ("2026-03-08", false),
+            ("2026-03-15", true),
+            ("2026-04-05", true),
+        ] {
+            series.exceptions.insert(
+                date.into(),
+                Exception {
+                    deleted,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut fields = weekly_event();
+        fields.repeat = monthly(recurrence::MonthlyBy::Weekday);
+        series.retarget(fields);
+        assert_eq!(
+            series.exceptions.keys().collect::<Vec<_>>(),
+            ["2026-03-01", "2026-04-05"]
+        );
+        let mut once = weekly_event();
+        once.repeat = None;
+        series.retarget(once);
+        assert_eq!(series.exceptions.keys().collect::<Vec<_>>(), ["2026-03-01"]);
+    }
+
+    #[test]
+    fn reminders_and_recording_resolve_occurrences_of_complex_rules() {
+        let mut calendar = Calendar::default();
+        // 每月最后一个周五，共 3 次：1/30、2/27、3/27。
+        let mut fields = weekly_event();
+        fields.start = "2026-01-30T09:00".into();
+        fields.end = "2026-01-30T10:00".into();
+        fields.reminder_minutes = Some(5);
+        fields.repeat = Some(Recurrence {
+            count: Some(3),
+            ..monthly(recurrence::MonthlyBy::LastWeekday).unwrap()
+        });
+        assert!(valid_event(&fields));
+        let mut entry = series(fields);
+        entry.settings = Some(MeetingSettings {
+            mode: Mode::AudioOnly,
+            ..Default::default()
+        });
+        calendar.events.insert("last-friday".into(), entry);
+        let request = |date: &str| MeetingRecordingRequest {
+            revision: 0,
+            id: "last-friday".into(),
+            occurrence_date: date.into(),
+        };
+        assert!(meeting_for(&calendar, &request("2026-02-27")).is_ok());
+        assert_eq!(
+            meeting_for(&calendar, &request("2026-02-20"))
+                .err()
+                .as_deref(),
+            Some(CONFLICT)
+        );
+        assert_eq!(
+            meeting_for(&calendar, &request("2026-04-24"))
+                .err()
+                .as_deref(),
+            Some(CONFLICT)
+        );
+        let time = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        assert_eq!(
+            next_reminder(&calendar, chrono_tz::UTC, time("2026-02-26T12:00:00Z")),
+            Some(time("2026-02-27T13:55:00Z"))
+        );
+        assert_eq!(
+            next_reminder(&calendar, chrono_tz::UTC, time("2026-04-23T12:00:00Z")),
+            None
+        );
+    }
+
+    #[test]
+    fn week_and_month_views_cover_whole_weeks_from_the_requested_week_start() {
+        // 2026-12-31 是周四，2026-12-01 是周二；2027-02-01 是周一。
+        let selected = day("2026-12-31");
+        let range =
+            |view, date, start| visible_range(view, date, start).map(|(a, n)| (date_key(a), n));
+        assert_eq!(range(CalendarView::Day, selected, 1), None);
+        assert_eq!(
+            range(CalendarView::Week, selected, 1),
+            Some(("2026-12-28".into(), 7))
+        );
+        assert_eq!(
+            range(CalendarView::Week, selected, 0),
+            Some(("2026-12-27".into(), 7))
+        );
+        assert_eq!(
+            range(CalendarView::Month, selected, 1),
+            Some(("2026-11-30".into(), 35))
+        );
+        assert_eq!(
+            range(CalendarView::Month, selected, 0),
+            Some(("2026-11-29".into(), 35))
+        );
+        assert_eq!(
+            range(CalendarView::Month, day("2027-02-10"), 1),
+            Some(("2027-02-01".into(), 28))
+        );
+        // 2026-08-01 是周六：周日起排要六行。
+        assert_eq!(
+            range(CalendarView::Month, day("2026-08-31"), 0),
+            Some(("2026-07-26".into(), 42))
+        );
+        for setting in [Some("week"), Some("month"), Some("timeline"), None] {
+            let view = CalendarView::from_setting(setting);
+            assert_eq!(
+                view.key(),
+                setting.filter(|v| *v != "timeline").unwrap_or("day")
+            );
+        }
+    }
+
+    #[test]
+    fn occurrences_carry_the_viewers_wall_clock_for_week_view_placement() {
+        let mut calendar = Calendar::default();
+        calendar
+            .events
+            .insert("weekly".into(), series(weekly_event()));
+        let mut all_day = weekly_event();
+        all_day.all_day = true;
+        all_day.repeat = None;
+        all_day.start = "2026-03-08".into();
+        all_day.end = "2026-03-10".into();
+        calendar.events.insert("trip".into(), series(all_day));
+        // 多伦多 09:00 的例会，按东京看是次日 22:00 / 23:00（3/8 起多伦多夏令时）。
+        let tokyo = |date: &str| calendar.entries_for(day(date), chrono_tz::Asia::Tokyo);
+        let weekly = tokyo("2026-03-08")
+            .into_iter()
+            .find(|e| e.id == "weekly")
+            .unwrap();
+        assert_eq!(
+            (
+                weekly.occurrence_date.as_str(),
+                weekly.local_start.as_str(),
+                weekly.local_end.as_str()
+            ),
+            ("2026-03-08", "2026-03-08T22:00", "2026-03-08T23:00")
+        );
+        let weekly = tokyo("2026-03-01")
+            .into_iter()
+            .find(|e| e.id == "weekly")
+            .unwrap();
+        assert_eq!(
+            (weekly.local_start.as_str(), weekly.local_end.as_str()),
+            ("2026-03-01T23:00", "2026-03-02T00:00")
+        );
+        // 全天按日期本身，不随看的人所在时区移动。
+        let trip = tokyo("2026-03-09")
+            .into_iter()
+            .find(|e| e.id == "trip")
+            .unwrap();
+        assert_eq!(
+            (trip.local_start.as_str(), trip.local_end.as_str()),
+            ("2026-03-08", "2026-03-10")
+        );
+    }
+
+    fn drag(id: &str, day: &str, scope: MoveScope, start: &str, end: &str) -> EventMove {
+        EventMove {
+            revision: 0,
+            id: id.into(),
+            occurrence_date: day.into(),
+            scope,
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    #[test]
+    fn dragging_a_whole_series_rotates_its_weekdays_with_the_instance() {
+        let mut fields = weekly_event();
+        fields.start = "2026-03-02T09:00".into();
+        fields.end = "2026-03-02T10:00".into();
+        fields.repeat = Some(Recurrence::every(Frequency::Weekly, vec![0, 2, 4]));
+        let mut calendar = Calendar::default();
+        calendar.events.insert("mwf".into(), series(fields));
+        let toronto = chrono_tz::America::Toronto;
+        // 周三那一次拖到周四：一 / 三 / 五 变成 二 / 四 / 六，首次也跟着挪一天。
+        calendar
+            .move_event(
+                drag(
+                    "mwf",
+                    "2026-03-04",
+                    MoveScope::Series,
+                    "2026-03-05T09:00",
+                    "2026-03-05T10:00",
+                ),
+                toronto,
+            )
+            .unwrap();
+        let moved = &calendar.events["mwf"].fields;
+        assert_eq!(moved.repeat.as_ref().unwrap().weekdays, [1, 3, 5]);
+        assert_eq!(
+            (moved.start.as_str(), moved.end.as_str()),
+            ("2026-03-03T09:00", "2026-03-03T10:00")
+        );
+        let on = |date| !calendar.entries_for(day(date), toronto).is_empty();
+        assert!(on("2026-03-03") && on("2026-03-05") && on("2026-03-07"));
+        assert!(!on("2026-03-02") && !on("2026-03-04") && !on("2026-03-06"));
+        // 隔周且有星期跨过周一时，平移后的周期对不上原来那些天，拒绝而不是悄悄改错。
+        let mut biweekly = weekly_event();
+        biweekly.start = "2026-03-06T09:00".into();
+        biweekly.end = "2026-03-06T10:00".into();
+        biweekly.repeat = Some(Recurrence {
+            interval: 2,
+            ..Recurrence::every(Frequency::Weekly, vec![4, 6])
+        });
+        calendar.events.insert("fri-sun".into(), series(biweekly));
+        assert_eq!(
+            calendar
+                .move_event(
+                    drag(
+                        "fri-sun",
+                        "2026-03-06",
+                        MoveScope::Series,
+                        "2026-03-07T09:00",
+                        "2026-03-07T10:00"
+                    ),
+                    toronto,
+                )
+                .unwrap_err(),
+            INVALID
+        );
+    }
+
+    #[test]
+    fn dragging_lands_at_the_viewers_dropped_wall_clock_across_daylight_saving() {
+        // 多伦多 3/7 09:00（东京 23:00），东京的人拖到 3/9 23:00；多伦多 3/8 起夏令时，
+        // 落下后是多伦多 10:00，按东京看仍是 23:00。
+        let mut fields = weekly_event();
+        fields.start = "2026-03-07T09:00".into();
+        fields.end = "2026-03-07T10:00".into();
+        fields.repeat = None;
+        let mut calendar = Calendar::default();
+        calendar.events.insert("once".into(), series(fields));
+        let tokyo = chrono_tz::Asia::Tokyo;
+        calendar
+            .move_event(
+                drag(
+                    "once",
+                    "2026-03-07",
+                    MoveScope::Series,
+                    "2026-03-09T23:00",
+                    "2026-03-10T00:00",
+                ),
+                tokyo,
+            )
+            .unwrap();
+        let moved = &calendar.events["once"].fields;
+        assert_eq!(
+            (moved.start.as_str(), moved.end.as_str()),
+            ("2026-03-09T10:00", "2026-03-09T11:00")
+        );
+        let seen = calendar.entries_for(day("2026-03-09"), tokyo);
+        assert_eq!(
+            (seen[0].local_start.as_str(), seen[0].local_end.as_str()),
+            ("2026-03-09T23:00", "2026-03-10T00:00")
+        );
+        // 不重复的日程没有「仅本次」。
+        assert_eq!(
+            calendar
+                .move_event(
+                    drag(
+                        "once",
+                        "2026-03-09",
+                        MoveScope::Instance,
+                        "2026-03-09T22:00",
+                        "2026-03-09T23:00"
+                    ),
+                    tokyo,
+                )
+                .unwrap_err(),
+            INVALID
+        );
+    }
+
+    #[test]
+    fn dragging_one_occurrence_only_overrides_that_instance() {
+        let mut calendar = Calendar::default();
+        calendar
+            .events
+            .insert("weekly".into(), series(weekly_event()));
+        let toronto = chrono_tz::America::Toronto;
+        calendar
+            .move_event(
+                drag(
+                    "weekly",
+                    "2026-03-08",
+                    MoveScope::Instance,
+                    "2026-03-10T11:30",
+                    "2026-03-10T12:15",
+                ),
+                toronto,
+            )
+            .unwrap();
+        let weekly = &calendar.events["weekly"];
+        assert_eq!(weekly.fields.start, "2026-03-01T09:00");
+        let exception = weekly.exceptions["2026-03-08"].fields.as_ref().unwrap();
+        assert_eq!(
+            (exception.start.as_str(), exception.end.as_str()),
+            ("2026-03-10T11:30", "2026-03-10T12:15")
+        );
+        assert!(exception.repeat.is_none());
+        assert!(calendar.entries_for(day("2026-03-08"), toronto).is_empty());
+        assert_eq!(calendar.entries_for(day("2026-03-15"), toronto).len(), 1);
+        // 不是这条规则里的一次，按冲突退回重取。
+        assert_eq!(
+            calendar
+                .move_event(
+                    drag(
+                        "weekly",
+                        "2026-03-09",
+                        MoveScope::Instance,
+                        "2026-03-10T11:30",
+                        "2026-03-10T12:15"
+                    ),
+                    toronto,
+                )
+                .unwrap_err(),
+            CONFLICT
+        );
+    }
+
+    fn span(fields: &EventFields) -> (&str, &str) {
+        (&fields.start, &fields.end)
+    }
+
+    /// 一 / 三 / 五 09:00–10:00，首次 2026-03-02。
+    fn mon_wed_fri() -> EventFields {
+        let mut fields = weekly_event();
+        fields.start = "2026-03-02T09:00".into();
+        fields.end = "2026-03-02T10:00".into();
+        fields.repeat = Some(Recurrence::every(Frequency::Weekly, vec![0, 2, 4]));
+        fields
+    }
+
+    fn own_times(title: &str, start: &str, end: &str) -> Exception {
+        Exception {
+            fields: Some(EventFields {
+                title: title.into(),
+                start: start.into(),
+                end: end.into(),
+                repeat: None,
+                ..weekly_event()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dragging_a_whole_series_takes_its_single_changes_along() {
+        let mut mwf = series(mon_wed_fri());
+        mwf.exceptions = BTreeMap::from([
+            (
+                "2026-03-04".into(),
+                Exception {
+                    deleted: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "2026-03-09".into(),
+                own_times("Moved", "2026-03-10T14:00", "2026-03-10T14:30"),
+            ),
+            (
+                "2026-03-11".into(),
+                Exception {
+                    settings: Some(MeetingSettings {
+                        mode: Mode::AudioOnly,
+                        ..MeetingSettings::default()
+                    }),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let mut calendar = Calendar::default();
+        calendar.events.insert("mwf".into(), mwf);
+        let toronto = chrono_tz::America::Toronto;
+        // 周五那一次拖到周六、晚一小时。
+        calendar
+            .move_event(
+                drag(
+                    "mwf",
+                    "2026-03-06",
+                    MoveScope::Series,
+                    "2026-03-07T10:00",
+                    "2026-03-07T11:00",
+                ),
+                toronto,
+            )
+            .unwrap();
+        let moved = &calendar.events["mwf"].exceptions;
+        assert_eq!(
+            moved.keys().collect::<Vec<_>>(),
+            ["2026-03-05", "2026-03-10", "2026-03-12"]
+        );
+        let entries = |date| calendar.entries_for(day(date), toronto);
+        assert!(entries("2026-03-05").is_empty(), "删掉的周三没有回来");
+        // 单独挪过的那一次仍比规则晚一天、保留自己的时长。
+        assert!(entries("2026-03-10").is_empty());
+        assert_eq!(
+            span(&entries("2026-03-11")[0].fields),
+            ("2026-03-11T15:00", "2026-03-11T15:30")
+        );
+        assert!(entries("2026-03-12")[0].settings.mode == Mode::AudioOnly);
+        assert!(entries("2026-03-14")[0].settings.mode == Mode::Off);
+
+        // 整个系列缩短 45 分钟：只有半小时的那一次放不下，保留自己的时长。
+        calendar
+            .move_event(
+                drag(
+                    "mwf",
+                    "2026-03-07",
+                    MoveScope::Series,
+                    "2026-03-07T10:00",
+                    "2026-03-07T10:15",
+                ),
+                toronto,
+            )
+            .unwrap();
+        let seen = calendar.entries_for(day("2026-03-11"), toronto);
+        assert_eq!(
+            span(&seen[0].fields),
+            ("2026-03-11T15:00", "2026-03-11T15:30")
+        );
+    }
+
+    #[test]
+    fn a_whole_series_drag_still_drops_changes_the_new_rule_never_reaches() {
+        // 每月 30 日拖到 31 日：四月没有 31 日，那一次的单独改动无处可落。
+        let mut fields = weekly_event();
+        fields.start = "2026-03-30T09:00".into();
+        fields.end = "2026-03-30T10:00".into();
+        fields.repeat = monthly(recurrence::MonthlyBy::Day);
+        let mut month = series(fields);
+        for date in ["2026-04-30", "2026-05-30"] {
+            month.exceptions.insert(
+                date.into(),
+                Exception {
+                    deleted: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut calendar = Calendar::default();
+        calendar.events.insert("month".into(), month);
+        calendar
+            .move_event(
+                drag(
+                    "month",
+                    "2026-03-30",
+                    MoveScope::Series,
+                    "2026-03-31T09:00",
+                    "2026-03-31T10:00",
+                ),
+                chrono_tz::America::Toronto,
+            )
+            .unwrap();
+        assert_eq!(
+            calendar.events["month"]
+                .exceptions
+                .keys()
+                .collect::<Vec<_>>(),
+            ["2026-05-31"]
+        );
+    }
+
+    #[test]
+    fn a_whole_series_drag_the_monthly_rule_cannot_follow_is_refused() {
+        // 每月第二个周二的 4/14 拖到 4/15：首次成了 1/14（第二个周三），可四月第二个周三是 4/8；
+        // 每月 30 日的 4/30 拖到 5/1：首次成了 31 日。两者都落不到放下的地方。
+        for (by, first, dragged, dropped) in [
+            (
+                recurrence::MonthlyBy::Weekday,
+                "2026-01-13",
+                "2026-04-14",
+                "2026-04-15",
+            ),
+            (
+                recurrence::MonthlyBy::Day,
+                "2026-01-30",
+                "2026-04-30",
+                "2026-05-01",
+            ),
+        ] {
+            let mut fields = weekly_event();
+            fields.start = format!("{first}T09:00");
+            fields.end = format!("{first}T10:00");
+            fields.repeat = monthly(by);
+            let mut month = series(fields);
+            month.exceptions.insert(
+                dragged.into(),
+                Exception {
+                    settings: Some(MeetingSettings::default()),
+                    ..Default::default()
+                },
+            );
+            let mut calendar = Calendar::default();
+            calendar.events.insert("month".into(), month);
+            let before = save(&calendar).unwrap();
+            assert_eq!(
+                calendar.move_event(
+                    drag(
+                        "month",
+                        dragged,
+                        MoveScope::Series,
+                        &format!("{dropped}T09:00"),
+                        &format!("{dropped}T10:00"),
+                    ),
+                    chrono_tz::America::Toronto,
+                ),
+                Err(INVALID.into()),
+                "{dragged} → {dropped}"
+            );
+            assert_eq!(save(&calendar).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn dragging_a_moved_instance_with_the_series_lands_where_dropped() {
+        // 周三那一次单独改到周四 14:00，再连整个系列一起拖到周五 15:00–16:30。
+        let mut mwf = series(mon_wed_fri());
+        mwf.exceptions.insert(
+            "2026-03-04".into(),
+            own_times("Moved", "2026-03-05T14:00", "2026-03-05T15:00"),
+        );
+        let mut calendar = Calendar::default();
+        calendar.events.insert("mwf".into(), mwf);
+        let toronto = chrono_tz::America::Toronto;
+        calendar
+            .move_event(
+                drag(
+                    "mwf",
+                    "2026-03-04",
+                    MoveScope::Series,
+                    "2026-03-06T15:00",
+                    "2026-03-06T16:30",
+                ),
+                toronto,
+            )
+            .unwrap();
+        let friday = calendar.entries_for(day("2026-03-06"), toronto);
+        assert_eq!(friday.len(), 1);
+        assert_eq!(friday[0].fields.title, "Moved");
+        assert_eq!(
+            span(&friday[0].fields),
+            ("2026-03-06T15:00", "2026-03-06T16:30")
+        );
+        // 量的是它离规则所排位置（周三 09:00）多远，所以其余各次也落在 15:00。
+        assert_eq!(
+            span(&calendar.events["mwf"].fields),
+            ("2026-03-04T15:00", "2026-03-04T16:30")
+        );
+        // 单独改成全天的一次只说得清挪了几天：系列保留自己的时刻。
+        let mut off = own_times("Off", "2026-03-11", "2026-03-12");
+        off.fields.as_mut().unwrap().all_day = true;
+        let mut mwf = series(mon_wed_fri());
+        mwf.exceptions.insert("2026-03-11".into(), off);
+        calendar.events.insert("mwf".into(), mwf);
+        calendar
+            .move_event(
+                drag(
+                    "mwf",
+                    "2026-03-11",
+                    MoveScope::Series,
+                    "2026-03-12",
+                    "2026-03-13",
+                ),
+                toronto,
+            )
+            .unwrap();
+        let moved = &calendar.events["mwf"];
+        assert_eq!(
+            span(&moved.fields),
+            ("2026-03-03T09:00", "2026-03-03T10:00")
+        );
+        assert_eq!(
+            span(moved.exceptions["2026-03-12"].fields.as_ref().unwrap()),
+            ("2026-03-12", "2026-03-13")
+        );
+        // 反过来，系列提早一小时不把那次全天挪到前一天。
+        calendar
+            .move_event(
+                drag(
+                    "mwf",
+                    "2026-03-05",
+                    MoveScope::Series,
+                    "2026-03-05T08:00",
+                    "2026-03-05T09:00",
+                ),
+                toronto,
+            )
+            .unwrap();
+        assert_eq!(
+            span(
+                calendar.events["mwf"].exceptions["2026-03-12"]
+                    .fields
+                    .as_ref()
+                    .unwrap()
+            ),
+            ("2026-03-12", "2026-03-13")
+        );
+    }
+
+    #[test]
+    fn dragging_an_all_day_event_moves_whole_dates_without_the_time_zone() {
+        // 日程在多伦多、看的人在东京：全天是日期，不换时区；结束日仍是不含在内的次日。
+        let mut fields = weekly_event();
+        fields.all_day = true;
+        fields.start = "2026-03-01".into();
+        fields.end = "2026-03-03".into();
+        let mut calendar = Calendar::default();
+        calendar.events.insert("trip".into(), series(fields));
+        let tokyo = chrono_tz::Asia::Tokyo;
+        calendar
+            .move_event(
+                drag(
+                    "trip",
+                    "2026-03-08",
+                    MoveScope::Instance,
+                    "2026-03-10",
+                    "2026-03-12",
+                ),
+                tokyo,
+            )
+            .unwrap();
+        let trip = &calendar.events["trip"];
+        assert_eq!(span(&trip.fields), ("2026-03-01", "2026-03-03"));
+        assert_eq!(
+            span(trip.exceptions["2026-03-08"].fields.as_ref().unwrap()),
+            ("2026-03-10", "2026-03-12")
+        );
+        calendar
+            .move_event(
+                drag(
+                    "trip",
+                    "2026-03-15",
+                    MoveScope::Series,
+                    "2026-03-16",
+                    "2026-03-18",
+                ),
+                tokyo,
+            )
+            .unwrap();
+        let trip = &calendar.events["trip"];
+        assert_eq!(span(&trip.fields), ("2026-03-02", "2026-03-04"));
+        assert_eq!(
+            span(trip.exceptions["2026-03-09"].fields.as_ref().unwrap()),
+            ("2026-03-11", "2026-03-13")
+        );
+        let on = |date| calendar.entries_for(day(date), tokyo).len();
+        assert_eq!([on("2026-03-01"), on("2026-03-02")], [0, 1]);
+        assert_eq!([on("2026-03-03"), on("2026-03-04")], [1, 0]);
+        // 全天的落点只收日期。
+        assert_eq!(
+            calendar
+                .move_event(
+                    drag(
+                        "trip",
+                        "2026-03-16",
+                        MoveScope::Series,
+                        "2026-03-17T00:00",
+                        "2026-03-19T00:00"
+                    ),
+                    tokyo,
+                )
+                .unwrap_err(),
+            INVALID
+        );
     }
 
     #[test]

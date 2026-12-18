@@ -72,9 +72,7 @@ pub(crate) fn assignment_target_supported(target_id: &str) -> bool {
         }
         // 裸模型库条目：随包引擎的嵌入条目映射回同一张 profile 表（ADR-143）；
         // 其余裸 id（`whisper-*`、导入条目）不是经审核的嵌入模型。
-        Some(ModelTarget::StoreEntry(id)) => engine_entry_profile_key(id)
-            .and_then(embedding_profile)
-            .is_some_and(|profile| profile.chunk_policy.is_some()),
+        Some(ModelTarget::StoreEntry(id)) => luna_vault::production_embedding_entry(id),
         None => false,
     }
 }

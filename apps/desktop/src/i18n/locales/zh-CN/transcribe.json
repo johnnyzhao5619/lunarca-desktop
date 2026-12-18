@@ -168,12 +168,14 @@
   "noMatchBody": "换个关键词，或清除筛选查看全部。",
   "clearFilter": "清除筛选",
   "importOptions": {
-    "title": "为 {{count}} 个文件选择语言和译文",
+    "title": "{{count}} 个文件的转写设置",
     "all": "全部",
     "langOf": "{{name}} 的语言",
     "targetOf": "{{name}} 的译文",
     "noTranslation": "不翻译",
     "translateTo": "译成{{lang}}",
+    "modelOf": "{{name}} 的转写模型",
+    "followSettingModel": "跟随设置",
     "start": "开始转写"
   },
   "exportOptions": {

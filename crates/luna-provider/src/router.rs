@@ -818,6 +818,26 @@ mod tests {
         drop(running);
         assert_eq!(first(&router, &quick).as_str(), "local");
 
+        // 来源为 VoiceClone 的短翻译是短任务：先本机；调用方标了本机正忙就先云端、本机兜底。
+        let mut voice = translate_job(RoutingHint::default());
+        voice.origin = JobOrigin::VoiceClone;
+        assert_eq!(ids(&router, &voice), ["local", "cloud"]);
+        let mut yielding = voice.clone();
+        yielding.routing.reason = Some(RouteReason::Occupied);
+        assert_eq!(ids(&router, &yielding), ["cloud", "local"]);
+        assert_eq!(
+            router.diverted(&yielding, &"cloud".into()),
+            Some(RouteReason::Occupied)
+        );
+        let local_alone = Router::new(registry_with(both()[..1].to_vec()));
+        assert_eq!(ids(&local_alone, &yielding), ["local"]);
+        let exhausted = Router::new(registry_with(both()));
+        exhausted
+            .policy_handle()
+            .update(|p| p.account.text_exhausted = Some(ExhaustedReason::Quota));
+        assert_eq!(ids(&exhausted, &voice), ["local"]);
+        assert_eq!(ids(&exhausted, &yielding), ["local"]);
+
         router.policy_handle().update(|p| {
             p.busy = Some(RouteReason::Heat);
             p.account.table.tasks.second_pass.prefer = luna_core::ComputeSide::Local;

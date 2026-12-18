@@ -36,7 +36,7 @@ pub(crate) async fn enqueue_retranscribe(
         if state.processing.has_active(&note_rel, "retranscribe") {
             return Ok(());
         }
-        state.ensure_batch_asr_provider(app)?;
+        state.check_batch_asr_ready(app)?;
         {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
             let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -231,7 +231,7 @@ pub(crate) async fn pick_media_files(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    state.ensure_batch_asr_provider(&app)?;
+    state.check_batch_asr_ready(&app)?;
     let files = pick_media_sources(&app).await?;
     Ok(files
         .into_iter()
@@ -270,6 +270,24 @@ pub(crate) struct MediaImportOptionDto {
     pub lang: String,
     /// 转写后译成哪种语言；`None` = 不翻译。
     pub translate_to: Option<String>,
+    /// 用哪个本机转写模型（取值为 [`MediaImportOptionsDto::asr_models`] 的 id）；`None` = 跟随设置。
+    pub asr_model: Option<String>,
+}
+
+/// 可逐文件选的一个本机转写模型。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub(crate) struct AsrModelChoiceDto {
+    pub id: String,
+    /// 展示名。
+    pub name: String,
+}
+
+/// 导入卡片的内容：每个音视频一份按当前设置填好的参数，以及可选的本机转写模型。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub(crate) struct MediaImportOptionsDto {
+    pub files: Vec<MediaImportOptionDto>,
+    /// 装着的本机转写模型；转写此刻不在本机做时为空——卡片不给模型这一栏。
+    pub asr_models: Vec<AsrModelChoiceDto>,
 }
 
 /// 这批文件里的音视频，各带一份按当前设置填好的参数，供逐个改（PRD-05-003）。
@@ -277,20 +295,49 @@ pub(crate) struct MediaImportOptionDto {
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn media_import_options(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     paths: Vec<String>,
-) -> Vec<MediaImportOptionDto> {
+) -> MediaImportOptionsDto {
     let lang = state
         .settings_snapshot()
         .get_str("transcribe.lang")
         .unwrap_or_else(|| "auto".to_owned());
-    paths
+    let files = paths
         .into_iter()
         .filter(|path| is_media_file(Path::new(path)))
         .map(|path| MediaImportOptionDto {
             path,
             lang: lang.clone(),
             translate_to: None,
+            asr_model: None,
+        })
+        .collect();
+    MediaImportOptionsDto {
+        files,
+        asr_models: local_asr_models(&app, &state),
+    }
+}
+
+/// 可逐文件选的本机转写模型（PRD-05-003）：只在批量转写按当前路由在本机做时给，
+/// 交给服务端时为空（服务端没有可选的「模型档」，ADR-048）。
+fn local_asr_models(app: &tauri::AppHandle, state: &AppState) -> Vec<AsrModelChoiceDto> {
+    if !matches!(
+        state.remote_batch_asr(&state.settings_snapshot()),
+        super::providers::RemoteBatchAsr::NotChosen
+    ) {
+        return Vec::new();
+    }
+    let root = state.models_root(app);
+    crate::model_store::ModelStore::load(root.clone())
+        .list()
+        .into_iter()
+        .filter(|entry| super::models::installed_with_capability(entry, "transcribe"))
+        // 与 worker 同一个解析口径：给得出权重的才列，否则选了也只会回落并写成「已卸载」。
+        .filter(|entry| super::whisper_weight_path(&root, &entry.id).is_some())
+        .map(|entry| AsrModelChoiceDto {
+            id: entry.id,
+            name: entry.name,
         })
         .collect()
 }
@@ -299,10 +346,14 @@ fn is_media_file(path: &Path) -> bool {
     path.is_file() && media_kind(&path.to_string_lossy()).is_some()
 }
 
-/// 某个文件的（语言，译成）。只认设置里有的语言，别的值当没选。
-fn media_option(options: &[MediaImportOptionDto], path: &Path) -> (Option<String>, Option<String>) {
+/// 某个文件的（语言，译成，模型）。只认设置里有的语言、`asr_models` 里装着的模型，别的值当没选。
+fn media_option(
+    options: &[MediaImportOptionDto],
+    path: &Path,
+    asr_models: &[String],
+) -> (Option<String>, Option<String>, Option<String>) {
     let Some(option) = options.iter().find(|o| Path::new(&o.path) == path) else {
-        return (None, None);
+        return (None, None, None);
     };
     let known = |lang: &&str| luna_config::TRANSCRIBE_LANG_HINTS.contains(lang);
     (
@@ -312,6 +363,10 @@ fn media_option(options: &[MediaImportOptionDto], path: &Path) -> (Option<String
             .as_deref()
             .filter(|lang| luna_config::TRANSLATE_TARGET_LANGS.contains(lang))
             .map(str::to_owned),
+        option
+            .asr_model
+            .clone()
+            .filter(|model| asr_models.contains(model)),
     )
 }
 
@@ -350,8 +405,16 @@ pub(crate) fn enqueue_media_import_tasks(
     }
     // 首次任务在 worker 内解析本机模型，避免首屏提交因加载权重阻塞。
     if local_root.is_none() {
-        state.ensure_batch_asr_provider(app)?;
+        state.check_batch_asr_ready(app)?;
     }
+    let asr_models: Vec<String> = if options.iter().any(|o| o.asr_model.is_some()) {
+        local_asr_models(app, state)
+            .into_iter()
+            .map(|model| model.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut ids = Vec::with_capacity(media.len());
     for path in media {
         let label = path
@@ -359,7 +422,7 @@ pub(crate) fn enqueue_media_import_tasks(
             .and_then(|s| s.to_str())
             .unwrap_or("import")
             .to_string();
-        let (lang, translate_to) = media_option(options, &path);
+        let (lang, translate_to, asr_model) = media_option(options, &path, &asr_models);
         let kind = crate::processing_queue::ProcTaskKind::Import {
             path,
             local_only: local_root.is_some(),
@@ -368,6 +431,7 @@ pub(crate) fn enqueue_media_import_tasks(
             link_from: link_from.clone(),
             lang,
             translate_to,
+            asr_model,
         };
         let id = match local_root {
             Some(root) => state.processing.enqueue_for_vault(root, kind, label)?,
@@ -999,7 +1063,7 @@ pub(crate) async fn enqueue_media_url(
         return Err(luna_fetch::FetchError::StrictLocalBlocked.code().to_owned());
     }
     // 早验证：抓下来却没有转写能力等于白下载一场（与本地导入同一纪律）。
-    state.ensure_batch_asr_provider(&app)?;
+    state.check_batch_asr_ready(&app)?;
     let settings = state.settings_snapshot();
     super::processing::resolve_fetch_tool(&settings, &state.models_root(&app))?;
     // 磁盘预检（PRD-05 §5）：放不下就不要开始下——下完才发现等于白花一份带宽。
@@ -1186,21 +1250,39 @@ pub(crate) async fn refetch_note_media(
 mod tests {
     use super::*;
 
-    /// 没列出的文件跟随设置；列出的按它自己的来；认不得的语言当没选，不会带进任务。
+    /// 没列出的文件跟随设置；列出的按它自己的来；认不得的语言、没装的模型当没选，不会带进任务。
     #[test]
     fn only_the_listed_file_carries_its_own_options() {
-        let option = |path: &str, lang: &str, to: Option<&str>| MediaImportOptionDto {
-            path: path.to_owned(),
-            lang: lang.to_owned(),
-            translate_to: to.map(str::to_owned),
-        };
+        let option =
+            |path: &str, lang: &str, to: Option<&str>, model: Option<&str>| MediaImportOptionDto {
+                path: path.to_owned(),
+                lang: lang.to_owned(),
+                translate_to: to.map(str::to_owned),
+                asr_model: model.map(str::to_owned),
+            };
         let options = [
-            option("/a.mp4", "ja", Some("zh")),
-            option("/b.mp4", "xx", Some("auto")),
+            option("/a.mp4", "ja", Some("zh"), Some("whisper-small")),
+            option("/b.mp4", "xx", Some("auto"), Some("not-installed")),
+            option("/d.mp4", "zh", None, None),
+            option("/e.mp4", "auto", None, Some("whisper-large")),
         ];
-        let of = |path: &str| media_option(&options, Path::new(path));
-        assert_eq!(of("/a.mp4"), (Some("ja".into()), Some("zh".into())));
-        assert_eq!(of("/b.mp4"), (None, None));
-        assert_eq!(of("/c.mp4"), (None, None));
+        let installed = ["whisper-small".to_owned(), "whisper-large".to_owned()];
+        let of = |path: &str| media_option(&options, Path::new(path), &installed);
+        assert_eq!(
+            of("/a.mp4"),
+            (
+                Some("ja".into()),
+                Some("zh".into()),
+                Some("whisper-small".into())
+            )
+        );
+        assert_eq!(of("/b.mp4"), (None, None, None));
+        assert_eq!(of("/c.mp4"), (None, None, None));
+        assert_eq!(of("/d.mp4"), (Some("zh".into()), None, None));
+        // 同一批里另一个文件选了另一个装着的模型：各自带着各自的。
+        assert_eq!(
+            of("/e.mp4"),
+            (Some("auto".into()), None, Some("whisper-large".into()))
+        );
     }
 }

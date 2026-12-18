@@ -6,7 +6,7 @@
 于是权重在构建前由本脚本按 sha256 取回并校验，产物落在 `.gitignore` 覆盖的目录里。
 
 **事实源只有一处**：地址、大小与 sha256 从模型目录 `crates/luna-model-catalog/bundled.json`
-里标了 `bundled` 的那一条读出来（ADR-145），资源落点从 `src-tauri/src/model_store.rs` 的
+里标了 `bundled` 的那一条读出来（ADR-145），资源落点从 `crates/luna-model-fetch/src/inventory.rs` 的
 `BUNDLED_WHISPER_RESOURCE_REL` 读。换档时只改目录那一条，本脚本自动跟着走；
 在这里抄一份，迟早会出现"脚本下的是 A、应用校验的是 B"。
 
@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MODEL_STORE = ROOT / "src-tauri" / "src" / "model_store.rs"
+MODEL_STORE = ROOT / "crates" / "luna-model-fetch" / "src" / "inventory.rs"
 CATALOG = ROOT / "crates" / "luna-model-catalog" / "bundled.json"
 RESOURCE_BASE = ROOT / "src-tauri" / "resources"
 
@@ -35,7 +35,7 @@ RESOURCE_BASE = ROOT / "src-tauri" / "resources"
 def _const_str(source: str, name: str) -> str:
     match = re.search(rf'{name}:\s*&str\s*=\s*"([^"]+)"', source)
     if not match:
-        sys.exit(f"在 model_store.rs 里找不到常量 {name}")
+        sys.exit(f"在 inventory.rs 里找不到常量 {name}")
     return match.group(1)
 
 

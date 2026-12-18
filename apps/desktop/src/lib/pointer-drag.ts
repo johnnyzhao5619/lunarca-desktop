@@ -52,7 +52,8 @@ export interface PointerDragHandle<T> {
  * 挂在源元素上会在越界瞬间丢事件。
  */
 export function usePointerDrag<T>(
-  onDrop: (payload: T, dropId: string) => void,
+  /** `point` 是松手处的视口坐标：落点内还要按位置换算的（如周视图的时刻）用它。 */
+  onDrop: (payload: T, dropId: string, point: { x: number; y: number }) => void,
   onDropOutside?: (payload: T, point: { x: number; y: number }) => void,
 ): PointerDragHandle<T> {
   const [payload, setPayload] = useState<T | null>(null);
@@ -60,6 +61,8 @@ export function usePointerDrag<T>(
   const [dropId, setDropId] = useState<string | null>(null);
   /** 待定拖拽：已按下但位移未达阈值——此时仍可能只是一次点击。 */
   const pending = useRef<{ payload: T; x: number; y: number } | null>(null);
+  /** 已过起拖阈值。松手读它而不读 `payload`：移动与松手可能挤在同一帧，那时还没渲染。 */
+  const started = useRef(false);
   const onDropRef = useRef(onDrop);
   onDropRef.current = onDrop;
   const onDropOutsideRef = useRef(onDropOutside);
@@ -67,6 +70,7 @@ export function usePointerDrag<T>(
 
   const reset = useCallback(() => {
     pending.current = null;
+    started.current = false;
     setPayload(null);
     setDropId(null);
   }, []);
@@ -74,10 +78,11 @@ export function usePointerDrag<T>(
   useEffect(() => {
     function onMove(event: PointerEvent) {
       const start = pending.current;
-      if (start && !payload) {
+      if (start && !started.current) {
         if (!shouldStartDrag(event.clientX - start.x, event.clientY - start.y)) {
           return;
         }
+        started.current = true;
         setPayload(start.payload);
       }
       if (!pending.current) {
@@ -89,10 +94,10 @@ export function usePointerDrag<T>(
     function onUp(event: PointerEvent) {
       const start = pending.current;
       // 未达阈值 = 用户只是点了一下，交还给 click 处理，绝不当作拖拽。
-      if (start && payload) {
+      if (start && started.current) {
         const target = resolveDropId(event.clientX, event.clientY);
         if (target !== null) {
-          onDropRef.current(start.payload, target);
+          onDropRef.current(start.payload, target, { x: event.clientX, y: event.clientY });
         } else {
           onDropOutsideRef.current?.(start.payload, { x: event.clientX, y: event.clientY });
         }
@@ -114,7 +119,7 @@ export function usePointerDrag<T>(
       window.removeEventListener("pointercancel", reset);
       window.removeEventListener("keydown", onKey);
     };
-  }, [payload, reset]);
+  }, [reset]);
 
   const begin = useCallback((event: React.PointerEvent, next: T) => {
     // 只响应主按钮；右键/中键有各自语义（上下文菜单 / 新标签页打开）。
@@ -122,6 +127,7 @@ export function usePointerDrag<T>(
       return;
     }
     pending.current = { payload: next, x: event.clientX, y: event.clientY };
+    started.current = false;
     setPosition({ x: event.clientX, y: event.clientY });
   }, []);
 

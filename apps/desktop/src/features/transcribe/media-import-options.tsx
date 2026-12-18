@@ -1,8 +1,9 @@
 /**
- * 一次导入几个音视频时，逐个文件选语言与译文（PRD-05-003 单文件覆盖）。
+ * 一次导入几个音视频时，逐个文件选语言、译文与本机转写模型（PRD-05-003 单文件覆盖）。
  *
- * 哪些算音视频、默认值是什么都由 Rust 给（`media_import_options`）；这里改完原样交回去。
- * 只有一个音视频时不问：它跟随设置。
+ * 哪些算音视频、默认值是什么、有哪些模型可选都由 Rust 给（`media_import_options`）；这里改完
+ * 原样交回去。Rust 不给模型（转写此刻不在本机做）就没有模型这一栏。只有一个音视频时不问：
+ * 它跟随设置。
  */
 
 import { useCallback, useState } from "react";
@@ -10,7 +11,7 @@ import { useTranslation } from "react-i18next";
 import { useConfirm } from "../../components/ConfirmHost";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { i18n } from "../../i18n/i18n";
-import { commands, type MediaImportOptionDto } from "../../ipc/bindings";
+import { commands, type AsrModelChoiceDto, type MediaImportOptionDto } from "../../ipc/bindings";
 import { langLabelKey, TRANSLATE_TARGET_SETTING, useSettingOptions } from "../settings/language-options";
 
 /** 「全部」那一行在各文件取值不一时显示的空档。 */
@@ -22,11 +23,12 @@ export function useMediaImportOptions(): (paths: string[]) => Promise<MediaImpor
   return useCallback(
     async (paths) => {
       if (paths.length < 2) return [];
-      let options = await commands.mediaImportOptions(paths);
+      const { files, asr_models: models } = await commands.mediaImportOptions(paths);
+      let options = files;
       if (options.length < 2) return [];
       const confirmed = await ask({
         title: i18n.t("transcribe:importOptions.title", { count: options.length }),
-        content: <MediaImportOptions initial={options} onChange={(next) => (options = next)} />,
+        content: <MediaImportOptions initial={options} models={models} onChange={(next) => (options = next)} />,
         confirmLabel: i18n.t("transcribe:importOptions.start"),
         destructive: false,
       });
@@ -38,9 +40,11 @@ export function useMediaImportOptions(): (paths: string[]) => Promise<MediaImpor
 
 function MediaImportOptions({
   initial,
+  models,
   onChange,
 }: {
   initial: MediaImportOptionDto[];
+  models: AsrModelChoiceDto[];
   onChange: (next: MediaImportOptionDto[]) => void;
 }) {
   const { t } = useTranslation("transcribe");
@@ -61,8 +65,8 @@ function MediaImportOptions({
     return values.every((value) => value === values[0]) ? (values[0] ?? MIXED) : MIXED;
   }
 
-  /** `target` 空串 = 不翻译。 */
-  function row(name: string, path: string | null, lang: string, target: string) {
+  /** `target` 空串 = 不翻译；`model` 空串 = 跟随设置。 */
+  function row(name: string, path: string | null, lang: string, target: string, model: string) {
     return (
       <li key={path ?? ""} className="luna-import-options__row">
         <span className="luna-import-options__name" title={path ?? undefined}>
@@ -95,6 +99,22 @@ function MediaImportOptions({
             </option>
           ))}
         </SelectBox>
+        {models.length > 0 && (
+          <SelectBox
+            size="sm"
+            ariaLabel={t("importOptions.modelOf", { name })}
+            value={model}
+            onChange={(event) => change(path, { asr_model: event.currentTarget.value || null })}
+          >
+            {model === MIXED && <option value={MIXED} disabled />}
+            <option value="">{t("importOptions.followSettingModel")}</option>
+            {models.map((choice) => (
+              <option key={choice.id} value={choice.id}>
+                {choice.name}
+              </option>
+            ))}
+          </SelectBox>
+        )}
       </li>
     );
   }
@@ -106,6 +126,7 @@ function MediaImportOptions({
         null,
         shared(options.map((option) => option.lang)),
         shared(options.map((option) => option.translate_to ?? "")),
+        shared(options.map((option) => option.asr_model ?? "")),
       )}
       {options.map((option) =>
         row(
@@ -113,6 +134,7 @@ function MediaImportOptions({
           option.path,
           option.lang,
           option.translate_to ?? "",
+          option.asr_model ?? "",
         ),
       )}
     </ul>

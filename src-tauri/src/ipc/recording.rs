@@ -1039,14 +1039,14 @@ impl Drop for PostStopTicket {
 
 pub(crate) fn spawn_post_stop_retranscribe(app: tauri::AppHandle, note_rel: String) {
     let ticket = PostStopTicket::take(&app);
-    // 首次要加载批量档权重：放阻塞线程池，不占 tokio 工作线程。
+    // 要读笔记与磁盘：放阻塞线程池，不占 tokio 工作线程。
     tauri::async_runtime::spawn_blocking(move || {
         let _ticket = ticket;
         // State 借用限于块内，出块即释放，随后 emit/启动 worker 可再借 app。
         {
             let state = app.state::<AppState>();
             // 无批量档模型：静默跳过；只是云端额度用完的照排，恢复后自动补转。
-            if state.ensure_batch_asr_provider(&app).is_err()
+            if state.check_batch_asr_ready(&app).is_err()
                 && super::processing::hold_facts(&app).transcription.is_none()
             {
                 return;

@@ -225,6 +225,29 @@
   grid-template-columns: var(--calendar-field-label) minmax(0, 1fr);
 }
 
+/* 间隔一行：「每 [n]」沿用字段标签列，单位下拉跟在同一行。 */
+.luna-calendar__inline,
+.luna-calendar__weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.luna-calendar__inline > label {
+  flex: 1 1 0;
+}
+
+/* 单位下拉按内容取宽、不许被压缩：压到底只剩一枚箭头，看不出是天、周还是月。 */
+.luna-calendar__inline > .luna-select {
+  flex: 0 0 auto;
+}
+
+.luna-calendar__weekdays {
+  gap: var(--space-1);
+}
+
 .luna-calendar__form input[type="checkbox"] {
   margin: var(--space-0);
   accent-color: var(--color-accent);
@@ -251,4 +274,203 @@
 .luna-calendar__actions button:nth-child(3) {
   order: -1;
   margin-inline-end: auto;
+}
+
+/* ── 完整窗口的周 / 月视图（PRD-24-018）。窄窗下周视图整体横向滚动，七天不折叠。 ── */
+.luna-calendar__views {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.luna-calendar-week {
+  overflow-x: auto;
+}
+
+.luna-calendar-week__grid {
+  display: grid;
+  min-inline-size: var(--calendar-week-min-size);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.luna-calendar-week__row {
+  display: grid;
+  grid-template-columns: var(--calendar-hour-label) repeat(7, minmax(0, 1fr));
+}
+
+/* 让出时间格滚动条的宽度，两边的竖线才对得齐（最低 macOS 13.3 没有 scrollbar-gutter）。 */
+.luna-calendar-week__row--head {
+  padding-inline-end: var(--scrollbar-size);
+}
+
+.luna-calendar-week__label,
+.luna-calendar-week__labels span {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  text-align: end;
+  padding-inline-end: var(--space-1);
+}
+
+.luna-calendar-week__all-day {
+  display: grid;
+  align-content: start;
+  gap: var(--space-0-5);
+  min-block-size: var(--control-height-md);
+  padding: var(--space-0-5);
+  border-block: var(--border-width-thin) solid var(--color-border-subtle);
+  border-inline-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-calendar-week__hours {
+  max-block-size: var(--calendar-week-height);
+  overflow-y: scroll;
+}
+
+.luna-calendar-week__labels span {
+  display: block;
+  block-size: var(--calendar-hour-size);
+  line-height: 1;
+  transform: translateY(-0.5em);
+}
+
+.luna-calendar-week__column {
+  position: relative;
+  block-size: calc(24 * var(--calendar-hour-size));
+  border-inline-start: var(--border-width-thin) solid var(--color-border-subtle);
+  background: repeating-linear-gradient(to bottom, var(--color-border-subtle) 0 var(--border-width-thin), transparent var(--border-width-thin) var(--calendar-hour-size));
+  cursor: cell;
+}
+
+.luna-calendar-week__all-day[data-drop-target],
+.luna-calendar-week__column[data-drop-target] {
+  background-color: var(--color-bg-hover);
+}
+
+.luna-calendar-views__day {
+  font: inherit;
+  color: inherit;
+  border: var(--border-width-thin) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: var(--space-1);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.luna-calendar-views__day:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-calendar-views__day[aria-current="date"] {
+  color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+
+.luna-calendar-views__day[aria-pressed="true"] {
+  background: var(--color-action-primary);
+  color: var(--color-action-primary-text);
+}
+
+.luna-calendar-week__event,
+.luna-calendar-views__chip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-0-5) var(--space-1);
+  overflow: hidden;
+  min-inline-size: 0;
+  padding: var(--space-0-5) var(--space-1);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  text-align: start;
+  color: var(--color-text-primary);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-inline-start: var(--border-width-thick) solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-selected);
+  cursor: grab;
+}
+
+.luna-calendar-week__event[data-readonly],
+.luna-calendar-views__chip[data-readonly] {
+  border-inline-start-color: var(--color-border-strong);
+  background: var(--color-bg-muted);
+  cursor: pointer;
+}
+
+.luna-calendar-week__event[data-dragging] {
+  opacity: var(--opacity-idle);
+}
+
+.luna-calendar-week__event {
+  position: absolute;
+  inset-block-start: calc(var(--calendar-event-top) * var(--calendar-hour-size) / 60);
+  block-size: max(var(--space-5), calc(var(--calendar-event-span) * var(--calendar-hour-size) / 60));
+  inset-inline-start: calc(100% * var(--calendar-event-lane) / var(--calendar-event-lanes));
+  inline-size: calc(100% / var(--calendar-event-lanes));
+  align-content: start;
+}
+
+.luna-calendar-week__resize {
+  position: absolute;
+  inset-inline: var(--space-0);
+  inset-block-end: var(--space-0);
+  block-size: var(--space-1);
+  cursor: ns-resize;
+}
+
+.luna-calendar-week__now {
+  position: absolute;
+  inset-inline: var(--space-0);
+  inset-block-start: calc(var(--calendar-event-top) * var(--calendar-hour-size) / 60);
+  border-block-start: var(--border-width-thick) solid var(--color-status-error);
+  pointer-events: none;
+}
+
+.luna-calendar-month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+  border-inline-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-calendar-month > span {
+  padding: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  text-align: center;
+}
+
+.luna-calendar-month__day {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-0-5);
+  min-inline-size: 0;
+  min-block-size: var(--calendar-month-cell);
+  padding: var(--space-0-5);
+  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
+  border-inline-end: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-calendar-month__day[data-outside] {
+  background: var(--color-bg-muted);
+}
+
+.luna-calendar-month__day .luna-calendar-views__chip {
+  inline-size: var(--size-full);
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.luna-calendar-month__more {
+  font: inherit;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  border: none;
+  background: transparent;
+  padding: var(--space-0) var(--space-1);
+  cursor: pointer;
 }

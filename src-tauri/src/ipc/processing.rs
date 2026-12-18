@@ -29,6 +29,35 @@ pub(crate) fn batch_transcribe_lang(settings: &Settings) -> Option<Lang> {
         .map(|s| Lang::from(s.as_str()))
 }
 
+/// 解析这一件的转写 Provider 并按需加载。加载要读几百 MB 权重再预热解码一次，逐文件换模型时
+/// 每换一次来一回，放阻塞线程池、不占异步执行线程（AGENTS.md §4 引擎分治）。
+async fn load_batch_asr_target(
+    app: &tauri::AppHandle,
+    local_only: bool,
+    model: Option<PathBuf>,
+) -> Result<crate::pipeline::AsrTarget, String> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        app.state::<AppState>()
+            .batch_asr_target(&app, local_only, model.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 一件导入用这个文件自己选的模型（PRD-05-003）：装着就用它的权重；入队后被卸载了就按设置
+/// 转写，第二格为 `true` 供任务结果如实标出；没选（`None`）跟随设置。
+fn file_asr_model(root: &Path, choice: Option<&str>) -> (Option<PathBuf>, bool) {
+    match choice {
+        None => (None, false),
+        Some(id) => {
+            let weight = super::whisper_weight_path(root, id);
+            let fell_back = weight.is_none();
+            (weight, fell_back)
+        }
+    }
+}
+
 /// 一件导入按什么语言转写：这个文件自己的选择优先（`auto` = 自动检测），没选跟随设置。
 fn import_lang(choice: Option<&str>, settings: &Settings) -> Option<Lang> {
     match choice {
@@ -194,11 +223,13 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 link_from,
                 lang,
                 translate_to,
+                asr_model,
                 ..
             } => {
                 let mut source = ImportSource::local(path, folder);
                 source.local_only = local_only;
                 source.lang = lang;
+                source.asr_model = asr_model;
                 let done = process_import(&app, source, &report, &cancel).await;
                 // 「导入素材」（ADR-162 ⑯）：转写成功才在研究笔记里链上它；链不上只记日志。
                 if let (Ok(Some(note_rel)), Some(research)) = (&done, &link_from) {
@@ -1057,6 +1088,8 @@ pub(crate) struct ImportSource {
     local_only: bool,
     /// 见 [`ProcTaskKind::Import`] 的 `lang`。
     lang: Option<String>,
+    /// 见 [`ProcTaskKind::Import`] 的 `asr_model`。
+    asr_model: Option<String>,
 }
 
 impl ImportSource {
@@ -1075,6 +1108,7 @@ impl ImportSource {
             folder,
             local_only: false,
             lang: None,
+            asr_model: None,
         }
     }
 
@@ -1094,6 +1128,7 @@ impl ImportSource {
             folder,
             local_only: false,
             lang: None,
+            asr_model: None,
         }
     }
 }
@@ -1111,21 +1146,30 @@ async fn process_import(
 ) -> Result<Option<String>, String> {
     use crate::processing_queue::ProcPhase;
     let src = source.path.clone();
-    // 同步解析所需输入（含批量档模型按需加载；State 在首个 await 前释放）。
-    let (target, queue, vault_arc, transcripts_dir, model_name, lang, glossary) = {
+    let model = {
         let state = app.state::<AppState>();
-        let target = state.batch_asr_target(app, source.local_only)?;
+        let (model, fell_back) =
+            file_asr_model(&state.models_root(app), source.asr_model.as_deref());
+        if fell_back {
+            state.processing.mark_asr_model_fallback(report.id);
+        }
+        model
+    };
+    let target = load_batch_asr_target(app, source.local_only, model.clone()).await?;
+    // 同步解析其余输入（State 在下一个 await 前释放）。
+    let (queue, vault_arc, transcripts_dir, model_name, lang, glossary) = {
+        let state = app.state::<AppState>();
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
         let transcripts_dir = source
             .folder
             .clone()
             .unwrap_or_else(|| note_type_dir(&settings, NoteType::Transcript));
-        let model_name =
-            resolve_batch_asr_model_path(&settings, &root).map(|p| model_display_name(&p));
+        let model_name = model
+            .or_else(|| resolve_batch_asr_model_path(&settings, &root))
+            .map(|p| model_display_name(&p));
         let lang = import_lang(source.lang.as_deref(), &settings);
         (
-            target,
             state.queue_handle(),
             state.vault_arc(),
             transcripts_dir,
@@ -1726,11 +1770,14 @@ async fn process_retranscribe(
         .hold(&hold_facts(app))
         .is_some()
     });
-    let (target, queue, vault_arc, lang, translate_config, model_name, parts, glossary, local_only) = {
+    let (local_only, strict_local) = {
         let state = app.state::<AppState>();
-        let local_only = routed_locally(&state, &[&note_rel]);
-        // 严格本地且选了服务端转写时照旧报冲突；只有笔记自己的标记才改走本机引擎。
-        let target = state.batch_asr_target(app, local_only && !state.strict_local())?;
+        (routed_locally(&state, &[&note_rel]), state.strict_local())
+    };
+    // 严格本地且选了服务端转写时照旧报冲突；只有笔记自己的标记才改走本机引擎。
+    let target = load_batch_asr_target(app, local_only && !strict_local, None).await?;
+    let (queue, vault_arc, lang, translate_config, model_name, parts, glossary) = {
+        let state = app.state::<AppState>();
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
         let lang = meeting.as_ref().map_or_else(
@@ -1762,7 +1809,6 @@ async fn process_retranscribe(
             build_retranscribe_parts(vault, &note_rel)?
         };
         (
-            target,
             state.queue_handle(),
             state.vault_arc(),
             lang,
@@ -1770,7 +1816,6 @@ async fn process_retranscribe(
             model_name,
             parts,
             glossary,
-            local_only,
         )
     };
     if parts.is_empty() {
@@ -2258,6 +2303,24 @@ mod tests {
         assert_eq!(import_lang(None, &settings), Some(Lang::from("zh")));
         assert_eq!(import_lang(Some("ja"), &settings), Some(Lang::from("ja")));
         assert_eq!(import_lang(Some("auto"), &settings), None);
+    }
+
+    /// 这个文件选的模型装着就用它；入队后被卸载了就按设置转写并如实标出；没选就跟随设置。
+    #[test]
+    fn a_files_own_model_falls_back_to_the_setting_once_uninstalled() {
+        use super::file_asr_model;
+        let root = tempfile::tempdir().unwrap();
+        let id = crate::model_store::BUNDLED_WHISPER_ID;
+        let weight = crate::model_store::luna_managed_weight_path(root.path(), id);
+        assert_eq!(file_asr_model(root.path(), None), (None, false));
+        assert_eq!(file_asr_model(root.path(), Some(id)), (None, true));
+        std::fs::create_dir_all(weight.parent().unwrap()).unwrap();
+        std::fs::write(&weight, b"w").unwrap();
+        assert_eq!(file_asr_model(root.path(), Some(id)), (Some(weight), false));
+        assert_eq!(
+            file_asr_model(root.path(), Some("no-such-model")),
+            (None, true)
+        );
     }
 
     /// **打开库的两条路径都要回填历史**（PRD-04-062，真机取证 2026-09-07 暴露）。

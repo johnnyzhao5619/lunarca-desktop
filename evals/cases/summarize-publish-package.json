@@ -42,10 +42,24 @@
         "style": ""
       },
       "must_contain": [
-        "same language as the transcript unless the channel notes say otherwise",
+        "same language as the transcript",
+        "unless the channel notes say otherwise",
         "Output only JSON"
       ],
       "why": "语言错位，或回成 Markdown 时 Rust 解析不了"
+    },
+    {
+      "name": "繁简不混排",
+      "vars": {
+        "channel": "YouTube",
+        "limits": "No fixed length limits.",
+        "style": "None."
+      },
+      "must_contain": [
+        "same script and character variant",
+        "never mixing the two"
+      ],
+      "why": "繁体稿子产出的发布素材夹着简体字（或反过来），检测层分不出繁简，只能交给看得见字形的模型保持（同笔记「优化」）"
     }
   ]
 }

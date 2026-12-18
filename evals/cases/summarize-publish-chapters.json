@@ -34,6 +34,15 @@
         "\"chapters\""
       ],
       "why": "回成一段说明或 Markdown 列表时 Rust 解析不了，用户只看到「生成失败」"
+    },
+    {
+      "name": "繁简不混排",
+      "vars": {},
+      "must_contain": [
+        "same script and character variant",
+        "never mixing the two"
+      ],
+      "why": "繁体稿子产出的发布素材夹着简体字（或反过来），检测层分不出繁简，只能交给看得见字形的模型保持（同笔记「优化」）"
     }
   ]
 }

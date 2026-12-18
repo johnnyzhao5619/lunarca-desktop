@@ -46,6 +46,15 @@
     "start": "开始",
     "end": "结束",
     "withEvents": "{{date}}，有日程",
+    "view": "视图",
+    "views": {
+      "day": "日",
+      "week": "周",
+      "month": "月"
+    },
+    "previousWeek": "上一周",
+    "nextWeek": "下一周",
+    "moreEvents": "还有 {{count}} 个",
     "timingHint": "提前与延后时间用于预约录音。请在日程中单独启用。",
     "schedule": "预约录音",
     "arm": "仅启用本次",
@@ -80,11 +89,45 @@
     "recordNow": "开始录音",
     "captureUnavailable": "暂时无法开始。请检查会议设置，或确认是否有录音正在进行。",
     "repeat": "重复",
+    "every": "每",
+    "unit": "单位",
+    "units": {
+      "daily": "天",
+      "weekly": "周",
+      "monthly": "个月"
+    },
+    "everyN": {
+      "daily": "每 {{n}} 天",
+      "weekly": "每 {{n}} 周",
+      "monthly": "每 {{n}} 个月"
+    },
+    "repeatOn": "重复的星期",
+    "monthlyOn": "每月在",
+    "monthlyDay": "{{day}} 日",
+    "monthlyWeekday": "第{{ordinal}}个{{weekday}}",
+    "monthlyLast": "最后一个{{weekday}}",
+    "ordinals": {
+      "1": "一",
+      "2": "二",
+      "3": "三",
+      "4": "四"
+    },
+    "ends": "结束重复",
+    "endOptions": {
+      "never": "永不",
+      "until": "于指定日期",
+      "count": "重复指定次数"
+    },
+    "endDate": "结束日期",
+    "endCount": "次数",
+    "upcoming": "接下来：{{dates}}",
     "repeatOptions": {
       "never": "不重复",
       "daily": "每天",
       "weekdays": "工作日",
-      "weekly": "每周"
+      "weekly": "每周",
+      "monthly": "每月",
+      "custom": "自定义"
     },
     "more": "更多详情",
     "zone": "时区",
@@ -551,6 +594,7 @@
     "useCloudNow": "现在用云端做",
     "prepareLocalModel": "准备本地模型",
     "done": "已完成",
+    "modelFallback": "所选模型已卸载，按设置的模型转写",
     "open": "打开",
     "awaitingReview": "另有 {{count}} 页等你确认",
     "clearDone": "清除已完成",
@@ -2075,6 +2119,8 @@
       "newChannels": "这期发到哪些渠道",
       "newOtherChannels": "其他渠道…",
       "newDate": "计划发布日期（可不填）",
+      "newTemplate": "脚本模板",
+      "newTemplateNone": "不用模板",
       "hint": {
         "idea": "选题写好了。",
         "research": "已经存下引文了。",

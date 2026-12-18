@@ -63,6 +63,7 @@
   "translate_stopped": {
     "generic": "Live translation stopped; transcription and recording continue — the second pass after you stop will fill in the full bilingual text",
     "model_missing": "The translation model isn't available, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
+    "resource_exhausted": "Not enough memory for the translation model, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
     "sign_in_required": "Your session expired, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
     "quota_exhausted": "Cloud translation quota is used up, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
     "account_frozen": "Your account is read-only, so server translation and live translation stopped. Transcription continues and the second pass will fill in the bilingual text",

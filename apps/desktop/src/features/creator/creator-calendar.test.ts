@@ -7,8 +7,8 @@ import {
   isoDay,
   monthWeeks,
   shiftMonth,
-  weekStartsOn,
 } from "./creator-calendar";
+import { weekStartsOn } from "../../lib/format-datetime";
 
 describe("创作日历的格子", () => {
   it("2026 年 10 月从周一排：首行从 9 月 28 日起，补到 11 月 1 日，共五行", () => {

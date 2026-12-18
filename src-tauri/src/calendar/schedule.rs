@@ -1430,7 +1430,7 @@ mod tests {
             zone: "America/Toronto".into(),
             title: "test".into(),
             all_day: false,
-            repeat: Repeat::Never,
+            repeat: None,
             notes: String::new(),
             meeting_url: String::new(),
             reminder_minutes: None,

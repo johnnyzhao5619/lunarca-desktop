@@ -9,8 +9,8 @@ body,
 
 /* ─── 全局滚动条统一样式（TDD-15：尺寸走 Token，禁 inline） ────────── */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
 }
 ::-webkit-scrollbar-track {
   background: transparent;

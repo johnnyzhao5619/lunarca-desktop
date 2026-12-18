@@ -103,6 +103,15 @@ pub fn engine_entry_profile_key(entry_id: &str) -> Option<&'static str> {
     }
 }
 
+/// 这个引擎条目能不能当默认嵌入模型：映射得到 profile、且通过了分块基准（可进生产索引）。
+/// 应用的分配就绪判定与 `luna model set-default` 同一道。
+#[must_use]
+pub fn production_embedding_entry(entry_id: &str) -> bool {
+    engine_entry_profile_key(entry_id)
+        .and_then(embedding_profile)
+        .is_some_and(|profile| profile.chunk_policy.is_some())
+}
+
 #[must_use]
 pub fn profile_texts(
     profile: EmbeddingProfile,

@@ -45,6 +45,7 @@ function task(id: string, status: ProcStatus, label = `note-${id}`): ProcTaskDto
     held: null,
     restored: false,
     notify_in_background: null,
+    asr_model_fallback: false,
   };
 }
 
@@ -106,6 +107,17 @@ describe("处理队列面板（三段）", () => {
     );
     expect(labels.some((label) => label.includes("会再次计费"))).toBe(true);
     expect(labels.filter((label) => label.includes("会再次计费"))).toHaveLength(1);
+  });
+
+  it("导入选的模型已被卸载、改按设置转写：完成项如实标出（PRD-05-003）", () => {
+    const { container } = mount([{ ...task("1", done), asr_model_fallback: true }, task("2", done)]);
+    const [fellBack, plain] = Array.from(container.querySelectorAll("li"));
+    // 说明另起一行：与文件名同一行时，文件名被挤没、「打开」被推出面板。
+    const note = within(fellBack!).getByText(workspace.processing.modelFallback);
+    expect(note.closest(".luna-proc-queue__item-row")).toBeNull();
+    expect(within(fellBack!).getByText(workspace.processing.done)).toBeTruthy();
+    expect(within(plain!).queryByText(workspace.processing.modelFallback)).toBeNull();
+    expect(within(plain!).getByText(workspace.processing.done)).toBeTruthy();
   });
 
   it("等云端额度的排队项写明在等什么，并给出准备本地模型；普通排队项没有（PRD-04-055）", () => {

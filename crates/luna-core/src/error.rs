@@ -461,7 +461,7 @@ impl JobError {
                 FailoverDisposition::Stop
             };
         }
-        // 装着的模型因内存放不下没进引擎时，引擎答的是「没有这个模型」。
+        // 本机没装这个模型，或装着但内存放不下。
         let refused = matches!(
             self,
             Self::ModelMissing { .. } | Self::ResourceExhausted { .. }
@@ -563,6 +563,9 @@ impl JobError {
             | Self::QuotaExhausted { .. }
             | Self::CapabilityNotAllowed { .. }
             | Self::StrictLocalBlocked { .. } => true,
+            // 本机内存放不下这个模型：每次请求前已经重新判过一次（ADR-143 ④），下一句紧接着来，
+            // 内存还是那么多；逐句等它腾出来就是逐句静默失败。
+            Self::ResourceExhausted { .. } => true,
             // 账户被冻结：是账户状态，换下一句还是同一个账户（与额度用尽同一判据）。
             Self::AccountFrozen { .. } => true,
             // 本月预付上限：账户上的一个数，换下一句还是同一个上限（与额度用尽同一判据）。
@@ -587,8 +590,6 @@ impl JobError {
             // 一次产出了正文）。判成结构性会让一整批转译在第一句空掉时整个中止，而那批
             // 里剩下的句子本来多半能出结果。
             Self::EmptyAfterThinking { .. } => false,
-            // 本机资源不够是**随负载起落**的（别的任务跑完就腾出来了），不是结构性的。
-            Self::ResourceExhausted { .. } => false,
             // 会话额度被上一场没收干净的会话占着——它会随那场会话结束而恢复，
             // 且已有 `AdmissionDelayed` 这条专门的可见信号（ADR-078 ③）。
             Self::LocalSessionBusy { .. } => false,
@@ -940,6 +941,9 @@ mod tests {
                 model: ModelId::from("m"),
                 hint: "装一个".into(),
             },
+            JobError::ResourceExhausted {
+                detail: "内存".into(),
+            },
             JobError::PermissionDenied {
                 kind: PermissionKind::Microphone,
             },
@@ -1009,9 +1013,6 @@ mod tests {
                 provider: ProviderId::from("p"),
                 code: None,
                 message: "boom".into(),
-            },
-            JobError::ResourceExhausted {
-                detail: "显存".into(),
             },
             JobError::LocalSessionBusy { waited_ms: 1_000 },
             JobError::AlreadyProcessed {

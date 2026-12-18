@@ -1,90 +1,17 @@
 //! 工件下载接缝（TDD-14 §3.2 ②）：模型安装的「取字节到本地文件」层。
 //!
-//! OSS 默认实现 [`DirectArtifactFetcher`] 即现行直连路径（直连 URL + 断点续传 +
-//! sha256 终验），**原样搬移**自 `install_luna_managed_model` 的下载/校验段——真实
-//! 消费者，非占位。官方构建（商业仓 `luna-cloud`）以同一契约实现制品面路径
-//! （digest → 有时效镜像集 → 断点续传 → 本地 sha256 终验，TDD-14 §3.1）；目录客户端
-//! 状态机的类型与实现归 `luna-cloud`，公开仓不留空壳。
+//! 接缝、直连实现 [`DirectArtifactFetcher`]（直连 URL + 断点续传 + sha256 终验）与安装编排都
+//! 定义在 `luna-model-fetch`（`luna model download` 走同一条，PRD-08-002），本模块重导出。
+//! 制品面路径（digest → 有时效镜像集 → 断点续传 → 本地 sha256 终验，TDD-14 §3.1）由
+//! `cloud_artifact` 以同一契约实现。
 //!
-//! 接缝刻意只覆盖「字节从哪来」：临时目录布局、归档提取、manifest 落盘与最终改名等
-//! 安装编排仍在调用侧（`ipc::install_luna_managed_model`）——本层回调只交付「累计已下载
-//! 字节」这一个事实，把它翻译成阶段并广播到前端是编排侧
-//! [`crate::model_store::ModelInstallProgressSink`] 的职责。
+//! 接缝刻意只覆盖「字节从哪来」：临时目录布局、归档提取、manifest 落盘与最终改名在
+//! 安装编排里——本层回调只交付「累计已下载字节」这一个事实，把它翻译成阶段并广播到前端是
+//! [`crate::model_store::ModelInstallProgressSink`] 实现的职责。
 
-use std::path::Path;
-
-/// 一次工件下载请求。
-pub struct ArtifactRequest<'a> {
-    /// 按顺序尝试的下载地址（目录条目的来源，ADR-144 ①）；至少一个。
-    pub urls: &'a [String],
-    /// 本地落点（`.part` 暂存文件）：已存在的部分字节按实现的断点语义续传；
-    /// 成功返回时该文件字节完整且已通过 sha256 终验。
-    pub dest: &'a Path,
-    /// 期望字节数（直连实现据此判定续传起点与完整性）。
-    pub expected_size_bytes: u64,
-    /// 期望 sha256（小写十六进制）。本地终验以此为准——镜像 URL 可换、工件身份不变
-    /// （TDD-14 §3.1 制品面不变量）。
-    pub expected_sha256: &'a str,
-}
-
-/// 下载进度回调：参数 = 累计已下载字节（续传时含既有起点）。调用节奏与既有直连路径
-/// 一致：开始时一次 + 每个 chunk 一次；事件构造/节流归调用侧。
-pub type ArtifactProgress<'a> = dyn Fn(u64) + Send + Sync + 'a;
-
-/// 「取字节到本地文件」抽象（TDD-14 §3.2 ②）。
-#[async_trait::async_trait]
-pub trait ArtifactFetcher: Send + Sync {
-    /// 把 `request.urls` 指向的字节取到 `request.dest`，完成大小与 sha256 终验。
-    ///
-    /// # Errors
-    /// 网络失败 / IO 失败 / 大小不符 / 摘要不符时返回稳定错误码字符串
-    /// （`MODEL_DOWNLOAD_FAILED` / `MODEL_INSTALL_FAILED` / `MODEL_CHECKSUM_FAILED`），
-    /// 与既有直连路径完全一致。
-    async fn fetch(
-        &self,
-        request: ArtifactRequest<'_>,
-        on_progress: &ArtifactProgress<'_>,
-    ) -> Result<(), String>;
-}
-
-/// 直连实现（OSS 默认）：按目录来源顺序取（`luna-model-fetch`：断点续传、流式 sha256、
-/// 跳转白名单、限流退避），错误码与此前一致。
-pub struct DirectArtifactFetcher;
-
-/// `luna-model-fetch` 的失败分类 → 模型安装的稳定错误码（前端据此出文案）。
-pub(crate) fn fetch_error_code(error: luna_model_fetch::FetchError) -> String {
-    use luna_model_fetch::FetchError;
-    match error {
-        FetchError::Download { detail } => format!("MODEL_DOWNLOAD_FAILED: {detail}"),
-        FetchError::Install { detail } => format!("MODEL_INSTALL_FAILED: {detail}"),
-        FetchError::SizeMismatch { expected, actual } => {
-            format!("MODEL_CHECKSUM_FAILED: 下载大小不匹配，期望 {expected}，实际 {actual}")
-        }
-        FetchError::ChecksumMismatch => "MODEL_CHECKSUM_FAILED: sha256 校验失败".to_owned(),
-    }
-}
-
-#[async_trait::async_trait]
-impl ArtifactFetcher for DirectArtifactFetcher {
-    async fn fetch(
-        &self,
-        request: ArtifactRequest<'_>,
-        on_progress: &ArtifactProgress<'_>,
-    ) -> Result<(), String> {
-        let client = luna_model_fetch::catalog_client()
-            .map_err(|e| format!("MODEL_DOWNLOAD_FAILED: {e}"))?;
-        luna_model_fetch::download(
-            &client,
-            request.urls,
-            request.dest,
-            request.expected_size_bytes,
-            request.expected_sha256,
-            on_progress,
-        )
-        .await
-        .map_err(fetch_error_code)
-    }
-}
+pub use luna_model_fetch::install::{
+    fetch_error_code, ArtifactFetcher, ArtifactProgress, ArtifactRequest, DirectArtifactFetcher,
+};
 
 #[cfg(test)]
 mod tests {

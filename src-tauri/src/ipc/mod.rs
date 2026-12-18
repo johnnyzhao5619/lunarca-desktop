@@ -34,8 +34,7 @@ use std::sync::{Arc, Mutex};
 use crate::arbiter::{MicArbiter, MicHolder};
 use crate::media_server::{resolve_note_relative_asset, MediaServer};
 use crate::model_store::{
-    luna_managed_weight_path, remote_model_spec, spec_weight_path, weight_manifest_path,
-    ModelEntryDto, ModelStore, StorageInfoDto,
+    luna_managed_weight_path, remote_model_spec, ModelEntryDto, ModelStore, StorageInfoDto,
 };
 use crate::notifications::{NotificationCenter, NotificationEvent, NotificationEventDto};
 use crate::popup::{PopupBlurState, PopupSession};
@@ -2666,6 +2665,8 @@ pub struct AppState {
     /// 随包 `llama-server` 路由器的监管器（ADR-143）。持有即可：何时启动由模型管理决定，
     /// 退出时 `lib.rs` 的 `RunEvent::Exit` 走 SIGTERM 收掉它（不留孤儿、不在诊断报告里留崩溃）。
     local_engine: luna_engine::llama::LlamaServerSupervisor,
+    /// 应用句柄，启动编排时写入：Provider 的请求要用一个因内存没收的模型时，凭它重新编排。
+    local_engine_app: Arc<std::sync::OnceLock<tauri::AppHandle>>,
     /// 最近一次引擎编排的结论（加载了哪些、因内存没加载哪些），同时充当编排的串行锁：
     /// 安装 / 删除 / 启动可能同时触发编排，两次编排交错会让 preset 与结论对不上。
     local_engine_plan: tokio::sync::Mutex<crate::local_engine::EnginePlan>,
@@ -3278,9 +3279,15 @@ impl AppState {
     /// Provider 侧的引擎地址事实源（每次请求现问监管器）。
     #[must_use]
     pub(crate) fn local_engine_source(&self) -> Arc<dyn luna_provider::LocalEngineSource> {
-        Arc::new(crate::local_engine::SupervisorSource(
-            self.local_engine.clone(),
-        ))
+        Arc::new(crate::local_engine::SupervisorSource {
+            supervisor: self.local_engine.clone(),
+            app: Arc::clone(&self.local_engine_app),
+        })
+    }
+
+    /// 记下应用句柄（启动时一次）。
+    pub(crate) fn attach_local_engine_app(&self, app: tauri::AppHandle) {
+        let _ = self.local_engine_app.set(app);
     }
 
     /// 工件下载接缝句柄（`Arc` 克隆，TDD-14 §3.2 ②）：模型安装经它取字节到本地文件。
@@ -3363,6 +3370,20 @@ impl AppState {
     #[must_use]
     pub(crate) fn tts_controller(&self) -> &crate::tts::TtsController {
         &self.tts
+    }
+
+    /// 这件任务此刻会先交给谁（与队列里的 `Router` 同一份注册表、同一刻的选路依据）；无候选为 `None`。
+    #[cfg(feature = "voice-clone")]
+    #[must_use]
+    pub(crate) fn first_candidate(
+        &self,
+        job: &luna_core::Job,
+    ) -> Option<Arc<dyn luna_core::AIProvider>> {
+        let router = luna_provider::Router::new(Arc::clone(&self.provider_registry));
+        let policy = self.queue.compute_policy().get();
+        router.policy_handle().update(|p| *p = policy);
+        let first = router.resolve(job).ok()?.into_iter().next()?;
+        self.provider_registry.get(&first)
     }
 
     #[must_use]
@@ -3679,58 +3700,17 @@ impl AppState {
     }
 }
 
-/// 模型分配槽的稳定字符串。键与继承关系只在此处定义，所有 Provider/IPC/设置投影共用。
-const MODEL_ASSIGNMENT_SLOTS: &[(&str, &str, Option<&str>, &str)] = &[
-    ("default_llm", "ai.assignment.default_llm", None, "chat"),
-    // 「翻译与实时档」：全部翻译都落这里（D3），故要的是翻译能力——专用翻译模型（Hy-MT2）
-    // 只声明 translate，通用对话模型四种都声明。
-    (
-        "realtime_llm",
-        "ai.assignment.realtime_llm",
-        Some("default_llm"),
-        "translate",
-    ),
-    (
-        "realtime_asr",
-        "ai.assignment.realtime_asr",
-        None,
-        "transcribe",
-    ),
-    (
-        "batch_asr",
-        "ai.assignment.batch_asr",
-        Some("realtime_asr"),
-        "transcribe",
-    ),
-    (
-        "default_embedding",
-        "ai.assignment.default_embedding",
-        None,
-        "embed",
-    ),
-];
-
-const DEVICE_POLICY_ASR: &str = crate::model_store::BUNDLED_WHISPER_ID;
-/// 唯一通过分块基准、可进生产索引的本机嵌入模型（`ipc::embed` 的 profile 表）。
-///
-/// 它**没有**对话槽那样的「退到已装的另一个」——生产可用的本机嵌入模型当前只有这一个，
-/// 换一个就是换一个向量空间（`resolve_embedding_identity`：身份变即全库重建）。所以嵌入
-/// 这一档拿不到时唯一诚实的答案是「去装 bge-m3」，而不是随手换一个能返回向量的模型。
-const DEVICE_POLICY_EMBED: &str = crate::model_store::RECOMMENDED_EMBED;
+/// 模型分配槽、设备策略档与解析在 `luna-model-catalog`（应用与 `luna` CLI 同一份，PRD-08-002）。
+#[cfg(test)]
+use luna_model_catalog::assignment::DEVICE_POLICY_ASR;
+use luna_model_catalog::assignment::{DEVICE_POLICY_EMBED, SLOTS as MODEL_ASSIGNMENT_SLOTS};
 
 fn assignment_meta(slot: &str) -> Option<(&'static str, Option<&'static str>, &'static str)> {
-    MODEL_ASSIGNMENT_SLOTS
-        .iter()
-        .find(|(candidate, ..)| *candidate == slot)
-        .map(|(_, key, inherits, capability)| (*key, *inherits, *capability))
+    luna_model_catalog::assignment::slot_meta(slot)
 }
 
 fn configured_assignment(settings: &Settings, slot: &str) -> Option<String> {
-    let (key, _, _) = assignment_meta(slot)?;
-    settings
-        .get_str(key)
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+    luna_model_catalog::assignment::configured(&|key| settings.get_str(key), slot)
 }
 
 /// 用户没有显式选过时，这个槽位默认落在哪。
@@ -3746,25 +3726,18 @@ fn configured_assignment(settings: &Settings, slot: &str) -> Option<String> {
 /// 连服务端可能只为了对话或同步，而麦克风与会议录音是另一个量级的东西。
 /// 没有那次同意时，默认仍是随包的本机兜底模型。
 /// 对话档**按已装清单挑**（ADR-059/072）：`installed = None` 表示「还没问到过引擎」，
-/// 那时使用推荐目录中的最小档；`Some` 时由 [`crate::model_store::device_policy_llm`] 裁决，
+/// 那时使用推荐目录中的最小档；`Some` 时由 [`luna_model_catalog::assignment::device_policy_llm`] 裁决，
 /// 一台没有任何可用本机对话模型的机器如实得到 `None`（「未配置」是诚实的）。
 fn device_policy_target(
     settings: &Settings,
     installed: &[crate::local_engine::EngineModelRef],
     slot: &str,
 ) -> Option<String> {
-    let transcribe_on_server = server_transcription_allowed(settings);
-    match slot {
-        "default_llm" => {
-            crate::model_store::device_policy_llm(crate::hardware::probe_tier(), installed)
-        }
-        // 「翻译与实时档」：装了专用翻译模型才有自己的设备策略，否则继承默认档（见调用处）。
-        "realtime_llm" => crate::model_store::device_policy_translation(installed),
-        "realtime_asr" if transcribe_on_server => Some(REMOTE_ASR_TARGET.to_owned()),
-        "realtime_asr" => Some(DEVICE_POLICY_ASR.to_owned()),
-        "default_embedding" => Some(DEVICE_POLICY_EMBED.to_owned()),
-        _ => None,
-    }
+    luna_model_catalog::assignment::device_policy_target(
+        installed,
+        server_transcription_allowed(settings),
+        slot,
+    )
 }
 
 /// 解析**不受本机已装清单影响**的槽位（转写两档 + 嵌入）。
@@ -3790,19 +3763,12 @@ pub(crate) fn effective_assignment_target_with(
     installed: &[crate::local_engine::EngineModelRef],
     slot: &str,
 ) -> Option<String> {
-    if let Some(target) = configured_assignment(settings, slot) {
-        return Some(target);
-    }
-    // 「翻译与实时档」的设备策略先于继承：装了专用翻译模型就用它（ADR-145 推荐槽位）。
-    if slot == "realtime_llm" {
-        if let Some(target) = device_policy_target(settings, installed, slot) {
-            return Some(target);
-        }
-    }
-    if let Some((_, Some(parent), _)) = assignment_meta(slot) {
-        return effective_assignment_target_with(settings, installed, parent);
-    }
-    device_policy_target(settings, installed, slot)
+    luna_model_catalog::assignment::effective_target(
+        &|key| settings.get_str(key),
+        installed,
+        server_transcription_allowed(settings),
+        slot,
+    )
 }
 
 /// 这条继承链上（本槽或任一祖先）是否存在显式选择。
@@ -3811,12 +3777,7 @@ pub(crate) fn effective_assignment_target_with(
 /// 默认 LLM 显式指向本机时，实时任务继承的是那个本机模型——只看槽位自身的空值就会把它
 /// 标成「服务端托管」，屏幕与字节去向相反。
 pub(crate) fn assignment_chain_configured(settings: &Settings, slot: &str) -> bool {
-    if configured_assignment(settings, slot).is_some() {
-        return true;
-    }
-    assignment_meta(slot)
-        .and_then(|(_, parent, _)| parent)
-        .is_some_and(|parent| assignment_chain_configured(settings, parent))
+    luna_model_catalog::assignment::chain_configured(&|key| settings.get_str(key), slot)
 }
 
 /// 本机对话目标：随包推理引擎里的一个对话条目 id（= preset 节名，ADR-143）。
@@ -4040,16 +4001,23 @@ pub(crate) fn whisper_model_path_for_assignment(
     root: &Path,
     slot: &str,
 ) -> Option<PathBuf> {
-    effective_assignment_target(settings, slot).and_then(|target| {
-        let weight = if target == crate::model_store::BUNDLED_WHISPER_ID {
-            luna_managed_weight_path(root, crate::model_store::BUNDLED_WHISPER_ID)
-        } else if let Some(spec) = remote_model_spec(&target) {
-            crate::model_store::spec_weight_path(root, spec)
-        } else {
+    effective_assignment_target(settings, slot)
+        .and_then(|target| whisper_weight_path(root, &target))
+}
+
+/// 本机转写模型 id → 权重路径；没装（文件不在）为 `None`。
+pub(crate) fn whisper_weight_path(root: &Path, target: &str) -> Option<PathBuf> {
+    let weight = if target == crate::model_store::BUNDLED_WHISPER_ID {
+        luna_managed_weight_path(root, crate::model_store::BUNDLED_WHISPER_ID)
+    } else {
+        let spec = remote_model_spec(target)?;
+        // 别的任务（对话、嵌入、说话人）的权重不能喂给 whisper。
+        if spec.task != luna_model_catalog::Task::Asr {
             return None;
-        };
-        weight.is_file().then_some(weight)
-    })
+        }
+        crate::model_store::spec_weight_path(root, spec)
+    };
+    weight.is_file().then_some(weight)
 }
 
 /// 显式配置的 Vault 根：`LUNA_VAULT_ROOT`（非空）优先，否则 Device 级启动指针 `storage.vault_root`。
@@ -4494,8 +4462,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::schedule::calendar_automation,
             crate::calendar::schedule::countdown::calendar_skip_countdown,
             crate::calendar::calendar_edit,
+            crate::calendar::calendar_move,
             crate::calendar::calendar_save_meeting,
             crate::calendar::calendar_preview_preset,
+            crate::calendar::calendar_repeat_preview,
             crate::calendar::calendar_open,
             crate::calendar::calendar_window_date,
             app_install_plan,

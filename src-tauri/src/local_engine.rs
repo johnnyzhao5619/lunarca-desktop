@@ -1,13 +1,15 @@
 //! 随包推理引擎的编排（ADR-143）：已装 GGUF → 启动前内存预检 → preset → 启动 / 停止路由器。
 //!
 //! 监管（拉起、探活、重启、熔断）在 `luna_engine::llama`；这里只回答「该不该跑、跑哪些、
-//! 每个给多大上下文」。三个时机调用 [`reconcile`]：应用启动、GGUF 条目装完、GGUF 条目删掉。
+//! 每个给多大上下文」。三个时机调用 [`reconcile`]：应用启动、GGUF 条目装完、GGUF 条目删掉；
+//! 请求要用的模型上次因内存没收进来时，[`admit`] 再判一次。
 //!
 //! 内存预检是硬要求（P0-7：Metal 超额会让整机看门狗 panic，监管器根本来不及介入）：
 //! 放不下的模型**不进 preset**，并如实报给界面，而不是让引擎去硬加载。
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use luna_engine::llama::budget::{
     margin_mib, plan, Estimator, FitParamsEstimator, FitRequest, FitVerdict,
@@ -16,7 +18,7 @@ use luna_engine::llama::{render_preset, runtime, KvType, LaunchSpec, ModelRole, 
 use luna_model_catalog::GgufRole;
 use tauri::Manager as _;
 
-use crate::model_store::{DeviceTier, ModelEntry};
+use crate::model_store::DeviceTier;
 
 /// 档位决定的路由器参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,104 +90,39 @@ pub(crate) struct EnginePlan {
     pub refused: Vec<Refusal>,
 }
 
-/// 引擎里一个已装模型的身份（Provider 装配据此把裸 id 目标认成「随包引擎条目」）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EngineModelRef {
-    /// 目录条目 / 导入条目 id，也是 preset 节名与请求里的 `model`。
-    pub id: String,
-    pub kind: EngineModelKind,
-    /// 权重 sha256（安装 / 导入时记下的那个）。嵌入索引身份的 `runtime_digest` 取它：
-    /// 换了权重（更新、换量化）就是换了向量空间。
-    pub digest: Option<String>,
-    /// 专用翻译模型（目录声明，Hy-MT2）：只进「翻译与实时档」，不当对话模型。
-    pub translation_only: bool,
-    /// 权重文件字节数（设备策略「挑最小的」用；读不到为 0，排在最前不冒充小——见调用处）。
-    pub size_bytes: u64,
-}
-
-/// 引擎条目的用途。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EngineModelKind {
-    Chat,
-    Embed,
-}
-
-impl EngineCandidate {
-    fn model_ref(&self) -> EngineModelRef {
-        EngineModelRef {
-            id: self.id.clone(),
-            kind: match self.role {
-                GgufRole::Chat { .. } => EngineModelKind::Chat,
-                GgufRole::Embed { .. } => EngineModelKind::Embed,
-            },
-            digest: self.digest.clone(),
-            translation_only: self.translation_only,
-            size_bytes: std::fs::metadata(&self.path).map_or(0, |m| m.len()),
-        }
-    }
-}
+/// 已装引擎模型的身份与候选、以及扫描本身在 `luna-model-catalog` / `luna-model-fetch`
+/// （应用与 `luna` CLI 同一份，PRD-08-002）。
+pub(crate) use luna_model_catalog::assignment::{EngineModelKind, EngineModelRef};
+pub(crate) use luna_model_fetch::layout::EngineCandidate;
 
 /// Provider 侧的「引擎现在在哪」（`luna_provider::LocalEngineSource`）：每次请求现问监管器。
-pub(crate) struct SupervisorSource(pub luna_engine::llama::LlamaServerSupervisor);
+pub(crate) struct SupervisorSource {
+    pub supervisor: luna_engine::llama::LlamaServerSupervisor,
+    /// 应用句柄（启动时由 [`spawn_startup`] 写入）；重新收模型要用它。
+    pub app: Arc<OnceLock<tauri::AppHandle>>,
+}
 
+#[async_trait::async_trait]
 impl luna_provider::LocalEngineSource for SupervisorSource {
     fn endpoint(&self) -> Option<luna_provider::LocalEngineEndpoint> {
-        self.0
+        self.supervisor
             .endpoint()
             .map(|(base_url, api_key)| luna_provider::LocalEngineEndpoint { base_url, api_key })
     }
 
-    fn hold(&self) -> Option<Box<dyn Send + Sync>> {
-        Some(Box::new(self.0.hold()))
-    }
-}
-
-/// 一个可进引擎的已装模型：目录条目与导入条目（ADR-144 ③）都转成它。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EngineCandidate {
-    pub id: String,
-    pub name: String,
-    pub role: GgufRole,
-    /// 愿意给的最大上下文（目录条目取目录声明；导入条目取训练上下文与角色上限的较小者）。
-    pub max_context: u32,
-    pub path: PathBuf,
-    /// 权重 sha256（manifest 里记的）。
-    pub digest: Option<String>,
-    /// 目录声明的专用翻译模型。
-    pub translation_only: bool,
-}
-
-impl EngineCandidate {
-    fn from_entry(entry: &ModelEntry, path: PathBuf) -> Option<Self> {
-        let gguf = entry.gguf.as_ref()?;
-        Some(Self {
-            id: entry.id.clone(),
-            name: entry.name.clone(),
-            role: gguf.role,
-            max_context: gguf.max_context,
-            path,
-            digest: None,
-            translation_only: gguf.translation_only,
-        })
-    }
-
-    fn from_imported(manifest: &crate::model_import::ImportedManifest, path: PathBuf) -> Self {
-        let role = manifest.gguf_role();
-        let cap: u32 = match role {
-            GgufRole::Chat { .. } => 16_384,
-            GgufRole::Embed { .. } => 8192,
+    async fn admit(&self, model: &str) -> bool {
+        let Some(app) = self.app.get().cloned() else {
+            return true;
         };
-        Self {
-            id: manifest.id.clone(),
-            name: manifest.name.clone(),
-            role,
-            max_context: u32::try_from(manifest.context_length)
-                .unwrap_or(u32::MAX)
-                .min(cap),
-            path,
-            digest: Some(manifest.sha256.clone()),
-            translation_only: false,
-        }
+        let model = model.to_owned();
+        // 独立任务：请求中途被取消时，编排不能停在「引擎已停、结论还没写」的半路。
+        tauri::async_runtime::spawn(async move { admit(&app, &model).await })
+            .await
+            .unwrap_or(true)
+    }
+
+    fn hold(&self) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(self.supervisor.hold()))
     }
 }
 
@@ -322,41 +259,75 @@ fn model_alias(cmd: &[std::ffi::OsString]) -> Option<&str> {
     cmd.get(at + 1)?.to_str()
 }
 
-/// 已装、可进引擎的模型：按**磁盘上实际装了什么**查——目录条目（模型根下每个带 `weights.gguf`
-/// 的目录按 id 查目录）加导入条目。不从可下载列表出发，否则远程目录撤下一条时，已装的模型会从
-/// 引擎里消失（ADR-145 ⑤）。按 id 排序，编排结论稳定。
+/// 已装、可进引擎的模型（[`luna_model_fetch::layout::installed_engine_candidates`]）。
 fn installed_candidates(models_root: &std::path::Path) -> Vec<EngineCandidate> {
-    let Ok(dirs) = std::fs::read_dir(models_root) else {
-        return Vec::new();
-    };
-    let mut found: Vec<EngineCandidate> = dirs
-        .flatten()
-        .filter_map(|dir| {
-            let id = dir.file_name().to_string_lossy().into_owned();
-            let entry = crate::model_store::remote_model_spec(&id).filter(|e| e.gguf.is_some())?;
-            let path = crate::model_store::spec_weight_path(models_root, entry);
-            path.is_file()
-                .then(|| EngineCandidate::from_entry(entry, path))
-                .flatten()
-                .map(|candidate| EngineCandidate {
-                    digest: crate::model_store::installed_sha256(models_root, entry),
-                    ..candidate
-                })
-        })
-        .collect();
-    if crate::model_store::engine_build().is_some() {
-        found.extend(crate::model_import::imported(models_root).iter().map(|m| {
-            EngineCandidate::from_imported(m, crate::model_import::weights_path(models_root, &m.id))
-        }));
-    }
-    found.sort_by(|a, b| a.id.cmp(&b.id));
-    found
+    luna_model_fetch::layout::installed_engine_candidates(
+        models_root,
+        crate::model_store::engine_build(),
+    )
 }
 
 /// 按当前已装模型与内存状况，让引擎处于该处的状态（幂等）：没有可跑的模型就停；
 /// 有就按预检结论生成 preset 启动；参数与在跑的一致则不动（重启会丢掉已加载的模型）。
 /// `force_restart`：权重文件换了而 preset 文本没变（模型更新）时，必须重启才会加载新权重。
 pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
+    run_plan(app, force_restart, None).await;
+}
+
+/// 引擎重启后等它就绪的上限；过了就放行，由请求自己如实报「连不上」。
+const READMIT_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 请求要用的模型引擎收不收。没被拒过就是收；上次因内存没收的，内存看着够了就重新编排一次，
+/// 收进来了等引擎就绪再放行。
+async fn admit(app: &tauri::AppHandle, model: &str) -> bool {
+    let state = app.state::<crate::ipc::AppState>();
+    let plan = state.local_engine_plan().lock().await.clone();
+    if !plan.refused.iter().any(|r| r.id == model) {
+        return true;
+    }
+    let (total_mib, available) = tauri::async_runtime::spawn_blocking(memory_now)
+        .await
+        .unwrap_or_default();
+    if !may_fit_now(&plan, model, available, margin_mib(total_mib)) {
+        return false;
+    }
+    run_plan(app, false, Some(model)).await;
+    if state
+        .local_engine_plan()
+        .lock()
+        .await
+        .refused
+        .iter()
+        .any(|r| r.id == model)
+    {
+        return false;
+    }
+    let mut status = state.local_engine().subscribe();
+    let settled = status.wait_for(|s| {
+        matches!(
+            s.state,
+            luna_engine::llama::EngineState::Ready { .. }
+                | luna_engine::llama::EngineState::Tripped
+        )
+    });
+    let _ = tokio::time::timeout(READMIT_READY_TIMEOUT, settled).await;
+    true
+}
+
+/// 上次没收的模型此刻**可能**放得下（每次请求都问，故先算这个便宜的上界，再去跑估算工具）：
+/// 已收的模型可能正常驻着，按全部在驻加回。需求估不出来的不再试。
+fn may_fit_now(plan: &EnginePlan, model: &str, available_mib: u64, margin: u64) -> bool {
+    let admitted: u64 = plan.models.iter().map(|m| m.need_mib).sum();
+    plan.refused
+        .iter()
+        .find(|r| r.id == model)
+        .and_then(|r| r.need_mib)
+        .is_some_and(|need| need.saturating_add(margin) <= available_mib.saturating_add(admitted))
+}
+
+/// [`reconcile`] 的本体。`only_if_admits`：只为收进这个模型而跑——收不进来，或有别的请求在途
+/// （重启会打断它），就什么都不动。
+async fn run_plan(app: &tauri::AppHandle, force_restart: bool, only_if_admits: Option<&str>) {
     let state = app.state::<crate::ipc::AppState>();
     let mut plan_slot = state.local_engine_plan().lock().await;
     let supervisor = state.local_engine().clone();
@@ -395,10 +366,7 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
             let full_batch = matches!(c.role, GgufRole::Embed { encoder: true, .. });
             estimator = estimator.with_model(c.id.clone(), c.path.clone(), full_batch);
         }
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        let total_mib = sys.total_memory() / (1024 * 1024);
-        let available = available_mib(total_mib, sys.available_memory() / (1024 * 1024));
+        let (total_mib, available) = memory_now();
         let resident = resident_models(&pid_path, &server_bin);
         plan_engine(
             &installed, tier, available, total_mib, &previous, &resident, &estimator,
@@ -407,6 +375,11 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
     .await
     .unwrap_or_default();
 
+    if only_if_admits
+        .is_some_and(|id| supervisor.busy() || !computed.models.iter().any(|m| m.id == id))
+    {
+        return;
+    }
     if computed.models.is_empty() {
         supervisor.stop().await;
     } else {
@@ -450,6 +423,22 @@ pub(crate) async fn reconcile(app: &tauri::AppHandle, force_restart: bool) {
     tauri::async_runtime::spawn(async move {
         crate::ipc::refresh_chat_context_window(&app).await;
     });
+}
+
+/// 这个本机文本模型被请求时还要多占多少内存（MiB）：在当前编排里、路由器里还没加载时为编排记下的
+/// 估算；已加载（那份内存已经占着）或不在编排里（路由器不会装它）为 `None`。问不到路由器时按没加载算。
+#[cfg(feature = "voice-clone")]
+pub(crate) async fn pending_load_mib(state: &crate::ipc::AppState, model_id: &str) -> Option<u64> {
+    let models = state.local_engine_plan().lock().await.models.clone();
+    let loaded = state.local_engine().loaded_models().await;
+    pending_need(&models, &loaded, model_id)
+}
+
+/// [`pending_load_mib`] 的判定：在编排里且还没加载时为编排记下的需求。
+#[cfg(feature = "voice-clone")]
+fn pending_need(models: &[PlannedModel], loaded: &[String], model_id: &str) -> Option<u64> {
+    let need = models.iter().find(|m| m.id == model_id)?.need_mib;
+    (!loaded.iter().any(|id| id == model_id)).then_some(need)
 }
 
 /// 编排前后哪些模型被拒掉、被卸下：每个变化一行，只含模型 id、结果码与原因码（TDD-12）。
@@ -500,13 +489,21 @@ fn available_mib(total_mib: u64, sysinfo_available_mib: u64) -> u64 {
         .unwrap_or(sysinfo_available_mib)
 }
 
-/// 此刻还能用多少内存（MiB，口径同本机文本模型的准入）：本机语音合成的准入也用它。
-#[cfg(feature = "voice-clone")]
-pub(crate) fn free_mib_now() -> u64 {
+/// 此刻的 `(物理内存, 还能用多少)`（MiB）。
+fn memory_now() -> (u64, u64) {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     let total_mib = sys.total_memory() / (1024 * 1024);
-    available_mib(total_mib, sys.available_memory() / (1024 * 1024))
+    (
+        total_mib,
+        available_mib(total_mib, sys.available_memory() / (1024 * 1024)),
+    )
+}
+
+/// 此刻还能用多少内存（MiB，口径同本机文本模型的准入）：本机语音合成的准入也用它。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn free_mib_now() -> u64 {
+    memory_now().1
 }
 
 fn level_to_mib(percent: u64, total_mib: u64) -> u64 {
@@ -530,6 +527,8 @@ fn memorystatus_level() -> Option<u64> {
 /// 启动：首轮编排 → 记「引擎就绪」里程碑 → 通知设置状态（「本机文本模型就绪」的答案
 /// 随已装清单而定，PRD-14-063）→ 核查默认对话模型。
 pub(crate) fn spawn_startup(app: &tauri::AppHandle) {
+    app.state::<crate::ipc::AppState>()
+        .attach_local_engine_app(app.clone());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         reconcile(&app, false).await;
@@ -582,6 +581,7 @@ pub(crate) fn kv_label(kv: KvType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn planned(id: &str) -> PlannedModel {
         PlannedModel {
@@ -597,6 +597,22 @@ mod tests {
             degraded: false,
             need_mib: 0,
         }
+    }
+
+    #[cfg(feature = "voice-clone")]
+    #[test]
+    fn pending_need_counts_only_a_planned_model_not_yet_loaded() {
+        let models = [PlannedModel {
+            need_mib: 2_053,
+            ..planned("hy-mt3")
+        }];
+        assert_eq!(pending_need(&models, &[], "hy-mt3"), Some(2_053));
+        assert_eq!(
+            pending_need(&models, &["hy-mt3".into()], "hy-mt3"),
+            None,
+            "已加载"
+        );
+        assert_eq!(pending_need(&models, &[], "qwen"), None, "不在编排里");
     }
 
     fn refused(id: &str, need: Option<u64>) -> Refusal {
@@ -879,6 +895,23 @@ mod tests {
             p.refused[0].budget_mib,
             Some(3600 + admitted - margin_mib(16_384) - chat)
         );
+    }
+
+    /// 上次没收的模型何时值得重新编排：内存真够了才跑估算工具；已收的模型按在驻加回。
+    #[test]
+    fn a_refused_model_is_tried_again_only_once_memory_could_hold_it() {
+        let mut plan = EnginePlan {
+            models: vec![],
+            refused: vec![refused("qwen", Some(3_779)), refused("odd", None)],
+        };
+        assert!(!may_fit_now(&plan, "qwen", 6_235, 2_457), "差 1 MiB");
+        assert!(may_fit_now(&plan, "qwen", 6_236, 2_457), "正好");
+        assert!(!may_fit_now(&plan, "odd", 60_000, 2_457), "估不出来");
+        plan.models.push(PlannedModel {
+            need_mib: 700,
+            ..planned("bge-m3")
+        });
+        assert!(may_fit_now(&plan, "qwen", 5_536, 2_457), "加回在驻的");
     }
 
     /// 子实例按 `--alias` 认模型；没有这一项的进程不认。

@@ -508,6 +508,15 @@
   gap: var(--space-2);
 }
 
+/* 有本机转写模型可选时每行多一个下拉（第四格）：加一列，卡片跟着放宽。 */
+.luna-import-options__row:has(> :nth-child(4)) {
+  grid-template-columns: minmax(0, 1fr) 9rem 10rem 10rem;
+}
+
+.luna-confirm:has(.luna-import-options__row > :nth-child(4)) {
+  inline-size: min(50rem, calc(100vw - var(--space-7)));
+}
+
 .luna-import-options__name {
   overflow: hidden;
   font-size: var(--font-size-sm);

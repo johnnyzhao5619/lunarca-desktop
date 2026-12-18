@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, emitEvent, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
-import type { Snapshot } from "../../ipc/bindings";
+import type { Occurrence, Snapshot } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
 import { WorkspacePrimaryRail } from "../workspace/WorkspacePrimaryRail";
@@ -15,10 +15,10 @@ const today = "2026-12-31";
 const snapshot: Snapshot = {
   connections: [], automation_paused: false, has_plans: false,
   revision: 1, today, selected_date: today, previous_month: "2026-11-01", next_month: "2027-01-01",
-  first_weekday: 1, days: [{ date: today, day: 31, has_events: false }], events: [],
+  first_weekday: 1, days: [{ date: today, day: 31, has_events: false }], events: [], view: "day", range: [],
   draft: {
     title: "", start: today + "T14:30", end: today + "T15:30", zone: "America/Toronto",
-    all_day: false, repeat: "never", location: "", meeting_url: "", notes: "", reminder_minutes: null,
+    all_day: false, repeat: null, location: "", meeting_url: "", notes: "", reminder_minutes: null,
   },
   defaults: { mode: "off", organize: "off", translation_language: null, start_early_seconds: 0, stop_late_minutes: 0 },
   package_version: "2.0.0", presets: [{ id: "bilingual_interview", requires_language: true }],
@@ -29,6 +29,7 @@ beforeEach(() => {
   setCommandReply("calendarWindowDate", null);
   setCommandReply("calendarSnapshot", { status: "ok", data: snapshot });
   setCommandReply("calendarEdit", { status: "ok", data: null });
+  setCommandReply("calendarMove", { status: "ok", data: null });
   setCommandReply("calendarSaveMeeting", { status: "ok", data: null });
 });
 afterEach(cleanup);
@@ -326,4 +327,341 @@ it.each([
   fireEvent.click(button);
   await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
   expect(commandMock("openWorkspaceRoute")).toHaveBeenLastCalledWith(route);
+});
+
+const never = { until: null, count: null, monthly: null, weekdays: [] as number[] };
+
+async function newEvent() {
+  const view = render(withI18n(<CalendarWindow />));
+  fireEvent.click(await view.findByText(t("workspace:calendar.add")));
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.eventTitle")), { target: { value: "Sync" } });
+  return view;
+}
+
+function saved() {
+  const calls = commandMock("calendarEdit").mock.calls;
+  return calls[calls.length - 1]?.[0].fields.repeat;
+}
+
+it.each([
+  ["daily", { ...never, frequency: "daily", interval: 1 }],
+  ["weekdays", { ...never, frequency: "weekly", interval: 1, weekdays: [0, 1, 2, 3, 4] }],
+  ["weekly", { ...never, frequency: "weekly", interval: 1 }],
+  ["monthly", { ...never, frequency: "monthly", interval: 1, monthly: "day" }],
+] as const)("一键重复 %s 落到同一种规则对象", async (choice, rule) => {
+  const view = await newEvent();
+  const repeat = view.getByLabelText(t("workspace:calendar.repeat")) as HTMLSelectElement;
+  fireEvent.change(repeat, { target: { value: choice } });
+  // 改起始日后仍认得是这一项：每周不存星期，跟着首次走。
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.start")), { target: { value: "2027-01-05T14:30" } });
+  expect(repeat.value).toBe(choice);
+  expect(view.queryByLabelText(t("workspace:calendar.every"))).toBeNull();
+  fireEvent.click(view.getByText(t("workspace:calendar.save")));
+  await waitFor(() => expect(saved()).toEqual(rule));
+});
+
+it("自定义每两周的周一与周四、四次后结束，并显示宿主算出的接下来几次", async () => {
+  // 起始日 2026-12-31 是周四。
+  setCommandReply("calendarRepeatPreview", { status: "ok", data: { weekday: 3, nth: null, last: true, dates: ["2026-12-31", "2027-01-11"] } });
+  const view = await newEvent();
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.repeat")), { target: { value: "custom" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.every")), { target: { value: "2" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.unit")), { target: { value: "weekly" } });
+  const days = () => [...view.getByRole("group", { name: t("workspace:calendar.repeatOn") }).querySelectorAll("button")];
+  await waitFor(() => expect(days()[3].getAttribute("aria-pressed")).toBe("true"));
+  // 只剩一个选中的星期时不能再取消。
+  expect(days()[3].disabled).toBe(true);
+  fireEvent.click(days()[0]);
+  expect(days().map((day) => day.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "true", "false", "false", "false"]);
+  expect(days()[3].disabled).toBe(false);
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.ends")), { target: { value: "count" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.endCount")), { target: { value: "4" } });
+  const rule = { ...never, frequency: "weekly", interval: 2, weekdays: [0, 3], count: 4 };
+  await waitFor(() => expect(commandMock("calendarRepeatPreview")).toHaveBeenLastCalledWith(snapshot.draft.start, false, rule));
+  const format = new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", weekday: "short", timeZone: "UTC" });
+  const dates = ["2026-12-31", "2027-01-11"].map((date) => format.format(new Date(date + "T00:00:00Z"))).join(" · ");
+  expect(view.getByRole("status").textContent).toBe(t("workspace:calendar.upcoming", { dates }));
+  fireEvent.click(view.getByText(t("workspace:calendar.save")));
+  await waitFor(() => expect(saved()).toEqual(rule));
+});
+
+it("每月按日或按星期：只提供宿主判定可用的选项，结束日期默认取预览的最后一次", async () => {
+  setCommandReply("calendarRepeatPreview", { status: "ok", data: { weekday: 3, nth: null, last: true, dates: ["2026-12-31", "2027-03-31"] } });
+  const view = await newEvent();
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.repeat")), { target: { value: "custom" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.unit")), { target: { value: "monthly" } });
+  const by = view.getByLabelText(t("workspace:calendar.monthlyOn")) as HTMLSelectElement;
+  await waitFor(() => expect([...by.options].map((o) => o.value)).toEqual(["day", "last_weekday"]));
+  expect(by.options[0].textContent).toBe(t("workspace:calendar.monthlyDay", { day: 31 }));
+  fireEvent.change(by, { target: { value: "last_weekday" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.ends")), { target: { value: "until" } });
+  expect((view.getByLabelText(t("workspace:calendar.endDate")) as HTMLInputElement).value).toBe("2027-03-31");
+  fireEvent.click(view.getByText(t("workspace:calendar.save")));
+  await waitFor(() => expect(saved()).toEqual({ ...never, frequency: "monthly", interval: 1, monthly: "last_weekday", until: "2027-03-31" }));
+});
+
+it("已有的自定义系列在日程里标出间隔，编辑整个系列时直接展开自定义", async () => {
+  const series = { ...snapshot.draft, title: "Retro", repeat: { ...never, frequency: "weekly" as const, interval: 2 } };
+  const entry = {
+    id: "event", source: null, twin: null, fields: { ...series, repeat: null }, series, occurrence_date: today,
+    settings: snapshot.defaults, settings_inherited: true, start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z",
+    can_record: false, results: [], next: false, automation: null,
+  };
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
+  const view = render(withI18n(<CalendarWindow />));
+  expect(await view.findByText(new RegExp(t("workspace:calendar.everyN.weekly", { n: 2 })))).toBeTruthy();
+  fireEvent.click(view.getByText(t("workspace:calendar.edit")));
+  expect(view.queryByLabelText(t("workspace:calendar.repeat"))).toBeNull();
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.scope")), { target: { value: "series" } });
+  expect((view.getByLabelText(t("workspace:calendar.repeat")) as HTMLSelectElement).value).toBe("custom");
+  expect((view.getByLabelText(t("workspace:calendar.every")) as HTMLInputElement).value).toBe("2");
+});
+
+it.each([["instance", today], ["series", null]] as const)("保存重复日程：范围 %s 交给宿主的单次日期是 %s", async (scope, date) => {
+  const series = { ...snapshot.draft, title: "Retro", repeat: { ...never, frequency: "weekly" as const, interval: 1 } };
+  const entry = {
+    id: "event", source: null, twin: null, fields: { ...series, repeat: null }, series, occurrence_date: today,
+    settings: snapshot.defaults, settings_inherited: true, start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z",
+    can_record: false, results: [], next: false, automation: null,
+  };
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
+  setCommandReply("calendarRepeatPreview", { status: "ok", data: { weekday: 3, nth: null, last: true, dates: [] } });
+  const view = render(withI18n(<CalendarWindow />));
+  fireEvent.click(await view.findByText(t("workspace:calendar.edit")));
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.scope")), { target: { value: scope } });
+  fireEvent.click(view.getByText(t("workspace:calendar.save")));
+  await waitFor(() => expect(commandMock("calendarEdit")).toHaveBeenCalledWith(expect.objectContaining({ id: "event", occurrence_date: date })));
+});
+
+it.each([
+  ["last_weekday", { weekday: 3, nth: null, last: true, dates: [] }, { weekday: 1, nth: 2, last: false, dates: [] }],
+  ["weekday", { weekday: 1, nth: 2, last: false, dates: [] }, { weekday: 3, nth: null, last: true, dates: [] }],
+] as const)("每月按星期（%s）后改起始日，新起始日不再提供这一项就回到按日", async (by, before, after) => {
+  setCommandReply("calendarRepeatPreview", { status: "ok", data: before });
+  const view = await newEvent();
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.repeat")), { target: { value: "custom" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.unit")), { target: { value: "monthly" } });
+  const select = () => view.getByLabelText(t("workspace:calendar.monthlyOn")) as HTMLSelectElement;
+  await waitFor(() => expect([...select().options].map((o) => o.value)).toContain(by));
+  fireEvent.change(select(), { target: { value: by } });
+  expect(select().value).toBe(by);
+  setCommandReply("calendarRepeatPreview", { status: "ok", data: after });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.start")), { target: { value: "2027-01-12T14:30" } });
+  await waitFor(() => expect(select().value).toBe("day"));
+  expect([...select().options].map((o) => o.value)).not.toContain(by);
+  fireEvent.click(view.getByText(t("workspace:calendar.save")));
+  await waitFor(() => expect(saved()).toMatchObject({ frequency: "monthly", monthly: "day" }));
+});
+
+it("宿主还没给出起始日的星期前，星期开关不可操作", async () => {
+  let answer: (value: unknown) => void = () => {};
+  setCommandReply("calendarRepeatPreview", () => new Promise((resolve) => { answer = resolve; }));
+  const view = await newEvent();
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.repeat")), { target: { value: "custom" } });
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.unit")), { target: { value: "weekly" } });
+  const days = () => [...view.getByRole("group", { name: t("workspace:calendar.repeatOn") }).querySelectorAll("button")];
+  expect(days().every((day) => day.disabled)).toBe(true);
+  fireEvent.click(days()[0]);
+  await act(async () => answer({ status: "ok", data: { weekday: 3, nth: null, last: true, dates: [] } }));
+  await waitFor(() => expect(days()[3].getAttribute("aria-pressed")).toBe("true"));
+  expect(days()[0].getAttribute("aria-pressed")).toBe("false");
+  expect(days()[0].disabled).toBe(false);
+});
+
+// ── 周 / 月视图（PRD-24-018）──────────────────────────────────────────────────
+
+const eventFields = { ...snapshot.draft, title: "Review" };
+function occurrence(over: Partial<Occurrence> = {}): Occurrence {
+  return {
+    id: "event", source: null, twin: null, fields: eventFields, series: eventFields, occurrence_date: today,
+    settings: snapshot.defaults, settings_inherited: true, start_utc: today + "T19:30:00Z", end_utc: today + "T20:30:00Z",
+    local_start: today + "T14:30", local_end: today + "T15:30", can_record: false, results: [], next: false, automation: null,
+    ...over,
+  };
+}
+
+/** 2026-12-28（周一）起的一周；日程按它们所在的本地日期放进对应那天。 */
+const weekDays = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"];
+function inView(view: "week" | "month", events: Occurrence[], dates = weekDays): Snapshot {
+  return { ...snapshot, view, range: dates.map((date) => ({
+    date, events: events.filter((entry) => entry.local_start.slice(0, 10) <= date && entry.local_end.slice(0, 10) >= date),
+  })) };
+}
+
+const slot = (date: string) => document.querySelector(`[data-drop-id="calendar-slot:${date}"]`) as HTMLElement;
+
+/** 每个时间列都按 1 px = 1 分钟摆（列高 1440），落点由 `elementFromPoint` 指定。 */
+function dragTo(from: Element, fromY: number, target: Element, toY: number) {
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+  fireEvent.pointerDown(from, { button: 0, clientX: 5, clientY: fromY });
+  fireEvent.pointerMove(window, { clientX: 40, clientY: toY });
+  fireEvent.pointerUp(window, { clientX: 40, clientY: toY });
+}
+
+function lastRead() {
+  const calls = commandMock("calendarSnapshot").mock.calls;
+  return calls[calls.length - 1]?.[0];
+}
+
+function lastMove() {
+  const calls = commandMock("calendarMove").mock.calls;
+  return calls[calls.length - 1]?.[0];
+}
+
+beforeEach(() => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0, y: 0, top: 0, left: 0, right: 100, bottom: 1440, width: 100, height: 1440, toJSON: () => ({}),
+  } as DOMRect);
+});
+afterEach(() => vi.restoreAllMocks());
+
+it("只有完整窗口能切日 / 周 / 月，选择记在本机设置里，按界面语言的一周起始取区间", async () => {
+  setCommandReply("setSetting", { status: "ok", data: { kind: "str", value: "week" } });
+  const view = render(withI18n(<CalendarWindow />));
+  fireEvent.click(await view.findByRole("radio", { name: t("workspace:calendar.views.week") }));
+  await waitFor(() => expect(commandMock("setSetting")).toHaveBeenCalledWith("calendar.view", { kind: "str", value: "week" }));
+  expect(commandMock("calendarSnapshot")).toHaveBeenCalledWith(null, 1);
+  await waitFor(() => expect(commandMock("calendarSnapshot")).toHaveBeenCalledTimes(2));
+  cleanup();
+  const panel = render(withI18n(<CalendarEntry enabled />));
+  fireEvent.click(panel.getByLabelText(t("workspace:calendar.quick")));
+  await panel.findByText("31");
+  expect(panel.queryByRole("radio", { name: t("workspace:calendar.views.week") })).toBeNull();
+  expect(commandMock("calendarSnapshot")).toHaveBeenLastCalledWith(null, null);
+});
+
+it("周视图点空白时段或拖出一段，表单按 15 分钟吸附预填起止", async () => {
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("week", []) });
+  const view = render(withI18n(<CalendarWindow />));
+  await view.findByText(t("workspace:calendar.allDay"));
+  fireEvent.click(slot(today), { clientY: 610 });
+  const value = (key: string) => (view.getByLabelText(t(`workspace:calendar.${key}`)) as HTMLInputElement).value;
+  expect([value("start"), value("end")]).toEqual([today + "T10:00", today + "T11:00"]);
+  fireEvent.click(view.getByText(t("workspace:calendar.cancel")));
+  dragTo(await waitFor(() => slot("2026-12-29")), 545, slot("2026-12-29"), 640);
+  expect([value("start"), value("end")]).toEqual(["2026-12-29T09:00", "2026-12-29T10:45"]);
+});
+
+it("拖出时段途中按 Esc 取消，松手后的那次点击不新建", async () => {
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("week", []) });
+  const view = render(withI18n(<CalendarWindow />));
+  await view.findByText(t("workspace:calendar.allDay"));
+  const column = slot(today);
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(column);
+  fireEvent.pointerDown(column, { button: 0, clientX: 5, clientY: 545 });
+  fireEvent.pointerMove(window, { clientX: 40, clientY: 640 });
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.pointerUp(window, { clientX: 40, clientY: 640 });
+  fireEvent.click(column, { clientY: 640 });
+  expect(view.queryByLabelText(t("workspace:calendar.start"))).toBeNull();
+  // 之后的点选照常。
+  await new Promise((resolve) => window.setTimeout(resolve, 0));
+  fireEvent.click(column, { clientY: 610 });
+  expect(view.getByLabelText(t("workspace:calendar.start"))).toBeTruthy();
+});
+
+it("拖动本地日程改期、拉下边改结束，只把看的人的墙钟落点交给 Rust（实例、预期版本、范围）", async () => {
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("week", [occurrence()]) });
+  const view = render(withI18n(<CalendarWindow />));
+  const block = (await view.findByText("Review")).closest("button")!;
+  // 抓在开始后 10 分钟处，放到元旦 11:40 → 起点吸附到 11:30，时长不变。
+  dragTo(block, 880, slot("2027-01-01"), 700);
+  await waitFor(() => expect(lastMove()).toEqual({
+    revision: 1, id: "event", occurrence_date: today, scope: "series",
+    start: "2027-01-01T11:30", end: "2027-01-01T12:30",
+  }));
+  dragTo(block.querySelector("[data-resize]")!, 930, slot(today), 988);
+  await waitFor(() => expect(lastMove()).toEqual({
+    revision: 1, id: "event", occurrence_date: today, scope: "series",
+    start: today + "T14:30", end: today + "T16:30",
+  }));
+  expect(commandMock("calendarEdit")).not.toHaveBeenCalled();
+});
+
+it("拖动重复日程的一次照表单问「仅本次 / 整个系列」，陈旧版本被拒时重取快照", async () => {
+  const series = { ...eventFields, start: "2026-12-03T14:30", end: "2026-12-03T15:30", repeat: { frequency: "weekly" as const, interval: 1, weekdays: [], monthly: null, until: null, count: null } };
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("week", [occurrence({ series })]) });
+  const view = render(withI18n(<CalendarWindow />));
+  const block = (await view.findByText("Review")).closest("button")!;
+  const selectedDay = () => view.getAllByRole("button").find((day) => day.getAttribute("aria-pressed") === "true");
+  dragTo(block, 870, slot(today), 930);
+  expect(commandMock("calendarMove")).not.toHaveBeenCalled();
+  fireEvent.click(view.getByRole("button", { name: t("workspace:calendar.instance") }));
+  await waitFor(() => expect(lastMove()).toEqual({
+    revision: 1, id: "event", occurrence_date: today, scope: "instance",
+    start: today + "T15:30", end: today + "T16:30",
+  }));
+  // 问完焦点回到选中的那一天，不掉到 body。
+  expect(document.activeElement).toBe(selectedDay());
+  dragTo(block, 870, slot(today), 930);
+  fireEvent.keyDown(view.getByRole("button", { name: t("workspace:calendar.series") }), { key: "Escape" });
+  expect(view.queryByRole("group", { name: t("workspace:calendar.scope") })).toBeNull();
+  expect(document.activeElement).toBe(selectedDay());
+  setCommandReply("calendarMove", { status: "error", error: "CALENDAR_CHANGED" });
+  const reads = commandMock("calendarSnapshot").mock.calls.length;
+  dragTo(block, 870, slot(today), 930);
+  fireEvent.click(view.getByRole("button", { name: t("workspace:calendar.series") }));
+  await waitFor(() => expect(lastMove()).toEqual({
+    revision: 1, id: "event", occurrence_date: today, scope: "series",
+    start: today + "T15:30", end: today + "T16:30",
+  }));
+  expect(commandMock("calendarEdit")).not.toHaveBeenCalled();
+  expect(await view.findByText(t("workspace:calendar.changed"))).toBeTruthy();
+  await waitFor(() => expect(commandMock("calendarSnapshot").mock.calls.length).toBeGreaterThan(reads));
+});
+
+it("外部日程只读：拖不动、没有拉伸把手，点开回到日视图看详情", async () => {
+  const source = { conflict: false, feeds: [{ provider: "google" as const, synced_at: today + "T12:00:00Z", failed: false }] };
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("week", [occurrence({ id: "google", source })]) });
+  const view = render(withI18n(<CalendarWindow />));
+  const block = (await view.findByText("Review")).closest("button")!;
+  expect(block.querySelector("[data-resize]")).toBeNull();
+  dragTo(block, 880, slot("2027-01-01"), 700);
+  fireEvent.click(block);
+  expect(commandMock("calendarMove")).not.toHaveBeenCalled();
+  await waitFor(() => expect(commandMock("setSetting")).toHaveBeenCalledWith("calendar.view", { kind: "str", value: "day" }));
+  expect(commandMock("calendarSnapshot")).toHaveBeenLastCalledWith(today, 1);
+});
+
+it("月视图每天最多列三条，其余折成「还有 N 个」，点它到日视图看那一天", async () => {
+  const month = Array.from({ length: 35 }, (_, i) => new Date(Date.UTC(2026, 10, 30 + i)).toISOString().slice(0, 10));
+  const events = ["A", "B", "C", "D", "E"].map((title, i) => occurrence({
+    id: title, fields: { ...eventFields, title }, local_start: `2026-12-15T0${i}:00`, local_end: `2026-12-15T0${i}:30`,
+  }));
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("month", events, month) });
+  const view = render(withI18n(<CalendarWindow />));
+  await view.findByText("A");
+  expect(view.queryByText("D")).toBeNull();
+  fireEvent.click(view.getByText(t("workspace:calendar.moreEvents", { count: 2 })));
+  await waitFor(() => expect(commandMock("setSetting")).toHaveBeenCalledWith("calendar.view", { kind: "str", value: "day" }));
+  expect(commandMock("calendarSnapshot")).toHaveBeenLastCalledWith("2026-12-15", 1);
+});
+
+it("周 / 月视图键盘：方向键按天按周、PageUp/PageDown 按周按月、Enter 在空白日新建、N 新建", async () => {
+  const month = Array.from({ length: 35 }, (_, i) => new Date(Date.UTC(2026, 10, 30 + i)).toISOString().slice(0, 10));
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("month", [], month) });
+  const view = render(withI18n(<CalendarWindow />));
+  const day = await view.findByRole("button", { pressed: true });
+  const moved = (key: string) => {
+    fireEvent.keyDown(day, { key });
+    return lastRead();
+  };
+  expect(moved("ArrowRight")).toBe("2027-01-01");
+  expect(moved("ArrowUp")).toBe("2026-12-24");
+  expect(moved("PageDown")).toBe("2027-01-31");
+  expect(moved("PageUp")).toBe("2026-11-30");
+  fireEvent.keyDown(day, { key: "Enter" });
+  expect((view.getByLabelText(t("workspace:calendar.start")) as HTMLInputElement).value).toBe(snapshot.draft.start);
+  fireEvent.click(view.getByText(t("workspace:calendar.cancel")));
+  setCommandReply("calendarSnapshot", { status: "ok", data: inView("week", []) });
+  act(() => emitEvent("calendarChanged", null));
+  const header = await waitFor(() => {
+    const pressed = view.getByRole("button", { pressed: true });
+    expect(slot(today)).toBeTruthy();
+    return pressed;
+  });
+  fireEvent.keyDown(header, { key: "PageDown" });
+  expect(lastRead()).toBe("2027-01-07");
+  fireEvent.keyDown(header, { key: "n" });
+  expect(view.getByLabelText(t("workspace:calendar.eventTitle"))).toBeTruthy();
 });

@@ -28,11 +28,16 @@ function Harness({ paths, done }: { paths: string[]; done: (value: unknown) => v
   return <button data-testid="go" onClick={() => void ask(paths).then(done)} />;
 }
 
-async function open(paths: string[], media: string[]) {
-  setCommandReply(
-    "mediaImportOptions",
-    media.map((path) => ({ path, lang: "auto", translate_to: null })),
-  );
+const MODELS = [
+  { id: "whisper-small", name: "Whisper Small" },
+  { id: "whisper-large", name: "Whisper Large" },
+];
+
+async function open(paths: string[], media: string[], asrModels = MODELS) {
+  setCommandReply("mediaImportOptions", {
+    files: media.map((path) => ({ path, lang: "auto", translate_to: null, asr_model: null })),
+    asr_models: asrModels,
+  });
   const done = vi.fn();
   render(
     <ConfirmHost>
@@ -61,10 +66,39 @@ it("整批先设一遍，再单独改一个：只有那个文件不同", async (
   fireEvent.click(screen.getByText(i18n.t("transcribe:importOptions.start")));
   await waitFor(() =>
     expect(done).toHaveBeenCalledWith([
-      { path: "/v/a.mp4", lang: "ja", translate_to: "zh" },
-      { path: "/v/b.mp4", lang: "ja", translate_to: null },
+      { path: "/v/a.mp4", lang: "ja", translate_to: "zh", asr_model: null },
+      { path: "/v/b.mp4", lang: "ja", translate_to: null, asr_model: null },
     ]),
   );
+});
+
+it("逐个文件选本机转写模型：默认跟随设置，整批一起选后再单独改一个", async () => {
+  const done = await open(["/v/a.mp4", "/v/b.mp4"], ["/v/a.mp4", "/v/b.mp4"]);
+  await waitFor(() => expect(screen.getAllByRole("option", { name: "Whisper Large" })).toHaveLength(3));
+  expect(
+    screen.getAllByRole("option", { name: i18n.t("transcribe:importOptions.followSettingModel") }),
+  ).toHaveLength(3);
+  const all = i18n.t("transcribe:importOptions.all");
+  pick("modelOf", all, "whisper-large");
+  pick("modelOf", "a.mp4", "");
+  fireEvent.click(screen.getByText(i18n.t("transcribe:importOptions.start")));
+  await waitFor(() =>
+    expect(done).toHaveBeenCalledWith([
+      { path: "/v/a.mp4", lang: "auto", translate_to: null, asr_model: null },
+      { path: "/v/b.mp4", lang: "auto", translate_to: null, asr_model: "whisper-large" },
+    ]),
+  );
+});
+
+it("转写此刻不在本机做（Rust 不给可选模型）：卡片没有模型这一栏", async () => {
+  await open(["/v/a.mp4", "/v/b.mp4"], ["/v/a.mp4", "/v/b.mp4"], []);
+  await screen.findByText(i18n.t("transcribe:importOptions.start"));
+  expect(
+    screen.queryByRole("combobox", {
+      name: i18n.t("transcribe:importOptions.modelOf", { name: i18n.t("transcribe:importOptions.all") }),
+    }),
+  ).toBeNull();
+  expect(screen.getAllByRole("combobox")).toHaveLength(6);
 });
 
 it("只有一个音视频就不问；取消则整次导入作罢", async () => {

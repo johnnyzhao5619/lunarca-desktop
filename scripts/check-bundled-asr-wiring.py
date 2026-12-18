@@ -48,7 +48,7 @@ def _const_str(source: str, name: str) -> str | None:
 
 def problems(root: Path) -> list[str]:
     """把四条判据跑一遍，返回人话的失败原因（空列表 = 全部成立）。"""
-    model_store = root / "src-tauri" / "src" / "model_store.rs"
+    model_store = root / "crates" / "luna-model-fetch" / "src" / "inventory.rs"
     catalog = root / "crates" / "luna-model-catalog" / "bundled.json"
     onboarding = root / "src-tauri" / "src" / "ipc" / "onboarding.rs"
     tauri_conf = root / "src-tauri" / "tauri.conf.json"
@@ -61,7 +61,7 @@ def problems(root: Path) -> list[str]:
     file_name = _const_str(source, "BUNDLED_WHISPER_FILE")
     rel = _const_str(source, "BUNDLED_WHISPER_RESOURCE_REL")
     if file_name is None or rel is None:
-        return ["model_store.rs 里缺 BUNDLED_WHISPER_FILE / BUNDLED_WHISPER_RESOURCE_REL"]
+        return ["inventory.rs 里缺 BUNDLED_WHISPER_FILE / BUNDLED_WHISPER_RESOURCE_REL"]
 
     found: list[str] = []
 
@@ -142,7 +142,8 @@ def _fixture(
     golden_has_reference: bool = True,
 ) -> None:
     (root / "src-tauri" / "src" / "ipc").mkdir(parents=True, exist_ok=True)
-    (root / "src-tauri" / "src" / "model_store.rs").write_text(
+    (root / "crates" / "luna-model-fetch" / "src").mkdir(parents=True, exist_ok=True)
+    (root / "crates" / "luna-model-fetch" / "src" / "inventory.rs").write_text(
         f'pub const BUNDLED_WHISPER_FILE: &str = "{rel.rsplit("/", 1)[-1]}";\n'
         f'pub const BUNDLED_WHISPER_RESOURCE_REL: &str = "{rel}";\n',
         encoding="utf-8",
@@ -213,7 +214,7 @@ def main() -> int:
         for item in found:
             print(f"  - {item}", file=sys.stderr)
         return 1
-    source = (REPO / "src-tauri" / "src" / "model_store.rs").read_text(encoding="utf-8")
+    source = (REPO / "crates" / "luna-model-fetch" / "src" / "inventory.rs").read_text(encoding="utf-8")
     print(
         "随包资源接线 OK — "
         f"{_const_str(source, 'BUNDLED_WHISPER_FILE')} → 资源 "

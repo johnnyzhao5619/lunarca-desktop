@@ -71,7 +71,7 @@ impl AppState {
         settings: &Settings,
         root: &Path,
     ) -> StreamAsrShape {
-        // 先看槽位指向哪儿——**在碰本地模型库之前**（与 `ensure_batch_asr_provider`
+        // 先看槽位指向哪儿——**在碰本地模型库之前**（与 `batch_asr_route`
         // 同一条纪律）：顺序反过来的话，选了服务端却本地没装权重时会先报「模型缺失，
         // 请去安装」，而用户根本没打算用本地模型。
         // 严格本地硬拦（ADR-038 ④）：这条腿**根本不构造**。
@@ -188,7 +188,7 @@ impl AppState {
                 )
             })?,
         );
-        // 批量转写会按 id 复用这一档（`ensure_batch_asr_provider` 同模型即复用），
+        // 批量转写会按 id 复用这一档（`ensure_local_batch_asr_provider` 同模型即复用），
         // 故它自己也要在注册表里，而不只是作为组合的一条腿。
         self.provider_registry.register_or_replace(provider.clone());
         if let Ok(mut guard) = self.local_asr.lock() {
@@ -289,7 +289,7 @@ impl AppState {
 
     /// 批量档转写此刻会不会交给服务端（不碰本地模型库、不加载权重、不联网）。
     ///
-    /// [`Self::ensure_batch_asr_provider`] 与任务前预估（`ipc::estimate`，PRD-13-040 ②）问的是同一个
+    /// [`Self::batch_asr_route`] 与任务前预估（`ipc::estimate`，PRD-13-040 ②）问的是同一个
     /// 问题——前者据它选 Provider，后者据它决定要不要先问一句「约消耗多少」。各判一遍必然有一天
     /// 预估说「从预付扣」而转写其实在本机跑。
     pub(crate) fn remote_batch_asr(&self, settings: &Settings) -> RemoteBatchAsr {
@@ -309,60 +309,123 @@ impl AppState {
         RemoteBatchAsr::Ready(id)
     }
 
-    /// 确保**批量档 ASR Provider** 就绪并注册，返回其定向路由用的 Provider id（PRD-04-030/032）。
-    ///
-    /// 模型解析：离线转写槽为空时继承实时转写槽。若解析出的路径相同 → 直接复用实时档
-    /// （`WHISPER_PROVIDER_ID`），不重复加载权重；否则加载/复用缓存的批量档
-    /// （`WHISPER_BATCH_PROVIDER_ID`，与实时档并存），按模型路径缓存避免每次重载。
-    pub(crate) fn ensure_batch_asr_provider(
+    /// 批量档这一件走哪条腿：`Some(id)` = 不用本机批量档（服务端，或组织没开放转写时借实时档）；
+    /// `None` = 本机批量档。
+    fn batch_asr_route(
         &self,
         app: &tauri::AppHandle,
-    ) -> Result<ProviderId, String> {
-        let settings = self.settings_snapshot();
+        settings: &Settings,
+    ) -> Result<Option<ProviderId>, String> {
         // 先看槽位是不是指向服务端——**在碰本地模型库之前**。
         //
         // 顺序反过来的话，选了服务端却本地没装 whisper 权重时会先报「模型缺失，请去
         // 安装」，而用户根本没打算用本地模型。错误信息指向一个与他的选择无关的动作，
         // 是最容易把人带偏的一类。
-        match self.remote_batch_asr(&settings) {
-            RemoteBatchAsr::NotChosen => {}
-            RemoteBatchAsr::StrictLocal => {
-                return Err(strict_local_conflict_message(
-                    self.copy(),
-                    "strict-local-blocked-batch-asr",
-                ));
-            }
+        match self.remote_batch_asr(settings) {
+            RemoteBatchAsr::NotChosen => Ok(None),
+            RemoteBatchAsr::StrictLocal => Err(strict_local_conflict_message(
+                self.copy(),
+                "strict-local-blocked-batch-asr",
+            )),
             // 组织没开放转写（R4b）：回到实时档那条本机兜底腿（ADR-038 ⑤ 同一份权重），
             // 与对话「没开放的能力在本机运行」同一说法。没有本机权重时它如实报缺模型。
-            RemoteBatchAsr::NotServed => {
-                self.ensure_asr_provider_ready(app)?;
-                return Ok(ProviderId::from(WHISPER_PROVIDER_ID));
-            }
+            // 这里只定路由、不加载：加载归 worker（`batch_asr_target`）。
+            RemoteBatchAsr::NotServed => Ok(Some(ProviderId::from(WHISPER_PROVIDER_ID))),
             // 开关被关掉、Provider 没注册时如实报错而不是悄悄回落本地：
             // 用户以为音频没出设备 / 出了设备，取决于我们悄悄选了谁——那不能靠猜。
-            RemoteBatchAsr::NotRegistered => {
-                return Err(coded_error(
-                    app,
-                    "REMOTE_ASR_DISABLED",
-                    "remote-asr-disabled-batch",
-                ));
-            }
-            RemoteBatchAsr::Ready(id) => return Ok(id),
+            RemoteBatchAsr::NotRegistered => Err(coded_error(
+                app,
+                "REMOTE_ASR_DISABLED",
+                "remote-asr-disabled-batch",
+            )),
+            RemoteBatchAsr::Ready(id) => Ok(Some(id)),
         }
-
-        self.ensure_local_batch_asr_provider(app)
     }
 
-    /// 这一次批量转写交给谁；交给云端时带上「额度被拒就改用本机那一档」（ADR-193 ③）。
+    /// 早验证（入队、选文件、抓链接、停录补转）：批量转写此刻能不能跑。只判路由与权重在不在，
+    /// **不加载、不动批量档缓存**——加载与换模型只归 worker（[`Self::batch_asr_target`]）：
+    /// worker 解析完目标、还在解码媒体时被这里换掉，那一件就会用别的模型转写而笔记写着所选的
+    /// 那个（PRD-05-003、TDD-04 不暗换模型）。
+    pub(crate) fn check_batch_asr_ready(&self, app: &tauri::AppHandle) -> Result<(), String> {
+        let settings = self.settings_snapshot();
+        let route = self.batch_asr_route(app, &settings)?;
+        self.batch_asr_weight_ready(route.as_ref(), &settings, &self.models_root(app))
+    }
+
+    /// 这条路由要用的本机权重在不在（不加载）：本机批量档看批量档那一份，借实时档
+    /// （组织没开放转写）看实时档的本机腿，交给服务端的不看。
+    fn batch_asr_weight_ready(
+        &self,
+        route: Option<&ProviderId>,
+        settings: &Settings,
+        root: &Path,
+    ) -> Result<(), String> {
+        match route {
+            None => self.local_batch_asr_ready(settings, root),
+            Some(id) if *id == ProviderId::from(WHISPER_PROVIDER_ID) => self
+                .desired_stream_asr_shape(settings, root)
+                .local
+                .filter(|weight| weight.is_file())
+                .map(drop)
+                .ok_or_else(|| asr_model_missing_message(self.copy())),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// 本机批量档的权重在不在（不加载）。
+    fn local_batch_asr_ready(&self, settings: &Settings, root: &Path) -> Result<(), String> {
+        self.local_batch_asr_weight(settings, root, None).map(drop)
+    }
+
+    /// 本机批量档用哪份权重：这一件自己选的（PRD-05-003）优先，否则按槽位解析；文件不在报缺模型。
+    fn local_batch_asr_weight(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        model: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        let batch_path = model
+            .map(Path::to_path_buf)
+            .or_else(|| whisper_model_path_for_assignment(settings, root, "batch_asr"))
+            // 平时交给服务端转写、这一次必须在本机：用装着的那份兜底权重。
+            .or_else(|| {
+                slot_points_to_service(settings, "batch_asr")
+                    .then(|| crate::model_store::fallback_asr_weight(root))
+                    .flatten()
+            })
+            .ok_or_else(|| asr_model_missing_message(self.copy()))?;
+        if !batch_path.is_file() {
+            return Err(asr_model_missing_message(self.copy()));
+        }
+        Ok(batch_path)
+    }
+
+    /// 这一次批量转写交给谁，并确保对应的 Provider 已加载注册（PRD-04-030/032）；交给云端时带上
+    /// 「额度被拒就改用本机那一档」（ADR-193 ③）。**只由处理队列的 worker 调用**——它会加载、
+    /// 替换批量档 whisper，早验证走 [`Self::check_batch_asr_ready`]。
+    ///
+    /// `model` = 这一件自己选的本机模型权重（PRD-05-003 逐文件覆盖），只在本机转写时生效；
+    /// `None` = 跟随设置。
     pub(crate) fn batch_asr_target(
         &self,
         app: &tauri::AppHandle,
         local_only: bool,
+        model: Option<&Path>,
     ) -> Result<crate::pipeline::AsrTarget, String> {
-        let provider = if local_only {
-            self.ensure_local_batch_asr_provider(app)?
+        let route = if local_only {
+            None
         } else {
-            self.ensure_batch_asr_provider(app)?
+            self.batch_asr_route(app, &self.settings_snapshot())?
+        };
+        let provider = match route {
+            Some(id) => {
+                // 组织没开放转写时借实时档：它的加载也归这里，不归早验证。
+                if id == ProviderId::from(WHISPER_PROVIDER_ID) {
+                    self.ensure_asr_provider_ready(app)?;
+                }
+                id
+            }
+            None => self.ensure_local_batch_asr_provider(&self.models_root(app), model)?,
         };
         let remote =
             provider == ProviderId::from(luna_provider::asr_remote::REMOTE_ASR_PROVIDER_ID);
@@ -371,8 +434,9 @@ impl AppState {
             provider,
             on_device: remote.then(|| {
                 let take: Arc<dyn Fn() -> Option<ProviderId> + Send + Sync> = Arc::new(move || {
-                    app.state::<AppState>()
-                        .ensure_local_batch_asr_provider(&app)
+                    let state = app.state::<AppState>();
+                    state
+                        .ensure_local_batch_asr_provider(&state.models_root(&app), None)
                         .ok()
                 });
                 take
@@ -389,43 +453,38 @@ impl AppState {
             .is_some_and(|path| path.is_file())
     }
 
-    pub(crate) fn ensure_local_batch_asr_provider(
+    /// 加载或复用本机批量档 whisper。模型解析见 [`Self::local_batch_asr_weight`]；与实时档同一份
+    /// 权重就复用实时档（`WHISPER_PROVIDER_ID`），否则加载 / 复用缓存的批量档
+    /// （`WHISPER_BATCH_PROVIDER_ID`，与实时档并存）。
+    fn ensure_local_batch_asr_provider(
         &self,
-        app: &tauri::AppHandle,
+        root: &Path,
+        model: Option<&Path>,
     ) -> Result<ProviderId, String> {
         let settings = self.settings_snapshot();
-        let root = self.models_root(app);
-        let default_path = whisper_model_path_from_settings_and_root(&settings, &root);
-        let batch_path = whisper_model_path_for_assignment(&settings, &root, "batch_asr")
-            // 平时交给服务端转写、这一次必须在本机：用装着的那份兜底权重。
-            .or_else(|| {
-                slot_points_to_service(&settings, "batch_asr")
-                    .then(|| crate::model_store::fallback_asr_weight(&root))
-                    .flatten()
-            })
-            .ok_or_else(|| asr_model_missing_message(self.copy()))?;
-        if !batch_path.is_file() {
-            return Err(asr_model_missing_message(self.copy()));
-        }
+        let default_path = whisper_model_path_from_settings_and_root(&settings, root);
+        let batch_path = self.local_batch_asr_weight(&settings, root, model)?;
 
-        // 与实时档同模型 → 复用实时档 Provider（避免双份权重驻留）。
-        if default_path.as_ref() == Some(&batch_path) {
-            self.ensure_local_whisper(&batch_path)?;
-            return Ok(ProviderId::from(WHISPER_PROVIDER_ID));
-        }
-
-        // 命中缓存（同模型路径）→ 复用。
-        {
-            let guard = self
-                .batch_asr
-                .lock()
-                .map_err(|_| "批量档锁中毒".to_string())?;
-            if let Some((cached_path, _)) = guard.as_ref() {
-                if cached_path == &batch_path {
-                    return Ok(ProviderId::from(WHISPER_BATCH_PROVIDER_ID));
-                }
+        let mut guard = self
+            .batch_asr
+            .lock()
+            .map_err(|_| "批量档锁中毒".to_string())?;
+        let cached = guard.as_ref().map(|(path, _)| path.as_path());
+        match pick_batch_whisper(default_path.as_deref(), cached, &batch_path) {
+            BatchWhisper::Realtime => {
+                drop(guard);
+                self.ensure_local_whisper(&batch_path)?;
+                return Ok(ProviderId::from(WHISPER_PROVIDER_ID));
+            }
+            BatchWhisper::Cached => return Ok(ProviderId::from(WHISPER_BATCH_PROVIDER_ID)),
+            // 换了模型：先放掉上一份再加载，批量档至多驻留一份权重。
+            BatchWhisper::Load => {
+                self.provider_registry
+                    .remove(&ProviderId::from(WHISPER_BATCH_PROVIDER_ID));
+                *guard = None;
             }
         }
+        drop(guard);
 
         // 加载批量档（独立 id + 解析后端），注册进 registry 供定向路由。
         let provider = Arc::new(
@@ -959,6 +1018,7 @@ pub fn build_state_with_settings_persistence(
         settings: Mutex::new(settings),
         settings_persistence,
         local_engine: luna_engine::llama::LlamaServerSupervisor::new(),
+        local_engine_app: Arc::default(),
         local_engine_plan: tokio::sync::Mutex::new(crate::local_engine::EnginePlan::default()),
         engine_models: Mutex::new(Vec::new()),
         cloud_server: Mutex::new(crate::cloud::ServerRef::of(
@@ -1048,23 +1108,214 @@ fn asr_model_missing_message(i18n: BackendCopy<'_>) -> String {
 
 #[must_use]
 pub fn models_root_from_settings(settings: &Settings, app_data_dir: Option<PathBuf>) -> PathBuf {
-    // 搬移状态机写过的绝对目录优先（PRD-10-014）；空 / 非绝对一律回默认，不猜。
-    if let Some(custom) = settings
-        .get_str("storage.models_root")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        return custom;
+    luna_model_fetch::layout::models_root(
+        settings.get_str("storage.models_root").as_deref(),
+        app_data_dir,
+    )
+}
+
+/// 批量档这一件用哪份 whisper。
+#[derive(Debug, PartialEq, Eq)]
+enum BatchWhisper {
+    /// 与实时档同一份权重：借实时档，不驻留第二份。
+    Realtime,
+    /// 与已加载的批量档同一份：复用。
+    Cached,
+    /// 换了模型（或还没加载）：放掉上一份，加载这一份。
+    Load,
+}
+
+fn pick_batch_whisper(realtime: Option<&Path>, cached: Option<&Path>, want: &Path) -> BatchWhisper {
+    if realtime == Some(want) {
+        BatchWhisper::Realtime
+    } else if cached == Some(want) {
+        BatchWhisper::Cached
+    } else {
+        BatchWhisper::Load
     }
-    app_data_dir
-        .map(|dir| dir.join("models"))
-        .unwrap_or_else(|| std::env::temp_dir().join("luna-models"))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::cloud::CloudAvailability;
+
+    /// 占着批量档 id 的假腿：只为看注册表里那一档有没有被换掉。
+    struct HeldBatchAsr;
+
+    #[async_trait::async_trait]
+    impl luna_core::AIProvider for HeldBatchAsr {
+        fn id(&self) -> ProviderId {
+            ProviderId::from(WHISPER_BATCH_PROVIDER_ID)
+        }
+
+        fn descriptor(&self) -> luna_core::ProviderDescriptor {
+            luna_core::ProviderDescriptor {
+                id: self.id(),
+                display_name: "Held batch ASR".into(),
+                model: None,
+                location: luna_core::ProviderLocation::Device,
+                license_summary: None,
+            }
+        }
+
+        fn capabilities(&self) -> luna_core::CapabilitySet {
+            luna_core::CapabilitySet {
+                capabilities: [luna_core::Capability::Transcribe].into_iter().collect(),
+                streaming: false,
+                location: luna_core::ProviderLocation::Device,
+                explicit_only: false,
+            }
+        }
+
+        async fn health(&self) -> luna_core::ProviderHealth {
+            luna_core::ProviderHealth::ready()
+        }
+
+        fn estimate(&self, _job: &luna_core::Job) -> Option<luna_core::UsageEstimate> {
+            None
+        }
+
+        async fn execute(
+            &self,
+            _job: luna_core::Job,
+            _cancel: luna_core::CancelToken,
+        ) -> luna_core::JobEventStream {
+            Box::pin(async_stream::stream! { yield luna_core::JobEvent::Started; })
+        }
+    }
+
+    /// 早验证不动批量档（PRD-05-003）：worker 正用着某一件自己选的模型时，入队 / 选文件 / 抓链接 /
+    /// 停录补转的早验证只看设置的模型在不在，绝不换掉注册着的批量档——否则 worker 那一件按 id
+    /// 取到的是另一个模型，笔记却写着所选的那个。
+    #[tokio::test]
+    async fn early_validation_never_swaps_the_loaded_batch_whisper() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("models");
+        let mut settings = Settings::with_defaults();
+        settings.set("ai.assignment.realtime_asr", "not-installed");
+        settings.set(
+            "ai.assignment.batch_asr",
+            crate::model_store::BUNDLED_WHISPER_ID,
+        );
+        let weight = crate::model_store::luna_managed_weight_path(
+            &root,
+            crate::model_store::BUNDLED_WHISPER_ID,
+        );
+        std::fs::create_dir_all(weight.parent().unwrap()).unwrap();
+        std::fs::write(&weight, b"not a real whisper weight").unwrap();
+        let state = build_state_with_settings_persistence(
+            settings.clone(),
+            SettingsPersistence::MemoryOnly,
+            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
+            None,
+        );
+        let held: Arc<dyn luna_core::AIProvider> = Arc::new(HeldBatchAsr);
+        state.provider_registry.register_or_replace(held.clone());
+
+        let ready = state.local_batch_asr_ready(&settings, &root);
+        let now = state
+            .provider_registry
+            .get(&ProviderId::from(WHISPER_BATCH_PROVIDER_ID))
+            .expect("早验证注销了正在用的批量档");
+        assert!(Arc::ptr_eq(&now, &held), "早验证换掉了正在用的批量档");
+        assert!(ready.is_ok(), "设置的模型装着，早验证应放行");
+    }
+
+    /// 换模型先放掉上一份再加载（PRD-05-003）：加载失败时注册表里也不该还留着上一份——
+    /// 顺序反过来的话，换模型那一刻两份权重同时驻留。
+    #[tokio::test]
+    async fn a_model_change_releases_the_previous_batch_whisper_before_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("models");
+        let mut settings = Settings::with_defaults();
+        settings.set("ai.assignment.realtime_asr", "not-installed");
+        let state = build_state_with_settings_persistence(
+            settings,
+            SettingsPersistence::MemoryOnly,
+            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
+            None,
+        );
+        state
+            .provider_registry
+            .register_or_replace(Arc::new(HeldBatchAsr));
+        let other = dir.path().join("other.bin");
+        std::fs::write(&other, b"not a real whisper weight").unwrap();
+
+        let loaded = state.ensure_local_batch_asr_provider(&root, Some(&other));
+        assert!(loaded.is_err(), "假权重不该加载成功");
+        assert!(
+            state
+                .provider_registry
+                .get(&ProviderId::from(WHISPER_BATCH_PROVIDER_ID))
+                .is_none(),
+            "加载新模型前没有放掉上一份批量档"
+        );
+    }
+
+    /// 组织没开放转写时批量转写借实时档（`batch_asr_route` 给出 `WHISPER_PROVIDER_ID`）：早验证
+    /// 只看实时档的本机腿装没装，不加载（TDD-04）。
+    #[tokio::test]
+    async fn early_validation_of_the_borrowed_realtime_tier_checks_the_weight_without_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("models");
+        let mut settings = Settings::with_defaults();
+        settings.set(
+            "ai.assignment.realtime_asr",
+            crate::model_store::BUNDLED_WHISPER_ID,
+        );
+        let state = build_state_with_settings_persistence(
+            settings.clone(),
+            SettingsPersistence::MemoryOnly,
+            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
+            None,
+        );
+        let borrowed = ProviderId::from(WHISPER_PROVIDER_ID);
+        assert!(
+            state
+                .batch_asr_weight_ready(Some(&borrowed), &settings, &root)
+                .is_err(),
+            "没装权重应报缺模型"
+        );
+        let weight = crate::model_store::luna_managed_weight_path(
+            &root,
+            crate::model_store::BUNDLED_WHISPER_ID,
+        );
+        std::fs::create_dir_all(weight.parent().unwrap()).unwrap();
+        std::fs::write(&weight, b"not a real whisper weight").unwrap();
+        assert!(
+            state
+                .batch_asr_weight_ready(Some(&borrowed), &settings, &root)
+                .is_ok(),
+            "权重在就放行——假权重能过说明没有加载"
+        );
+        assert!(state.provider_registry.get(&borrowed).is_none());
+    }
+
+    /// 批量档只驻留一份 whisper（PRD-05-003 逐文件选模型）：与实时档同权重借实时档，与缓存同权重
+    /// 复用，换了模型就换一份——队列顺序执行，前后两件选了不同模型时后一件必须真换。
+    #[test]
+    fn the_batch_whisper_reloads_only_when_the_model_changes() {
+        let small = Path::new("/m/small/weights.bin");
+        let large = Path::new("/m/large/weights.bin");
+        assert_eq!(
+            pick_batch_whisper(Some(small), None, small),
+            BatchWhisper::Realtime
+        );
+        assert_eq!(
+            pick_batch_whisper(Some(small), Some(large), large),
+            BatchWhisper::Cached
+        );
+        assert_eq!(
+            pick_batch_whisper(Some(small), Some(large), small),
+            BatchWhisper::Realtime
+        );
+        assert_eq!(
+            pick_batch_whisper(None, Some(small), large),
+            BatchWhisper::Load
+        );
+        assert_eq!(pick_batch_whisper(None, None, large), BatchWhisper::Load);
+    }
 
     /// 嵌入 Provider 的**唯一注册点是装配**（与两档 LLM 同一纪律）：`build_state`
     /// 曾按设备策略无条件装上本机档，装配的服务端分支没装上时保留的就是这个陈旧本机档——屏幕写「服务端托管」，向量却在本机静默生成，正是

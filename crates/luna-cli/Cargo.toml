@@ -30,6 +30,8 @@ dirs = "6"
 luna-engine = { path = "../luna-engine" }
 # `luna bench-embed` 按目录条目取嵌入模型的角色与上下文（与应用同一份目录）。
 luna-model-catalog = { path = "../luna-model-catalog" }
+# `luna model`（PRD-08-002）：与应用同一份模型清单、磁盘布局与安装编排。
+luna-model-fetch = { path = "../luna-model-fetch" }
 luna-audio = { path = "../luna-audio" }
 # `luna bench-embed` 的评测文件（queries / 近重复对）是 JSON。
 serde.workspace = true

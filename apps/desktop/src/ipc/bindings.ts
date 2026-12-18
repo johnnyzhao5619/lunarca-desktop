@@ -1719,7 +1719,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	requestCloudDownload: (path: string) => typedError<null, string>(__TAURI_INVOKE("request_cloud_download", { path })),
 	/**  全部一方应用及其状态（「应用」页、编辑器入口判定共用这一份）。 */
 	appsList: () => __TAURI_INVOKE<AppDto[]>("apps_list"),
-	calendarSnapshot: (date: string | null) => typedError<Snapshot, string>(__TAURI_INVOKE("calendar_snapshot", { date })),
+	calendarSnapshot: (date: string | null, weekStart: number | null) => typedError<Snapshot, string>(__TAURI_INVOKE("calendar_snapshot", { date, weekStart })),
 	calendarSourceAction: (key: string, action: SourceAction) => typedError<null, string>(__TAURI_INVOKE("calendar_source_action", { key, action })),
 	calendarRecord: (request: MeetingRecordingRequest) => typedError<null, string>(__TAURI_INVOKE("calendar_record", { request })),
 	calendarJoin: (request: MeetingRecordingRequest) => typedError<null, string>(__TAURI_INVOKE("calendar_join", { request })),
@@ -1730,8 +1730,11 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 } | null, action: BookingAction) => typedError<null, string>(__TAURI_INVOKE("calendar_automation", { request, action })),
 	calendarSkipCountdown: (session: string) => typedError<null, string>(__TAURI_INVOKE("calendar_skip_countdown", { session })),
 	calendarEdit: (edit: EventEdit) => typedError<null, string>(__TAURI_INVOKE("calendar_edit", { edit })),
+	calendarMove: (edit: EventMove) => typedError<null, string>(__TAURI_INVOKE("calendar_move", { edit })),
 	calendarSaveMeeting: (edit: MeetingEdit) => typedError<null, string>(__TAURI_INVOKE("calendar_save_meeting", { edit })),
 	calendarPreviewPreset: (preset: string, packageVersion: string, settings: MeetingSettings) => typedError<MeetingSettings, string>(__TAURI_INVOKE("calendar_preview_preset", { preset, packageVersion, settings })),
+	/**  表单按当前起始日与规则预览接下来几次，并给出每月选项所需的星期与序数（PRD-24-018）。 */
+	calendarRepeatPreview: (start: string, allDay: boolean, rule: Recurrence) => typedError<RepeatPreview, string>(__TAURI_INVOKE("calendar_repeat_preview", { start, allDay, rule })),
 	calendarOpen: (date: string | null) => typedError<null, string>(__TAURI_INVOKE("calendar_open", { date })),
 	calendarWindowDate: () => __TAURI_INVOKE<string | null>("calendar_window_date"),
 	/**
@@ -2647,7 +2650,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  这批文件里的音视频，各带一份按当前设置填好的参数，供逐个改（PRD-05-003）。
 	 *  筛选与入队同一判据：文档、不存在的文件不在其中。
 	 */
-	mediaImportOptions: (paths: string[]) => __TAURI_INVOKE<MediaImportOptionDto[]>("media_import_options", { paths }),
+	mediaImportOptions: (paths: string[]) => __TAURI_INVOKE<MediaImportOptionsDto>("media_import_options", { paths }),
 	/**
 	 *  抓取工具状态（打开「从链接导入」对话框与设置页时各拉一次）。
 	 *
@@ -2739,7 +2742,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  （没有可用的启动参数——那时该做的是装一个本地模型，而不是重启）。
 	 *
 	 *  只重启、不重新预检：内存状况变了（用户关掉了别的应用）想让被拒的模型进来，
-	 *  走的是重新编排而不是这里——那条路在装 / 删模型与应用启动时自动走。
+	 *  走的是重新编排而不是这里——那条路在应用启动、装 / 删模型，以及下次用到它时自动走。
 	 *
 	 *  # Errors
 	 *  本命令不失败；返回类型保持 `Result` 以与其余命令一致。
@@ -3630,6 +3633,13 @@ export type ApprovalBlock =
 /**  申请的能力一项都授不出（账户权益 × 部署宣告）。 */
 "nothing_grantable";
 
+/**  可逐文件选的一个本机转写模型。 */
+export type AsrModelChoiceDto = {
+	id: string,
+	/**  展示名。 */
+	name: string,
+};
+
 /**
  *  转写为什么选不到服务端（见 [`ModelAssignmentDto::server_gate`]）。
  *
@@ -3728,6 +3738,9 @@ export type CalendarSubscription = {
 	visible: boolean,
 	feed: CalendarFeed,
 };
+
+/**  完整窗口的视图（设置 `calendar.view`，PRD-24-018）。 */
+export type CalendarView = "day" | "week" | "month";
 
 export type CalendarWindowOpened = {
 	date: string | null,
@@ -5241,11 +5254,23 @@ export type EventFields = {
 	end: string,
 	zone: string,
 	all_day: boolean,
-	repeat: Repeat,
+	/**  空 = 不重复。 */
+	repeat: Recurrence | null,
 	location: string,
 	meeting_url: string,
 	reminder_minutes: number | null,
 	notes: string,
+};
+
+export type EventMove = {
+	revision: number,
+	id: string,
+	/**  被拖动的那一次（原日期）。 */
+	occurrence_date: string,
+	scope: MoveScope,
+	/**  落点：看的人所在时区的墙钟，全天为日期（与 `Occurrence.local_*` 同形）。 */
+	start: string,
+	end: string,
 };
 
 /**  一次被认出的库外改名。 */
@@ -5562,6 +5587,8 @@ export type FootprintEntryDto = {
 	count: number | null,
 	clearable: boolean,
 };
+
+export type Frequency = "daily" | "weekly" | "monthly";
 
 /**  一条记录：进了哪一步、什么时刻。 */
 export type FunnelMarkDto = {
@@ -6406,6 +6433,15 @@ export type MediaImportOptionDto = {
 	lang: string,
 	/**  转写后译成哪种语言；`None` = 不翻译。 */
 	translate_to: string | null,
+	/**  用哪个本机转写模型（取值为 [`MediaImportOptionsDto::asr_models`] 的 id）；`None` = 跟随设置。 */
+	asr_model: string | null,
+};
+
+/**  导入卡片的内容：每个音视频一份按当前设置填好的参数，以及可选的本机转写模型。 */
+export type MediaImportOptionsDto = {
+	files: MediaImportOptionDto[],
+	/**  装着的本机转写模型；转写此刻不在本机做时为空——卡片不给模型这一栏。 */
+	asr_models: AsrModelChoiceDto[],
 };
 
 /**  Media ref DTO。 */
@@ -6812,6 +6848,20 @@ export type MonthDay = {
 	has_events: boolean,
 };
 
+export type MonthlyBy =
+/**  与首次同一日；当月没有这一天就跳过该月（RFC 5545）。 */
+"day" |
+/**  与首次同为当月第 n 个该星期几，n 取 1–4。 */
+"weekday" |
+/**  当月最后一个与首次相同的星期几。 */
+"last_weekday";
+
+export type MoveScope =
+/**  重复日程的这一次。 */
+"instance" |
+/**  整个系列；不重复的日程只有这一种。 */
+"series";
+
 /**
  *  一次移动的前后路径。
  *
@@ -6858,11 +6908,13 @@ export type NetworkFailureKind =
 
 /**
  *  新建项目时一并给定的几样（新建项目对话框，ADR-165 评审遗留 S6c）：发到哪些渠道（`None` =
- *  设置里的默认渠道）与计划发布日期（ISO `YYYY-MM-DD`，`None` = 不排期）。
+ *  设置里的默认渠道）、计划发布日期（ISO `YYYY-MM-DD`，`None` = 不排期）与脚本用哪份笔记模板
+ *  （已装模板包里的，PRD-19-002；`None` = 内置骨架）。
  */
 export type NewProjectOptionsDto = {
 	channels: string[] | null,
 	publish_date: string | null,
+	template: TemplateFileDto | null,
 };
 
 /**  项目页头的「下一步」（ADR-165 ⑥）：阶段到动作的映射在 `luna_vault::next_action`。 */
@@ -7202,6 +7254,9 @@ export type Occurrence = {
 	settings_inherited: boolean,
 	start_utc: string | null,
 	end_utc: string | null,
+	/**  看的人所在时区的墙钟（全天为日期本身），周视图按它摆放（TDD-20 §1）。 */
+	local_start: string,
+	local_end: string,
 	can_record: boolean,
 	results: MeetingResult[],
 	next: boolean,
@@ -7670,6 +7725,8 @@ export type ProcTaskDto = {
 	restored: boolean,
 	/**  首屏任务自己的完成提醒，其他任务由通知策略统一处理。 */
 	notify_in_background: boolean | null,
+	/**  这件导入选的模型已被卸载、改按设置转写了（PRD-05-003）。 */
+	asr_model_fallback: boolean,
 };
 
 /**  队列快照事件（整队列推送，前端替换渲染）。 */
@@ -7951,6 +8008,12 @@ export type RailLayoutItemDto = {
 	locked: boolean,
 };
 
+/**  周 / 月视图里的一天及与它相交的日程。 */
+export type RangeDay = {
+	date: string,
+	events: Occurrence[],
+};
+
 export type RawBytes = number[];
 
 /**  退订 / 降级后的只读宽限（PRD-13-015）：上传被拒、拉取照常，到 `purge_after_ms` 清除云副本。 */
@@ -8226,6 +8289,18 @@ export type RecordingStatus =
 /**  发生错误。 */
 "error";
 
+export type Recurrence = {
+	frequency: Frequency,
+	interval: number,
+	/**  每周重复的星期，0 = 周一，严格升序；空 = 首次所在的星期（RFC 5545）。仅每周可非空。 */
+	weekdays: number[],
+	/**  仅每月必填。 */
+	monthly: MonthlyBy | null,
+	/**  最后一天（含）。与 `count` 至多其一。 */
+	until: string | null,
+	count: number | null,
+};
+
 /**  授权后跳回的地方，同意框按它说明「会跳回哪里」。 */
 export type RedirectTarget =
 /**  HTTPS 网站：展示主机名。 */
@@ -8326,7 +8401,16 @@ export type RenamePairDto = {
 	to: string,
 };
 
-export type Repeat = "never" | "daily" | "weekdays" | "weekly";
+export type RepeatPreview = {
+	/**  首次的星期，0 = 周一。 */
+	weekday: number,
+	/**  首次是当月第几个该星期几；第 5 个时为空，只能选「最后一个」。 */
+	nth: number | null,
+	/**  首次是否为当月最后一个该星期几。 */
+	last: boolean,
+	/**  自 `from` 起接下来的几次；规则无效或已结束时为空。 */
+	dates: string[],
+};
 
 /**  一次写盘失败。 */
 export type ReplaceFailureDto = {
@@ -9094,6 +9178,9 @@ export type Snapshot = {
 	first_weekday: number,
 	days: MonthDay[],
 	events: Occurrence[],
+	view: CalendarView,
+	/**  仅完整窗口的周 / 月视图有内容。 */
+	range: RangeDay[],
 	draft: EventFields,
 	defaults: MeetingSettings,
 	package_version: string,

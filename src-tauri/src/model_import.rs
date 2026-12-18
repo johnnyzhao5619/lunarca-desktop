@@ -10,87 +10,14 @@
 use std::path::{Path, PathBuf};
 
 use luna_model_catalog::gguf::{self, GgufHeader};
-use luna_model_catalog::{GgufRole, ModelEntry, Pooling};
-use serde::{Deserialize, Serialize};
+use luna_model_catalog::{ModelEntry, Pooling};
 use sha2::{Digest, Sha256};
 
-/// 导入条目 id 前缀。
-pub const IMPORTED_PREFIX: &str = "gguf-";
-/// manifest 里标明「这是导入的」的 kind 值。
-const IMPORTED_KIND: &str = "imported";
-
-/// 导入的来源。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ImportOrigin {
-    /// 用户选的本地文件（只记文件名，不记完整路径——路径里常有用户名）。
-    LocalFile {
-        /// 原文件名。
-        file_name: String,
-    },
-    /// Hugging Face 仓库里的一个文件（钉到提交）。
-    HuggingFace {
-        /// `owner/name`。
-        repo: String,
-        /// 提交号。
-        revision: String,
-        /// 仓库内文件。
-        file: String,
-    },
-}
-
-/// 导入模型的角色（由文件头推断）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ImportedRole {
-    /// 对话。
-    Chat,
-    /// 嵌入。
-    Embed {
-        /// 池化。
-        pooling: Pooling,
-        /// 编码器结构（BERT 类）。
-        encoder: bool,
-    },
-}
-
-/// 导入条目的 manifest（`<id>/manifest.json`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportedManifest {
-    /// 恒为 `imported`。
-    pub kind: String,
-    /// `gguf-<sha256 前 12 位>`。
-    pub id: String,
-    /// 展示名（文件头的 `general.name`，没有就取文件名）。
-    pub name: String,
-    /// 来源。
-    pub origin: ImportOrigin,
-    /// 权重 sha256。
-    pub sha256: String,
-    /// 权重字节数。
-    pub size_bytes: u64,
-    /// 架构（`general.architecture`）。
-    pub architecture: String,
-    /// 训练上下文。
-    pub context_length: u64,
-    /// 角色。
-    pub role: ImportedRole,
-    /// 许可（HF 仓库卡片里读到的；本地文件无从得知，为空）。
-    pub license: Option<String>,
-}
-
-impl ImportedManifest {
-    /// 给引擎编排用的目录运行参数（导入条目没有目录条目，按文件头推断）。
-    #[must_use]
-    pub fn gguf_role(&self) -> GgufRole {
-        match self.role {
-            // 导入的对话模型一律按「可能会思考」处理：`reasoning = off` 对不思考的模型无副作用，
-            // 漏关则短请求预算全耗在思考上（P0-1）。
-            ImportedRole::Chat => GgufRole::Chat { thinking: true },
-            ImportedRole::Embed { pooling, encoder } => GgufRole::Embed { pooling, encoder },
-        }
-    }
-}
+/// 导入条目的 manifest 形状与读取在 `luna-model-fetch`（应用与 `luna` CLI 同一份）。
+pub use luna_model_fetch::layout::{
+    imported, read_imported_manifest as read_manifest, ImportOrigin, ImportedManifest,
+    ImportedRole, IMPORTED_KIND, IMPORTED_PREFIX,
+};
 
 /// 导入失败（错误码前缀与前端文案一一对应；明细英文）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,35 +148,6 @@ fn link_or_copy(src: &Path, dest: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     std::fs::copy(src, dest).map(|_| ())
-}
-
-/// 读一个导入条目的 manifest（不是导入条目返回 `None`）。
-#[must_use]
-pub fn read_manifest(dir: &Path) -> Option<ImportedManifest> {
-    let manifest: ImportedManifest = serde_json::from_slice(
-        &std::fs::read(dir.join(crate::model_store::INSTALL_DIR_MANIFEST_FILE)).ok()?,
-    )
-    .ok()?;
-    (manifest.kind == IMPORTED_KIND
-        && dir
-            .join(crate::model_store::LUNA_MANAGED_GGUF_FILE)
-            .is_file())
-    .then_some(manifest)
-}
-
-/// 模型根下全部导入条目（按 id 排序）。
-#[must_use]
-pub fn imported(models_root: &Path) -> Vec<ImportedManifest> {
-    let Ok(dirs) = std::fs::read_dir(models_root) else {
-        return Vec::new();
-    };
-    let mut found: Vec<ImportedManifest> = dirs
-        .flatten()
-        .filter(|d| d.file_name().to_string_lossy().starts_with(IMPORTED_PREFIX))
-        .filter_map(|d| read_manifest(&d.path()))
-        .collect();
-    found.sort_by(|a, b| a.id.cmp(&b.id));
-    found
 }
 
 /// 导入一个本机已有的 GGUF 文件（本地文件直接走这里；HF 下载完的文件也走这里）。
@@ -400,14 +298,13 @@ pub fn catalog_entry_by_sha(sha256: &str) -> Option<&'static ModelEntry> {
 /// 导入条目的权重路径。
 #[must_use]
 pub fn weights_path(models_root: &Path, id: &str) -> PathBuf {
-    models_root
-        .join(id)
-        .join(crate::model_store::LUNA_MANAGED_GGUF_FILE)
+    luna_model_fetch::layout::imported_weights_path(models_root, id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use luna_model_catalog::GgufRole;
 
     fn header(arch: &str, pooling: Option<gguf::Pooling>, template: bool) -> GgufHeader {
         GgufHeader {

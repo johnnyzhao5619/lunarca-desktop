@@ -127,6 +127,8 @@ pub enum ProcTaskKind {
         lang: Option<String>,
         /// 转写成功后接着译成这种语言；`None` = 不翻译。
         translate_to: Option<String>,
+        /// 这一个文件用哪个本机转写模型（模型 id）；`None` = 跟随设置。
+        asr_model: Option<String>,
     },
     /// 导入一份文档（ADR-164 ③）：读字节 → 转 Markdown → 建 `document` 资料笔记、原文件进附件目录。
     ImportDocument {
@@ -603,6 +605,8 @@ pub struct ProcTaskDto {
     pub restored: bool,
     /// 首屏任务自己的完成提醒，其他任务由通知策略统一处理。
     pub notify_in_background: Option<bool>,
+    /// 这件导入选的模型已被卸载、改按设置转写了（PRD-05-003）。
+    pub asr_model_fallback: bool,
 }
 
 /// 服务端排位的展示投影。
@@ -712,6 +716,9 @@ struct ProcTask {
     /// 用量库历史行 id（PRD-04-062）：非成功终态落盘后回写；逐条移除据此删行。不进续跑档。
     #[serde(skip)]
     history_id: Option<i64>,
+    /// 这件导入选的模型已被卸载、改按设置转写（PRD-05-003）。本次运行的事实，不进续跑档。
+    #[serde(skip)]
+    asr_model_fallback: bool,
 }
 
 impl ProcTask {
@@ -749,6 +756,7 @@ impl ProcTask {
             held: self.held.filter(|_| self.status.is_queued()),
             restored: matches!(self.kind, ProcTaskKind::History { .. }),
             notify_in_background: self.background_notification(),
+            asr_model_fallback: self.asr_model_fallback,
         }
     }
 }
@@ -1041,6 +1049,7 @@ impl ProcessingQueue {
             busy_since: None,
             skip_busy: false,
             history_id: None,
+            asr_model_fallback: false,
         });
         inner.touch();
         let pending = inner
@@ -1127,6 +1136,7 @@ impl ProcessingQueue {
             busy_since: None,
             skip_busy: false,
             history_id: None,
+            asr_model_fallback: false,
         });
         inner.touch();
         id
@@ -1196,6 +1206,7 @@ impl ProcessingQueue {
             busy_since: None,
             skip_busy: false,
             history_id: None,
+            asr_model_fallback: false,
         });
         inner.touch();
         let pending = inner
@@ -1336,6 +1347,7 @@ impl ProcessingQueue {
                 busy_since: None,
                 skip_busy: false,
                 history_id: Some(record.history_id),
+                asr_model_fallback: false,
             });
         }
         inner.touch();
@@ -1558,6 +1570,7 @@ impl ProcessingQueue {
             return false;
         };
         task.status = ProcStatus::Queued;
+        task.asr_model_fallback = false;
         inner.items.push_back(task);
         inner.touch();
         true
@@ -1584,6 +1597,14 @@ impl ProcessingQueue {
             it.executed_by = Some(executor.into());
         }
         inner.touch();
+    }
+
+    /// 这件导入选的模型已被卸载、改按设置转写（PRD-05-003）：在它的结果上标出来。
+    pub fn mark_asr_model_fallback(&self, id: u64) {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        if let Some(it) = inner.items.iter_mut().find(|it| it.id == id) {
+            it.asr_model_fallback = true;
+        }
     }
 
     /// 记下这件任务在**服务端队列**里的排位（ADR-049 ⑧），并把阶段切到
@@ -1846,6 +1867,7 @@ mod tests {
             link_from: None,
             lang: None,
             translate_to: None,
+            asr_model: None,
         }
     }
 
@@ -2349,6 +2371,7 @@ mod tests {
             link_from: None,
             lang: None,
             translate_to: None,
+            asr_model: None,
         };
         assert!(queue
             .enqueue_for_vault(other.path(), task(), "other".into())
@@ -2382,13 +2405,14 @@ mod tests {
             link_from: Some("Creator/第一期/第一期-研究.md".into()),
             lang: Some("ja".into()),
             translate_to: Some("zh".into()),
+            asr_model: Some("whisper-small".into()),
         };
         let json = serde_json::to_string(&into_project).unwrap();
         let back: ProcTaskKind = serde_json::from_str(&json).unwrap();
         assert!(matches!(
             back,
-            ProcTaskKind::Import { folder: Some(folder), lang: Some(lang), translate_to: Some(to), .. }
-                if folder == "Creator/第一期" && lang == "ja" && to == "zh"
+            ProcTaskKind::Import { folder: Some(folder), lang: Some(lang), translate_to: Some(to), asr_model: Some(model), .. }
+                if folder == "Creator/第一期" && lang == "ja" && to == "zh" && model == "whisper-small"
         ));
     }
 
@@ -2694,6 +2718,27 @@ mod tests {
             },
         );
         assert!(!q.retry(b), "已完成不重复做");
+    }
+
+    /// 选的模型被卸载、按设置转写了：这件任务的结果如实标出；重试时重新判定，标记清掉。
+    #[test]
+    fn a_model_fallback_shows_on_the_task_until_it_is_retried() {
+        let q = ProcessingQueue::default();
+        let a = q.enqueue(import("a"), "a".into());
+        let b = q.enqueue(import("b"), "b".into());
+        q.mark_asr_model_fallback(a);
+        let flag = |id: u64| {
+            q.snapshot()
+                .into_iter()
+                .find(|d| d.id == id.to_string())
+                .unwrap()
+                .asr_model_fallback
+        };
+        assert!(flag(a));
+        assert!(!flag(b));
+        q.set_status(a, ProcStatus::Cancelled);
+        assert!(q.retry(a));
+        assert!(!flag(a));
     }
 
     #[test]

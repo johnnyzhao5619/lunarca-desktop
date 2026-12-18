@@ -14,8 +14,10 @@ macro_rules! note {
     };
 }
 
+mod device;
 mod job_cmd;
 mod local_router;
+mod model_cmd;
 mod model_eval;
 mod vault_cmd;
 
@@ -30,6 +32,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
+/// `--config`：换一份设备配置文件（应用锁与库注册表随它所在的目录走）。
+static CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Lunarca 命令行。
 #[derive(Parser)]
@@ -42,6 +46,9 @@ struct Cli {
     /// 只打印结果与错误，不说过程。
     #[arg(long, short, global = true)]
     quiet: bool,
+    /// 用这份设备配置文件代替应用的（缺省为应用配置目录里的 config.toml）。
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -137,6 +144,16 @@ enum Command {
         #[command(subcommand)]
         command: vault_cmd::VaultCommand,
     },
+    /// 模型：列清单、下载、设某件事缺省用哪个（与应用同一份清单与设置）。
+    Model {
+        #[command(subcommand)]
+        command: model_cmd::ModelCommand,
+    },
+    /// Provider：列出、试跑本机的一个（服务端的交给应用）。
+    Provider {
+        #[command(subcommand)]
+        command: model_cmd::ProviderCommand,
+    },
     /// 笔记：列清单、看正文；新建交给应用确认。
     Note {
         #[command(subcommand)]
@@ -215,7 +232,7 @@ enum ContentArg {
 }
 
 /// 退出码（TDD-09 §3）：0 成功；1 没做成 / 写出失败；2 用法 / Vault 无法确定；3 笔记、输入文件或模型读不出；
-/// 4 没有内容（无可导出内容 / 搜索无命中）；5 库没有索引或索引读不出；6 应用在跑，拒绝更新索引。
+/// 4 没有内容（无可导出内容 / 搜索无命中）；5 库没有索引或索引读不出；6 应用在跑，拒绝写它的库索引或设置。
 const EXIT_USAGE: u8 = 2;
 const EXIT_UNREADABLE: u8 = 3;
 const EXIT_EMPTY: u8 = 4;
@@ -269,9 +286,25 @@ fn export_format(format: ExportFormatArg) -> luna_export::ExportFormat {
 }
 
 /// 应用的配置目录：与 Tauri `app_config_dir()` 同口径（`<config_dir>/<identifier>`）。设备配置、
-/// 库注册表与「应用在跑」的锁都在这里。
+/// 库注册表与「应用在跑」的锁都在这里。给了 `--config` 就是那份文件所在的目录。
 fn app_config_dir() -> Option<PathBuf> {
+    if let Some(file) = CONFIG.get() {
+        return file.parent().map(std::path::Path::to_path_buf);
+    }
     Some(dirs::config_dir()?.join(luna_config::identity::APP_IDENTIFIER))
+}
+
+/// 配置文件是不是用 `--config` 明说的那一份。
+fn config_is_explicit() -> bool {
+    CONFIG.get().is_some()
+}
+
+/// 设备配置文件：`--config`，缺省应用配置目录里的 `config.toml`。
+fn config_file() -> Option<PathBuf> {
+    CONFIG
+        .get()
+        .cloned()
+        .or_else(|| Some(app_config_dir()?.join(luna_config::DEVICE_CONFIG_FILENAME)))
 }
 
 /// Vault 根：`--vault` → `LUNA_VAULT_ROOT` → GUI 设备配置 `storage.vault_root`。
@@ -282,8 +315,7 @@ fn resolve_vault_root(flag: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(env) = std::env::var_os("LUNA_VAULT_ROOT").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(env));
     }
-    let config = app_config_dir()?.join(luna_config::DEVICE_CONFIG_FILENAME);
-    let (settings, _) = luna_config::Settings::load_path(&config);
+    let (settings, _) = luna_config::Settings::load_path(&config_file()?);
     settings
         .get_str("storage.vault_root")
         .filter(|s| !s.trim().is_empty())
@@ -379,7 +411,14 @@ fn export(
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     QUIET.store(cli.quiet, Ordering::Relaxed);
+    if let Some(path) = cli.config {
+        // 相对路径按当前目录解析：配置目录（应用锁所在）要的是它的上级目录。
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let _ = CONFIG.set(path);
+    }
     match cli.command {
+        Command::Model { command } => model_cmd::model(command).await,
+        Command::Provider { command } => model_cmd::provider(command).await,
         Command::Translate(args) => job_cmd::translate(args).await,
         Command::Summarize(args) => job_cmd::summarize(args).await,
         Command::Transcribe(args) => job_cmd::transcribe(args).await,

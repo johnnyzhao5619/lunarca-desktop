@@ -964,6 +964,8 @@ pub fn is_internal(key: &str) -> bool {
         || key == "update.startup_check_prompt"
         // 嵌入在服务端跑时向量补建问过哪个空间：那条通知发出时由应用写。
         || key == "knowledge.semantic_server_asked_for"
+        // 完整日历的日 / 周 / 月视图：窗口里的切换控件直接写（PRD-24-018）。
+        || key == "calendar.view"
 }
 
 /// 由**分组专属面板**承载的键：用户仍可改，只是入口在面板里而非设置列表。
@@ -3642,6 +3644,20 @@ pub static SETTINGS: &[SettingSpec] = &[
     caption_window_geometry("caption.window_translation_y"),
     caption_window_geometry("caption.window_translation_width"),
     caption_window_geometry("caption.window_translation_height"),
+    // ── 完整日历的视图（内部键，见 `is_internal`；PRD-24-018）──
+    SettingSpec {
+        key: "calendar.view",
+        group: SettingGroup::General,
+        section: None,
+        scope: SettingScope::Device,
+        default: SettingDefault::Str("day"),
+        control: SettingControl::Select {
+            options: &["day", "week", "month"],
+            style: SelectStyle::Segmented,
+        },
+        requires_restart: false,
+        i18n_key: "calendar.view",
+    },
     // ── 提词器（内部键，`is_internal` 前缀 `teleprompter.`；ADR-162 ⑤ C4a）──
     // 面板上的按钮直接改这几个值；几何与字幕窗同一套记法。
     teleprompter_number("teleprompter.font_size", 40, 20, 120, 2),

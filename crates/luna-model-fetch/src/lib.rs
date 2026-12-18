@@ -8,6 +8,9 @@
 //!   组织服务端的镜像不走它（镜像地址由运营方配置，见 `luna-cloud`）。
 //! - [`pinned_tls`]：按服务端钉住的 TLS 根证书（ADR-153）——发往服务端的客户端都从这里取。
 //! - [`hf`]：Hugging Face 仓库 id → 当前提交上的 GGUF 清单（高级模式「按 HF 仓库 id 添加」）。
+//! - [`layout`]：本机模型根的磁盘布局与「装了什么」（应用与 `luna` CLI 共用）。
+//! - [`inventory`]：模型根里有哪些模型、装没装（应用的模型管理与 `luna model list` 同一份清单）。
+//! - [`install`]：安装编排（取字节 → 校验 → 提取 → 落地），应用与 `luna model download` 同一条。
 //!
 //! 工件身份是 `sha256 + 字节数`（ADR-035）：换来源续传是安全的，各源字节必然一致；
 //! 不一致就是摘要失败，删掉重来。
@@ -15,6 +18,9 @@
 #![forbid(unsafe_code)]
 
 pub mod hf;
+pub mod install;
+pub mod inventory;
+pub mod layout;
 pub mod pinned_tls;
 
 use std::path::Path;

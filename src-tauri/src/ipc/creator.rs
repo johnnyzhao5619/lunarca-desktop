@@ -1075,11 +1075,13 @@ pub(crate) fn creator_project_of(
 }
 
 /// 新建项目时一并给定的几样（新建项目对话框，ADR-165 评审遗留 S6c）：发到哪些渠道（`None` =
-/// 设置里的默认渠道）与计划发布日期（ISO `YYYY-MM-DD`，`None` = 不排期）。
+/// 设置里的默认渠道）、计划发布日期（ISO `YYYY-MM-DD`，`None` = 不排期）与脚本用哪份笔记模板
+/// （已装模板包里的，PRD-19-002；`None` = 内置骨架）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 pub struct NewProjectOptionsDto {
     pub channels: Option<Vec<String>>,
     pub publish_date: Option<String>,
+    pub template: Option<TemplateFileDto>,
 }
 
 /// 新建一个视频项目，返回项目主页。`title` 为空时按「视频项目_时间」命名。
@@ -1103,6 +1105,11 @@ pub(crate) fn creator_create_project(
                 .ok_or_else(|| coded_error(&app, "CREATOR_BAD_DATE", "creator-bad-date"))?,
         ),
     };
+    let script_template = options
+        .template
+        .as_ref()
+        .map(|file| read_template_file(&app, &state, file))
+        .transpose()?;
     create_project(
         &app,
         &window,
@@ -1112,6 +1119,7 @@ pub(crate) fn creator_create_project(
         &ProjectOptions {
             channels: options.channels,
             publish_date,
+            script_template,
         },
     )
 }
@@ -1146,11 +1154,12 @@ pub(crate) fn creator_create_example_project(
     )
 }
 
-/// 新建时一并定下的渠道与日期（[`NewProjectOptionsDto`] 校验之后）。
+/// 新建时一并定下的渠道、日期与脚本模板原文（[`NewProjectOptionsDto`] 校验、读好之后）。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProjectOptions {
     pub channels: Option<Vec<String>>,
     pub publish_date: Option<chrono::NaiveDate>,
+    pub script_template: Option<String>,
 }
 
 /// 新项目从什么开始：空骨架，或填好内容的示例。
@@ -1191,6 +1200,7 @@ pub(crate) fn create_project(
         ProjectSeed::Blank => first_visible_stage(&board_layout(state)),
         ProjectSeed::Example => ProjectStage::Writing,
     };
+    let now = chrono::Local::now().fixed_offset();
 
     let (doc, created) = state.with_vault(window.label(), |vault| {
         for index in 0..100 {
@@ -1200,10 +1210,14 @@ pub(crate) fn create_project(
                 format!("{stem}-{index}")
             };
             let folder = format!("{parent}/{name}");
-            let skeleton = match seed {
-                ProjectSeed::Blank => project_skeleton(copy, &name),
-                ProjectSeed::Example => example_skeleton(copy, &name),
-            };
+            let skeleton = with_script_template(
+                match seed {
+                    ProjectSeed::Blank => project_skeleton(copy, &name),
+                    ProjectSeed::Example => example_skeleton(copy, &name),
+                },
+                options.script_template.as_deref(),
+                now,
+            );
             match vault.create_video_project(
                 &folder,
                 &name,
@@ -1323,6 +1337,42 @@ fn project_skeleton(copy: BackendCopy<'_>, project: &str) -> ProjectSkeleton {
             },
         ],
     }
+}
+
+/// 新建时选了模板（PRD-19-002）：脚本正文换成它——与「从模板新建」同一个渲染器，只取模板正文（脚本的
+/// frontmatter 由新建时写），`{{title}}` 是脚本自己的名字；主页与研究笔记仍是骨架。没选就原样返回。
+fn with_script_template(
+    mut skeleton: ProjectSkeleton,
+    source: Option<&str>,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> ProjectSkeleton {
+    let Some(source) = source else {
+        return skeleton;
+    };
+    for child in &mut skeleton.children {
+        if child.note_type == NoteType::Script {
+            let body = luna_vault::render_user_template(
+                luna_vault::body_of(source),
+                &UserTemplateVars {
+                    title: child.stem.clone(),
+                    now,
+                },
+            )
+            .text;
+            // 正文第一行是分隔线 `---` 时垫一个空行：写脚本的 frontmatter 时它会被当成 frontmatter 的
+            // 开头——没有闭合行就写不进去（主页与研究已建好，项目建到一半），有闭合行则正文被吞成属性。
+            child.body = if body
+                .lines()
+                .next()
+                .is_some_and(|line| line.trim_end() == "---")
+            {
+                format!("\n{body}")
+            } else {
+                body
+            };
+        }
+    }
+    skeleton
 }
 
 /// 示例项目的文字（ADR-165 ⑥）：随客户端打包的 Markdown，按界面语言取一份；标题与小节名留
@@ -1678,5 +1728,43 @@ mod tests {
         assert_eq!(skeleton.children[0].stem, "第一期-研究");
         assert_eq!(skeleton.children[1].note_type, NoteType::Script);
         assert!(skeleton.children[1].body.contains("## 开头"));
+    }
+
+    #[test]
+    fn a_picked_template_becomes_the_script_and_no_template_keeps_the_skeleton() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T09:00:00+08:00").unwrap();
+        let blank = project_skeleton(None, "第一期");
+        let kept = with_script_template(project_skeleton(None, "第一期"), None, now);
+        assert_eq!(kept.children[1].body, blank.children[1].body);
+        let picked = with_script_template(
+            project_skeleton(None, "第一期"),
+            Some("---\ntags: [口播]\n---\n# {{title}}\n## 钩子\n{{cursor}}\n"),
+            now,
+        );
+        // 模板自带的 frontmatter 不进正文（脚本的 frontmatter 由新建时写），`{{title}}` 是脚本自己的名字。
+        assert_eq!(picked.children[1].body, "# 第一期-脚本\n## 钩子\n\n");
+        assert_eq!(picked.children[1].note_type, NoteType::Script);
+        assert_eq!(
+            picked.children[0].body, blank.children[0].body,
+            "研究笔记不动"
+        );
+        assert_eq!(picked.home_body, blank.home_body, "主页不动");
+    }
+
+    #[test]
+    fn a_template_body_opening_with_a_rule_is_not_mistaken_for_frontmatter() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T09:00:00+08:00").unwrap();
+        let picked = with_script_template(
+            project_skeleton(None, "第一期"),
+            Some("---\n# {{title}}\n正文\n"),
+            now,
+        );
+        let body = &picked.children[1].body;
+        assert_eq!(body, "\n---\n# 第一期-脚本\n正文\n");
+        assert_eq!(
+            luna_vault::body_of(body),
+            body,
+            "正文里的分隔线不是 frontmatter"
+        );
     }
 }

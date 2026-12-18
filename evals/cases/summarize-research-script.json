@@ -45,6 +45,20 @@
         "Output only the Markdown script"
       ],
       "why": "夹带说明会被当成脚本正文念出来"
+    },
+    {
+      "name": "B-roll 说明单独成块",
+      "vars": {
+        "hook": "开头",
+        "beat": "节拍 1",
+        "outro": "结尾"
+      },
+      "must_contain": [
+        "Keep b-roll notes out of the spoken sentences",
+        "each shot in a fenced block of its own",
+        "```broll"
+      ],
+      "why": "画面说明混在口播句子里会被提词器念出来，也进不了 B-roll 镜头清单；清单一个块算一个镜头，几个镜头挤在一个块里只出一行（PRD-19-026）"
     }
   ]
 }

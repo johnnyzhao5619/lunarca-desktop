@@ -442,6 +442,9 @@ export const ProcessingQueuePanel = forwardRef<HTMLDivElement, ProcessingQueuePa
                             </span>
                           )}
                         </div>
+                        {item.asr_model_fallback && (
+                          <p className="luna-proc-queue__reason">{t("processing.modelFallback")}</p>
+                        )}
                       </li>
                     );
                   })}

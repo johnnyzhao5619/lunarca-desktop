@@ -48,7 +48,9 @@ use serde_json::Value;
 use std::sync::Arc;
 
 use crate::llm_http::engine_base;
-use crate::local_engine::{classify_engine_failure, LocalEngineSource, LOCAL_EMBED_PROVIDER_ID};
+use crate::local_engine::{
+    classify_engine_failure, refused_for_memory, LocalEngineSource, LOCAL_EMBED_PROVIDER_ID,
+};
 
 /// 连接建立超时（与 LLM 侧同口径：引擎失联应尽快归 `ProviderUnavailable`）。
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -249,6 +251,10 @@ impl AIProvider for EmbedHttpProvider {
                 return;
             }
 
+            if !config.engine.admit(&config.model).await {
+                yield JobEvent::Failed(refused_for_memory(&config.model));
+                return;
+            }
             let Some((base, api_key)) = engine_base(config.engine.as_ref()) else {
                 yield JobEvent::Failed(JobError::ProviderUnavailable {
                     provider: config.provider_id.clone(),

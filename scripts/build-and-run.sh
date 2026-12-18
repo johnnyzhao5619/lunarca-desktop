@@ -30,7 +30,7 @@ cd "$ROOT_DIR"
 source "$ROOT_DIR/scripts/lib/macos-bundle.sh"
 resolve_tauri_cli "$ROOT_DIR"
 
-# 随包转写档（PRD-14 §6）：权重不入库，构建前按 model_store.rs 声明的 sha256 取回一次；
+# 随包转写档（PRD-14 §6）：权重不入库，构建前按模型目录声明的 sha256 取回一次；
 # 已就位时什么都不做。缺失且取不回时**在这里失败**——比产出一个「引导第一屏在撒谎」的包好。
 python3 "$ROOT_DIR/scripts/fetch-bundled-asr.py"
 # 随包推理引擎（ADR-143）：同理，不入库，按 runtime.rs 声明的 sha256 取回。

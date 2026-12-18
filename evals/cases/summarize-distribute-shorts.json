@@ -60,6 +60,19 @@
         "YouTube Shorts are at most three minutes."
       ],
       "why": "变量没进模板时，每个渠道拿到的都是同一份通用改写，X 的推文超长、领英拿到推文串"
+    },
+    {
+      "name": "繁简不混排",
+      "vars": {
+        "channel": "X",
+        "limits": "Each post at most 280 characters.",
+        "style": "None."
+      },
+      "must_contain": [
+        "same script and character variant",
+        "never mixing the two"
+      ],
+      "why": "繁体稿子产出的发布素材夹着简体字（或反过来），检测层分不出繁简，只能交给看得见字形的模型保持（同笔记「优化」）"
     }
   ]
 }

@@ -46,6 +46,15 @@
     "start": "Start",
     "end": "End",
     "withEvents": "{{date}}, has events",
+    "view": "View",
+    "views": {
+      "day": "Day",
+      "week": "Week",
+      "month": "Month"
+    },
+    "previousWeek": "Previous week",
+    "nextWeek": "Next week",
+    "moreEvents": "{{count}} more",
     "timingHint": "Start and stop offsets apply when you schedule recording for an event.",
     "schedule": "Schedule recording",
     "arm": "Enable for this event",
@@ -80,11 +89,45 @@
     "recordNow": "Start recording",
     "captureUnavailable": "Recording is unavailable. Check the meeting settings and whether a recording is already running.",
     "repeat": "Repeat",
+    "every": "Every",
+    "unit": "Unit",
+    "units": {
+      "daily": "days",
+      "weekly": "weeks",
+      "monthly": "months"
+    },
+    "everyN": {
+      "daily": "Every {{n}} days",
+      "weekly": "Every {{n}} weeks",
+      "monthly": "Every {{n}} months"
+    },
+    "repeatOn": "Repeat on",
+    "monthlyOn": "Monthly on",
+    "monthlyDay": "Day {{day}}",
+    "monthlyWeekday": "The {{ordinal}} {{weekday}}",
+    "monthlyLast": "The last {{weekday}}",
+    "ordinals": {
+      "1": "first",
+      "2": "second",
+      "3": "third",
+      "4": "fourth"
+    },
+    "ends": "Ends",
+    "endOptions": {
+      "never": "Never",
+      "until": "On a date",
+      "count": "After a number of times"
+    },
+    "endDate": "End date",
+    "endCount": "Occurrences",
+    "upcoming": "Next: {{dates}}",
     "repeatOptions": {
       "never": "Never",
       "daily": "Daily",
       "weekdays": "Weekdays",
-      "weekly": "Weekly"
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "custom": "Custom"
     },
     "more": "More details",
     "zone": "Time zone",
@@ -556,6 +599,7 @@
     "useCloudNow": "Run in the cloud now",
     "prepareLocalModel": "Set up a local model",
     "done": "Done",
+    "modelFallback": "Chosen model was removed, used the one in settings",
     "open": "Open",
     "awaitingReview": "{{count}} more pages awaiting your review",
     "awaitingReview_one": "{{count}} more page awaiting your review",
@@ -2136,6 +2180,8 @@
       "newChannels": "Channels for this video",
       "newOtherChannels": "Other channels…",
       "newDate": "Planned publish date (optional)",
+      "newTemplate": "Script template",
+      "newTemplateNone": "None",
       "hint": {
         "idea": "The idea is written.",
         "research": "You've saved quotes.",

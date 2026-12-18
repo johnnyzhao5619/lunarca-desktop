@@ -7,6 +7,18 @@
   "template": "creator.distribute.thread",
   "cases": [
     {
+      "name": "镜头说明不进帖子",
+      "vars": {
+        "channel": "X",
+        "limits": "Each post at most 280 characters.",
+        "style": "None."
+      },
+      "must_contain": [
+        "Drop spoken fillers, timestamps, delivery cues and b-roll notes"
+      ],
+      "why": "起草的脚本里画面说明是 broll 块，不去掉会被当成内容写进帖子"
+    },
+    {
       "name": "每条放得下",
       "vars": {
         "channel": "X",
@@ -70,6 +82,19 @@
         "unless the channel notes ask for a single post"
       ],
       "why": "领英、小红书图文被拆成编号推文串"
+    },
+    {
+      "name": "繁简不混排",
+      "vars": {
+        "channel": "X",
+        "limits": "Each post at most 280 characters.",
+        "style": "None."
+      },
+      "must_contain": [
+        "same script and character variant",
+        "never mixing the two"
+      ],
+      "why": "繁体稿子产出的发布素材夹着简体字（或反过来），检测层分不出繁简，只能交给看得见字形的模型保持（同笔记「优化」）"
     }
   ]
 }

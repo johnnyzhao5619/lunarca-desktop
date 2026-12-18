@@ -227,32 +227,26 @@ impl LlamaServerSupervisor {
         RequestHold(Arc::clone(&self.shared))
     }
 
+    /// 此刻有没有请求在途。
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.shared.in_flight.load(Ordering::Relaxed) > 0
+    }
+
     /// 没有请求在途时，请路由器卸掉已加载的模型、腾出内存给别的本机引擎（下次请求再加载）。
     /// 返回卸掉了几个；有请求在途、没就绪或请求失败 = 0（调用方照常走自己的内存准入）。
     pub async fn unload_idle_models(&self) -> usize {
-        if self.shared.in_flight.load(Ordering::Relaxed) > 0 {
+        if self.busy() {
             return 0;
         }
         let Some((base, key)) = self.endpoint() else {
             return 0;
         };
         let client = &self.shared.client;
-        let Ok(listed) = client
-            .get(format!("{base}/models"))
-            .bearer_auth(&key)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-        else {
-            return 0;
-        };
-        let Ok(body) = listed.json::<serde_json::Value>().await else {
-            return 0;
-        };
         let mut unloaded = 0;
-        for model in loaded_models(&body) {
+        for model in self.loaded_models().await {
             // 列完到卸之间来了请求：不卸，宁可让 TTS 准入拒绝也不打断用户的对话。
-            if self.shared.in_flight.load(Ordering::Relaxed) > 0 {
+            if self.busy() {
                 break;
             }
             let done = client
@@ -266,6 +260,29 @@ impl LlamaServerSupervisor {
             unloaded += usize::from(done);
         }
         unloaded
+    }
+
+    /// 路由器里此刻已加载的模型 id（休眠的不算：那份内存已经放掉了）。没就绪或请求失败为空。
+    pub async fn loaded_models(&self) -> Vec<String> {
+        let Some((base, key)) = self.endpoint() else {
+            return Vec::new();
+        };
+        let Ok(listed) = self
+            .shared
+            .client
+            .get(format!("{base}/models"))
+            .bearer_auth(&key)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        listed
+            .json::<serde_json::Value>()
+            .await
+            .map(|body| loaded_models(&body))
+            .unwrap_or_default()
     }
 
     /// 停止并等进程退出（SIGTERM → 3 s → SIGKILL）。没在跑时什么也不做。

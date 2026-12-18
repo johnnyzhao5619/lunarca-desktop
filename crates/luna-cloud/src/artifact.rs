@@ -1,8 +1,7 @@
 //! 制品面 HTTP 客户端（TDD-14 §3.1 制品面 / PRD-13-032）。
 //!
-//! **纯 HTTP 层**：本模块不实现 upstream 的 `ArtifactFetcher` trait——那会把
-//! luna-cloud 拽进 luna-app 的依赖图（whisper FFI 构建）。分层裁决：trait 适配器
-//! 在 app-official（见其 `cloud_fetcher` 模块），这里只提供可独立测试的两块能力：
+//! **纯 HTTP 层**：`ArtifactFetcher` 适配器在应用的 `cloud_artifact` 模块（它还要接严格本地
+//! 探针与可热切的云地址），这里只提供可独立测试的两块能力：
 //! 1. [`ArtifactClient::resolve_mirrors`]：digest → 有时效镜像 URL 列表；
 //! 2. [`ArtifactClient::fetch`]：镜像逐个尝试 → 全败回落条目自带的目录来源 → 断点续传 +
 //!    流式 sha256 终验（单源下载就是 `luna-model-fetch` 那一份，与直连实现同一段代码）。

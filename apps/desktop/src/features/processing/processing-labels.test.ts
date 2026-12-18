@@ -25,6 +25,7 @@ function task(status: ProcStatus, queue: ProcTaskDto["queue"] = null): ProcTaskD
     held: null,
     restored: false,
     notify_in_background: null,
+    asr_model_fallback: false,
   };
 }
 

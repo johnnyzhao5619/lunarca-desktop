@@ -57,7 +57,10 @@ impl ComputeTask {
         let short_text = matches!(capability, Capability::Translate | Capability::Refine)
             && input_chars <= quick_max_chars;
         match origin {
-            JobOrigin::PopupTranslate | JobOrigin::FloatingMenu | JobOrigin::VoiceInput
+            JobOrigin::PopupTranslate
+            | JobOrigin::FloatingMenu
+            | JobOrigin::VoiceInput
+            | JobOrigin::VoiceClone
                 if short_text =>
             {
                 Self::Quick
@@ -523,6 +526,7 @@ mod tests {
             JobOrigin::PopupTranslate,
             JobOrigin::FloatingMenu,
             JobOrigin::VoiceInput,
+            JobOrigin::VoiceClone,
         ];
         for origin in JobOrigin::ALL {
             let otherwise = match origin {

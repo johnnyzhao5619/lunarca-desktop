@@ -254,14 +254,31 @@ pub fn parse_topics(raw: &str) -> Option<Vec<TopicIdea>> {
     (!topics.is_empty()).then_some(topics)
 }
 
-/// 模型起草的脚本：去掉代码围栏与围栏外的说明，至少要有一个 `## ` 段落标题才算（脚本按二级标题
-/// 分段，ADR-162 ③）；否则为 `None`。
+/// 模型起草的脚本：去掉包住整稿的代码围栏与围栏外的说明，至少要有一个 `## ` 段落标题才算（脚本按
+/// 二级标题分段，ADR-162 ③）；否则为 `None`。稿里带信息串的围栏（`` ```broll ``，PRD-19-026）是脚本
+/// 自己的块，原样留下。
 #[must_use]
 pub fn clean_script_draft(raw: &str) -> Option<String> {
     let start = raw.find("## ")?;
     let rest = &raw[start..];
-    // 围栏外的结束说明：截到第一个收尾的 ``` 为止。
-    let body = rest.find("```").map_or(rest, |end| &rest[..end]).trim();
+    // 围栏外的结束说明：截到不在稿内代码块里的那个裸 ``` 为止（包住整稿的收尾围栏）。
+    let mut inner = false;
+    let mut end = rest.len();
+    let mut at = 0;
+    for line in rest.split_inclusive('\n') {
+        if let Some(info) = line.trim().strip_prefix("```") {
+            if inner {
+                inner = false;
+            } else if info.trim_start_matches('`').trim().is_empty() {
+                end = at;
+                break;
+            } else {
+                inner = true;
+            }
+        }
+        at += line.len();
+    }
+    let body = rest[..end].trim();
     (!body.is_empty()).then(|| format!("{body}\n"))
 }
 
@@ -469,6 +486,26 @@ mod tests {
         .unwrap();
         assert_eq!(draft, "## 开头\n大家好。\n\n## 结尾\n再见。\n");
         assert_eq!(clean_script_draft("没有分段的一大段话"), None);
+    }
+
+    #[test]
+    fn broll_blocks_in_a_drafted_script_survive_and_feed_the_shot_list() {
+        // 模型把整稿包在围栏里、稿里又有 `broll` 块（PRD-19-026）：只去掉外面那层与围栏外的说明。
+        let draft = clean_script_draft(
+            "好的：\n```markdown\n## 开头\n大家好。\n\n```broll\n街景空镜\n键盘特写\n```\n\n## 结尾\n再见。\n```\n以上。",
+        )
+        .unwrap();
+        assert_eq!(
+            draft,
+            "## 开头\n大家好。\n\n```broll\n街景空镜\n键盘特写\n```\n\n## 结尾\n再见。\n"
+        );
+        let shots = crate::broll_shots(&draft);
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].section.as_deref(), Some("开头"));
+        assert_eq!(shots[0].text, "街景空镜\n键盘特写");
+        // 没包围栏时同样原样留下。
+        let bare = "## 开头\n大家好。\n\n```broll\n街景\n```\n";
+        assert_eq!(clean_script_draft(bare).as_deref(), Some(bare));
     }
 
     #[test]

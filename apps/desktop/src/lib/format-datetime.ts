@@ -79,6 +79,11 @@ export function formatMonthTitle(year: number, month: number, locale: string): s
   return new Date(year, month, 1).toLocaleDateString(locale, { year: "numeric", month: "long" });
 }
 
+/** 一周从哪天开始：英语界面从周日，其余从周一。 */
+export function weekStartsOn(locale: string): 0 | 1 {
+  return locale.toLowerCase().startsWith("en") ? 0 : 1;
+}
+
 /** 一周七天的短名，从 `weekStartsOn`（0 = 周日，1 = 周一）起排。 */
 export function weekdayNames(locale: string, weekStartsOn: 0 | 1): string[] {
   // 2026-10-04 是周日：从它起连取七天，名字交给 Intl。

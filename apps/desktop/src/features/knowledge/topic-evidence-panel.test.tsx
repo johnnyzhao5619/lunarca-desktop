@@ -327,6 +327,7 @@ describe("TopicEvidencePanel", () => {
           held: null,
           restored: false,
           notify_in_background: null,
+          asr_model_fallback: false,
         },
       ],
     });

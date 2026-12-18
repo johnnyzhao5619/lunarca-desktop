@@ -210,8 +210,13 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
   it("选好文件后入队，并把 Rust 回的入队件数原样交回调用方", async () => {
     setCommandReply("pickMediaFiles", { status: "ok", data: ["/a.m4a", "/b.mp4", "/c.wav"] });
     setCommandReply("taskEstimate", null);
-    const options = ["/a.m4a", "/b.mp4", "/c.wav"].map((path) => ({ path, lang: "auto", translate_to: null }));
-    setCommandReply("mediaImportOptions", options);
+    const options = ["/a.m4a", "/b.mp4", "/c.wav"].map((path) => ({
+      path,
+      lang: "auto",
+      translate_to: null,
+      asr_model: null,
+    }));
+    setCommandReply("mediaImportOptions", { files: options, asr_models: [] });
     setCommandReply("importMediaPaths", { status: "ok", data: 3 });
     const { result } = renderHook(() => useTranscribeImport(() => {}), { wrapper });
 
@@ -239,7 +244,10 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
   it("「导入资料」（ADR-164 ⑩）：音视频与文档同一个选择框，整批交给 Rust 分流", async () => {
     setCommandReply("pickMaterialFiles", { status: "ok", data: ["/a.m4a", "/提纲.docx", "/论文.pdf"] });
     setCommandReply("taskEstimate", null);
-    setCommandReply("mediaImportOptions", [{ path: "/a.m4a", lang: "auto", translate_to: null }]);
+    setCommandReply("mediaImportOptions", {
+      files: [{ path: "/a.m4a", lang: "auto", translate_to: null, asr_model: null }],
+      asr_models: [],
+    });
     setCommandReply("importMaterialPaths", { status: "ok", data: 3 });
     const { result } = renderHook(
       () => useTranscribeImport(() => {}, commands.importMaterialPaths, commands.pickMaterialFiles),

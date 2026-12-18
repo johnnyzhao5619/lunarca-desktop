@@ -250,7 +250,7 @@ first_party_apps! {
     CALENDAR_APP = "calendar" {
         space: None,
         note_types: &[],
-        setting_keys: &[],
+        setting_keys: &["calendar.view"],
         setting_prefixes: &[],
         permissions: &[AppPermission::Network, AppPermission::Microphone],
         contributions: &[AppContribution::Windows],
@@ -1099,6 +1099,19 @@ mod tests {
                 assert_eq!(app.store_copy, StoreCopy::GENERIC, "{}", app.id);
             }
         }
+    }
+
+    #[test]
+    fn calendar_owns_its_view_preference_which_stays_off_the_settings_page() {
+        let owners: Vec<&str> = setting_owners("calendar.view").map(|app| app.id).collect();
+        assert_eq!(owners, ["calendar"]);
+        assert!(crate::registry::is_internal("calendar.view"));
+        let spec = crate::registry::spec("calendar.view").unwrap();
+        assert_eq!(spec.scope, crate::registry::SettingScope::Device);
+        assert!(matches!(
+            spec.default,
+            crate::registry::SettingDefault::Str("day")
+        ));
     }
 
     #[test]

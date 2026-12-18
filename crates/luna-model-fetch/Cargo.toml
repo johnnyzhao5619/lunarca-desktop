@@ -1,6 +1,6 @@
 [package]
 name = "luna-model-fetch"
-description = "模型工件的下载与识别（ADR-144）：多来源、断点续传、流式 sha256、跳转白名单、限流退避、GGUF 文件头；按服务端钉住的 TLS 根证书（ADR-153）；客户端与服务端运维工具共用"
+description = "模型工件的下载与识别（ADR-144）：多来源、断点续传、流式 sha256、跳转白名单、限流退避、GGUF 文件头；按服务端钉住的 TLS 根证书（ADR-153）；本机模型根的布局与安装编排（应用与 luna CLI 共用）"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,15 +8,19 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# 条目形状、可见性与分配槽解析（安装编排与已装扫描按条目走）。
+luna-model-catalog = { path = "../luna-model-catalog" }
+async-trait.workspace = true
+# 细分-分割模型的官方发布物是 tar.bz2（安装时提取其中一个成员）；与应用此前同一版本，零新增 crate。
+tar = "0.4"
+bzip2 = "0.4"
 reqwest.workspace = true
 native-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "time", "rt"] }
 
 [dev-dependencies]
-# 实网测试取目录里的真实来源与 sha256。
-luna-model-catalog = { path = "../luna-model-catalog" }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

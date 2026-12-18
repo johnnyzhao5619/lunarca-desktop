@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { isImeKeyEvent } from "../../lib/ime-key-event";
 import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "@lunarca/editor-core/Icon";
-import { commands, events, type BookingAction, type EventFields, type MeetingSettings, type Occurrence, type Snapshot, type SourceAction } from "../../ipc/bindings";
+import { commands, events, type BookingAction, type CalendarView, type EventFields, type MeetingSettings, type Occurrence, type Recurrence, type RepeatPreview, type Snapshot, type SourceAction } from "../../ipc/bindings";
 import { SelectBox } from "../../components/ui/SelectBox";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { weekStartsOn } from "../../lib/format-datetime";
+import { shiftMonth } from "./calendar-time";
+import { MonthView, WeekView, type CalendarViewProps } from "./CalendarViews";
 import { IconButton } from "../../components/ui/IconButton";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { useVaultReload } from "../../hooks/use-vault-reload";
@@ -20,6 +24,37 @@ function calendarError(t: CalendarCopy, code: string) {
     : code === "CALENDAR_CAPTURE_UNAVAILABLE" ? "calendar.captureUnavailable"
     : code === "CALENDAR_STRICT_LOCAL" ? "calendar.localOnly"
     : code === "CALENDAR_INVALID" ? "calendar.invalid" : "calendar.unavailable");
+}
+
+type RepeatChoice = "never" | "daily" | "weekdays" | "weekly" | "monthly" | "custom";
+type RepeatShape = Pick<Recurrence, "frequency" | "weekdays" | "monthly">;
+
+/** 一键规则。不选星期的每周 = 首次所在的星期，改起始日时跟着走（PRD-24-018）。 */
+const REPEAT_PRESETS: Record<Exclude<RepeatChoice, "never" | "custom">, RepeatShape> = {
+  daily: { frequency: "daily", weekdays: [], monthly: null },
+  weekdays: { frequency: "weekly", weekdays: [0, 1, 2, 3, 4], monthly: null },
+  weekly: { frequency: "weekly", weekdays: [], monthly: null },
+  monthly: { frequency: "monthly", weekdays: [], monthly: "day" },
+};
+
+const UNIT_SHAPES: Record<Recurrence["frequency"], RepeatShape> = {
+  daily: REPEAT_PRESETS.daily, weekly: REPEAT_PRESETS.weekly, monthly: REPEAT_PRESETS.monthly,
+};
+
+function repeatChoice(rule: Recurrence | null): RepeatChoice {
+  if (!rule) return "never";
+  const preset = (Object.keys(REPEAT_PRESETS) as (keyof typeof REPEAT_PRESETS)[]).find((id) => {
+    const shape = REPEAT_PRESETS[id];
+    return shape.frequency === rule.frequency && shape.monthly === rule.monthly
+      && shape.weekdays.join() === rule.weekdays.join();
+  });
+  return rule.interval === 1 && preset ? preset : "custom";
+}
+
+function repeatLabel(t: CalendarCopy, rule: Recurrence) {
+  const choice = repeatChoice(rule);
+  if (rule.interval !== 1) return t(`calendar.everyN.${rule.frequency}`, { n: rule.interval });
+  return t(`calendar.repeatOptions.${choice === "custom" ? rule.frequency : choice}`);
 }
 
 function shiftDay(value: string, by: number) {
@@ -102,6 +137,12 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
   const [confirmPlan, setConfirmPlan] = useState<Occurrence | null>(null);
   const [meeting, setMeeting] = useState<Occurrence | "defaults" | null>(null);
   const [error, setError] = useState("");
+  /** 拖动了重复日程的一次，等用户选「仅本次 / 整个系列」（PRD-24-004）。 */
+  const [moving, setMoving] = useState<{ entry: Occurrence; start: string; end: string; revision: number } | null>(null);
+  const scopeChoice = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (moving) scopeChoice.current?.focus(); }, [moving]);
+  // 只有完整窗口按周 / 月排；一周从哪天起跟界面语言走。
+  const weekStart = onOpenFull ? null : weekStartsOn(i18n.resolvedLanguage ?? i18n.language);
 
   useEffect(() => {
     if (onOpenFull) return;
@@ -151,7 +192,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
 
   useEffect(() => {
     let live = true;
-    void commands.calendarSnapshot(date).then((result) => {
+    void commands.calendarSnapshot(date, weekStart).then((result) => {
       if (!live) return;
       if (result.status === "ok") {
         setSnapshot(result.data);
@@ -161,7 +202,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
       }
     });
     return () => { live = false; };
-  }, [date, generation, t]);
+  }, [date, generation, t, weekStart]);
 
   const nextMeeting = useRef<HTMLLIElement>(null);
   const focusDate = useRef<string | null>(null);
@@ -196,6 +237,22 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
   const pickDate = (next: string | null) => {
     setError("");
     setDate(next);
+  };
+  /** 方向键按天按周，PageUp / PageDown 按周（周视图）或按月；Enter 交给这一天自己。 */
+  const dayKeys = (event: KeyboardEvent<HTMLButtonElement>, day: string, onEnter?: () => void) => {
+    if (event.altKey || event.metaKey || event.ctrlKey || isImeKeyEvent(event.nativeEvent)) return;
+    if (event.key === "Enter" && onEnter) {
+      event.preventDefault();
+      onEnter();
+      return;
+    }
+    const page = event.key === "PageDown" ? 1 : event.key === "PageUp" ? -1 : 0;
+    const offset = new Map([["ArrowLeft", -1], ["ArrowRight", 1], ["ArrowUp", -7], ["ArrowDown", 7]]).get(event.key);
+    if (!offset && !page) return;
+    event.preventDefault();
+    focusDate.current = offset ? shiftDay(day, offset)
+      : snapshot?.view === "week" && !onOpenFull ? shiftDay(day, 7 * page) : shiftMonth(day, page);
+    pickDate(focusDate.current);
   };
   const finished = () => {
     focusDate.current = snapshot?.selected_date ?? null;
@@ -247,6 +304,46 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
     } : null, action);
     setError(result.status === "error" ? calendarError(t, result.error) : "");
   };
+  const view: CalendarView = onOpenFull ? "day" : snapshot.view;
+  const chooseView = async (next: CalendarView) => {
+    const result = await commands.setSetting("calendar.view", { kind: "str", value: next });
+    setError(result.status === "error" ? t("calendar.unavailable") : "");
+    setGeneration((value) => value + 1);
+  };
+  const showDay = (day: string) => {
+    pickDate(day);
+    void chooseView("day");
+  };
+  /** 问完「仅本次 / 整个系列」（或 Esc）焦点回到选中的那一天。 */
+  const closeScope = () => {
+    setMoving(null);
+    selectedDay.current?.focus();
+  };
+  /** 拖动改期：只交实例引用、拖动时的版本、范围与看的人的墙钟落点，换算与改规则归 Rust（TDD-20 §1）。 */
+  const move = async (change: NonNullable<typeof moving>, scope?: Scope) => {
+    const { entry, start, end, revision } = change;
+    if (entry.series.repeat && !scope) {
+      setMoving(change);
+      return;
+    }
+    if (scope) closeScope();
+    const result = await commands.calendarMove({
+      revision, id: entry.id, occurrence_date: entry.occurrence_date, scope: scope ?? "series", start, end,
+    });
+    // 被拒（多半是版本已旧）就按 Rust 现在的样子重画，不停在拖到的位置。
+    setError(result.status === "error" ? calendarError(t, result.error) : "");
+    setGeneration((value) => value + 1);
+  };
+  const viewProps: CalendarViewProps = {
+    snapshot, locale, weekStart: weekStart ?? 1, selectedDay, onDayKey: dayKeys, onPick: pickDate, onShowDay: showDay,
+    onOpen: (entry, day) => entry.source ? showDay(day) : setChange({ occurrence: entry, fields: entry.fields }),
+    onCreate: (start, end) => setChange({ fields: { ...snapshot.draft, start, end } }),
+    onMove: (entry, start, end) => void move({ entry, start, end, revision: snapshot.revision }),
+  };
+  const first = snapshot.range[0]?.date ?? snapshot.selected_date;
+  const last = snapshot.range[snapshot.range.length - 1]?.date ?? snapshot.selected_date;
+  const step = (by: number) => view === "week" ? shiftDay(snapshot.selected_date, 7 * by)
+    : by < 0 ? snapshot.previous_month : snapshot.next_month;
   if (editing) return (
     <div className="luna-calendar" ref={editor} onKeyDown={(event) => {
       if (event.key === "Escape" && !isImeKeyEvent(event.nativeEvent)) {
@@ -261,10 +358,19 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
     </div>
   );
   return (
-    <div className="luna-calendar luna-calendar--overview">
+    <div className="luna-calendar luna-calendar--overview" onKeyDown={(event) => {
+      // N 新建（PRD-24 §5 键盘可完成全部操作）；输入框里的 n 是字。
+      if (onOpenFull || event.key.toLowerCase() !== "n" || event.altKey || event.metaKey || event.ctrlKey
+        || isImeKeyEvent(event.nativeEvent) || event.target instanceof HTMLInputElement) return;
+      event.preventDefault();
+      setChange({ fields: snapshot.draft });
+    }}>
       <header className="luna-calendar__heading">
         <CalendarIcon />
         <h2>{t("calendar.title")}</h2>
+        {!onOpenFull && <SegmentedControl label={t("calendar.view")} value={view}
+          options={(["day", "week", "month"] as const).map((id) => ({ value: id, label: t(`calendar.views.${id}`) }))}
+          onChange={(next) => void chooseView(next)} />}
         <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
           onClick={() => setMeeting("defaults")}>{t("calendar.defaults")}</button>
         {(snapshot.has_plans || snapshot.automation_paused) && <button type="button"
@@ -279,7 +385,39 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
         }}>{t("calendar.full")}</button>}
       </header>
       {error && <p role="alert">{error}</p>}
-      <div className="luna-calendar__body">
+      {view !== "day" ? <section className="luna-calendar__views">
+        <div className="luna-calendar__heading">
+          <h3 aria-live="polite">{view === "week"
+            ? new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" })
+              .formatRange(new Date(first), new Date(last))
+            : format(snapshot.selected_date, { month: "long", year: "numeric" })}</h3>
+          <IconButton label={t(view === "week" ? "calendar.previousWeek" : "calendar.previous")} icon={<ChevronLeftIcon />}
+            onClick={() => pickDate(step(-1))} />
+          <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={() => pickDate(snapshot.today)}>{t("calendar.today")}</button>
+          <IconButton label={t(view === "week" ? "calendar.nextWeek" : "calendar.next")} icon={<ChevronRightIcon />}
+            onClick={() => pickDate(step(1))} />
+          <button type="button" className="luna-btn luna-btn--primary luna-btn--sm"
+            onClick={() => setChange({ fields: snapshot.draft })}>
+            <PlusIcon />{t("calendar.add")}
+          </button>
+        </div>
+        {moving && <div className="luna-calendar__heading" role="group" aria-label={t("calendar.scope")} onKeyDown={(event) => {
+          if (event.key === "Escape" && !isImeKeyEvent(event.nativeEvent)) {
+            event.stopPropagation();
+            closeScope();
+          }
+        }}>
+          <span>{t("calendar.scope")}</span>
+          <button ref={scopeChoice} type="button" className="luna-btn luna-btn--primary luna-btn--sm"
+            onClick={() => void move(moving, "instance")}>{t("calendar.instance")}</button>
+          <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={() => void move(moving, "series")}>{t("calendar.series")}</button>
+          <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={closeScope}>{t("calendar.cancel")}</button>
+        </div>}
+        {view === "week" ? <WeekView {...viewProps} /> : <MonthView {...viewProps} />}
+      </section> : <div className="luna-calendar__body">
         <div className="luna-calendar__month">
           <div className="luna-calendar__heading">
             <h3>{format(snapshot.selected_date, { month: "long", year: "numeric" })}</h3>
@@ -304,13 +442,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
                   aria-pressed={selected} tabIndex={selected ? 0 : -1}
                   data-events={day.has_events || undefined}
                   aria-label={day.has_events ? t("calendar.withEvents", { date: label }) : label}
-                  onKeyDown={(event) => {
-                    const offset = new Map([["ArrowLeft", -1], ["ArrowRight", 1], ["ArrowUp", -7], ["ArrowDown", 7]]).get(event.key);
-                    if (!offset || event.altKey || event.metaKey || event.ctrlKey) return;
-                    event.preventDefault();
-                    focusDate.current = shiftDay(day.date, offset);
-                    pickDate(focusDate.current);
-                  }}
+                  onKeyDown={(event) => dayKeys(event, day.date)}
                   onClick={() => pickDate(day.date)}
                 >{day.day}</button>
               );
@@ -374,7 +506,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
                     {entry.source?.conflict && <> · {t("calendar.sourceConflict")}</>}
                     {entry.settings.translation_language && <> · {t(`calendar.languages.${entry.settings.translation_language}`)}</>}
                     {entry.settings.organize !== "off" && <> · {t(`calendar.organizers.${entry.settings.organize}`)}</>}
-                    {entry.series.repeat !== "never" && <> · {t(`calendar.repeatOptions.${entry.series.repeat}`)}</>}
+                    {entry.series.repeat && <> · {repeatLabel(t, entry.series.repeat)}</>}
                     {entry.settings.mode !== "off" && <> · {t(`calendar.modes.${entry.settings.mode}`)}</>}
                   </p>
                   {entry.source?.feeds.map((feed, index) => (
@@ -446,7 +578,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
               ))}
             </ul>}
         </section>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -458,14 +590,16 @@ function EventEditor({ value, revision, close, onError }: {
   onError: (message: string) => void;
 }) {
   const { t } = useTranslation("workspace");
-  const repeated = value.occurrence?.series.repeat !== undefined && value.occurrence.series.repeat !== "never";
+  const repeated = !!value.occurrence?.series.repeat;
   const [scope, setScope] = useState<Scope>(repeated ? "instance" : "series");
   const [fields, setFields] = useState(value.fields);
+  const [custom, setCustom] = useState(() => repeatChoice(value.fields.repeat) === "custom");
   const times = useRef({ start: "09:00", end: "10:00", midnight: false });
   const [deleting, setDeleting] = useState(false);
   const [expectedRevision] = useState(revision);
   const [busy, setBusy] = useState(false);
   const patch = (delta: Partial<EventFields>) => setFields((current) => ({ ...current, ...delta }));
+  const setRepeat = useCallback((repeat: Recurrence | null) => setFields((current) => ({ ...current, repeat })), []);
   const submit = async (remove: boolean) => {
     if (busy) return;
     setBusy(true);
@@ -486,6 +620,7 @@ function EventEditor({ value, revision, close, onError }: {
           times.current = { start: "09:00", end: "10:00", midnight: false };
           setDeleting(false);
           setScope(next); setFields(next === "series" && value.occurrence ? value.occurrence.series : value.fields);
+          setCustom(next === "series" && repeatChoice(value.occurrence?.series.repeat ?? null) === "custom");
         }}>
           <option value="instance">{t("calendar.instance")}</option>
           <option value="series">{t("calendar.series")}</option>
@@ -514,12 +649,8 @@ function EventEditor({ value, revision, close, onError }: {
           const end = event.currentTarget.value;
           patch({ end: fields.all_day ? shiftDay(end, 1) : end });
         }} /></label>
-      {scope === "series" && <label>{t("calendar.repeat")}
-        <SelectBox value={fields.repeat} onChange={(event) => patch({ repeat: event.currentTarget.value as EventFields["repeat"] })}>
-          {(["never", "daily", "weekdays", "weekly"] as const).map((id) =>
-            <option key={id} value={id}>{t(`calendar.repeatOptions.${id}`)}</option>)}
-        </SelectBox>
-      </label>}
+      {scope === "series" && <RepeatEditor fields={fields} custom={custom} setCustom={setCustom}
+        onChange={setRepeat} />}
       <details>
         <summary>{t("calendar.more")}</summary>
         <label>{t(fields.all_day ? "calendar.reminderMorning" : "calendar.reminder")}
@@ -559,7 +690,7 @@ function MeetingEditor({ target, snapshot, close, onError }: {
   onError: (message: string) => void;
 }) {
   const { t } = useTranslation("workspace");
-  const repeated = target !== "defaults" && target.series.repeat !== "never";
+  const repeated = target !== "defaults" && !!target.series.repeat;
   const [scope, setScope] = useState<Scope>(repeated ? "instance" : "series");
   const [settings, setSettings] = useState(target === "defaults" ? snapshot.defaults : target.settings);
   const [choice, setChoice] = useState("");
@@ -665,4 +796,101 @@ function MeetingEditor({ target, snapshot, close, onError }: {
       </div>
     </form>
   );
+}
+
+function RepeatEditor({ fields, custom, setCustom, onChange }: {
+  fields: EventFields;
+  custom: boolean;
+  setCustom: (custom: boolean) => void;
+  onChange: (rule: Recurrence | null) => void;
+}) {
+  const { t, i18n } = useTranslation("workspace");
+  const rule = fields.repeat;
+  const [preview, setPreview] = useState<RepeatPreview | null>(null);
+  useEffect(() => {
+    if (!rule) return;
+    let live = true;
+    void commands.calendarRepeatPreview(fields.start, fields.all_day, rule).then((result) => {
+      if (!live) return;
+      const next = result.status === "ok" ? result.data : null;
+      setPreview(next);
+      // 改了起始日后宿主不再提供原来的「第几个 / 最后一个」，回到按日，免得下拉停在一个不存在的选项上。
+      if (next && ((rule.monthly === "weekday" && !next.nth) || (rule.monthly === "last_weekday" && !next.last))) {
+        onChange({ ...rule, monthly: "day" });
+      }
+    });
+    return () => { live = false; };
+  }, [fields.start, fields.all_day, rule, onChange]);
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const format = (value: string, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(new Date(value + "T00:00:00Z"));
+  // 2024-01-01 是周一：与规则里 0 = 周一 对齐。
+  const weekdayName = (day: number, weekday: "short" | "long") => format(`2024-01-0${day + 1}`, { weekday });
+  const startDate = fields.start.slice(0, 10);
+  const choice: RepeatChoice = custom ? "custom" : repeatChoice(rule);
+  const update = (delta: Partial<Recurrence>) => rule && onChange({ ...rule, ...delta });
+  const choose = (next: RepeatChoice) => {
+    setCustom(next === "custom");
+    if (next === "never") onChange(null);
+    else if (next !== "custom") onChange({ until: null, count: null, ...rule, ...REPEAT_PRESETS[next], interval: 1 });
+    else if (!rule) onChange({ until: null, count: null, ...REPEAT_PRESETS.daily, interval: 1 });
+  };
+  const end = !rule ? "never" : rule.until !== null ? "until" : rule.count !== null ? "count" : "never";
+  const effective = rule?.weekdays.length ? rule.weekdays : preview ? [preview.weekday] : [];
+  return <>
+    <label>{t("calendar.repeat")}
+      <SelectBox value={choice} onChange={(event) => choose(event.currentTarget.value as RepeatChoice)}>
+        {(["never", "daily", "weekdays", "weekly", "monthly", "custom"] as const).map((id) =>
+          <option key={id} value={id}>{t(`calendar.repeatOptions.${id}`)}</option>)}
+      </SelectBox>
+    </label>
+    {rule && custom && <>
+      <div className="luna-calendar__inline">
+        <label>{t("calendar.every")}<input className="luna-input" type="number" min={1} max={99} required value={rule.interval}
+          onChange={(event) => update({ interval: Number(event.currentTarget.value) })} /></label>
+        <SelectBox ariaLabel={t("calendar.unit")} value={rule.frequency} onChange={(event) =>
+          update(UNIT_SHAPES[event.currentTarget.value as Recurrence["frequency"]])}>
+          {(["daily", "weekly", "monthly"] as const).map((id) =>
+            <option key={id} value={id}>{t(`calendar.units.${id}`)}</option>)}
+        </SelectBox>
+      </div>
+      {rule.frequency === "weekly" && <div role="group" aria-label={t("calendar.repeatOn")} className="luna-calendar__weekdays">
+        {Array.from({ length: 7 }, (_, day) => {
+          const pressed = effective.includes(day);
+          return <button key={day} type="button" className="luna-pill-toggle" aria-pressed={pressed}
+            aria-label={weekdayName(day, "long")} disabled={!preview || (pressed && effective.length === 1)}
+            onClick={() => update({ weekdays: pressed ? effective.filter((d) => d !== day) : [...effective, day].sort((a, b) => a - b) })}>
+            {weekdayName(day, "short")}
+          </button>;
+        })}
+      </div>}
+      {rule.frequency === "monthly" && <label>{t("calendar.monthlyOn")}
+        <SelectBox value={rule.monthly ?? "day"} onChange={(event) => update({ monthly: event.currentTarget.value as Recurrence["monthly"] })}>
+          <option value="day">{t("calendar.monthlyDay", { day: Number(startDate.slice(8)) })}</option>
+          {preview?.nth ? <option value="weekday">{t("calendar.monthlyWeekday", {
+            ordinal: t(`calendar.ordinals.${preview.nth}`), weekday: weekdayName(preview.weekday, "long"),
+          })}</option> : null}
+          {preview?.last && <option value="last_weekday">{t("calendar.monthlyLast", { weekday: weekdayName(preview.weekday, "long") })}</option>}
+        </SelectBox>
+      </label>}
+    </>}
+    {rule && <>
+      <label>{t("calendar.ends")}
+        <SelectBox value={end} onChange={(event) => {
+          const next = event.currentTarget.value;
+          update({ until: next === "until" ? preview?.dates[preview.dates.length - 1] ?? startDate : null, count: next === "count" ? 10 : null });
+        }}>
+          {(["never", "until", "count"] as const).map((id) =>
+            <option key={id} value={id}>{t(`calendar.endOptions.${id}`)}</option>)}
+        </SelectBox>
+      </label>
+      {end === "until" && <label>{t("calendar.endDate")}<input className="luna-input" type="date" required min={startDate}
+        value={rule.until ?? ""} onChange={(event) => update({ until: event.currentTarget.value })} /></label>}
+      {end === "count" && <label>{t("calendar.endCount")}<input className="luna-input" type="number" min={1} max={999} required
+        value={rule.count ?? ""} onChange={(event) => update({ count: Number(event.currentTarget.value) })} /></label>}
+      {!!preview?.dates.length && <p role="status">{t("calendar.upcoming", {
+        dates: preview.dates.map((date) => format(date, { month: "short", day: "numeric", weekday: "short" })).join(" · "),
+      })}</p>}
+    </>}
+  </>;
 }

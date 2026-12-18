@@ -40,6 +40,22 @@ impl LocalEngineSource for Source {
     }
 }
 
+/// 模型装着、但内存放不下的引擎；它自己可以没在跑（唯一的模型被拒时引擎就停着）。
+struct Refusing(Option<u16>);
+
+#[async_trait::async_trait]
+impl LocalEngineSource for Refusing {
+    fn endpoint(&self) -> Option<LocalEngineEndpoint> {
+        self.0.map(|port| LocalEngineEndpoint {
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: "key".into(),
+        })
+    }
+    async fn admit(&self, _model: &str) -> bool {
+        false
+    }
+}
+
 /// 收到的一次请求。
 #[derive(Debug, Default, Clone)]
 struct Seen {
@@ -315,6 +331,26 @@ async fn an_unknown_model_is_model_missing_even_though_the_engine_says_400() {
         terminal_of(&provider, translate_job(None)).await,
         JobEvent::Failed(JobError::ModelMissing { .. })
     ));
+}
+
+/// 装着但内存放不下：报资源不足，不报「尚未安装」，也不报「连不上」；不拨号。
+#[tokio::test]
+async fn a_model_refused_for_memory_is_resource_exhausted_not_missing() {
+    let (port, seen) = serve_once(400, "application/json", "{}".into()).await;
+    for source in [Refusing(None), Refusing(Some(port))] {
+        let source = Arc::new(source);
+        let llm = LlmHttpProvider::new(LlmHttpConfig::local_engine(source.clone(), "m"));
+        assert!(matches!(
+            terminal_of(&llm, translate_job(None)).await,
+            JobEvent::Failed(JobError::ResourceExhausted { .. })
+        ));
+        let embed = EmbedHttpProvider::new(EmbedHttpConfig::local_engine(source, "m"));
+        assert!(matches!(
+            terminal_of(&embed, embed_job(&["x"])).await,
+            JobEvent::Failed(JobError::ResourceExhausted { .. })
+        ));
+    }
+    assert!(seen.lock().unwrap().is_none(), "没有发出请求");
 }
 
 #[tokio::test]

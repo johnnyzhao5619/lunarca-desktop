@@ -9,6 +9,8 @@
 //!   同一套规则。
 //! - [`gguf`]：GGUF 文件头解析与「文件头 vs 条目声明」核对（安装前与冻结前共用）。
 //! - [`eval`]：生效闸的评测集与达标判定（ADR-145 ⑤ B1）。
+//! - [`assignment`]：模型分配槽解析成目标（应用装配与 `luna` CLI 共用）。
+//! - [`visible`]：这台机器、这个构建看不看得到一条条目。
 //!
 //! 字段只收**已经有消费者**的：新能力（GGUF 的上下文、思考标记、推荐档位……）随实现它的
 //! 批次一起加，不预留空字段（ADR-046）。
@@ -18,6 +20,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+pub mod assignment;
 pub mod eval;
 pub mod gguf;
 
@@ -644,6 +647,38 @@ pub fn lookup(id: &str) -> Option<&'static ModelEntry> {
     remote::current()
         .and_then(|remote| remote.entries.iter().find(|e| e.id == id && !e.bundled))
         .or_else(|| find(id))
+}
+
+/// 这台机器、这个构建能不能看到这条目录条目。`engine_build` = 本平台随包引擎的构建号
+/// （没有引擎包为 `None`）。
+///
+/// GGUF 条目（随包 llama-server）的门：本平台有引擎包、且引擎版本够（ADR-145 ③）——条目
+/// 要求的构建号高于随包引擎时不可见，装上也加载不了。版本区间（ADR-145 ③）：要求更新应用
+/// 版本的条目，这个客户端看不到（本 crate 与应用同一个工作区版本号）。语音合成条目归语音
+/// 克隆模块按 id 自取，不进通用的本机模型管理（ADR-186）。
+#[must_use]
+pub fn visible(entry: &ModelEntry, engine_build: Option<u32>) -> bool {
+    if entry.task == Task::Tts || !entry.supports_client(env!("CARGO_PKG_VERSION")) {
+        return false;
+    }
+    entry
+        .gguf
+        .as_ref()
+        .is_none_or(|gguf| engine_build.is_some_and(|build| build >= gguf.engine_min_build))
+}
+
+/// 按 id 查这台机器看得到的条目（[`lookup`] + [`visible`]）。
+#[must_use]
+pub fn lookup_visible(id: &str, engine_build: Option<u32>) -> Option<&'static ModelEntry> {
+    lookup(id).filter(|entry| visible(entry, engine_build))
+}
+
+/// 可下载的条目（随包档除外——它的下载只用于恢复，不出现在可下载列表里）：远程目录生效时
+/// 以它为准（ADR-145 ⑤），没有远程时用随包目录。
+pub fn downloadable(engine_build: Option<u32>) -> impl Iterator<Item = &'static ModelEntry> {
+    discoverable()
+        .into_iter()
+        .filter(move |entry| !entry.bundled && visible(entry, engine_build))
 }
 
 /// `owner/name`，两段都是 `[A-Za-z0-9._-]`。

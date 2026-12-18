@@ -10,7 +10,7 @@
 //!（保留上游消息，5xx 可重试）。随包引擎特有的错误形状先经 `local_engine` 归一。
 
 use crate::local_engine::{
-    classify_engine_failure, LocalEngineSource, LOCAL_LLM_PROVIDER_ID,
+    classify_engine_failure, refused_for_memory, LocalEngineSource, LOCAL_LLM_PROVIDER_ID,
     LOCAL_LLM_REALTIME_PROVIDER_ID,
 };
 use crate::sse::{SseDecoder, SsePayload};
@@ -647,6 +647,11 @@ impl AIProvider for LlmHttpProvider {
                 return;
             }
 
+            // 先问收不收：唯一的模型被拒时引擎根本没在跑，先取地址会把它说成「连不上」。
+            if !config.engine.admit(&config.model).await {
+                yield JobEvent::Failed(refused_for_memory(&config.model));
+                return;
+            }
             // 随包引擎没就绪（没起、正在起、熔断）= 此刻连不上；不计入熔断——这一刻
             // 根本没有发出任何字节，引擎自己的监管层已在处理它。
             let Some((base, api_key)) = engine_base(config.engine.as_ref()) else {

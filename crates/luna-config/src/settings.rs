@@ -229,6 +229,29 @@ impl Settings {
         self.get_bool("privacy.strict_local").unwrap_or(false)
     }
 
+    /// 服务端转写的同意开着没有（`provider.remote_asr_enabled`，ADR-038 ④）。不查登录态：
+    /// 未登录时 Provider 自己会以「需要登录」收尾，那是可执行的提示。
+    #[must_use]
+    pub fn remote_asr_enabled(&self) -> bool {
+        self.get_bool("provider.remote_asr_enabled")
+            .unwrap_or(false)
+    }
+
+    /// 用户选的运行方式（`ai.compute_mode`，ADR-193 ①）。
+    #[must_use]
+    pub fn compute_mode(&self) -> luna_core::ComputeMode {
+        luna_core::ComputeMode::parse(&self.get_str("ai.compute_mode").unwrap_or_default())
+    }
+
+    /// 转写允许交给服务端：同意开着、没开严格本地、运行方式不是「本机」。三个闸各自独立，
+    /// 判定只在这一处：应用的装配、就绪判定、候选表、算力卡与 `luna` CLI 的缺省模型都问它。
+    #[must_use]
+    pub fn server_transcription_allowed(&self) -> bool {
+        self.remote_asr_enabled()
+            && !self.strict_local()
+            && self.compute_mode() != luna_core::ComputeMode::Local
+    }
+
     /// 序列化为设备级 TOML（**仅 Device scope**，带当前 `schema_version`）。
     ///
     /// # Errors

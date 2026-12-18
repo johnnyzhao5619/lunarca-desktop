@@ -168,12 +168,14 @@
   "noMatchBody": "Try another keyword, or clear the filter to see everything.",
   "clearFilter": "Clear filter",
   "importOptions": {
-    "title": "Language and translation for {{count}} files",
+    "title": "Transcription settings for {{count}} files",
     "all": "All files",
     "langOf": "Language of {{name}}",
     "targetOf": "Translation of {{name}}",
     "noTranslation": "No translation",
     "translateTo": "Translate to {{lang}}",
+    "modelOf": "Transcription model of {{name}}",
+    "followSettingModel": "Follow settings",
     "start": "Start"
   },
   "exportOptions": {

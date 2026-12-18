@@ -78,7 +78,8 @@ const HOME: Record<JobErrorCodeDto, readonly ChannelName[]> = {
   // 账户会话被拒（TDD-01 §2.4）：云端对话、两条转写腿与实时转译都用同一份会话。
   SIGN_IN_REQUIRED: ["llm", "recording", "recording-translate"],
   PROVIDER_NOT_CONFIGURED: ["llm"],
-  RESOURCE_EXHAUSTED: ["llm"],
+  // 本机模型因内存没被引擎收进去（ADR-143 ④）：结构性，故登记 `recording-translate`。
+  RESOURCE_EXHAUSTED: ["llm", "recording-translate"],
   QUOTA_EXHAUSTED: ["llm", "recording", "recording-translate"],
   // 组织没开放（R4b）：有本机腿时路由已回落，只有一条本机腿都没有的对话 / 实时转译会见到它；
   // 实时转写恒有随包 whisper 接手（`asr_failover`），故不登记 `recording`。

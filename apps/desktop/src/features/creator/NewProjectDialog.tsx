@@ -2,16 +2,18 @@
  * 新建项目对话框（ADR-165 评审遗留 S6c）：项目名、这期发到哪些渠道、计划发布日期，一次填完。
  *
  * 渠道：只列「我的渠道」（ADR-166 ⑦），初值是其中标了新项目默认的（`creator_default_channels`），
- * 可增减、至少留一个；别的渠道在「其他渠道」菜单里按形态找。日期可不填。建项目、校验名字与日期
- * 都在 Rust（`creator_create_project`），这里只收集。
+ * 可增减、至少留一个；别的渠道在「其他渠道」菜单里按形态找。日期可不填。脚本模板只列已装模板包里的
+ * 笔记模板（PRD-19-002），默认不用，没装就没有这一栏。建项目、校验名字与日期、套模板都在 Rust
+ * （`creator_create_project`），这里只收集。
  */
 
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import { commands, type ChannelDto, type NewProjectOptionsDto } from "../../ipc/bindings";
+import { commands, type ChannelDto, type NewProjectOptionsDto, type NoteTemplateEntryDto } from "../../ipc/bindings";
 import { useContextMenu } from "../../components/ContextMenuHost";
+import { SelectBox } from "../../components/ui/SelectBox";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { buildMenu } from "../../lib/context-menu";
 import { isImeKeyEvent } from "../../lib/ime-key-event";
@@ -34,6 +36,8 @@ export function NewProjectDialog({ onCreate, onClose, busy, error }: NewProjectD
   const [name, setName] = useState("");
   const [channels, setChannels] = useState<string[] | null>(null);
   const [date, setDate] = useState("");
+  const [templates, setTemplates] = useState<NoteTemplateEntryDto[]>([]);
+  const [templateKey, setTemplateKey] = useState("");
   const nameRef = useRef<HTMLInputElement>(null);
   const dialogRef = useDialogBehavior<HTMLDivElement>({ onClose, initialFocusRef: nameRef });
 
@@ -41,6 +45,10 @@ export function NewProjectDialog({ onCreate, onClose, busy, error }: NewProjectD
     let live = true;
     void commands.creatorDefaultChannels().then((reply) => {
       if (live && reply.status === "ok") setChannels((current) => current ?? reply.data);
+    });
+    void commands.noteTemplates().then((list) => {
+      // 模板包里的；复制到库里改过的那份（同名盖住包里的）也算，选中用的就是库里那份。
+      if (live) setTemplates(list.filter((entry) => entry.layer === "content" || entry.shadows.includes("content")));
     });
     return () => {
       live = false;
@@ -86,7 +94,11 @@ export function NewProjectDialog({ onCreate, onClose, busy, error }: NewProjectD
 
   const submit = () => {
     if (busy || name.trim() === "") return;
-    onCreate(name.trim(), { channels: channels, publish_date: date === "" ? null : date });
+    onCreate(name.trim(), {
+      channels: channels,
+      publish_date: date === "" ? null : date,
+      template: templates.find((entry) => entry.key === templateKey)?.file ?? null,
+    });
   };
 
   return createPortal(
@@ -139,6 +151,19 @@ export function NewProjectDialog({ onCreate, onClose, busy, error }: NewProjectD
           <span>{t("creator.project.newDate")}</span>
           <input type="date" className="luna-input" value={date} onChange={(event) => setDate(event.target.value)} />
         </label>
+        {templates.length > 0 ? (
+          <div className="luna-new-project__field">
+            <span id="new-project-template">{t("creator.project.newTemplate")}</span>
+            <SelectBox labelledBy="new-project-template" value={templateKey} onChange={(event) => setTemplateKey(event.target.value)}>
+              <option value="">{t("creator.project.newTemplateNone")}</option>
+              {templates.map((entry) => (
+                <option key={entry.key} value={entry.key}>
+                  {entry.name}
+                </option>
+              ))}
+            </SelectBox>
+          </div>
+        ) : null}
         {error ? (
           <p className="luna-new-project__error" role="alert">
             {error}

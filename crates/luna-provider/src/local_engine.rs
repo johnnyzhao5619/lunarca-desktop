@@ -57,13 +57,27 @@ impl std::fmt::Debug for LocalEngineEndpoint {
 }
 
 /// 「引擎现在在哪」的事实源（应用层用监管器实现）。
+#[async_trait::async_trait]
 pub trait LocalEngineSource: Send + Sync {
     /// 就绪时的地址；没起、起着、熔断时为 `None`。
     fn endpoint(&self) -> Option<LocalEngineEndpoint>;
 
+    /// 发请求前问一次：引擎收不收这个模型。装着、但因内存没被收进引擎的模型，内存腾出来了就
+    /// 当场重新收；仍放不下为 `false`。默认都收。
+    async fn admit(&self, _model: &str) -> bool {
+        true
+    }
+
     /// 一次请求在途期间持有的凭证（引擎据此知道此刻有没有请求在跑）；默认不计。
     fn hold(&self) -> Option<Box<dyn Send + Sync>> {
         None
+    }
+}
+
+/// 引擎因内存没收进这个模型（[`LocalEngineSource::admit`] 为 `false`）。
+pub(crate) fn refused_for_memory(model: &str) -> JobError {
+    JobError::ResourceExhausted {
+        detail: format!("内存放不下，本机推理引擎没有加载 {model}"),
     }
 }
 

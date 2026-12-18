@@ -253,6 +253,7 @@ describe("0 页空态的三态（PRD-16-016，判据在 Rust，前端只渲染�
       held: null,
       restored: false,
       notify_in_background: null,
+      asr_model_fallback: false,
     };
     emitEvent("processingQueue", { items: [task] });
     expect(commandMock("topicDirectory").mock.calls.length).toBe(calls);

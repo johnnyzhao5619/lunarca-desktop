@@ -10,7 +10,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
-import type { ChannelDto } from "../../ipc/bindings";
+import type { ChannelDto, NoteTemplateEntryDto } from "../../ipc/bindings";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { NewProjectDialog } from "./NewProjectDialog";
@@ -38,6 +38,7 @@ beforeEach(() => {
     ],
   });
   setCommandReply("creatorDefaultChannels", { status: "ok", data: ["youtube", "bilibili"] });
+  setCommandReply("noteTemplates", []);
 });
 afterEach(cleanup);
 
@@ -71,7 +72,35 @@ describe("新建项目对话框", () => {
     });
     fireEvent.change(dialog.getByLabelText(t("workspace:creator.project.newDate")), { target: { value: "2026-11-01" } });
     fireEvent.click(dialog.getByRole("button", { name: t("workspace:creator.project.create") }));
-    expect(onCreate).toHaveBeenCalledWith("第一期", { channels: ["douyin"], publish_date: "2026-11-01" });
+    expect(onCreate).toHaveBeenCalledWith("第一期", { channels: ["douyin"], publish_date: "2026-11-01", template: null });
+    expect(dialog.queryByRole("combobox", { name: t("workspace:creator.project.newTemplate") }), "没装模板包就没有这一栏").toBeNull();
+  });
+
+  it("已装模板包里的笔记模板可选作脚本模板，默认不用；库里自己的不列", async () => {
+    const packFile = { layer: "content" as const, pack: "starter", path: "templates/talking-head.md" };
+    const entry = (name: string, layer: "content" | "vault", shadows: NoteTemplateEntryDto["shadows"] = []): NoteTemplateEntryDto => ({
+      key: name,
+      name,
+      layer,
+      note_type: null,
+      file: layer === "content" ? packFile : { layer: "vault", path: `${name}.md` },
+      pack_name: layer === "content" ? "创作者起步包" : null,
+      shadows,
+    });
+    // 「访谈提纲」是从包里复制到库里改过的那份：同名盖住包里的，仍然可选。
+    setCommandReply("noteTemplates", [entry("口播脚本", "content"), entry("周报", "vault"), entry("访谈提纲", "vault", ["content"])]);
+    const onCreate = show();
+    const dialog = within(await screen.findByRole("dialog"));
+    const picker = (await dialog.findByRole("combobox", { name: t("workspace:creator.project.newTemplate") })) as HTMLSelectElement;
+    const options = within(picker).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual([t("workspace:creator.project.newTemplateNone"), "口播脚本", "访谈提纲"]);
+    expect(picker.value, "默认不用模板").toBe("");
+    fireEvent.change(dialog.getByRole("textbox", { name: t("workspace:creator.project.nameLabel") }), {
+      target: { value: "第二期" },
+    });
+    fireEvent.change(picker, { target: { value: "口播脚本" } });
+    fireEvent.click(dialog.getByRole("button", { name: t("workspace:creator.project.create") }));
+    expect(onCreate).toHaveBeenCalledWith("第二期", expect.objectContaining({ template: packFile }));
   });
 
   it("没填名字不能建；宿主给的失败原因就近显示", async () => {
