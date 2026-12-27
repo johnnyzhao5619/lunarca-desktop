@@ -5,7 +5,7 @@
 
 use super::settings::{apply_setting_side_effects, set_setting_value, SettingValueDto};
 use super::*;
-use luna_config::creator_board::{board_stage_tokens, resolve_board_stages};
+use luna_config::creator_board::{board_stage_tokens, move_board_stage, resolve_board_stages};
 use luna_sync_core::naming::sanitized_file_stem;
 use luna_vault::{
     display_column, first_visible_stage, next_action, NextAction, ProjectCard, ProjectChild,
@@ -146,7 +146,8 @@ fn project_signals(
         .flatten()
         .and_then(|path| vault.read(&path).ok())
         .map(|doc| luna_vault::script_outline(&doc.content, rate).total_seconds);
-    let checklist = super::creator_publish::publish_checklist_of(vault, &card.path, copy).ok();
+    let checklist =
+        super::creator_publish::publish_checklist_of(vault, &card.path, copy, None).ok();
     ProjectSignalsDto {
         script_seconds,
         quotes: u32::try_from(super::creator_quote::project_quote_count(
@@ -282,9 +283,12 @@ pub(crate) fn creator_set_project_stage(
     path: String,
     stage: ProjectStageDto,
 ) -> Result<CreatorBoardDto, String> {
+    let i18n = backend_copy_arc(&app);
     let written = state.with_vault(window.label(), |vault| {
+        // 放回更早的一步时记下此刻做到哪了，免得下次打开又被推走。
+        let reached = project_reached_stage(vault, &path, i18n.as_deref())?;
         vault
-            .set_project_stage(&path, stage.into())
+            .set_project_stage(&path, stage.into(), Some(reached))
             .map_err(vault_err)
     })?;
     if let Some(content) = written {
@@ -392,18 +396,7 @@ pub(crate) fn creator_rename_project(
     Ok(renamed)
 }
 
-/// 删除一个项目会删掉什么（ADR-167 ②）：确认框据此写明篇数，确认后前端把 `targets` 交给
-/// `vault_delete`（与笔记删除同一条路，按设置里的删除方式移走）。
-#[derive(Debug, Clone, Serialize, Type)]
-pub struct ProjectDeletionDto {
-    pub targets: Vec<String>,
-    /// 删的是整个项目文件夹（否则只删主页与以「<项目>-」开头的笔记）。
-    pub whole_folder: bool,
-    pub notes: u32,
-    pub other_files: u32,
-}
-
-/// 删除项目之前先问清会删掉什么（ADR-167 ②，PRD-19-043）。
+/// 删除项目要移走哪几项（ADR-167 ②，PRD-19-043）；前端原样交给 `vault_delete`（可撤销）。
 ///
 /// # Errors
 /// 创作未启用、库未打开、主页读不出或不是视频项目时返回错误。
@@ -415,16 +408,10 @@ pub(crate) fn creator_project_deletion(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     home: String,
-) -> Result<ProjectDeletionDto, String> {
+) -> Result<Vec<String>, String> {
     super::require_app(&app, &state, luna_config::apps::CREATOR_APP.id)?;
     state.with_vault(window.label(), |vault| {
-        let plan = vault.project_deletion(&home).map_err(vault_err)?;
-        Ok(ProjectDeletionDto {
-            targets: plan.targets,
-            whole_folder: plan.whole_folder,
-            notes: u32::try_from(plan.notes).unwrap_or(u32::MAX),
-            other_files: u32::try_from(plan.other_files).unwrap_or(u32::MAX),
-        })
+        vault.project_deletion(&home).map_err(vault_err)
     })
 }
 
@@ -449,6 +436,31 @@ pub(crate) fn creator_set_stage_visible(
     if let Some(entry) = entries.iter_mut().find(|(id, _)| *id == stage.key()) {
         entry.1 = visible;
     }
+    persist_setting(
+        &app,
+        &state,
+        BOARD_STAGES_KEY,
+        SettingValueDto::StringList(board_stage_tokens(&entries)),
+    )?;
+    board_for(&state, &window)
+}
+
+/// 看板的一列与相邻的显示列换位（列头菜单的「左移 / 右移」），返回刷新后的看板。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn creator_move_stage(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    stage: ProjectStageDto,
+    left: bool,
+) -> Result<CreatorBoardDto, String> {
+    let stage: ProjectStage = stage.into();
+    let mut entries: Vec<(&str, bool)> = board_layout(&state)
+        .into_iter()
+        .map(|(s, v)| (s.key(), v))
+        .collect();
+    move_board_stage(&mut entries, stage.key(), left);
     persist_setting(
         &app,
         &state,
@@ -580,16 +592,19 @@ pub(crate) fn script_set_broll_done(
     Some(luna_sync_core::frontmatter_edit::text_change(&content, &changed).into())
 }
 
+/// CSV 的一个字段：有逗号、引号、换行时按 RFC 4180 加引号。
+pub(crate) fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
 /// 镜头清单的 CSV（纯函数）：表头一行，每个镜头一行（序号、段落、镜头、完成）；带 UTF-8 BOM，
 /// 表格软件直接打开不乱码；字段里有逗号、引号、换行时按 RFC 4180 加引号。
 fn broll_csv(shots: &[BrollShotDto], headings: [&str; 4], opening: &str, yes: &str) -> String {
-    let field = |value: &str| {
-        if value.contains([',', '"', '\n', '\r']) {
-            format!("\"{}\"", value.replace('"', "\"\""))
-        } else {
-            value.to_owned()
-        }
-    };
+    let field = csv_field;
     let mut out = String::from("\u{feff}");
     out.push_str(&headings.map(field).join(","));
     out.push_str("\r\n");
@@ -791,10 +806,12 @@ pub(crate) fn creator_reset_speaking_rate(
 pub enum NextActionDto {
     WriteIdea,
     ImportMaterial,
-    OpenTeleprompter,
+    WriteScript,
     StartFollow,
     ImportFinalCut,
     OpenPublish,
+    /// 发布清单都齐了：由用户说「发出去了」（应用不知道，不替用户改）。
+    MarkPublished,
     Distribute,
 }
 
@@ -803,7 +820,7 @@ impl From<NextAction> for NextActionDto {
         match value {
             NextAction::WriteIdea => Self::WriteIdea,
             NextAction::ImportMaterial => Self::ImportMaterial,
-            NextAction::OpenTeleprompter => Self::OpenTeleprompter,
+            NextAction::WriteScript => Self::WriteScript,
             NextAction::StartFollow => Self::StartFollow,
             NextAction::ImportFinalCut => Self::ImportFinalCut,
             NextAction::OpenPublish => Self::OpenPublish,
@@ -821,7 +838,7 @@ pub struct ProjectWorkspaceDto {
     pub title: String,
     /// 所处阶段。
     pub stage: ProjectStageDto,
-    /// 阶段步进条（七个阶段，按看板默认列序）。
+    /// 全部阶段（按看板默认列序；菜单「移到」列的就是它们）。
     pub stages: Vec<ProjectStageDto>,
     /// 研究笔记（不在了为 `null`，研究页签随之不出现）。
     pub research: Option<String>,
@@ -835,46 +852,104 @@ pub struct ProjectWorkspaceDto {
     pub publish_date: Option<String>,
     /// 已归档（页头写明，「更多」菜单给「取消归档」）。
     pub archived: bool,
-    /// 阶段推进提示：这个阶段的活看起来做完了时建议进入的下一个阶段（只提示、不替用户改）；
-    /// 没有为 `None`。
-    pub stage_hint: Option<ProjectStageDto>,
+    /// 这次打开顺手把阶段往前推了一步：看板与侧栏据此重读。
+    pub advanced: bool,
 }
 
-/// 判阶段推进提示要的几件事实（[`stage_hint`] 是纯函数）。
+/// 判「已经做到哪一步」要的几件事实（[`reached_stage`] 是纯函数）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 struct StageFacts {
     /// 主页「选题」一节写了（不算骨架里那句提示）。
     idea_written: bool,
-    quotes: usize,
-    /// 脚本按语速估的时长（秒）；没有脚本为 `None`。
-    script_seconds: Option<u32>,
-    /// 项目文件夹里有已转写的录音 / 成片。
+    /// 脚本里有要念的字了。
+    script_started: bool,
+    /// 脚本每一节都写了、念起来够长。
+    script_drafted: bool,
+    /// 项目里有转写好的口播（「素材」里的访谈与参考视频不算）。
     has_takes: bool,
-    /// 发布清单每一步都做完、没有待改处。
-    checklist_complete: bool,
+    /// 其中有导进来的成片。
+    has_final_cut: bool,
 }
 
-/// 脚本估到这么长才算写出了一稿（再短多半还是骨架和几句笔记）。
+/// 脚本估到这么长才算写出了一稿（再短多半还是几句笔记）。
 const DRAFT_SCRIPT_SECONDS: u32 = 30;
 
-/// 阶段推进提示（ADR-165 ⑥ 评审遗留 S6c）：选题写了 → 研究；有引文 → 撰稿；脚本估出一稿 →
-/// 录制；有录音 → 剪辑；有成片 → 发布；发布清单全绿 → 已发布。阶段只由用户改，这里只建议。
-fn stage_hint(stage: ProjectStage, facts: StageFacts) -> Option<ProjectStage> {
-    let ready = match stage {
-        ProjectStage::Idea => facts.idea_written,
-        ProjectStage::Research => facts.quotes > 0,
-        ProjectStage::Writing => facts
-            .script_seconds
-            .is_some_and(|secs| secs >= DRAFT_SCRIPT_SECONDS),
-        ProjectStage::Recording | ProjectStage::Editing => facts.has_takes,
-        ProjectStage::Publishing => facts.checklist_complete,
-        ProjectStage::Published => false,
-    };
-    let next = ProjectStage::ALL
-        .iter()
-        .position(|candidate| *candidate == stage)
-        .and_then(|index| ProjectStage::ALL.get(index + 1).copied());
-    next.filter(|_| ready)
+/// 按项目里的文件看，已经做到哪一步（ADR-165 ⑥）：选题写了 → 研究；脚本动笔 → 撰稿；每一节都写了
+/// → 录制；有录音 → 剪辑；有成片 → 发布。跳过的步骤不拦着；「已发布」只由用户说。
+fn reached_stage(facts: StageFacts) -> ProjectStage {
+    if facts.has_final_cut {
+        ProjectStage::Publishing
+    } else if facts.has_takes {
+        ProjectStage::Editing
+    } else if facts.script_drafted {
+        ProjectStage::Recording
+    } else if facts.script_started {
+        ProjectStage::Writing
+    } else if facts.idea_written {
+        ProjectStage::Research
+    } else {
+        ProjectStage::Idea
+    }
+}
+
+/// 该自动推进到哪一步；`None` = 不动。只往前，且要做到了比上次手动定阶段时（`baseline`）更远的一步。
+///
+/// `written` 是文件里的原文：用户手写了一个不认识的词就不动它（见 [`ProjectStage::resolve`]）。
+fn advanced_stage(
+    written: Option<&str>,
+    baseline: Option<ProjectStage>,
+    reached: ProjectStage,
+) -> Option<ProjectStage> {
+    let stage = written.map_or(Some(ProjectStage::Idea), ProjectStage::from_key)?;
+    (reached > stage && baseline.is_none_or(|seen| reached > seen)).then_some(reached)
+}
+
+/// 读盘判定一个项目已经做到哪一步。读不出来的那一项按「没有」算。
+fn project_reached_stage(
+    vault: &Vault,
+    home: &str,
+    copy: BackendCopy<'_>,
+) -> Result<ProjectStage, String> {
+    let home_doc = vault.read(home).map_err(vault_err)?;
+    let idea_heading = backend_text_with(copy, "creator-section-idea", "选题");
+    let idea_hint = backend_text_with(
+        copy,
+        "creator-section-idea-hint",
+        "一句话说清这期视频讲什么、讲给谁。",
+    );
+    let script_rel = project_child_rel(home, copy, "creator-note-script", "脚本");
+    let outline = vault
+        .project_script(home, &script_rel)
+        .ok()
+        .flatten()
+        .and_then(|path| vault.read(&path).ok())
+        .map(|doc| luna_vault::script_outline(&doc.content, vault.speaking_rate()));
+    let materials = format!(
+        "{}/",
+        super::creator_publish::project_material_dir(home, copy)
+    );
+    let takes: Vec<_> = vault
+        .project_publish_sources(home)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|source| !source.path.starts_with(&materials))
+        .collect();
+    Ok(reached_stage(StageFacts {
+        idea_written: luna_vault::section_body(&home_doc.content, &idea_heading).is_some_and(
+            |body| {
+                let body = body.trim();
+                !body.is_empty() && body != idea_hint
+            },
+        ),
+        script_started: outline.as_ref().is_some_and(|o| o.total_seconds > 0),
+        script_drafted: outline.as_ref().is_some_and(|o| {
+            o.total_seconds >= DRAFT_SCRIPT_SECONDS
+                && o.sections.iter().all(|section| section.seconds > 0)
+        }),
+        has_takes: !takes.is_empty(),
+        has_final_cut: takes.iter().any(|source| !source.recorded),
+    }))
 }
 
 /// 项目骨架里一篇子笔记的库相对路径：`<项目文件夹>/<项目>-<后缀>.md`（与 [`project_skeleton`]
@@ -893,7 +968,7 @@ pub(super) fn project_child_rel(
     }
 }
 
-/// 打开一个项目（项目工作区的数据）。
+/// 打开一个项目（项目工作区的数据）；做完了的阶段顺手往前推（只往前，见 [`advanced_stage`]）。
 ///
 /// # Errors
 /// 库未打开、`home` 不是视频项目主页时返回错误。
@@ -910,59 +985,59 @@ pub(crate) fn creator_project(
     let copy = i18n.as_deref();
     let research_rel = project_child_rel(&home, copy, "creator-note-research", "研究");
     let script_rel = project_child_rel(&home, copy, "creator-note-script", "脚本");
-    state.with_vault(window.label(), |vault| {
-        let stage = vault.project_stage(&home).map_err(vault_err)?;
-        let channels = vault.project_channels(&home).map_err(vault_err)?;
-        let publish_date = vault.project_publish_date(&home).map_err(vault_err)?;
-        let script = vault
-            .project_script(&home, &script_rel)
-            .map_err(vault_err)?;
-        let research = vault.note_exists(&research_rel).then_some(research_rel);
+    let (project, written) = state.with_vault(window.label(), |vault| {
         let home_doc = vault.read(&home).map_err(vault_err)?;
         let archived = home_doc.meta.project_archived;
-        let idea_heading = backend_text_with(copy, "creator-section-idea", "选题");
-        let idea_hint = backend_text_with(
-            copy,
-            "creator-section-idea-hint",
-            "一句话说清这期视频讲什么、讲给谁。",
-        );
-        let checklist = super::creator_publish::publish_checklist_of(vault, &home, copy).ok();
-        let facts = StageFacts {
-            idea_written: luna_vault::section_body(&home_doc.content, &idea_heading).is_some_and(
-                |body| {
-                    let body = body.trim();
-                    !body.is_empty() && body != idea_hint
-                },
-            ),
-            quotes: super::creator_quote::project_quote_count(vault, &home, copy),
-            script_seconds: script
-                .as_ref()
-                .and_then(|path| vault.read(path).ok())
-                .map(|doc| {
-                    luna_vault::script_outline(&doc.content, vault.speaking_rate()).total_seconds
-                }),
-            has_takes: vault
-                .project_publish_sources(&home)
-                .is_ok_and(|sources| !sources.is_empty()),
-            checklist_complete: checklist.as_ref().is_some_and(|list| {
-                list.total > 0 && list.done == list.total && list.checks.is_empty()
-            }),
-        };
-        Ok(ProjectWorkspaceDto {
+        let mut stage = vault.project_stage(&home).map_err(vault_err)?;
+        let baseline = home_doc
+            .meta
+            .project_stage_baseline
+            .as_deref()
+            .and_then(ProjectStage::from_key);
+        // 做完的那一步往前推（ADR-165 ⑥）；写不进去就按原来的阶段打开，不拦着用户。
+        let next = (!archived)
+            .then(|| project_reached_stage(vault, &home, copy))
+            .transpose()?
+            .and_then(|reached| {
+                advanced_stage(home_doc.meta.project_stage.as_deref(), baseline, reached)
+            });
+        let written = next.and_then(|next| {
+            let content = vault.set_project_stage(&home, next, None).ok().flatten()?;
+            stage = next;
+            Some(content)
+        });
+        let ready_to_publish = stage == ProjectStage::Publishing
+            && super::creator_publish::publish_checklist_of(vault, &home, copy, None).is_ok_and(
+                |list| list.total > 0 && list.done == list.total && list.checks.is_empty(),
+            );
+        let project = ProjectWorkspaceDto {
             title: note_stem_of(&home).to_owned(),
             home: home.clone(),
             stage: stage.into(),
             stages: ProjectStage::ALL.into_iter().map(Into::into).collect(),
-            research,
-            script,
-            next_action: next_action(stage).map(Into::into),
-            channels,
-            publish_date: publish_date
+            research: vault.note_exists(&research_rel).then_some(research_rel),
+            script: vault
+                .project_script(&home, &script_rel)
+                .map_err(vault_err)?,
+            next_action: if ready_to_publish {
+                Some(NextActionDto::MarkPublished)
+            } else {
+                next_action(stage).map(Into::into)
+            },
+            channels: vault.project_channels(&home).map_err(vault_err)?,
+            publish_date: vault
+                .project_publish_date(&home)
+                .map_err(vault_err)?
                 .map(|date| date.format(luna_vault::PUBLISH_DATE_FORMAT).to_string()),
             archived,
-            stage_hint: stage_hint(stage, facts).map(Into::into),
-        })
-    })
+            advanced: written.is_some(),
+        };
+        Ok::<_, String>((project, written))
+    })?;
+    if let Some(content) = written {
+        broadcast_note_write(&app, window.label(), &home, content);
+    }
+    Ok(project)
 }
 
 /// 改项目要发的渠道（有序；发布清单随之增减步骤，ADR-166）。至少留一个，空集合不写。
@@ -1180,7 +1255,7 @@ pub(crate) fn create_project(
     options: &ProjectOptions,
 ) -> Result<NoteDocDto, String> {
     let change_scope = VaultChangeScope::for_window(window.label());
-    let settings = state.settings_snapshot();
+    let settings = state.landing_settings(window.label());
     // 新项目发到哪些渠道：对话框里选的，否则「我的渠道」里标了默认的；与默认渠道相同就不写键
     // （缺省即默认）。对话框给的 id 在下面按目录归一化（认不出的丢掉，一个都不剩时回到默认）。
     let i18n = backend_copy_arc(app);
@@ -1225,9 +1300,11 @@ pub(crate) fn create_project(
                 &skeleton.children,
             ) {
                 Ok(mut doc) => {
-                    if initial != ProjectStage::Idea {
+                    // 模板与示例自带的字不算「做完了」：记成起点，之后有新进展才推进。
+                    let reached = project_reached_stage(vault, &doc.path, copy)?;
+                    if initial != ProjectStage::Idea || reached > initial {
                         vault
-                            .set_project_stage(&doc.path, initial)
+                            .set_project_stage(&doc.path, initial, Some(reached))
                             .map_err(vault_err)?;
                     }
                     let channels = match &options.channels {
@@ -1484,69 +1561,119 @@ mod tests {
     }
 
     #[test]
-    fn stage_hints_only_suggest_the_next_stage_once_its_work_is_done() {
+    fn a_project_moves_forward_to_the_furthest_step_its_files_show() {
         let none = StageFacts::default();
-        for stage in ProjectStage::ALL {
-            assert_eq!(
-                stage_hint(stage, none),
-                None,
-                "{stage:?} 什么都没做时不提示"
-            );
+        assert_eq!(reached_stage(none), ProjectStage::Idea);
+        let cases = [
+            (
+                StageFacts {
+                    idea_written: true,
+                    ..none
+                },
+                ProjectStage::Research,
+            ),
+            (
+                StageFacts {
+                    script_started: true,
+                    ..none
+                },
+                ProjectStage::Writing,
+            ),
+            (
+                StageFacts {
+                    script_started: true,
+                    script_drafted: true,
+                    ..none
+                },
+                ProjectStage::Recording,
+            ),
+            (
+                StageFacts {
+                    has_takes: true,
+                    ..none
+                },
+                ProjectStage::Editing,
+            ),
+            (
+                StageFacts {
+                    has_takes: true,
+                    has_final_cut: true,
+                    ..none
+                },
+                ProjectStage::Publishing,
+            ),
+        ];
+        for (facts, reached) in cases {
+            assert_eq!(reached_stage(facts), reached);
         }
-        let idea = StageFacts {
-            idea_written: true,
-            ..none
-        };
+        use ProjectStage::{Editing, Publishing, Recording, Writing};
+        assert_eq!(advanced_stage(None, None, Writing), Some(Writing));
         assert_eq!(
-            stage_hint(ProjectStage::Idea, idea),
-            Some(ProjectStage::Research)
-        );
-        assert_eq!(
-            stage_hint(ProjectStage::Research, StageFacts { quotes: 2, ..none }),
-            Some(ProjectStage::Writing)
-        );
-        assert_eq!(
-            stage_hint(
-                ProjectStage::Writing,
-                StageFacts {
-                    script_seconds: Some(DRAFT_SCRIPT_SECONDS - 1),
-                    ..none
-                }
-            ),
+            advanced_stage(Some("recording"), None, Writing),
             None,
-            "脚本还太短"
+            "从不往回退"
+        );
+        assert_eq!(advanced_stage(Some("writing"), None, Writing), None);
+        // 拖回去改稿：当时已经做到录制，再打开不推走；录好了才接着往前。
+        assert_eq!(
+            advanced_stage(Some("writing"), Some(Recording), Recording),
+            None
         );
         assert_eq!(
-            stage_hint(
-                ProjectStage::Writing,
-                StageFacts {
-                    script_seconds: Some(DRAFT_SCRIPT_SECONDS),
-                    ..none
-                }
-            ),
-            Some(ProjectStage::Recording)
+            advanced_stage(Some("writing"), Some(Recording), Editing),
+            Some(Editing)
         );
-        let takes = StageFacts {
-            has_takes: true,
-            ..none
+        assert_eq!(advanced_stage(Some("publishing"), None, Publishing), None);
+        assert_eq!(
+            advanced_stage(Some("待排期"), None, Editing),
+            None,
+            "手写的词不覆盖"
+        );
+    }
+
+    #[test]
+    fn reached_stage_reads_the_project_files_and_ignores_reference_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let project = project_skeleton(None, "P");
+        vault
+            .create_video_project("Creator/P", "P", &project.home_body, &project.children)
+            .unwrap();
+        let home = "Creator/P/P.md";
+        let reached = || {
+            vault.rebuild_index().unwrap();
+            project_reached_stage(&vault, home, None).unwrap()
         };
-        assert_eq!(
-            stage_hint(ProjectStage::Recording, takes),
-            Some(ProjectStage::Editing)
-        );
-        assert_eq!(
-            stage_hint(ProjectStage::Editing, takes),
-            Some(ProjectStage::Publishing)
-        );
-        let done = StageFacts {
-            checklist_complete: true,
-            ..none
+        assert_eq!(reached(), ProjectStage::Idea, "骨架自带的字不算");
+        let transcript = |name: &str, note_type: &str| {
+            vault
+                .write(
+                    &format!("Creator/P/{name}.md"),
+                    &format!(
+                        "---\nluna:\n  type: {note_type}\n  media:\n  - path: a.wav\n    transcript: true\n---\n正文\n"
+                    ),
+                )
+                .unwrap();
         };
-        assert_eq!(
-            stage_hint(ProjectStage::Publishing, done),
-            Some(ProjectStage::Published)
-        );
-        assert_eq!(stage_hint(ProjectStage::Published, done), None);
+        transcript("素材/访谈", "transcript");
+        assert_eq!(reached(), ProjectStage::Idea, "素材里的访谈不是口播");
+        let long = "这一段要念的话写得足够长，长到估出来超过三十秒才算写出了一稿。".repeat(5);
+        let script = |body: &str| {
+            vault
+                .write(
+                    "Creator/P/P-脚本.md",
+                    &format!("---\nluna:\n  type: script\n---\n{body}"),
+                )
+                .unwrap();
+        };
+        script(&format!("## 开头\n{long}\n## 结尾\n"));
+        assert_eq!(reached(), ProjectStage::Writing, "还有一节空着");
+        script(&format!("## 开头\n{long}\n## 结尾\n下期见，记得关注。\n"));
+        assert_eq!(reached(), ProjectStage::Recording);
+        transcript("口播", "recording");
+        assert_eq!(reached(), ProjectStage::Editing);
+        transcript("成片", "transcript");
+        assert_eq!(reached(), ProjectStage::Publishing);
     }
 
     #[test]
@@ -1660,10 +1787,7 @@ mod tests {
             (card.signals.publish_done, card.signals.publish_total),
             (0, 5)
         );
-        assert_eq!(
-            card.signals.next_action,
-            Some(NextActionDto::OpenTeleprompter)
-        );
+        assert_eq!(card.signals.next_action, Some(NextActionDto::WriteScript));
     }
 
     #[test]

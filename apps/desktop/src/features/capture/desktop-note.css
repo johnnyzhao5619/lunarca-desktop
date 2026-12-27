@@ -240,15 +240,6 @@ body:has(.luna-sticky),
   opacity: 1;
 }
 
-/* 载入态：读回来之前不给可编辑的框——空框与「这篇本来就是空的」在屏幕上长得一样，而在
-   那一刻敲的字会以一个假的基线为起点。 */
-.luna-sticky__loading {
-  margin: var(--space-0);
-  padding: var(--space-0) var(--space-2-5);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
 /* 保存状态点：左下角一枚（右下角是缩放把手）。已存 = 静；待存 = 主色；正在存 = 主色呼吸。
    不只靠颜色：三态的读屏名不同，悬停有文字提示。 */
 .luna-sticky__save-dot {

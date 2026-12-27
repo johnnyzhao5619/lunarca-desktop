@@ -2,10 +2,11 @@
 // 属性面板（`PropertiesPanel`，规则与控件原语经 `EditorHost` 注入）；源码模式里按 YAML 原文淡一档显示。「哪段算元数据」
 // 的判据只此一处（`frontmatterCloseLine`），区间、属性数与字数共用它。
 
-import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect, StateField, Transaction, type ChangeSpec, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { typesText } from "../input/ime-composition";
 import type { EditorHost } from "./editor-host";
 import { PropertiesPanel } from "./PropertiesPanel";
 
@@ -281,6 +282,66 @@ export function frontmatterLinesExtension(): Extension {
   });
 }
 
+/**
+ * 用户的编辑弄不坏藏着的文件头。实时预览里它看不见，而正文起点按一下退格就删掉闭合 `---` 后的换行，
+ * 整段元数据露进正文（真机 2026-12-22）；上移首行、把光标移进去打字同理。会弄坏它的编辑只对正文那一半
+ * 生效；连整段一起选中的照办。属性面板、合并外部改动、查找替换、撤销与程序写入本来就要改它，不拦；源码
+ * 模式看得见原文，不装这一条。
+ */
+const keepFrontmatterWhole = EditorState.transactionFilter.of((tr) => {
+  const is = (event: string) => tr.isUserEvent(event);
+  if (!tr.docChanged || !["input", "delete", "move"].some(is)) return tr;
+  if (["input.property", "input.merge", "input.replace"].some(is)) return tr;
+  const { doc, selection } = tr.startState;
+  const range = getFrontmatterRange(tr.startState);
+  if (!range || !tr.changes.touchesRange(0, range.to)) return tr;
+  const header = doc.sliceString(0, range.to);
+  if ([header, `${header}\n`].includes(tr.newDoc.sliceString(0, range.to + 1))) return tr;
+  // 与文件头那一行对调：没有「只做一半」可言。
+  if (is("move.line")) return [];
+
+  const body = Math.min(range.to + 1, doc.length);
+  // 文件头就是全文、后面没有换行：打的字另起一行。
+  const lead = body === range.to ? "\n" : "";
+  const kept: ChangeSpec[] = [];
+  let whole = false;
+  tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    whole ||= from === 0 && to >= range.to;
+    const insert = inserted.toString();
+    kept.push({ from: Math.max(from, body), to: Math.max(to, body), insert: insert && lead + insert });
+  });
+  if (whole) return tr;
+  const changes = tr.startState.changes(kept);
+  return {
+    changes,
+    selection: EditorSelection.create(
+      selection.ranges.map((r) => EditorSelection.cursor(changes.mapPos(Math.max(r.to, body), 1))),
+      selection.mainIndex,
+    ),
+    userEvent: tr.annotation(Transaction.userEvent),
+    scrollIntoView: true,
+  };
+});
+
+/**
+ * 文件头就是全文、后面没有换行时，正文没有一行可落字：字落在部件外面，编辑器一重画组字就断，拼音留下一截
+ * （系统 WebKit 与 Chromium 实测 2026-12-23：打「你好」得到「n你好」）。所以抢在落字之前补上那一行，与随后
+ * 打的字一次撤销。直接打字听 `keydown` 而不是 `beforeinput`：WebKit 不认在后者里挪过的光标。
+ */
+function openBodyLine(view: EditorView): void {
+  const { doc, readOnly, selection } = view.state;
+  const range = getFrontmatterRange(view.state);
+  if (readOnly || !selection.main.empty || range?.to !== doc.length) return;
+  view.dispatch({ changes: { from: doc.length, insert: "\n" }, selection: { anchor: doc.length + 1 }, userEvent: "input.type" });
+}
+
+const bodyLineBeforeTyping = EditorView.domEventHandlers({
+  compositionstart: (_event, view) => openBodyLine(view),
+  keydown: (event, view) => {
+    if (typesText(event)) openBodyLine(view);
+  },
+});
+
 export function frontmatterFoldingExtension(
   host: EditorHost,
   labels: FrontmatterLabels,
@@ -306,5 +367,7 @@ export function frontmatterFoldingExtension(
   return [
     frontmatterCollapsedField,
     decosField,
+    keepFrontmatterWhole,
+    bodyLineBeforeTyping,
   ];
 }

@@ -4,8 +4,8 @@
 //! 内容连同 `<<<<<<<` 标记一起写进正文。用户常常根本没发现——副本静静躺在文件夹里，
 //! 搜索时出现两篇几乎一样的笔记。
 //!
-//! 这里只**认出来**：确定性的按文件名（Syncthing `.sync-conflict-`、Dropbox「conflicted copy」/
-//! 「冲突副本」）与正文标记（git）；iCloud 的「名字 2.md」可能就是用户自己起的名字，只在
+//! 这里只**认出来**：确定性的按文件名（Lunarca 自己的「(说明 日期)」、Syncthing `.sync-conflict-`、
+//! Dropbox「conflicted copy」/「冲突副本」）与正文标记（git）；iCloud 的「名字 2.md」可能就是用户自己起的名字，只在
 //! 「同目录有原名、两份修改时间相近、内容高度相似」三条同时成立时才算。**不自动合并、不自动
 //! 删除**：由用户对比之后选保留哪份（[`Vault::resolve_conflict_copy`]）。
 
@@ -15,6 +15,8 @@ use std::path::Path;
 /// 冲突副本从哪来。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictKind {
+    /// Lunarca 自己的同步（桌面与网页版）。
+    Lunarca,
     Syncthing,
     Dropbox,
     ICloud,
@@ -36,6 +38,25 @@ const ICLOUD_MTIME_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 /// iCloud 副本与原文至少这么多行相同才算「高度相似」。
 const ICLOUD_SIMILARITY: f64 = 0.5;
 
+/// Lunarca 自己起的副本名里的说明：桌面中英、网页版中英。名字留在库里不随界面语言变，故四种都认。
+const OWN_LABELS: [&str; 4] = ["冲突副本", "conflict copy", "冲突 网页", "conflict web"];
+
+/// 括号里是不是「说明 YYYY-MM-DD[ 序号]」（`luna_sync_core::naming::conflict_copy_path` 的写法）。
+/// Dropbox 的说明前面带着人名、后面同样跟日期，所以要从头比到尾。
+fn is_own_copy(inner: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    OWN_LABELS
+        .iter()
+        .find_map(|label| inner.strip_prefix(label)?.strip_prefix(' '))
+        .is_some_and(|tail| {
+            let (date, attempt) = tail.split_once(' ').unwrap_or((tail, "2"));
+            let parts: Vec<&str> = date.split('-').collect();
+            digits(attempt)
+                && parts.iter().all(|part| digits(part))
+                && parts.iter().map(|part| part.len()).eq([4, 2, 2])
+        })
+}
+
 fn split_dir(path: &str) -> (&str, &str) {
     match path.rfind('/') {
         Some(at) => (&path[..=at], &path[at + 1..]),
@@ -52,6 +73,14 @@ pub fn conflict_by_name(path: &str) -> Option<(ConflictKind, String)> {
         let rest = &stem[at + ".sync-conflict-".len()..];
         if rest.len() >= 15 && rest.as_bytes()[..8].iter().all(u8::is_ascii_digit) {
             return Some((ConflictKind::Syncthing, format!("{dir}{}.md", &stem[..at])));
+        }
+    }
+    if let Some((base, inner)) = stem
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+    {
+        if is_own_copy(inner) {
+            return Some((ConflictKind::Lunarca, format!("{dir}{base}.md")));
         }
     }
     for (open, close) in [(" (", ')'), ("（", '）')] {
@@ -201,13 +230,8 @@ impl Vault {
     }
 
     /// 选保留哪份：`keep_copy` = 用副本替换原文（原文先留一个版本，可从版本历史回滚），
-    /// 否则保留原文。两种都把副本按当前删除策略移走（可还原）。
-    pub fn resolve_conflict_copy(
-        &self,
-        path: &str,
-        keep_copy: bool,
-        mode: DeleteMode,
-    ) -> Result<String> {
+    /// 否则保留原文。两种都把副本移进回收站（可还原）。
+    pub fn resolve_conflict_copy(&self, path: &str, keep_copy: bool) -> Result<String> {
         let copy = self
             .conflict_copy_of(path)?
             .filter(|copy| copy.kind != ConflictKind::GitMarkers)
@@ -217,7 +241,7 @@ impl Vault {
             let content = std::fs::read_to_string(self.root().join(path))?;
             self.write(&original, &content)?;
         }
-        self.delete(path, mode)?;
+        self.delete(path, DeleteMode::VaultTrash)?;
         Ok(original)
     }
 }
@@ -252,6 +276,54 @@ mod tests {
         );
         assert_eq!(
             conflict_by_name("图.sync-conflict-20261005-101010-A.png"),
+            None
+        );
+    }
+
+    /// 桌面与网页两端、中英两种界面起的副本名（`luna_sync_core::naming::conflict_copy_path`）都认得出，
+    /// 说明文字直接从两端的文案文件里取：哪一处改了字，这里就红。
+    #[test]
+    fn copies_lunarca_itself_leaves_behind_are_recognised() {
+        let desktop = |ftl: &'static str| {
+            ftl.lines()
+                .find_map(|line| line.strip_prefix("sync-conflict_copy_label = "))
+                .unwrap()
+        };
+        let web = |json: &'static str| {
+            json.lines()
+                .find_map(|line| line.trim().strip_prefix("\"conflictLabel\": \""))
+                .and_then(|rest| rest.split('"').next())
+                .unwrap()
+        };
+        for label in [
+            desktop(include_str!("../../../src-tauri/resources/i18n/zh-CN.ftl")),
+            desktop(include_str!("../../../src-tauri/resources/i18n/en-US.ftl")),
+            web(include_str!(
+                "../../../apps/web/src/i18n/locales/zh-CN/web.json"
+            )),
+            web(include_str!(
+                "../../../apps/web/src/i18n/locales/en-US/web.json"
+            )),
+        ] {
+            for tail in ["2026-10-05", "2026-10-05 2"] {
+                assert_eq!(
+                    conflict_by_name(&format!("项目/周报 ({label} {tail}).md")),
+                    Some((ConflictKind::Lunarca, "项目/周报.md".into())),
+                    "{label} {tail}"
+                );
+            }
+        }
+        // 副本的副本指回那份副本；括号里不是「说明 日期」的是用户自己起的名字。
+        assert_eq!(
+            conflict_by_name("周报 (冲突副本 2026-10-05) (冲突 网页 2026-10-06).md"),
+            Some((
+                ConflictKind::Lunarca,
+                "周报 (冲突副本 2026-10-05).md".into()
+            ))
+        );
+        assert_eq!(conflict_by_name("排期 (冲突 网页 改版).md"), None);
+        assert_eq!(
+            conflict_by_name("排期 (conflict web 2026-10-05 终版).md"),
             None
         );
     }
@@ -305,9 +377,7 @@ mod tests {
             vault.conflict_copy_of(copy).unwrap().map(|c| c.kind),
             Some(ConflictKind::Syncthing)
         );
-        let original = vault
-            .resolve_conflict_copy(copy, true, DeleteMode::VaultTrash)
-            .unwrap();
+        let original = vault.resolve_conflict_copy(copy, true).unwrap();
         assert_eq!(original, "周报.md");
         assert_eq!(
             std::fs::read_to_string(root.join("周报.md")).unwrap(),
@@ -327,11 +397,7 @@ mod tests {
             .write("周报 (Pat's conflicted copy 2026-10-05).md", "副本")
             .unwrap();
         vault
-            .resolve_conflict_copy(
-                "周报 (Pat's conflicted copy 2026-10-05).md",
-                false,
-                DeleteMode::VaultTrash,
-            )
+            .resolve_conflict_copy("周报 (Pat's conflicted copy 2026-10-05).md", false)
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("周报.md")).unwrap(),

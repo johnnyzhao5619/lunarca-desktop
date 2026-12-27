@@ -210,7 +210,7 @@ fn selected_theme(state: &AppState) -> String {
         .unwrap_or_else(|| FALLBACK_THEME_ID.to_owned())
 }
 
-/// 主题库（设置 › 外观、「应用 › 主题」与「应用 › 已安装」共用）。**零网络**：「可更新」读已验签主题目录的
+/// 主题库（「设置 › 通用」、「应用 › 主题」与「应用 › 已安装」共用）。**零网络**：「可更新」读已验签主题目录的
 /// 本地副本，入口不该出现时（严格本地、未登录、没有生效目录）一条也不标。
 #[tauri::command]
 #[specta::specta]

@@ -41,4 +41,4 @@ tokio = { workspace = true, features = ["net", "io-util"] }
 
 [features]
 # 语音克隆专属模块只在私有开发仓（ADR-182）；官方构建开启。
-voice-clone = []
+voice-clone = ["luna-core/voice-clone"]

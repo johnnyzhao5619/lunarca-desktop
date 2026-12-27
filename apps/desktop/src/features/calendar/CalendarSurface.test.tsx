@@ -9,7 +9,7 @@ import type { Occurrence, Snapshot } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
 import { WorkspacePrimaryRail } from "../workspace/WorkspacePrimaryRail";
-import { CalendarEntry, CalendarWindow } from "./CalendarSurface";
+import { CalendarWindow } from "./CalendarSurface";
 
 const today = "2026-12-31";
 const snapshot: Snapshot = {
@@ -21,7 +21,7 @@ const snapshot: Snapshot = {
     all_day: false, repeat: null, location: "", meeting_url: "", notes: "", reminder_minutes: null,
   },
   defaults: { mode: "off", organize: "off", translation_language: null, start_early_seconds: 0, stop_late_minutes: 0 },
-  package_version: "2.0.0", presets: [{ id: "bilingual_interview", requires_language: true }],
+  package_version: "2.0.0", transcribes_on_server: false, presets: [{ id: "bilingual_interview", requires_language: true }],
 };
 
 beforeEach(() => {
@@ -39,7 +39,7 @@ it("活动栏只派发完整日历动作，停用后隐藏，不切换空间", (
   const open = vi.fn();
   const rail = (enabled: boolean) => withI18n(
     <ContextMenuHost><WorkspacePrimaryRail activeSpace="notes" layout={[{ space: "notes", visible: true, locked: true }]}
-      forceVisible={new Set()} badges={{}} onSelect={onSelect} onReorder={vi.fn()} onSetVisible={vi.fn()}
+      forceVisible={new Set()} onSelect={onSelect} onReorder={vi.fn()} onSetVisible={vi.fn()}
       onOpenCalendar={enabled ? open : undefined} /></ContextMenuHost>,
   );
   const view = render(rail(true));
@@ -51,9 +51,8 @@ it("活动栏只派发完整日历动作，停用后隐藏，不切换空间", (
   expect(view.queryByLabelText(label)).toBeNull();
 });
 
-it("方向键跨年，今天与选中日期独立，展开保留日期", async () => {
-  const view = render(withI18n(<CalendarEntry enabled />));
-  fireEvent.click(view.getByLabelText(t("workspace:calendar.quick")));
+it("方向键跨年，今天与选中日期独立", async () => {
+  const view = render(withI18n(<CalendarWindow />));
   const day = await view.findByText("31");
   expect(day.getAttribute("aria-current")).toBe("date");
   const date = snapshot.next_month;
@@ -65,13 +64,6 @@ it("方向键跨年，今天与选中日期独立，展开保留日期", async (
   expect(next.getAttribute("aria-pressed")).toBe("true");
   expect(next.hasAttribute("aria-current")).toBe(false);
   await waitFor(() => expect(document.activeElement).toBe(next));
-  // 小面板只有 `__body` 滚动：标题行（含「完整日历」）须在它外面，自动滚到下一场时才不会被带走。
-  expect(view.getByText(t("workspace:calendar.full")).closest(".luna-calendar__body")).toBeNull();
-  expect(next.closest(".luna-calendar-popover > .luna-calendar--overview > .luna-calendar__body")).not.toBeNull();
-  setCommandReply("calendarOpen", { status: "ok", data: null });
-  fireEvent.click(view.getByText(t("workspace:calendar.full")));
-  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
-  expect(commandMock("calendarOpen")).toHaveBeenCalledWith(date);
 });
 
 it("全天显示最后一天，存储排他结束日期，切回时保留时分", async () => {
@@ -131,26 +123,20 @@ it("从活动栏或面板重复唤起时保留未保存的表单", async () => {
   expect(commandMock("calendarSnapshot")).toHaveBeenCalledTimes(1);
 });
 
-it("Esc 从表单退回所选日，再关闭面板并恢复启动按钮焦点", async () => {
-  const view = render(withI18n(<CalendarEntry enabled />));
-  const trigger = view.getByLabelText(t("workspace:calendar.quick"));
-  fireEvent.click(trigger);
+it("Esc 从表单退回所选日", async () => {
+  const view = render(withI18n(<CalendarWindow />));
   fireEvent.click(await view.findByText(t("workspace:calendar.add")));
   fireEvent.keyDown(view.getByLabelText(t("workspace:calendar.eventTitle")), { key: "Escape" });
-  const day = view.getByText("31");
-  expect(document.activeElement).toBe(day);
-  fireEvent.keyDown(day, { key: "Escape" });
-  expect(view.queryByRole("dialog")).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  expect(document.activeElement).toBe(view.getByText("31"));
 });
 
 it("单场预约展示声源和截止后需主动确认，取消不调度", async () => {
   const fields = { ...snapshot.draft, title: "Review" };
   const entry = {
-    id: "event", source: null, twin: null, fields, series: fields, occurrence_date: today,
+    id: "event", source: null, meet: null, fields, series: fields, occurrence_date: today,
     settings: { ...snapshot.defaults, mode: "audio_only" as const }, settings_inherited: false,
     start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: false,
-    automation: { audio_to_server: false, status: "available" as const, start: today + "T14:29:30Z", stop: today + "T15:30:00Z" },
+    automation: { audio_to_server: false, twin: false, status: "available" as const, start: today + "T14:29:30Z", stop: today + "T15:30:00Z" },
   };
   setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
   setCommandReply("calendarAutomation", { status: "ok", data: null });
@@ -166,39 +152,53 @@ it("单场预约展示声源和截止后需主动确认，取消不调度", asyn
   );
 });
 
-it.each([true, false])("同场分别预约分身和实时转写，按音频去向提示并可单独取消分身 (服务端 %s)", async (remote) => {
+it.each([true, false])("还没开始的会预约「开会」：先说清录谁、音频去哪，确认才预约；只录音收在「⋯」里 (服务端 %s)", async (remote) => {
   const fields = { ...snapshot.draft, title: "Planning" };
   const entry = {
-    id: "event", source: null, fields, series: fields, occurrence_date: today,
+    id: "event", source: null, meet: "arm" as const, fields, series: fields, occurrence_date: today,
     settings: { ...snapshot.defaults, mode: "live_and_save" as const }, settings_inherited: false,
     start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: false,
-    automation: { audio_to_server: remote, status: "available" as const, start: today + "T14:29:30Z", stop: today + "T15:30:00Z" },
+    automation: { audio_to_server: remote, twin: false, status: "available" as const, start: today + "T14:29:30Z", stop: today + "T15:30:00Z" },
   };
-  const show = (twin: "arm" | "cancel") => setCommandReply("calendarSnapshot", {
-    status: "ok", data: { ...snapshot, events: [{ ...entry, twin }] },
-  });
-  show("arm");
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, transcribes_on_server: remote, events: [entry] } });
   setCommandReply("calendarAutomation", { status: "ok", data: null });
   const view = render(withI18n(<CalendarWindow />));
-  fireEvent.click(await view.findByText(t("workspace:calendar.twin.arm")));
-  show("cancel");
-  await act(async () => emitEvent("calendarChanged", null));
-  await view.findByText(t("workspace:calendar.twin.cancel"));
-  fireEvent.click(view.getByText(t("workspace:calendar.schedule")));
-  expect(view.getByText(t(remote ? "workspace:calendar.scopeServerAudio" : "workspace:calendar.scopeLocalAudio"))).toBeTruthy();
+  fireEvent.click(await view.findByText(t("workspace:calendar.meet.arm")));
+  const scope = t(remote ? "workspace:calendar.scopeServerAudio" : "workspace:calendar.scopeLocalAudio");
+  expect(view.getByText(t("workspace:calendar.meet.scope"), { exact: false }).textContent).toContain(scope);
+  expect(commandMock("calendarAutomation")).not.toHaveBeenCalled();
   fireEvent.click(view.getByText(t("workspace:calendar.arm")));
-  fireEvent.click(await view.findByText(t("workspace:calendar.twin.cancel")));
-  expect(commandMock("calendarAutomation").mock.calls.map((args) => args[1])).toEqual(["arm_twin", "arm", "skip_twin"]);
+  await waitFor(() => expect(commandMock("calendarAutomation").mock.calls.map((args) => args[1])).toEqual(["arm_meeting"]));
+  fireEvent.click(await view.findByLabelText(t("workspace:calendar.more")));
+  fireEvent.click(view.getByText(t("workspace:calendar.schedule")));
+  expect(view.getByText(scope)).toBeTruthy();
+  fireEvent.click(view.getByText(t("workspace:calendar.arm")));
+  await waitFor(() => expect(commandMock("calendarAutomation").mock.calls.map((args) => args[1])).toEqual(["arm_meeting", "arm"]));
   expect(commandMock("calendarRecord")).not.toHaveBeenCalled();
+});
+
+it("到点的会点一下「开会」就开；没试过音就说先试音", async () => {
+  const fields = { ...snapshot.draft, title: "Planning" };
+  const entry = {
+    id: "event", source: null, meet: "start" as const, fields, series: fields, occurrence_date: today,
+    settings: { ...snapshot.defaults, mode: "audio_only" as const }, settings_inherited: false,
+    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: true, automation: null,
+  };
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
+  setCommandReply("calendarRecord", { status: "error", error: "CALENDAR_AUDIO_CHECK" });
+  const view = render(withI18n(<CalendarWindow />));
+  fireEvent.click(await view.findByText(t("workspace:calendar.meet.start")));
+  expect(commandMock("calendarRecord")).toHaveBeenCalledWith({ id: "event", occurrence_date: today, revision: 1 }, true);
+  expect(await view.findByText(t("workspace:calendar.audioCheck"))).toBeTruthy();
 });
 
 it("正在自动录音的会议允许延长十分钟，沿用原场次", async () => {
   const fields = { ...snapshot.draft, title: "Review" };
   const entry = {
-    id: "event", source: null, twin: null, fields, series: fields, occurrence_date: today,
+    id: "event", source: null, meet: null, fields, series: fields, occurrence_date: today,
     settings: { ...snapshot.defaults, mode: "audio_only" as const }, settings_inherited: false,
     start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: false,
-    automation: { audio_to_server: false, status: "claimed" as const, start: today + "T14:30:00Z", stop: today + "T15:30:00Z" },
+    automation: { audio_to_server: false, twin: false, status: "claimed" as const, start: today + "T14:30:00Z", stop: today + "T15:30:00Z" },
   };
   setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
   setCommandReply("calendarAutomation", { status: "ok", data: null });
@@ -215,7 +215,7 @@ it("同日展示外部只读日程，隐藏编辑、设置和录音操作", asyn
   const events = (["google", "outlook"] as const).map((provider) => ({
     id: provider, source: { conflict: true, feeds: [{ provider, synced_at: today + "T12:00:00Z", failed: provider === "google" }] },
     fields, series: fields, occurrence_date: today, settings: snapshot.defaults, settings_inherited: false,
-    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: false, twin: null, results: [], next: false, automation: null,
+    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: false, meet: null, results: [], next: false, automation: null,
   }));
   setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events } });
   const view = render(withI18n(<CalendarWindow />));
@@ -251,7 +251,7 @@ it("日历来源可切换显示，断开账户须确认且可取消", async () =
 it("本地会议按需加入、开字幕并从已有导航回看录音与纪要", async () => {
   const fields = { ...snapshot.draft, meeting_url: "https://example.test/meet", title: "Review" };
   const entry = {
-    id: "event", source: null, twin: null, fields, series: fields, occurrence_date: today, next: true,
+    id: "event", source: null, meet: null, fields, series: fields, occurrence_date: today, next: true,
     settings: { ...snapshot.defaults, mode: "captions_only" as const }, settings_inherited: false,
     start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: false, automation: null,
     results: [{ recording: "recording://Custom/session.md", minutes: "notes://Notes/review.md", processing: false }],
@@ -268,10 +268,35 @@ it("本地会议按需加入、开字幕并从已有导航回看录音与纪要"
   expect(commandMock("calendarJoin")).toHaveBeenCalledWith(request);
   expect(await view.findByText(t("workspace:calendar.localOnly"))).toBeTruthy();
   fireEvent.click(view.getByText(t("workspace:calendar.captionNow")));
-  expect(commandMock("calendarRecord")).toHaveBeenCalledWith(request);
+  expect(commandMock("calendarRecord")).toHaveBeenCalledWith(request, false);
   fireEvent.click(view.getByText(t("workspace:calendar.play")));
   fireEvent.click(view.getByText(t("workspace:calendar.minutes")));
   expect(commandMock("openWorkspaceRoute").mock.calls).toEqual([[entry.results[0].recording], [entry.results[0].minutes]]);
+});
+
+it("还没开的会可以先查相关笔记；没有标题、已经有录音的不给", async () => {
+  const fields = { ...snapshot.draft, title: "Review" };
+  const entry = {
+    id: "event", source: null, meet: null, fields, series: fields, occurrence_date: today, next: true,
+    settings: snapshot.defaults, settings_inherited: false,
+    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: false, automation: null, results: [],
+  };
+  const done = { recording: "recording://Custom/session.md", minutes: null, processing: false };
+  setCommandReply("calendarPrepare", { status: "ok", data: null });
+  for (const [shown, event] of [
+    [true, entry],
+    [false, { ...entry, fields: { ...fields, title: " " } }],
+    [false, { ...entry, results: [done] }],
+  ] as const) {
+    setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [event] } });
+    const view = render(withI18n(<CalendarWindow />));
+    await view.findByText(t("workspace:calendar.edit"));
+    const prepare = view.queryByText(t("workspace:calendar.prepare"));
+    expect(prepare !== null).toBe(shown);
+    if (prepare) fireEvent.click(prepare);
+    cleanup();
+  }
+  expect(commandMock("calendarPrepare").mock.calls).toEqual([[{ id: "event", occurrence_date: today, revision: 1 }]]);
 });
 
 it.each([
@@ -281,20 +306,23 @@ it.each([
   ["claimed", false, ["extend", "takeOver"]],
   ["missed", false, []],
   ["skipped", false, []],
+  ["changed", false, ["schedule"]],
+  ["changed", true, []],
   [null, false, []],
 ] as const)("预约状态 %s（暂停 %s）的操作排在同一行最前，说明不夹在中间", async (status, paused, first) => {
   const fields = { ...snapshot.draft, title: "Review" };
   const entry = {
-    id: "event", source: null, twin: "arm" as const, fields, series: fields, occurrence_date: today,
+    id: "event", source: null, meet: null, fields, series: fields, occurrence_date: today,
     settings: { ...snapshot.defaults, mode: "audio_only" as const }, settings_inherited: false,
     start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: false,
-    automation: status && { audio_to_server: false, status, start: today + "T14:30:00Z", stop: today + "T15:30:00Z" },
+    automation: status && { audio_to_server: false, twin: false, status, start: today + "T14:30:00Z", stop: today + "T15:30:00Z" },
   };
   setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, automation_paused: paused, events: [entry] } });
   const view = render(withI18n(<CalendarWindow />));
   const row = (await view.findByText(t("workspace:calendar.edit"))).parentElement!;
   const labels = () => [...row.children].map((node) => node.textContent);
-  expect(labels().slice(0, first.length + 1)).toEqual([...first, "twin.arm"].map((key) => t(`workspace:calendar.${key}`)));
+  if (status) expect(view.container.textContent).toContain(t(`workspace:calendar.plan.${status}`));
+  expect(labels().slice(0, first.length + 1)).toEqual([...first, "prepare"].map((key) => t(`workspace:calendar.${key}`)));
   expect(row.parentElement!.lastElementChild).toBe(row);
   if (first[0] !== "schedule") return;
   fireEvent.click(view.getByText(t("workspace:calendar.schedule")));
@@ -302,30 +330,44 @@ it.each([
   expect(row.previousElementSibling?.textContent).toBe(t("workspace:calendar.scopeNotice"));
 });
 
+it("能开会时一张卡只有一个主按钮；已约好的写「已预约开会」，暂停自动时约不了", async () => {
+  const fields = { ...snapshot.draft, title: "Review", meeting_url: "https://example.test/meet" };
+  const entry = {
+    id: "event", source: null, meet: "arm" as const, fields, series: fields, occurrence_date: today,
+    settings: { ...snapshot.defaults, mode: "audio_only" as const }, settings_inherited: false,
+    start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: true, results: [], next: false,
+    automation: { audio_to_server: false, twin: true, status: "armed" as const, start: today + "T14:30:00Z", stop: today + "T15:30:00Z" },
+  };
+  setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, automation_paused: true, events: [entry] } });
+  const view = render(withI18n(<CalendarWindow />));
+  const meet = (await view.findByText(t("workspace:calendar.meet.arm"))) as HTMLButtonElement;
+  expect(meet.disabled).toBe(true);
+  expect(meet.parentElement!.querySelectorAll(".luna-btn--primary")).toHaveLength(1);
+  expect(view.getByText(new RegExp(t("workspace:calendar.meet.armed")))).toBeTruthy();
+});
+
 it.each([
-  ["view", "twin.view", "voice_clone://"],
-  ["setup", "twin.setup", "voice_clone://"],
-  ["install", "twin.install", "apps://voice_clone"],
+  ["setup", "meet.setup", "voice_clone://"],
+  ["install", "meet.install", "apps://voice_clone"],
   [null, "play", "recording://Custom/session.md"],
   [null, "minutes", "notes://Notes/review.md"],
-] as const)("小面板里跳走的按钮（%s / %s）跳成才收起，没跳成留着说明", async (twin, label, route) => {
+] as const)("跳走的按钮（%s / %s）没跳成就说明，跳成了收起说明", async (meet, label, route) => {
   const fields = { ...snapshot.draft, title: "Review" };
   const entry = {
-    id: "event", source: null, twin, fields, series: fields, occurrence_date: today,
+    id: "event", source: null, meet, fields, series: fields, occurrence_date: today,
     settings: snapshot.defaults, settings_inherited: false,
     start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z", can_record: false, automation: null, next: false,
     results: [{ recording: "recording://Custom/session.md", minutes: "notes://Notes/review.md", processing: false }],
   };
   setCommandReply("calendarSnapshot", { status: "ok", data: { ...snapshot, events: [entry] } });
   setCommandReply("openWorkspaceRoute", { status: "error", error: "x" });
-  const view = render(withI18n(<CalendarEntry enabled />));
-  fireEvent.click(view.getByRole("button", { name: t("workspace:calendar.quick") }));
+  const view = render(withI18n(<CalendarWindow />));
   const button = await view.findByText(t(`workspace:calendar.${label}`));
   fireEvent.click(button);
   expect(await view.findByText(t("workspace:calendar.unavailable"))).toBeTruthy();
   setCommandReply("openWorkspaceRoute", { status: "ok", data: null });
   fireEvent.click(button);
-  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(view.queryByText(t("workspace:calendar.unavailable"))).toBeNull());
   expect(commandMock("openWorkspaceRoute")).toHaveBeenLastCalledWith(route);
 });
 
@@ -403,7 +445,7 @@ it("每月按日或按星期：只提供宿主判定可用的选项，结束日�
 it("已有的自定义系列在日程里标出间隔，编辑整个系列时直接展开自定义", async () => {
   const series = { ...snapshot.draft, title: "Retro", repeat: { ...never, frequency: "weekly" as const, interval: 2 } };
   const entry = {
-    id: "event", source: null, twin: null, fields: { ...series, repeat: null }, series, occurrence_date: today,
+    id: "event", source: null, meet: null, fields: { ...series, repeat: null }, series, occurrence_date: today,
     settings: snapshot.defaults, settings_inherited: true, start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z",
     can_record: false, results: [], next: false, automation: null,
   };
@@ -420,7 +462,7 @@ it("已有的自定义系列在日程里标出间隔，编辑整个系列时直�
 it.each([["instance", today], ["series", null]] as const)("保存重复日程：范围 %s 交给宿主的单次日期是 %s", async (scope, date) => {
   const series = { ...snapshot.draft, title: "Retro", repeat: { ...never, frequency: "weekly" as const, interval: 1 } };
   const entry = {
-    id: "event", source: null, twin: null, fields: { ...series, repeat: null }, series, occurrence_date: today,
+    id: "event", source: null, meet: null, fields: { ...series, repeat: null }, series, occurrence_date: today,
     settings: snapshot.defaults, settings_inherited: true, start_utc: today + "T14:30:00Z", end_utc: today + "T15:30:00Z",
     can_record: false, results: [], next: false, automation: null,
   };
@@ -473,7 +515,7 @@ it("宿主还没给出起始日的星期前，星期开关不可操作", async (
 const eventFields = { ...snapshot.draft, title: "Review" };
 function occurrence(over: Partial<Occurrence> = {}): Occurrence {
   return {
-    id: "event", source: null, twin: null, fields: eventFields, series: eventFields, occurrence_date: today,
+    id: "event", source: null, meet: null, fields: eventFields, series: eventFields, occurrence_date: today,
     settings: snapshot.defaults, settings_inherited: true, start_utc: today + "T19:30:00Z", end_utc: today + "T20:30:00Z",
     local_start: today + "T14:30", local_end: today + "T15:30", can_record: false, results: [], next: false, automation: null,
     ...over,
@@ -515,19 +557,13 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it("只有完整窗口能切日 / 周 / 月，选择记在本机设置里，按界面语言的一周起始取区间", async () => {
+it("日 / 周 / 月的选择记在本机设置里，按界面语言的一周起始取区间", async () => {
   setCommandReply("setSetting", { status: "ok", data: { kind: "str", value: "week" } });
   const view = render(withI18n(<CalendarWindow />));
   fireEvent.click(await view.findByRole("radio", { name: t("workspace:calendar.views.week") }));
   await waitFor(() => expect(commandMock("setSetting")).toHaveBeenCalledWith("calendar.view", { kind: "str", value: "week" }));
   expect(commandMock("calendarSnapshot")).toHaveBeenCalledWith(null, 1);
   await waitFor(() => expect(commandMock("calendarSnapshot")).toHaveBeenCalledTimes(2));
-  cleanup();
-  const panel = render(withI18n(<CalendarEntry enabled />));
-  fireEvent.click(panel.getByLabelText(t("workspace:calendar.quick")));
-  await panel.findByText("31");
-  expect(panel.queryByRole("radio", { name: t("workspace:calendar.views.week") })).toBeNull();
-  expect(commandMock("calendarSnapshot")).toHaveBeenLastCalledWith(null, null);
 });
 
 it("周视图点空白时段或拖出一段，表单按 15 分钟吸附预填起止", async () => {

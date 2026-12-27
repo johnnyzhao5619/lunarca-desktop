@@ -31,25 +31,23 @@ export function ChangePassword() {
 
   if (!open) {
     return (
-      <div className="cloud-account__stack">
+      <>
+        <button
+          type="button"
+          className="luna-btn luna-btn--secondary"
+          onClick={() => {
+            setDone(false);
+            setOpen(true);
+          }}
+        >
+          {t("password.change_open")}
+        </button>
         {done ? (
           <p className="luna-settings-panel__hint" role="status">
             {t("password.changed")}
           </p>
         ) : null}
-        <div className="luna-settings-panel__actions">
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary"
-            onClick={() => {
-              setDone(false);
-              setOpen(true);
-            }}
-          >
-            {t("password.change_open")}
-          </button>
-        </div>
-      </div>
+      </>
     );
   }
 
@@ -75,7 +73,7 @@ export function ChangePassword() {
   const action = error ? errorAction(error, t) : null;
   return (
     <form
-      className="cloud-account__stack"
+      className="cloud-account__stack cloud-account__password"
       aria-label={t("password.change_open")}
       onSubmit={(event) => {
         event.preventDefault();

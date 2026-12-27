@@ -114,6 +114,7 @@ describe("免费额度 · 账户页接线", () => {
     await screen.findByText(t("cloud:usage.free_quota.verify_opened"));
     expect(commandMock("billingVerifyCard")).toHaveBeenCalledTimes(1);
     const before = commandMock("entitlements").mock.calls.length;
+    await act(async () => {}); // 等聚焦监听挂上再派发
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });

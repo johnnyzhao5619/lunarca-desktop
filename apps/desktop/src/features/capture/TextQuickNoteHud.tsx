@@ -1,7 +1,7 @@
 /**
  * 全局文字速记面板（`text-quick-note` 非激活 NSPanel，PRD-06-058 B″）。
  *
- * 它解决的问题：语音速记有四条路（全局热键 / 托盘 / 添加内容 / 侧栏主按钮），文字速记在
+ * 它解决的问题：语音速记有四条路（全局热键 / 托盘 / 新建 / 侧栏主按钮），文字速记在
  * 这扇窗出现之前只有应用内两条，且都要求主窗口在前台。捕获够不着，后面那套整理能力就是
  * 空转。
  *
@@ -14,7 +14,7 @@
  * 键盘契约不在这里实现：文本框与它的规则归 `CaptureInput`，侧栏胶囊用的是同一份。
  *
  * 可用性判定不自己写：库没打开时能不能捕获，答案来自 Rust 的 `create_action_states`，与
- * 「添加内容」里那一行同一条通路、同一句文案（ADR-003）。
+ * 「新建」里那一行同一条通路、同一句文案（ADR-003）。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -26,8 +26,7 @@ import { IconButton } from "../../components/ui/IconButton";
 import { CloseIcon, StickyNoteIcon } from "@lunarca/editor-core/Icon";
 import { useWindowDrag } from "../../hooks/use-window-drag";
 import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
-import { commands, type WorkspaceMetricEntrySurfaceDto } from "../../ipc/bindings";
-import { recordCreateEntry } from "../workspace/use-workspace-metrics";
+import { commands } from "../../ipc/bindings";
 import { useCreateActionStates } from "./AddContentPopover";
 import {
   CREATE_ACTION_REASON_KEYS,
@@ -44,19 +43,9 @@ const HINT_ID = "luna-quick-capture-hint";
 
 declare global {
   interface Window {
-    /** 显示桥（`show_text_quick_note_panel` 经 eval 调用）：聚焦输入框并记下入口面。 */
-    __lunaShowQuickNote?: (origin: string) => void;
+    /** 显示桥（`show_text_quick_note_panel` 经 eval 调用）：聚焦输入框。 */
+    __lunaShowQuickNote?: () => void;
   }
-}
-
-/**
- * Rust 带过来的入口面 → 指标枚举。
- *
- * 不认识的值退回 `shortcut` 而不是抛：它走的是 `eval` 这条没有类型的通道，把一次指标归
- * 错档，代价远小于让一个已经浮出来的捕获窗因为一句遥测而白屏。
- */
-function entrySurface(origin: string): WorkspaceMetricEntrySurfaceDto {
-  return origin === "tray" ? "tray" : "shortcut";
 }
 
 export function TextQuickNoteHud() {
@@ -74,10 +63,6 @@ export function TextQuickNoteHud() {
   const [saveError, setSaveError] = useState<string | null>(null);
   /** 草稿写成了多行：此时才长出卡片档（ADR-137 V7：敲第一个字不跃迁）。 */
   const [multiline, setMultiline] = useState(false);
-  /** 这一次是从哪儿唤起的——落盘成功后按它归档指标。 */
-  const originRef = useRef<WorkspaceMetricEntrySurfaceDto>("shortcut");
-  /** 唤起那一刻（`performance.now()`）：入口耗时的起点。 */
-  const startedAtRef = useRef(0);
   const { snapshot, refresh } = useCreateActionStates();
 
   const close = useCallback(() => {
@@ -87,9 +72,7 @@ export function TextQuickNoteHud() {
   // 显示桥：Rust 每次 show 之后调它。聚焦必须在这里做——面板是预热出来的，组件早在用户
   // 第一次按热键之前就挂载完了，`autoFocus` 不会再触发。
   useEffect(() => {
-    window.__lunaShowQuickNote = (origin: string) => {
-      originRef.current = entrySurface(origin);
-      startedAtRef.current = performance.now();
+    window.__lunaShowQuickNote = () => {
       setSavedCount(0);
       setLastSavedPath(null);
       setReceiptVisible(false);
@@ -110,17 +93,18 @@ export function TextQuickNoteHud() {
   const repair = entry?.state.kind === "needs_attention" ? entry.state.repair : null;
 
   /**
-   * 修复动作的上下文。这扇窗只可能用到「去设置」与「去授权」两条，但仍给全五条：
+   * 修复动作的上下文。这扇窗只可能用到「去设置」与「去授权」两条，但仍给全：
    * `CreateActionContext` 是穷尽的，缺一条就要靠类型断言才编译得过，而断言正是「少一格
-   * 不会有任何东西变红」的开始。用不到的三条如实返回 `rejected`——不是什么都没发生，
-   * 是这里做不了。
+   * 不会有任何东西变红」的开始。
    */
   const repairContext: CreateActionContext = {
-    captureText: () => Promise.resolve("rejected"),
-    captureVoice: () => Promise.resolve("rejected"),
-    createNote: () => Promise.resolve("rejected"),
-    startRecording: () => Promise.resolve("rejected"),
-    importMaterial: () => Promise.resolve("rejected"),
+    captureText: () => Promise.resolve(),
+    captureVoice: () => Promise.resolve(),
+    createNote: () => Promise.resolve(),
+    startRecording: () => Promise.resolve(),
+    importMaterial: () => Promise.resolve(),
+    importFolder: () => Promise.resolve(),
+    importWeb: () => Promise.resolve(),
   };
 
   async function capture(text: string, options: { open: boolean }): Promise<boolean> {
@@ -131,11 +115,9 @@ export function TextQuickNoteHud() {
         // 落盘失败：`CaptureInput` 据此不清空，并就地说原因。顺带重查可用性——最常见的
         // 失败就是库在这中间被关掉了，重查会把提交禁掉并给出「去解决」。
         setSaveError(vaultErrorText(result.error));
-        recordCreateEntry("text_quick_note", originRef.current, "failed", startedAtRef.current);
         refresh();
         return false;
       }
-      recordCreateEntry("text_quick_note", originRef.current, "arrived", startedAtRef.current);
       setSavedCount((count) => count + 1);
       setLastSavedPath(result.data.path);
       setReceiptVisible(true);
@@ -148,7 +130,6 @@ export function TextQuickNoteHud() {
       return true;
     } catch (error) {
       setSaveError(vaultErrorText(error instanceof Error ? error.message : String(error)));
-      recordCreateEntry("text_quick_note", originRef.current, "failed", startedAtRef.current);
       refresh();
       return false;
     }
@@ -163,7 +144,6 @@ export function TextQuickNoteHud() {
           ? {
               label: t(CREATE_ACTION_REPAIR_LABEL_KEYS[repair.kind]),
               onSelect: () => {
-                recordCreateEntry("text_quick_note", originRef.current, "rejected", startedAtRef.current);
                 if (runCreateActionRepair(repair, repairContext)) {
                   close();
                 }

@@ -368,7 +368,8 @@ fn download_target(
 
 /// 把一个不在这台设备上的云端库下载到本机：在用户选的存放位置 `folder` 里建与云端库同名的文件夹作
 /// 为库（[`download_target`]），登记进库清单（不切换当前库），再加入这个云端库（库主密钥从账户托管
-/// 信封取回）。首次同步随即把云端内容拉下来。返回新库的路径。
+/// 信封取回）。首次同步随即把云端内容拉下来。返回新库的路径。`folder` 在别的同步盘里时要带
+/// `drive_accepted`（ADR-148 ⑨）。
 /// 中途失败就把这一步建的东西撤掉：新建的那一层整个删掉；原有的空文件夹只撤库清单那一行、`.luna/`
 /// 与 `.gitignore`，回到原样。
 #[tauri::command]
@@ -377,9 +378,11 @@ pub async fn sync_cloud_vault_download(
     app: tauri::AppHandle,
     remote_vault_id: String,
     folder: String,
+    drive_accepted: bool,
 ) -> Result<String, String> {
     let client = gate(&app)?;
     let owner = signed_in_owner(&client)?;
+    crate::vault_location::require_drive_ack(Path::new(&folder), drive_accepted)?;
     let remote = Uuid::parse_str(&remote_vault_id).map_err(|_| "invalid_input".to_owned())?;
     let state = app.state::<AppState>();
     let known = state.known_vaults();

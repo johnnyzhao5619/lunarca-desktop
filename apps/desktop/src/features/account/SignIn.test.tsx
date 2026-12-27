@@ -120,6 +120,41 @@ describe("登录 · 第一站只问邮箱", () => {
     expect((screen.getByLabelText(t("cloud:signin.server_choice.label")) as HTMLSelectElement).value).toBe("default");
   });
 
+  it("第一屏就能创建账户：直接到发注册码那一步；不开放注册的服务器落到密码页", async () => {
+    setCommandReply("accountSignInBegin", ready({ methods: { ...methods, admission: "open" } }));
+    mount();
+    const create = () => screen.getByRole("button", { name: t("cloud:password.create_account") }) as HTMLButtonElement;
+    expect(create().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(t("cloud:password.email")), { target: { value: "a@b.c" } });
+    fireEvent.click(create());
+    expect(await screen.findByText(t("cloud:code.signup_desc", { email: "alice@corp.example" }))).toBeTruthy();
+    expect(commandMock("accountSignInBegin")).toHaveBeenCalledWith({ kind: "discover", email: "a@b.c" });
+    cleanup();
+
+    setCommandReply("accountSignInBegin", ready());
+    mount();
+    fireEvent.change(screen.getByLabelText(t("cloud:password.email")), { target: { value: "a@b.c" } });
+    fireEvent.click(create());
+    expect(await screen.findByLabelText(t("cloud:password.password"))).toBeTruthy();
+  });
+
+  it("登录到别的服务器、或带着邀请链接时，第一屏不给「创建账户」", () => {
+    const create = () => screen.queryByRole("button", { name: t("cloud:password.create_account") });
+    mount({ ...signedOut, server: corp });
+    expect(create()).toBeNull();
+    const picker = screen.getByLabelText(t("cloud:signin.server_choice.label"));
+    fireEvent.change(picker, { target: { value: "official" } });
+    expect(create()).toBeTruthy();
+    fireEvent.change(picker, { target: { value: "other" } });
+    expect(create()).toBeNull();
+    cleanup();
+    mount({
+      ...signedOut,
+      incoming_link: { server: "https://new.example:8443", display_name: "新组织", has_invite: true },
+    });
+    expect(create()).toBeNull();
+  });
+
   it("没记住别的服务器时不重复列出 Lunarca 云", () => {
     mount({ ...signedOut, server: { origin: "https://api.lunarca.app", display_name: null, kind: "official" } });
     expect(screen.getAllByRole("option", { name: t("cloud:signin.official") })).toHaveLength(1);
@@ -306,6 +341,23 @@ describe("登录 · 一次性码 → 设密码", () => {
     await toPassword({ methods: { ...methods, admission: "open" } });
     fireEvent.click(screen.getByRole("button", { name: t("cloud:password.create_account") }));
     expect(screen.queryByText(t("cloud:code.signup_consent"))).toBeNull();
+  });
+
+  it("注册发码后说的是注册的话；登录方式未知的服务器仍说「如果可以登录」", async () => {
+    const send = async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("cloud:password.create_account") }));
+      fireEvent.click(screen.getByRole("button", { name: t("cloud:code.send") }));
+      await waitFor(() => expect(commandMock("accountSignInRequestCode")).toHaveBeenCalledWith("signup"));
+    };
+    await toPassword({ methods: { ...methods, admission: "open" } });
+    await send();
+    expect(await screen.findByText(t("cloud:code.sent_signup", { email: "alice@corp.example" }))).toBeTruthy();
+    expect(screen.getByLabelText(t("cloud:code.code_signup"))).toBeTruthy();
+    cleanup();
+
+    await toPassword({ methods: null });
+    await send();
+    expect(await screen.findByText(t("cloud:code.sent", { email: "alice@corp.example" }))).toBeTruthy();
   });
 
   it("创建账户发的是注册码；手上有码则直接输", async () => {

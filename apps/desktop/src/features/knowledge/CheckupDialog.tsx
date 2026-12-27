@@ -35,7 +35,7 @@ import {
 import { requestGraphRescan } from "./graph-scope-menu";
 import { requestDistillBatch } from "../distill/distill-actions";
 import { noteStem } from "../../lib/note-path";
-import { formatRelativeTime } from "../../lib/format-relative-time";
+import { formatRelativeTime } from "@lunarca/editor-core/format-relative-time";
 import {
   fixAction,
   fixActionKey,
@@ -48,7 +48,9 @@ import {
 import { vaultErrorText } from "../../lib/vault-error";
 import { IndexingNotice } from "../../components/ui/IndexingNotice";
 import { useVaultReload } from "../../hooks/use-vault-reload";
-import { openNote } from "../../lib/navigate";
+import { goTo, openNote } from "../../lib/navigate";
+import { toolRoute } from "../../lib/tool-routes";
+import { EmptyState } from "../../components/ui/EmptyState";
 
 function runAction(action: CheckupAction, close: () => void): void {
   switch (action.kind) {
@@ -400,10 +402,7 @@ export function CheckupDialog() {
         )}
 
         {findings.length === 0 ? (
-          <div className="luna-checkup__empty">
-            <p>{t("checkup.clean")}</p>
-            <p className="luna-checkup__hint">{t("checkup.cleanHint")}</p>
-          </div>
+          <EmptyState title={t("checkup.clean")} description={t("checkup.cleanHint")} />
         ) : (
           <ul className="luna-checkup__list">
             {findings.map((finding) => (
@@ -421,6 +420,16 @@ export function CheckupDialog() {
           </ul>
         )}
 
+        <button
+          type="button"
+          className="luna-btn luna-btn--secondary luna-btn--sm"
+          onClick={() => {
+            close();
+            goTo(toolRoute("orphans"));
+          }}
+        >
+          {t("checkup.orphans")}
+        </button>
         {report && report.truncated > 0 ? (
           <p className="luna-checkup__hint">
             {t("checkup.truncated", { count: report.truncated })}

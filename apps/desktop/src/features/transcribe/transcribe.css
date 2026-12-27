@@ -1,45 +1,3 @@
-/* ── 「转写」导入引导（主区空态，PRD-05-030 / PRD-07-020）────────────────── */
-.luna-transcribe-landing {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  block-size: 100%;
-  padding: var(--space-6);
-  text-align: center;
-}
-
-.luna-transcribe-landing__icon {
-  color: var(--color-text-muted);
-}
-
-.luna-transcribe-landing h1 {
-  margin: 0;
-  font-size: var(--font-size-lg);
-  color: var(--color-text-primary);
-}
-
-.luna-transcribe-landing__body {
-  max-inline-size: 46ch;
-  margin: 0;
-  color: var(--color-text-secondary);
-  line-height: var(--line-height-base);
-}
-
-.luna-transcribe-landing__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  justify-content: center;
-}
-
-.luna-transcribe-landing__hint {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-}
-
 /* ── 从链接导入对话框（PRD-05-006）──────────────────────────────────────────
    三段式骨架（页头常驻 / 主体滚动 / 动作常驻底），与回收站预览同构。
    `max-block-size` + 主体独立滚动：播放列表可能有 50 条，整个对话框不能长到出屏。 */
@@ -415,14 +373,6 @@
   color: var(--color-text-muted);
 }
 
-/* 版权与 ToS 提醒：抓取的是他人内容，这一句必须在"开始"之前就在场（不是事后免责）。 */
-.luna-url-import__consent {
-  margin: 0;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-  line-height: var(--line-height-base);
-}
-
 .luna-url-import__actions {
   display: flex;
   align-items: center;
@@ -439,51 +389,6 @@
 }
 
 /* 回放无媒体占位 的样式已按 TDD-15 §2.3 归位到 features/playback/playback.css。 */
-
-/* 「转写」头部主动作行：导入文件（主）+ 从链接 + 导出（次）并排，省一行垂直空间——
-   侧栏的纵向空间要留给列表本身，不是留给工具栏。
-   `flex-wrap` + 主按钮 `flex-basis: auto`：三个动作在最窄侧栏（180px）下要**换行**，
-   而不是各自被压成一个字。basis 为 0 时主按钮永远"还能再窄一点"，于是永不触发换行，
-   最后三个按钮全成了省略号（同 §3.5b 容器宽度纪律）。 */
-.luna-transcribe-actions {
-  display: flex;
-  /* 主键 + 尾键恒在一行：拆分按钮折成两行就不再是拆分按钮。 */
-  flex-wrap: nowrap;
-  gap: var(--space-2);
-  align-items: stretch;
-  min-inline-size: 0;
-}
-
-/* 转写列表筛选控件（搜索 + 排序，PRD-07-007）。
-   `flex-basis` 必须是 0 而非 auto：`<input>` 有来自默认 `size=20` 的**固有宽度**
-   （约 170px），`flex: 1 1 auto` 会以它作基准，于是搜索框 + 排序框的基准和超过侧栏
-   内容宽，排序下拉被挤出容器右缘裁切（真机 2026-07-25 反馈）。基准归零后两者按剩余
-   空间分配，窄侧栏下搜索框先收缩，排序框始终完整可见。 */
-/* 放得下时一行（查询框吃掉余量），放不下时排序折到下一行占满——而不是两个都被硬裁
-   （真机 2026-10-06，960 宽 150% 字号：「Search r」「Recordec」）。查询框的基准宽用 `em`，
-   随字号档一起长；两者的 `flex-grow` 悬殊，同一行时余量几乎全归查询框，排序独占一行时
-   才由它自己的 grow 撑满。 */
-.luna-transcribe-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
-  inline-size: 100%;
-  min-inline-size: 0;
-}
-
-/* 查询框本体归 `QueryBox` 原语；这里只管它在这一行里怎么占位。 */
-.luna-transcribe-filters__search {
-  flex: 999 1 10em;
-  min-inline-size: 0;
-}
-
-/* 排序下拉：外形归 `.luna-select` 原语，这里**只管它在这一行里怎么占位**——取自然宽、
-   不收缩（收缩就是把选中项的字裁掉）；等高由两个原语共用 `--control-height-md` 保证。 */
-.luna-transcribe-filters__sort {
-  flex: 1 0 auto;
-  max-inline-size: var(--size-full);
-}
 
 /* —— 导出选项对话框（PRD-11-004/007，应用级唯一一张） —— */
 /* 批量导入的逐文件参数（PRD-05-003）：文件名吃掉剩余宽度，多了在卡内滚动。 */

@@ -1,8 +1,8 @@
 /**
  * 工作区底栏的同步指示投影（PRD-07-045；ADR-148、ADR-151）。
  *
- * 只消费 Rust 总览里已裁决的每库阶段与计数，按「最要用户动手的那件事」聚合成一个状态；
- * 一个库都没选中（或严格本地 / 未登录）时不占底栏——那几种状态的去处在账户页。
+ * 只消费 Rust 总览里已裁决的每库阶段与计数，按「最要用户动手的那件事」聚合成一个状态。
+ * 没有事要用户处理（同步中、已同步、离线、暂停、没开同步）就不占底栏——那几种状态的去处在账户页。
  */
 
 import type { SyncOverviewDto, VaultSyncDto } from "../../ipc/bindings";
@@ -20,19 +20,16 @@ export type StatusBarSyncKind =
   | "read_only"
   | "account_frozen"
   | "account_erasing"
-  | "offline"
   | "error"
-  | "paused"
-  | "large_paused_metered"
-  | "large_paused_battery"
-  | "syncing"
   | "conflicts"
-  | "synced";
+  | "sync_drive";
 
 export interface StatusBarSyncProjection {
   kind: StatusBarSyncKind;
-  /** 待确认的删除数 / 冲突副本数 / 已同步的库数；其余为 0。 */
+  /** 待确认的删除数 / 冲突副本数；其余为 0。 */
   count: number;
+  /** 也在同步这个库的那个盘（只有 `sync_drive` 有）。 */
+  drive?: string;
 }
 
 const sum = (vaults: VaultSyncDto[], pick: (v: VaultSyncDto) => number) =>
@@ -53,15 +50,11 @@ export function projectStatusBarSync(overview: SyncOverviewDto | null): StatusBa
   if (overview.account_frozen) return of("account_frozen");
   // 账户正在注销（TDD-18 §4.4）：同样是上传被拒，但不是付款问题——Rust 已分好是哪一种。
   if (overview.account_erasing) return of("account_erasing");
-  const errors = selected.filter((v) => v.phase === "error").map((v) => v.last_error ?? "");
-  if (errors.some((code) => code === "network")) return of("offline");
-  if (errors.length > 0) return of("error");
-  if (overview.paused || selected.every((v) => v.phase === "paused")) return of("paused");
-  // 只停了大文件（ADR-156 ③）：笔记照常，但录音不动——比「同步中」更要说出来。
-  if (overview.large_paused === "metered") return of("large_paused_metered");
-  if (overview.large_paused === "low_battery") return of("large_paused_battery");
-  if (selected.some((v) => v.phase === "syncing")) return of("syncing");
+  // 断网会自己恢复，不占底栏；别的错误要说。
+  if (selected.some((v) => v.phase === "error" && v.last_error !== "network")) return of("error");
   const conflicts = sum(selected, (v) => v.conflict_copies);
   if (conflicts > 0) return of("conflicts", conflicts);
-  return of("synced", selected.length);
+  const drive = selected.find((v) => v.sync_drive !== null)?.sync_drive;
+  if (drive) return { ...of("sync_drive"), drive };
+  return of("hidden");
 }

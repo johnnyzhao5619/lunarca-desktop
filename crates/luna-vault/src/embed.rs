@@ -8,8 +8,8 @@
 //! 显示、跟着宿主导出的，它的 `![](assets/图.png)` 若仍按原笔记目录解析，换个文件夹就成了破图。
 
 use crate::frontmatter::body_of;
-use crate::pathutil::encode_link_target;
 use crate::Vault;
+use luna_sync_core::links::encode_link_target;
 use luna_sync_core::links::{canonical_link_target, parent_dir, relative_link_path};
 use luna_sync_core::links::{extension_of, find_file, IMAGE_EXTENSIONS};
 
@@ -30,7 +30,7 @@ pub enum EmbedHit {
 }
 
 fn heading_level(line: &str) -> Option<usize> {
-    crate::parse::atx_heading_text(line)?;
+    luna_sync_core::links::atx_heading_text(line)?;
     Some(
         line.trim_start_matches(' ')
             .chars()
@@ -76,7 +76,7 @@ pub fn note_section(content: &str, fragment: Option<&str>) -> Option<String> {
         };
         match start {
             None => {
-                let text = crate::parse::atx_heading_text(line).unwrap_or("");
+                let text = luna_sync_core::links::atx_heading_text(line).unwrap_or("");
                 if text.trim().to_lowercase() == fragment.to_lowercase() {
                     start = Some((index, level));
                 }

@@ -6,52 +6,14 @@
  * 分组的形态（chevron + 名字 + 条数），条目沿用文件树行的样子：它们本来就是树里的东西。
  */
 
-import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, events, type VaultBookmarkDto } from "../../ipc/bindings";
-import { useVaultReload } from "../../hooks/use-vault-reload";
+import type { VaultBookmarkDto } from "../../ipc/bindings";
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon } from "@lunarca/editor-core/Icon";
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu } from "../../lib/context-menu";
 import { vaultErrorText } from "../../lib/vault-error";
-
-export interface VaultBookmarks {
-  list: readonly VaultBookmarkDto[];
-  isBookmarked: (path: string) => boolean;
-  /** 设定书签态；失败返回错误码串（成功返回 `null`）。 */
-  setBookmarked: (path: string, bookmarked: boolean) => Promise<string | null>;
-}
-
-/** 书签：挂载、切库与库有任何变化时重取（被删的条目要从列表里消失，还原后要回来）。 */
-export function useVaultBookmarks(): VaultBookmarks {
-  const [list, setList] = useState<readonly VaultBookmarkDto[]>([]);
-  const load = useCallback(() => {
-    void commands.bookmarks().then((result) => {
-      setList(result.status === "ok" ? result.data : []);
-    });
-  }, []);
-  useEffect(() => {
-    load();
-    const unlisten = events.vaultSwitched.listen(load);
-    return () => {
-      void unlisten.then((dispose) => dispose());
-    };
-  }, [load]);
-  useVaultReload(load);
-  const setBookmarked = useCallback(async (path: string, bookmarked: boolean) => {
-    const result = await commands.setBookmark(path, bookmarked);
-    if (result.status === "error") {
-      return result.error;
-    }
-    setList(result.data);
-    return null;
-  }, []);
-  return {
-    list,
-    isBookmarked: (path) => list.some((bookmark) => bookmark.path === path),
-    setBookmarked,
-  };
-}
+import type { VaultBookmarks } from "../editor/note-file-entries";
 
 function displayName(path: string): string {
   const name = path.split("/").pop() ?? path;

@@ -142,35 +142,6 @@
   flex-shrink: 0;
 }
 
-.luna-inbox__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
-/* 档位胶囊：单选一组。压下去的那一档用实心底 + 主文字色表达，而不是描边加粗——
-   侧栏窄，描边变化在 12px 字号上几乎读不出来。 */
-.luna-inbox__chip {
-  padding: var(--space-0-5) var(--space-2);
-  border: var(--border-width-thin) solid transparent;
-  border-radius: var(--radius-full);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.luna-inbox__chip:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-secondary);
-}
-
-.luna-inbox__chip[aria-pressed="true"] {
-  background: var(--color-bg-selected);
-  color: var(--color-text-primary);
-}
-
 /* ── 主区「整理」栏（PRD-06-058 C）：选中一条时常驻在编辑器之上 ─────────────────── */
 
 .luna-quick-note-pane {
@@ -367,7 +338,7 @@
 /*
  * 行内动作：静息隐藏、hover 或键盘焦点进入本行时露出。
  * `:focus-within` 是键盘可达性的必需项——只挂 hover 的话，Tab 过去的那一刻按钮
- * 仍是 `visibility: hidden`，于是它在键盘上根本不存在。
+ * 仍没有显示，于是它在键盘上根本不存在。静息时不占位：侧栏本来就窄，预览要用满这一行。
  */
 .luna-inbox__row-actions {
   display: flex;
@@ -375,15 +346,13 @@
   gap: var(--space-0-5);
   flex-shrink: 0;
   padding-inline-end: var(--space-1);
-  visibility: hidden;
 }
 
-.luna-inbox__row:hover .luna-inbox__row-actions,
-.luna-inbox__row:focus-within .luna-inbox__row-actions {
-  visibility: visible;
+.luna-inbox__row:not(:hover, :focus-within) > .luna-inbox__row-actions {
+  display: none;
 }
 
-/* ── 「添加内容」Popover（PRD-07-067 ②）──────────────────────────────────────
+/* ── 「新建」Popover（PRD-07-067 ②）──────────────────────────────────────
    五类动作恒在场：暂时执行不了的照样列出来并说清原因，藏掉的代价是用户以为这个能力
    不存在。一行一动作，名字下一行短说明讲产物去向（PRD-07-069）。 */
 .luna-add-content {
@@ -391,10 +360,10 @@
   z-index: var(--z-floating-menu);
   inset-block-start: calc(100% + var(--space-1));
   /* 贴触发钮的末端展开，不是起始端（ADR-095 迁顶栏后）：宿主 `.luna-workspace__create`
-     现在位于顶栏右侧的工具区，而这张浮层宽 17rem——从按钮起始端向行末铺开会直接越出
+     现在位于顶栏右侧，而这张浮层宽 20rem——从按钮起始端向行末铺开会直接越出
      窗口右缘（此前它挂在左侧主侧栏页头，起始端对齐才是对的）。 */
   inset-inline-end: var(--space-0);
-  min-inline-size: 17rem;
+  min-inline-size: 20rem;
   padding: var(--space-1);
   border: var(--border-width-thin) solid var(--color-border-subtle);
   border-radius: var(--radius-md);
@@ -411,9 +380,20 @@
   list-style: none;
 }
 
+.luna-add-content__list--tools {
+  margin-block-start: var(--space-1);
+  padding-block-start: var(--space-1);
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
 .luna-add-content__row {
   display: flex;
   flex-direction: column;
+}
+
+.luna-add-content__choices {
+  display: flex;
+  gap: var(--space-1);
 }
 
 .luna-add-content__action {
@@ -428,6 +408,14 @@
   color: var(--color-text-primary);
   text-align: start;
   cursor: pointer;
+}
+
+.luna-add-content__action--alternative {
+  flex: 0 0 auto;
+  align-self: center;
+  inline-size: auto;
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  font-size: var(--font-size-xs);
 }
 
 .luna-add-content__action:hover:not(:disabled),
@@ -491,24 +479,9 @@
   text-decoration: underline;
 }
 
-/* 快速捕获（2026-10-08 R1）：默认只是一颗「快速捕获」次按钮；展开后才是输入框 + 行尾收起。
-   输入框吃满剩余宽度，收起键贴在首行（有字时禁用，见 `CaptureBox`）。 */
-.luna-inbox__capture-toggle {
-  justify-content: flex-start;
-  gap: var(--space-1-5);
-}
-
-.luna-inbox__capture-text {
+/* 语音按钮占满这一行，手写是右边一枚铅笔；点开后输入框在下一行。 */
+.luna-inbox__capture-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1);
-}
-
-.luna-inbox__capture-text > .luna-capture-field {
-  flex: 1;
-  min-inline-size: var(--space-0);
-}
-
-.luna-inbox__capture-close {
-  flex-shrink: 0;
 }

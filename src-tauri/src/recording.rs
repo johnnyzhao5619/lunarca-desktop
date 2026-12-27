@@ -30,11 +30,11 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 
 use crate::arbiter::{MicArbiter, MicBusy, MicHolder};
-use crate::notifications::{NotificationEvent, NotificationTarget, PrivatePayload};
-use crate::voice_input::{
-    apply_glossary, apply_glossary_to_segments, glossary_initial_prompt, GlossaryEntry,
+use crate::notifications::{
+    NotificationEvent, NotificationKind, NotificationTarget, PrivatePayload,
 };
-use crate::voice_input::{voice_level_payload, RawBytes};
+use crate::transcript_text::TranscriptText;
+use crate::voice_input::{glossary_initial_prompt, voice_level_payload, GlossaryEntry, RawBytes};
 
 // ─── 公开状态 / 事件 ──────────────────────────────────────────────────────────
 
@@ -280,6 +280,8 @@ pub enum RecordingEvent {
         /// `STRICT_LOCAL_BLOCKED` …；无正文，log-safe）。UI 据此给可执行提示。
         code: String,
     },
+    /// 停了的译文接上了（PRD-04-003）：界面收起「译文已停」。
+    TranslateResumed,
 }
 
 /// 把任一 ASR 轨的同一份 Partial 投影为 HUD 事件与会话绝对时间段。
@@ -346,6 +348,8 @@ enum RecordingControl {
     SetTranslate {
         enabled: bool,
     },
+    /// 译文停了之后接着译（PRD-04-003）：用户点「重试」，或模型装好、登录回来。没停着时忽略。
+    RetryTranslate,
     /// 实时转译**目标外语现场切换**（录音/字幕面板下拉，PRD-04-041）：热更新翻译配置的
     /// 默认外语（`TranslationConfig.ctx`），下一句界单元即按新目标解析（智能双向）。
     SetTranslateTarget {
@@ -425,6 +429,8 @@ pub enum TrackFeed {
         /// 会话内的时刻（与文字同一时钟）。
         at: Duration,
     },
+    /// 对方停顿了，刚听写了到此为止的一段：字随后就到（[`TrackFeed::Text`]），多半已是整句。
+    Lull,
     /// 对方说的字：新定下来的，和还会变的尾巴（整条替换）。
     Text {
         /// 新定下来的片段。
@@ -450,6 +456,7 @@ impl std::fmt::Debug for TrackFeed {
                 .field("started", started)
                 .field("at", at)
                 .finish(),
+            Self::Lull => f.write_str("Lull"),
             Self::Text { committed, .. } => f
                 .debug_struct("Text")
                 .field("committed", &committed.len())
@@ -655,8 +662,43 @@ impl RecordingController {
         });
     }
 
-    /// 对方那一轨来字了。`segments` 已是会话时钟、已过词典；暂定尾在这里过一遍词典。
-    fn feed_text(&self, segments: &[Segment], hypothesis: &str, glossary: &[GlossaryEntry]) {
+    /// 对方停顿了：有人旁听、解码也跟得上，就先听写到这里。没人旁听时录音照旧，不多解一窗。
+    fn feed_lull(
+        &self,
+        lull: SpeechEvent,
+        tx: Option<&std::sync::mpsc::SyncSender<Option<WindowInput>>>,
+        session: Option<&RealtimeSession>,
+    ) {
+        let listened = self
+            .track_feed
+            .lock()
+            .is_ok_and(|slot| slot.listener.is_some());
+        let keeping_up =
+            session.is_some_and(|s| s.realtime_decode_tier() == DegradationState::Green);
+        let (true, Some(tx)) = (listened && keeping_up, tx) else {
+            return;
+        };
+        if let SpeechEvent::Window {
+            samples,
+            abs_start,
+            speech_len,
+            ..
+        } = lull
+        {
+            let window = WindowInput {
+                samples,
+                abs_start,
+                speech_len,
+                peek: true,
+            };
+            if tx.try_send(Some(window)).is_ok() {
+                self.feed_track(|| TrackFeed::Lull);
+            }
+        }
+    }
+
+    /// 对方那一轨来字了。`segments` 已是会话时钟，文字与暂定尾都已收口（[`TranscriptText`]）。
+    fn feed_text(&self, segments: &[Segment], hypothesis: &str) {
         self.feed_track(|| TrackFeed::Text {
             committed: segments
                 .iter()
@@ -666,7 +708,7 @@ impl RecordingController {
                     text: s.text.clone(),
                 })
                 .collect(),
-            hypothesis: apply_glossary(hypothesis, glossary),
+            hypothesis: hypothesis.to_owned(),
         });
     }
 
@@ -856,6 +898,11 @@ impl RecordingController {
     /// 切换实时转译喂句闸门（录音中可调，PRD-04-011/012）。
     pub fn set_translate(&self, session_id: Option<String>, enabled: bool) -> Result<(), String> {
         self.send_control(RecordingControl::SetTranslate { enabled }, session_id)
+    }
+
+    /// 译文停了之后接着译（PRD-04-003）；`session_id = None` 指此刻这一场，没有就什么都不做。
+    pub fn retry_translate(&self, session_id: Option<String>) -> Result<(), String> {
+        self.send_control(RecordingControl::RetryTranslate, session_id)
     }
 
     /// 现场切换实时转译目标外语（录音/字幕面板下拉，PRD-04-041）：热更新翻译配置，下一句界即生效。
@@ -1130,6 +1177,16 @@ pub struct RecordingStartOptions {
     pub partial_observer: Option<PartialObserver>,
 }
 
+impl RecordingStartOptions {
+    /// 一条轨此刻的识别语言：用户指定的（双源各自检测，不用它），否则识别器检测到的。
+    fn spoken_lang(&self, leg: Option<&dyn luna_core::StreamLangControl>) -> Option<String> {
+        self.capture_source
+            .effective_lang_hint(self.lang_hint.clone())
+            .map(|lang| lang.to_string())
+            .or_else(|| leg.and_then(luna_core::StreamLangControl::auto_detected))
+    }
+}
+
 /// 这一段的麦克风轨挂不挂克隆声混入源（TDD-18 §6.5）：只有会议录音、录到麦克风、且语音克隆应用
 /// 已启用；字幕、跟读、仅系统轨与没用语音克隆的录音都不挂（不挂就不延后对齐窗口）。
 fn attaches_own_track(options: &RecordingStartOptions) -> bool {
@@ -1243,6 +1300,7 @@ impl RecordingController {
         inner.state = state.clone();
         drop(inner);
         self.notify_transition(&state);
+        crate::stop_voice_dubbing(&app_handle);
 
         let _ = on_event.send(RecordingEvent::State(state.clone()));
 
@@ -1470,6 +1528,9 @@ impl RecordingController {
         let mut translate_gate = options.translate_enabled;
         // 转写语言自动检测回显（PRD-04-046）：上次已回报给面板的检测语言，变化才发事件。
         let mut last_detected_lang: Option<String> = None;
+        // 字形与词典的收口，两轨各一份（可能不是同一种语言），跨 pause-part 保持。
+        let mut transcript = TranscriptText::for_this_user();
+        let mut sys_transcript = TranscriptText::for_this_user();
         // 已译句界单元（首段 id → 译文；停录收尾回填 all_segments，TDD-08 §4）。
         let mut translations: HashMap<SegmentId, String> = HashMap::new();
         // ASR 丢窗计数（PRD-04-013：过载丢窗属设计内降级，但绝不静默——
@@ -1494,6 +1555,7 @@ impl RecordingController {
         // 不再由 `audio_dir.parent()` 反推（那样只会得到附件目录的父级而非 vault 根）。
         let vault_root = options.vault_root.clone();
 
+        let mut outage = TranslateOutage::default();
         'outer: loop {
             // ── 每个采集会话（pause 之间一段）──────────────────────────────────
 
@@ -1501,9 +1563,8 @@ impl RecordingController {
             let is_both = options.capture_source == RecordingCaptureSource::Both;
             // Both 双轨共享主机时钟原点（§3.1-I 任务④）：令 mic/sys 两会话 first_nanos 跨会话
             // 可比，part 收尾据锚点差对晚启动轨头部补零对齐（启动偏差校正）。单/非 Both = None。
-            let shared_epoch = is_both.then(std::time::Instant::now);
-            let mut mic_clock = shared_epoch.map(luna_audio::CaptureClock::new);
-            let sys_clock = shared_epoch.map(luna_audio::CaptureClock::new);
+            let mut mic_clock =
+                is_both.then(|| luna_audio::CaptureClock::new(std::time::Instant::now()));
             let save = options.audio_dir.as_ref().map(|dir| SaveSpec {
                 format: options.format,
                 // Both：主轨（mic）带 -mic 后缀，part 收尾混流为无后缀立体声文件。
@@ -1523,8 +1584,17 @@ impl RecordingController {
             } else {
                 (None, None)
             };
+            let permit = options.automatic.then(|| {
+                let app = app_handle.clone();
+                let session = options.session_id.clone();
+                luna_audio::capture::CapturePermit(Arc::new(move || {
+                    crate::calendar::schedule::capture_clock(&app, &session).is_some()
+                }))
+            });
+            let far_voice = is_both.then(|| Arc::new(AtomicBool::new(false)));
             let mut cfg = CaptureConfig {
                 speak_mix: own_inlet,
+                far_voice: far_voice.clone().map(luna_audio::FarVoice::Reads),
                 mode: CaptureMode::RealtimeStream,
                 emit_level: true,
                 tuning: options.tuning,
@@ -1533,13 +1603,7 @@ impl RecordingController {
                 // 采集源（PRD-04-052）：麦克风为具名设备（`recording.input_device`，未找到由
                 // capture 回退默认并发诊断）；系统音频为 SystemLoopback（平台路径见
                 // start_system_capture）。
-                unattended: options.automatic.then(|| {
-                    let app = app_handle.clone();
-                    let session = options.session_id.clone();
-                    luna_audio::capture::CapturePermit(Arc::new(move || {
-                        crate::calendar::schedule::capture_clock(&app, &session).is_some()
-                    }))
-                }),
+                unattended: permit.clone(),
                 source: match options.capture_source {
                     RecordingCaptureSource::Mic | RecordingCaptureSource::Both => {
                         CaptureSource::InputDevice(options.input_device.clone())
@@ -1557,13 +1621,23 @@ impl RecordingController {
             let mut mic_vpio_guard = MicVpioGuard::none();
             let mut aec_render_for_sys: Option<luna_audio::FarEndFeeder> = None;
             if options.automatic {
+                // 调度器凭第一段的锚点知道开录了没有；暂停后的下一段锚点另记，两轨才对得齐。
                 mic_clock =
-                    crate::calendar::schedule::capture_clock(&app_handle, &options.session_id);
+                    crate::calendar::schedule::capture_clock(&app_handle, &options.session_id).map(
+                        |clock| match part_idx {
+                            0 => clock,
+                            _ => clock.companion(),
+                        },
+                    );
                 if mic_clock.is_none() {
                     terminal = SessionTerminal::CaptureError("CALENDAR_CAPTURE_UNAVAILABLE".into());
                     break 'outer;
                 }
             }
+            let sys_clock = mic_clock
+                .as_ref()
+                .filter(|_| is_both)
+                .map(|clock| clock.companion());
             let capture = match options.capture_source {
                 RecordingCaptureSource::Mic | RecordingCaptureSource::Both => {
                     // Both 外放回声分层（ADR-021）：macOS 主力 = 系统级 VPIO（回声在系统层
@@ -1636,9 +1710,6 @@ impl RecordingController {
                     match start_system_capture(&cfg, capture_sink.clone(), None, None) {
                         Ok((handle, guard)) => {
                             system_guard = guard;
-                            if part_idx == 0 {
-                                maybe_publish_speaker_playback_hint(&app_handle);
-                            }
                             handle
                         }
                         Err(code) => {
@@ -1685,7 +1756,10 @@ impl RecordingController {
                     // 数据源；计时仍由主轨 Level 驱动（副轨 Level 只广播不驱动状态）。
                     emit_level: true,
                     save: sys_save,
+                    // 有录制文件才许无人值守，和麦克风轨同一条规矩。
+                    unattended: permit,
                     source: CaptureSource::SystemLoopback,
+                    far_voice: far_voice.map(luna_audio::FarVoice::Writes),
                     ..CaptureConfig::default()
                 };
                 let (sys_sink, sys_rx_std) = std::sync::mpsc::channel();
@@ -1699,10 +1773,6 @@ impl RecordingController {
                 ) {
                     Ok((handle, guard)) => {
                         system_guard = guard;
-                        // VPIO 在场时外放回声已在系统层消除——「建议佩戴耳机」提示不再适用。
-                        if part_idx == 0 && !mic_vpio_guard.is_active() {
-                            maybe_publish_speaker_playback_hint(&app_handle);
-                        }
                         sys_capture_opt = Some(handle);
                         let (tx, rx) = mpsc::unbounded_channel();
                         std::thread::Builder::new()
@@ -1721,7 +1791,8 @@ impl RecordingController {
                         eprintln!("[F4] 系统音频副轨启动失败（{code}），降级仅麦克风继续。");
                         publish_recording_health(
                             &app_handle,
-                            "recording_system_audio_no_data",
+                            NotificationKind::RecordingInputProblem,
+                            Some("system_audio"),
                             "system_track_failed".into(),
                         );
                     }
@@ -1795,10 +1866,9 @@ impl RecordingController {
                 let (session, _deg_rx) =
                     RealtimeSession::new(None, cancel.clone(), None, queue.asr_load());
                 // 转译独立于 ASR 降级（引擎分治，TDD-08 §4）：不再接 ASR 挂起门控，管线自身就近优先卸载。
-                translate_pipeline = Some(RealtimeTranslationPipeline::spawn(
-                    Arc::clone(&queue) as Arc<dyn JobSink + Send + Sync>,
-                    options.translate_config.clone(),
-                ));
+                translate_pipeline = Some(spawn_translation(&queue, &options));
+                // 新的一段重新建了管线：上一段停了的译文从这里接着译。
+                outage.retry();
                 rt_session = Some(session);
                 // 腿按闸门建：闸关时 `open_asr_legs` 一条都不建（ADR-080 ②，判据在那里），
                 // 之后由 `SetTranscribe` 臂补建。
@@ -1975,6 +2045,12 @@ impl RecordingController {
                                 // 关 = 停喂翻译管线（在途句仍会译完并显示，不丢已请求内容）。
                                 translate_gate = enabled;
                             }
+                            RecordingControl::RetryTranslate => {
+                                // 停过的管线不再收句子，接着译就是换一条新的。
+                                if outage.retry() {
+                                    translate_pipeline = Some(spawn_translation(&queue, &options));
+                                }
+                            }
                             RecordingControl::SetTranslateTarget { lang } => {
                                 // 现场切目标外语（PRD-04-041）：热更新共享翻译配置（管线持同一 Arc），
                                 // 下一句界单元即按新目标解析——无需重启会话。
@@ -2083,6 +2159,7 @@ impl RecordingController {
                                                 samples,
                                                 abs_start,
                                                 speech_len,
+                                                peek: false,
                                             }))
                                             .is_err()
                                         {
@@ -2096,11 +2173,6 @@ impl RecordingController {
                                                     tier: "yellow".into(),
                                                     reason: "window_drop".into(),
                                                 });
-                                                publish_recording_health(
-                                                    &app_handle,
-                                                    "recording_window_dropped",
-                                                    "window_drop".into(),
-                                                );
                                             }
                                             continue;
                                         } else if asr_debug {
@@ -2145,6 +2217,11 @@ impl RecordingController {
                                 !options.capture_source.uses_microphone(),
                                 base_elapsed_ms,
                             ),
+                            CaptureEvent::Lull(lull) => {
+                                if transcribe_gate && !options.capture_source.uses_microphone() {
+                                    self.feed_lull(lull, window_tx.as_ref(), rt_session.as_ref());
+                                }
+                            }
                             CaptureEvent::SpeechStarted
                             | CaptureEvent::Utterance { .. }
                             | CaptureEvent::Window(SpeechEvent::Utterance { .. }) => {}
@@ -2207,6 +2284,7 @@ impl RecordingController {
                                                 samples,
                                                 abs_start,
                                                 speech_len,
+                                                peek: false,
                                             }))
                                             .is_err()
                                         {
@@ -2218,11 +2296,6 @@ impl RecordingController {
                                                     tier: "yellow".into(),
                                                     reason: "window_drop".into(),
                                                 });
-                                                publish_recording_health(
-                                                    &app_handle,
-                                                    "recording_window_dropped",
-                                                    "window_drop".into(),
-                                                );
                                             }
                                             continue;
                                         }
@@ -2256,6 +2329,15 @@ impl RecordingController {
                                         text: String::new(),
                                         track: Some(TRACK_REMOTE.into()),
                                     });
+                                }
+                            }
+                            CaptureEvent::Lull(lull) => {
+                                if transcribe_gate {
+                                    self.feed_lull(
+                                        lull,
+                                        sys_window_tx.as_ref(),
+                                        rt_session.as_ref(),
+                                    );
                                 }
                             }
                             CaptureEvent::SpeechEdge(edge) => {
@@ -2306,11 +2388,6 @@ impl RecordingController {
                                 tier: "yellow".into(),
                                 reason: "admission_wait".into(),
                             });
-                            publish_recording_health(
-                                &app_handle,
-                                "recording_transcribe_waiting",
-                                "admission_wait".into(),
-                            );
                         }
                         // 额度到手 → 撤掉「还在等」。
                         if admission_waiting[UPLINK_PRIMARY]
@@ -2344,10 +2421,14 @@ impl RecordingController {
                             drop(stream_release.take());
                         }
                         if let Some(JobEvent::Partial(PartialPayload::Asr { committed_delta, hypothesis, .. })) = job_ev {
-                            let committed_delta = apply_glossary_to_segments(
+                            let lang = options.spoken_lang(stream_lang.as_deref());
+                            let committed_delta = transcript.segments(
                                 committed_delta,
+                                lang.as_deref(),
                                 &options.glossary,
                             );
+                            let hypothesis =
+                                transcript.text(&hypothesis, lang.as_deref(), &options.glossary);
                             // 脱敏诊断（仅计数/字符长度，无正文）：确认 Partial 回流且产出非空。
                             if asr_debug {
                                 eprintln!(
@@ -2383,7 +2464,7 @@ impl RecordingController {
                                 primary_track,
                             );
                             if !options.capture_source.uses_microphone() {
-                                self.feed_text(&absolute_segments, &hypothesis, &options.glossary);
+                                self.feed_text(&absolute_segments, &hypothesis);
                             }
                             for event in events {
                                 let _ = on_event.send(event);
@@ -2433,11 +2514,6 @@ impl RecordingController {
                                 tier: "yellow".into(),
                                 reason: "admission_wait".into(),
                             });
-                            publish_recording_health(
-                                &app_handle,
-                                "recording_transcribe_waiting",
-                                "admission_wait".into(),
-                            );
                         }
                         if admission_waiting[UPLINK_SYSTEM]
                             && matches!(sys_job_ev, Some(JobEvent::Started))
@@ -2464,7 +2540,14 @@ impl RecordingController {
                             drop(sys_stream_release.take());
                         }
                         if let Some(JobEvent::Partial(PartialPayload::Asr { committed_delta, hypothesis, .. })) = sys_job_ev {
-                            let committed_delta = apply_glossary_to_segments(committed_delta, &options.glossary);
+                            let lang = options.spoken_lang(sys_stream_lang.as_deref());
+                            let committed_delta = sys_transcript.segments(
+                                committed_delta,
+                                lang.as_deref(),
+                                &options.glossary,
+                            );
+                            let hypothesis =
+                                sys_transcript.text(&hypothesis, lang.as_deref(), &options.glossary);
                             if translate_gate && !committed_delta.is_empty() {
                                 if let Some(p) = &translate_pipeline {
                                     let mut lane_segments = committed_delta.clone();
@@ -2480,7 +2563,7 @@ impl RecordingController {
                                 base_elapsed_ms,
                                 Some(TRACK_REMOTE),
                             );
-                            self.feed_text(&absolute_segments, &hypothesis, &options.glossary);
+                            self.feed_text(&absolute_segments, &hypothesis);
                             for event in events {
                                 let _ = on_event.send(event);
                             }
@@ -2502,12 +2585,16 @@ impl RecordingController {
                     } => {
                         match unit {
                             Some(luna_jobqueue::TranslationEvent::Unit(unit)) => {
+                                if outage.translated() {
+                                    let _ = on_event.send(RecordingEvent::TranslateResumed);
+                                }
                                 forward_translated_unit(&on_event, base_elapsed_ms, &unit);
                                 store_translated_unit(&mut translations, unit);
                             }
                             // 结构性失败：一次会话级横幅，之后管线不再提交任何句子
                             // （ADR-083 ⑧）。录音与转写完全正常，故不动会话状态。
                             Some(luna_jobqueue::TranslationEvent::Stopped { code }) => {
+                                outage.stop();
                                 let _ = on_event.send(RecordingEvent::TranslateStopped {
                                     code: code.to_string(),
                                 });
@@ -2674,6 +2761,8 @@ impl RecordingController {
                                     });
                                 }
                             }
+                            // 恢复录音时管线本就重建，接着译（PRD-04-003）。
+                            Some(RecordingControl::RetryTranslate) => {}
                             Some(RecordingControl::Pause) => {
                                 // 已暂停再次暂停 → 忽略
                             }
@@ -3296,7 +3385,7 @@ fn part_from_interval(
 /// 处理采集诊断：磁盘水位类升级为系统健康通知（脱敏）；其余内部诊断不打扰用户。
 ///
 /// `mic_track`：本诊断来自**麦克风轨**（Mic/Both 主轨）——数字零输入（`SilentInput`）
-/// 仅此时升级提示（系统回环轨的零 = 系统静音，属正常，绝不误报）。
+/// 此时一定升级提示；系统回环轨的零多半是电脑没出声，只在没有权限时才提示。
 fn handle_capture_diagnostic(
     app: &tauri::AppHandle,
     on_event: &Channel<RecordingEvent>,
@@ -3305,33 +3394,54 @@ fn handle_capture_diagnostic(
 ) {
     match diag {
         CaptureDiagnostic::DiskLow { .. } => {
-            publish_recording_health(app, "recording_disk_low", "disk_low".into());
+            publish_recording_health(
+                app,
+                NotificationKind::RecordingDiskLow,
+                None,
+                "disk_low".into(),
+            );
         }
         CaptureDiagnostic::DiskCritical { .. } => {
             let _ = on_event.send(RecordingEvent::Failed {
                 code: "DISK_FULL_STOPPED".into(),
             });
-            publish_recording_health(app, "recording_disk_critical", "disk_critical".into());
+            publish_recording_health(
+                app,
+                NotificationKind::RecordingStopped,
+                Some("disk"),
+                "disk_critical".into(),
+            );
         }
         // 落盘初始化失败：**非致命**——会话继续仅实时转写，但需告知用户「本次不落盘」（脱敏，仅档位名）。
         CaptureDiagnostic::SaveUnavailable { .. } => {
-            publish_recording_health(app, "recording_save_unavailable", "save_unavailable".into());
+            publish_recording_health(
+                app,
+                NotificationKind::RecordingNotSaved,
+                None,
+                "save_unavailable".into(),
+            );
         }
         // 设备丢失（拔出/被占/重配失败）：上报健康通知；会话由 run_session 据此优雅收尾保住已采音频。
         // 绝不静默忽略（此前落入 `_` → 会话冻结无反馈、计时/波形停、只存已采部分）。
         CaptureDiagnostic::DeviceLost => {
-            publish_recording_health(app, "recording_device_lost", "device_lost".into());
+            publish_recording_health(
+                app,
+                NotificationKind::RecordingStopped,
+                Some("device"),
+                "device_lost".into(),
+            );
         }
         // 指定输入设备未找到 → 已回退默认设备（非致命，仅提示用户检查设置）。
         CaptureDiagnostic::InputDeviceFallback { .. } => {
             publish_recording_health(
                 app,
-                "recording_input_device_fallback",
+                NotificationKind::RecordingInputProblem,
+                Some("fallback"),
                 "input_device_fallback".into(),
             );
         }
-        // 系统音频零回调（TCC「系统音频录制」未授权/被撤销的唯一表现形态，TDD-02 §3.1-I
-        // S11 口径）：升级健康通知引导授权。**非致命**——会话保持（音频轨静默但计时/落盘
+        // 系统音频零回调（采集设备失效，或较早系统上「系统音频录制」未授权，TDD-02 §3.1-I）：
+        // 升级健康通知引导授权。**非致命**——会话保持（音频轨静默但计时/落盘
         // 结构完好），用户授权后重新开录即恢复；绝不静默让用户录了个寂寞。
         CaptureDiagnostic::NoCaptureData { .. } => {
             #[cfg(target_os = "macos")]
@@ -3340,7 +3450,8 @@ fn handle_capture_diagnostic(
             }
             publish_recording_health(
                 app,
-                "recording_system_audio_no_data",
+                NotificationKind::RecordingInputProblem,
+                Some("system_audio"),
                 "system_audio_no_data".into(),
             );
         }
@@ -3348,15 +3459,16 @@ fn handle_capture_diagnostic(
         // 「麦克风权限被拒（macOS 给静音帧不报错，dev 重编译后 TCC 失效是典型触发）/
         // 系统输入音量为 0 / 虚拟设备无信号」的指纹——升级健康通知引导检查，绝不让用户
         // 「录了 N 分钟寂寞」（与系统音频 NoCaptureData 同一诚实纪律）。
-        // 系统回环轨的零 = 系统静音，属正常，不提示。
+        // 系统回环轨的零多半是电脑没出声，只在确实没有权限时才提示（见 `SilentInput` 的另一条）。
         CaptureDiagnostic::SilentInput { .. } if mic_track => {
             // 横幅的主动作直达「录音输入设备」那一行（2026-10-08 C51）：三种成因里能在应用内
             // 就地改的只有设备；暂停 / 结束仍在录音面板上，不在通知里另造一套录音控制。
             publish_recording_health_to(
                 app,
-                "recording_mic_silent_input",
+                NotificationKind::RecordingInputProblem,
+                None,
                 "mic_silent".into(),
-                NotificationTarget::Settings("recording/recording.input_device".into()),
+                NotificationTarget::Settings("voice/recording.input_device".into()),
             );
         }
         // 双轨时钟漂移指标（§6）：现场诊断长会时间线错位/AEC 失效用；纯数值脱敏结构化日志，
@@ -3404,7 +3516,8 @@ fn handle_capture_diagnostic(
             );
             publish_recording_health(
                 app,
-                "recording_source_rate_mismatch",
+                NotificationKind::RecordingInputProblem,
+                Some("timing"),
                 "source_rate_mismatch".into(),
             );
         }
@@ -3422,9 +3535,21 @@ fn handle_capture_diagnostic(
         // `SuspectedSilence` 正是这么丢的——它一直在产出，却整条落进 `_`，于是现场
         // 「麦克风一直判静音」这件事在日志里从来没出现过（本批连同兜底一起拆掉）。
         CaptureDiagnostic::RingOverflow { .. } | CaptureDiagnostic::RolledToPart { .. } => {}
-        // `SilentInput` 的非麦克风轨（系统回环的零 = 系统静音，属正常）落在这里。
-        // 上面那条带 `if mic_track` 卫式的分支不构成穷尽性覆盖，故必须显式收尾。
-        CaptureDiagnostic::SilentInput { .. } => {}
+        // 录着录着权限被关掉：照样有回调、内容全零，不说的话对方那一路整场都是空的。
+        // 权限还在就是电脑没出声，属正常，不提示。问权限要等子进程，不占这条事件循环。
+        CaptureDiagnostic::SilentInput { .. } => {
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if crate::ipc::recording::system_audio_needs_check(&app) {
+                    publish_recording_health(
+                        &app,
+                        NotificationKind::RecordingInputProblem,
+                        Some("system_audio"),
+                        "system_audio_no_permission".into(),
+                    );
+                }
+            });
+        }
     }
 }
 
@@ -3524,43 +3649,34 @@ pub(crate) fn trace_input_level(track: &str, diag: &CaptureDiagnostic) {
     }
 }
 
-/// 外放提示（PRD-04-052 / TDD-02 §3.1-I 外放对策层①）：系统音频采集启动时，默认输出
-/// 若是**内建扬声器**（外放）→ 建议佩戴耳机——外放声音会进入麦克风污染「我」轨
-/// （层② 转写去重已兜底归属，但耳机才是最佳分轨）。仅会话首个 part 调用（30s dedupe
-/// 兜底）；Info 类 → 前台瞬时 toast，绝不打断录音。
-fn maybe_publish_speaker_playback_hint(app: &tauri::AppHandle) {
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::Manager as _;
-        if crate::platform::macos::system_audio_tap::default_output_is_builtin_speaker() {
-            if let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() {
-                nc.publish(NotificationEvent::info("recording_speaker_playback"), app);
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Windows：cpal loopback 无输出设备类型口径，暂无外放检测（诚实按平台能力）。
-        let _ = app;
-    }
-}
-
 /// 发系统健康通知（脱敏：仅 i18n key + 档位/水位名，无转写正文，PRD-15）。
-fn publish_recording_health(app: &tauri::AppHandle, key: &'static str, payload: String) {
-    publish_recording_health_to(app, key, payload, NotificationTarget::Workspace);
+///
+/// `context` = 同一种通知的正文变体（停在哪、是哪一路声音出了问题）。
+fn publish_recording_health(
+    app: &tauri::AppHandle,
+    kind: NotificationKind,
+    context: Option<&str>,
+    payload: String,
+) {
+    publish_recording_health_to(app, kind, context, payload, NotificationTarget::Workspace);
 }
 
 /// 同 [`publish_recording_health`]，但点击回跳到给定落点。
 fn publish_recording_health_to(
     app: &tauri::AppHandle,
-    key: &'static str,
+    kind: NotificationKind,
+    context: Option<&str>,
     payload: String,
     target: NotificationTarget,
 ) {
     use tauri::Manager as _;
     if let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() {
+        let event = NotificationEvent::system_health(kind, target, PrivatePayload::new(payload));
         nc.publish(
-            NotificationEvent::system_health(key, target, PrivatePayload::new(payload)),
+            match context {
+                Some(context) => event.in_context(context),
+                None => event,
+            },
             app,
         );
     }
@@ -3609,6 +3725,41 @@ pub fn should_decode_window(
         DegradationState::Green => true,
         DegradationState::Yellow | DegradationState::Orange => !is_snapshot,
         DegradationState::Red => since_last_probe >= PROBE_INTERVAL,
+    }
+}
+
+/// 起一条实时翻译管线（开录、新的一段、停了之后接着译都走这里）。
+fn spawn_translation(
+    queue: &Arc<luna_jobqueue::JobQueue>,
+    options: &RecordingStartOptions,
+) -> RealtimeTranslationPipeline {
+    RealtimeTranslationPipeline::spawn(
+        Arc::clone(queue) as Arc<dyn JobSink + Send + Sync>,
+        options.translate_config.clone(),
+    )
+}
+
+/// 这一场的译文停没停、界面上那条「译文已停」撤没撤（ADR-083 ⑧、PRD-04-003）。
+#[derive(Debug, Default)]
+struct TranslateOutage {
+    stopped: bool,
+    announced: bool,
+}
+
+impl TranslateOutage {
+    fn stop(&mut self) {
+        self.stopped = true;
+        self.announced = true;
+    }
+
+    /// 接着译：真停着才要重建管线。
+    fn retry(&mut self) -> bool {
+        std::mem::take(&mut self.stopped)
+    }
+
+    /// 译出了一句：要不要告诉界面已经接上。
+    fn translated(&mut self) -> bool {
+        !self.stopped && std::mem::take(&mut self.announced)
     }
 }
 
@@ -3822,6 +3973,7 @@ pub fn recording_event_is_log_safe(event: &RecordingEvent) -> bool {
         | RecordingEvent::TranscribeStopped { .. }
         // 仅稳定错误码，无正文。
         | RecordingEvent::TranslateStopped { .. }
+        | RecordingEvent::TranslateResumed
         // 仅一个布尔与轨道名，无正文。
         | RecordingEvent::TranscribeReconnecting { .. } => true,
         // 含正文变体：不得进入日志/通知路径。
@@ -4296,6 +4448,7 @@ mod tests {
             samples: vec![0.0; 16],
             abs_start: 0,
             speech_len: 16,
+            peek: false,
         }
     }
 
@@ -4521,7 +4674,7 @@ mod tests {
             confidence: None,
             words: None,
         };
-        let corrected = apply_glossary_to_segments(
+        let corrected = luna_core::apply_glossary_to_segments(
             vec![seg],
             &[GlossaryEntry {
                 term: "luna".into(),
@@ -4634,7 +4787,7 @@ mod tests {
         assert_eq!(fed.lock().expect("lock").len(), 1);
     }
 
-    /// 边沿与文字换到同一个会话时钟，暂停过几次都对得上；词典两处都过。
+    /// 边沿与文字换到同一个会话时钟，暂停过几次都对得上。
     #[test]
     fn edges_and_text_share_the_session_clock() {
         let ctrl = RecordingController::default();
@@ -4645,10 +4798,6 @@ mod tests {
             at_sample: 24_000,
         };
         ctrl.feed_edge(edge, true, 60_000);
-        let glossary = [GlossaryEntry {
-            term: "鲁纳卡".into(),
-            canonical: "Lunarca".into(),
-        }];
         let (_, segments) = project_asr_partial(
             vec![Segment {
                 id: SegmentId::new(),
@@ -4664,7 +4813,7 @@ mod tests {
             60_000,
             Some(TRACK_REMOTE),
         );
-        ctrl.feed_text(&segments, "鲁纳卡", &glossary);
+        ctrl.feed_text(&segments, "Lunarca");
         let fed = fed.lock().expect("lock");
         assert_eq!(
             fed[1..],
@@ -5478,6 +5627,44 @@ mod tests {
         assert_eq!(ctrl.state().status, RecordingStatus::Recording);
     }
 
+    /// 停了的译文能接着译（PRD-04-003）：重试只在真停着时重建管线；译出第一句才撤横幅，
+    /// 停之前就在路上的那一句不算接上。
+    #[test]
+    fn stopped_translation_resumes_only_after_a_retry_produces_a_sentence() {
+        let mut outage = TranslateOutage::default();
+        assert!(!outage.retry(), "没停就不重建");
+        assert!(!outage.translated(), "没停过就没有横幅可撤");
+        outage.stop();
+        assert!(!outage.translated(), "重试之前到的是停之前交出去的那句");
+        assert!(outage.retry());
+        assert!(!outage.retry(), "已经重建过了");
+        assert!(outage.translated(), "译出来了，撤横幅");
+        assert!(!outage.translated(), "只撤一次");
+        outage.stop();
+        assert!(outage.retry(), "又停了照样能再试");
+    }
+
+    /// 装好模型、登录回来时应用自己接着译：没有录音就什么都不做，也不留给下一场。
+    #[test]
+    fn retrying_translation_reaches_the_running_session_and_nothing_else() {
+        let ctrl = RecordingController::default();
+        ctrl.retry_translate(None).unwrap();
+        assert!(ctrl.inner.lock().unwrap().pending_control.is_none());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        ctrl.inner.lock().unwrap().active = Some(ActiveRecording {
+            session_id: "session-A".to_string(),
+            control_tx: tx,
+            mic_holder: MicHolder::Recording,
+            on_event: None,
+        });
+        ctrl.retry_translate(None).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RecordingControl::RetryTranslate)
+        ));
+        assert!(ctrl.retry_translate(Some("session-B".into())).is_err());
+    }
+
     #[test]
     fn stop_enters_stopping_before_session_cleanup() {
         let ctrl = RecordingController::default();
@@ -5583,6 +5770,34 @@ mod tests {
         }
         assert!(levels > 10, "3s 内应产出连续 Level 事件（实得 {levels}）");
         assert!(!no_data, "VPIO 正常运行不得触发零回调看门狗");
+    }
+
+    /// 电脑没出声时系统轨也从开录起计时（#[ignore]，真机，跑的时候别放声音）。
+    /// 晚到会被报成没权限，还会让对方轨和麦克风轨错开。
+    /// 运行：`cargo test -p luna-app --lib system_track_starts_in_silence -- --ignored`
+    #[test]
+    #[ignore = "需真机（Core Audio 系统音频 tap），约 4s"]
+    fn system_track_starts_in_silence() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let clock = luna_audio::CaptureClock::new(std::time::Instant::now());
+        let (handle, mut guard) =
+            start_system_capture(&CaptureConfig::default(), tx, Some(clock), None)
+                .expect("CATap 启动应成功（macOS 真机）");
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let first = handle.clock_snapshot().map(|clock| clock.first_nanos);
+        guard.release();
+        let _ = handle.stop();
+        assert!(
+            first.is_some_and(|nanos| nanos < 1_000_000_000),
+            "首个回调应在 1s 内到，实得 {first:?}ns"
+        );
+        assert!(
+            !rx.try_iter().any(|event| matches!(
+                event,
+                CaptureEvent::Diagnostic(CaptureDiagnostic::NoCaptureData { .. })
+            )),
+            "电脑没出声不等于没权限"
+        );
     }
 
     /// Both 档系统轨时钟合理性（#[ignore]，真机 + 麦克风/系统音频录制 TCC；ADR-082）。

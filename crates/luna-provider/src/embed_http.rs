@@ -189,7 +189,7 @@ fn classify_failure(provider: &ProviderId, model: &str, status: u16, body: &str)
     if status == 404 && message.contains("not found") {
         return JobError::ModelMissing {
             model: ModelId::from(model),
-            hint: format!("嵌入模型 {model} 未安装：请在 设置 → 模型 中下载后重试"),
+            hint: format!("嵌入模型 {model} 未安装：请到「设置 › AI」下载后重试"),
         };
     }
     JobError::Upstream {
@@ -391,7 +391,7 @@ mod tests {
         match err {
             JobError::ModelMissing { model, hint } => {
                 assert_eq!(model.as_str(), "bge-m3");
-                assert!(hint.contains("设置 → 模型"), "提示必须可执行：{hint}");
+                assert!(hint.contains("「设置 › AI」"), "提示必须可执行：{hint}");
             }
             other => panic!("缺模型必须归 ModelMissing（不可重试 + 可执行修复）：{other:?}"),
         }

@@ -8,13 +8,21 @@
 //! - 不写 `n-gpu-layers`：显式给层数时 `--fit` 适配失败只打一行警告，照原参数硬加载；
 //! - 不写 `fit = off`；
 //! - `batch-size` / `ubatch-size` 只给编码器嵌入模型拉到整窗（BERT 类必须整段入一个
-//!   ubatch，否则 500）；给对话模型会把计算缓冲撑到数 GB（Hy-MT2 实测 4.2 GB）。
+//!   ubatch，否则 500）；给对话模型会把计算缓冲撑到数 GB（Hy-MT2 实测 4.2 GB）；
+//! - 每节显式 `cache-ram`：引擎自己的缺省是 8 GiB，常驻一天会把子进程从 0.9 GB 撑到 3.8 GB，
+//!   而这块在主机侧，`llama-fit-params` 看不见；
+//! - 显式 `ctx-checkpoints`：不归 `cache-ram` 管，见 [`CTX_CHECKPOINTS`]。
 //!
 //! 密钥**不进 preset**：经 preset / 命令行传的密钥不下发子实例（子端口无鉴权），
 //! 只能走环境变量 `LLAMA_API_KEY`（见 [`super::supervisor`]）。
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+
+/// 每段对话留几个存档点。Qwen3.5 这类带循环状态的模型不能从中间截断，改问、重答时要靠它退回去；4B 每个
+/// 50 MiB，每轮存两个，按引擎缺省的 32 个，同一段对话问十几轮就从 0.7 GB 涨到 2.3 GB。8 个够退两轮，
+/// 停在 1.1 GB，落在预检的余量里；4 个时改掉最后一问就要整段重算（2026-12-22 实测）。
+const CTX_CHECKPOINTS: u32 = 8;
 
 /// KV 缓存的元素类型。默认 f16；q8_0 只作内存预算的退让档（P0-4：速度无差）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +114,8 @@ pub struct PresetModel {
     pub ctx: u32,
     /// KV 元素类型，由内存预检定下。
     pub kv: KvType,
+    /// 主机侧提示缓存上限（MiB），由内存预检定下；0 = 不缓存。
+    pub prompt_cache_mib: u32,
 }
 
 /// preset 生成的错误：只有调用方的编程错误会走到这里。
@@ -141,6 +151,7 @@ pub fn render_preset(
     out.push_str("[*]\n");
     out.push_str("flash-attn = auto\n");
     out.push_str("np = 1\n");
+    let _ = writeln!(out, "ctx-checkpoints = {CTX_CHECKPOINTS}");
     let _ = writeln!(out, "sleep-idle-seconds = {sleep_idle_seconds}");
 
     let mut seen = std::collections::HashSet::new();
@@ -168,6 +179,7 @@ pub fn render_preset(
         let _ = write!(out, "\n[{id}]\nmodel = {path}\nctx-size = {}\n", model.ctx);
         let _ = writeln!(out, "cache-type-k = {}", model.kv.as_arg());
         let _ = writeln!(out, "cache-type-v = {}", model.kv.as_arg());
+        let _ = writeln!(out, "cache-ram = {}", model.prompt_cache_mib);
         match model.role {
             ModelRole::Chat { thinking } => {
                 if thinking {
@@ -198,6 +210,7 @@ mod tests {
             role: ModelRole::Chat { thinking },
             ctx: 16_384,
             kv: KvType::F16,
+            prompt_cache_mib: 512,
         }
     }
 
@@ -220,18 +233,19 @@ mod tests {
                 },
                 ctx: 8192,
                 kv: KvType::F16,
+                prompt_cache_mib: 0,
             },
         ];
         let ini = render_preset(SLEEP, &models).unwrap();
         assert_eq!(
             ini,
-            "[*]\nflash-attn = auto\nnp = 1\nsleep-idle-seconds = 1800\n\
+            "[*]\nflash-attn = auto\nnp = 1\nctx-checkpoints = 8\nsleep-idle-seconds = 1800\n\
              \n[qwen3.5-4b-q4_k_m-gguf]\nmodel = /m/qwen3.5-4b-q4_k_m-gguf/weights.gguf\nctx-size = 16384\n\
-             cache-type-k = f16\ncache-type-v = f16\nreasoning = off\n\
+             cache-type-k = f16\ncache-type-v = f16\ncache-ram = 512\nreasoning = off\n\
              \n[hy-mt2-1.8b-q8_0-gguf]\nmodel = /m/hy-mt2-1.8b-q8_0-gguf/weights.gguf\nctx-size = 8192\n\
-             cache-type-k = f16\ncache-type-v = f16\n\
+             cache-type-k = f16\ncache-type-v = f16\ncache-ram = 512\n\
              \n[bge-m3-q8_0-gguf]\nmodel = /m/bge-m3-q8_0-gguf/weights.gguf\nctx-size = 8192\n\
-             cache-type-k = f16\ncache-type-v = f16\nembeddings = true\npooling = cls\n\
+             cache-type-k = f16\ncache-type-v = f16\ncache-ram = 0\nembeddings = true\npooling = cls\n\
              batch-size = 8192\nubatch-size = 8192\n"
         );
     }

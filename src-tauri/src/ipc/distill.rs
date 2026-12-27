@@ -223,6 +223,8 @@ pub(crate) struct DistillStateDto {
     /// 「是资料」，记录态同样能生成。共用一个布尔会让「资料」徽标盖到草稿头上——而它
     /// 说的三条待遇（不入图谱、不打标、搜索折叠成资料组）对记录**一条都不对**。
     pub source_material: bool,
+    /// 整理出来是会议纪要——按钮写「会议纪要」，否则写「知识笔记」（PRD-06-051）。
+    pub makes_minutes: bool,
     /// 已生成的蒸馏笔记路径（`null` = 未生成，含指针悬空）。
     pub note_path: Option<String>,
     /// 源正文已变，蒸馏内容不再反映此刻的源。
@@ -246,8 +248,8 @@ pub(crate) struct DistillStateDto {
     /// 已生成产物所用的模板键（`null` = 未生成或存量产物）。
     ///
     /// 只作**呈现**（徽标 hover 说明「会议纪要式 · 已生成」）。它直接来自已读的目标笔记
-    /// frontmatter，零额外 IO——而「建议模板」要读边车数段落，故**刻意不放这里**：本 DTO
-    /// 挂在 `vault://changed` 这条高频路径上，见 [`distill_template_options`]。
+    /// frontmatter，零额外 IO——而「建议模板」要读边车数段落，故**刻意不放这里**：
+    /// 见 [`distill_template_options`]。
     pub template: Option<String>,
 }
 
@@ -256,6 +258,7 @@ impl DistillStateDto {
         Self {
             eligible,
             source_material,
+            makes_minutes: false,
             note_path: None,
             stale: false,
             edited: false,
@@ -267,9 +270,8 @@ impl DistillStateDto {
 
 /// 生成选项（模板选单的数据源，PRD-06-051）。
 ///
-/// **惰性获取**：只在用户展开选项浮层时调用一次。建议模板要读边车段落数说话人，而徽标的
-/// [`DistillStateDto`] 每次 `vault://changed` 都会刷新（且不带路径过滤）——把这份计算挂在
-/// 那条路径上等于把一次文件 IO 焊死在高频面上。
+/// **惰性获取**：只在用户展开选项浮层时调用一次——徽标的 [`DistillStateDto`] 随这一篇的
+/// 每次写盘刷新，不必每次都把整份清单备好。
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct DistillOptionsDto {
     /// 可选模板清单（顺序即呈现顺序）。
@@ -357,23 +359,19 @@ fn distill_input(state: &AppState, app: &tauri::AppHandle, note_rel: &str) -> Op
             i18n.as_deref(),
         );
         let mut out = String::new();
-        let mut distinct: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for seg in &segments {
             let text = seg.text.trim();
             if text.is_empty() {
                 continue;
             }
-            if let Some(name) = seg.speaker.as_deref() {
-                distinct.insert(name);
-                if labeled {
-                    out.push_str(name);
-                    out.push_str(": ");
-                }
+            if let Some(name) = seg.speaker.as_deref().filter(|_| labeled) {
+                out.push_str(name);
+                out.push_str(": ");
             }
             out.push_str(text);
             out.push('\n');
         }
-        speakers = distinct.len();
+        speakers = distinct_speakers(&segments);
         if !out.trim().is_empty() {
             return Some(DistillInput {
                 text: out,
@@ -445,6 +443,44 @@ fn shape_of(note_type: NoteType, speakers: usize) -> SourceShape {
         // 其余资料类型（transcript）都是导入得来的媒体文稿。
         _ => SourceShape::ImportedTranscript { speakers },
     }
+}
+
+/// 这一篇整理出来是不是会议纪要——按钮据此写「会议纪要」还是「知识笔记」（PRD-06-051）。
+///
+/// 口径同真正生成时的 [`resolve_template`]：已记录的模板优先，否则按体裁建议。`speakers` 要读
+/// 边车，只在答案取决于人数时才问。
+fn makes_minutes(
+    note_type: NoteType,
+    recorded: Option<&str>,
+    speakers: impl FnOnce() -> usize,
+) -> bool {
+    match (note_type, recorded) {
+        (NoteType::Recording | NoteType::Transcript, Some(key)) => key == TemplateId::Meeting.key(),
+        (NoteType::Recording, None) => {
+            luna_core::suggest(shape_of(note_type, 0)).0 == TemplateId::Meeting
+        }
+        (NoteType::Transcript, None) => {
+            luna_core::suggest(shape_of(note_type, speakers())).0 == TemplateId::Meeting
+        }
+        _ => false,
+    }
+}
+
+/// 这一篇的转写里有几个人说了话。
+fn speaker_count(vault: &luna_vault::Vault, meta: &luna_vault::LunaMeta) -> usize {
+    let mut segments = super::playback::collect_note_segments(vault.root(), meta);
+    super::playback::resolve_segment_speakers(&mut segments, &meta.speakers, None);
+    distinct_speakers(&segments)
+}
+
+/// 说了话的人数：空白段不算。
+fn distinct_speakers(segments: &[luna_core::Segment]) -> usize {
+    segments
+        .iter()
+        .filter(|segment| !segment.text.trim().is_empty())
+        .filter_map(|segment| segment.speaker.as_deref())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
 
 /// 蒸馏输入：文本 + 「行首是否带说话人显名」+ 体裁线索 + 用量归因。
@@ -1174,7 +1210,10 @@ pub(crate) fn enqueue_distill(
         let guard = state.vault.lock().map_err(|_| "CALENDAR_STORAGE")?;
         let vault = guard.as_ref().ok_or("CALENDAR_VAULT_CHANGED")?;
         verify_minutes_source(app, vault, &note_rel, intent)?;
-        let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+        let dir = note_type_dir(
+            &state.landing_settings_for(vault, &[&note_rel]),
+            NoteType::Note,
+        );
         let target = unique_distill_path(
             vault,
             &dir,
@@ -1277,7 +1316,10 @@ pub(crate) async fn run_distill(
         (DistillState::Absent, None) => {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
             let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-            let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+            let dir = note_type_dir(
+                &state.landing_settings_for(vault, &[note_rel]),
+                NoteType::Note,
+            );
             unique_distill_path(vault, &dir, &title, template)
         }
     };
@@ -1323,8 +1365,22 @@ fn current_distill_state(
 ) -> Result<DistillStateDto, String> {
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    Ok(match vault.distill_state(note_rel).map_err(vault_err)? {
-        DistillState::Absent => DistillStateDto::absent(true, source_material),
+    let distill = vault.distill_state(note_rel).map_err(vault_err)?;
+    let recorded = match &distill {
+        DistillState::Present { template, .. } => template.as_deref(),
+        DistillState::Absent => None,
+    };
+    let makes_minutes = source_material
+        && vault.read(note_rel).is_ok_and(|doc| {
+            makes_minutes(doc.meta.note_type, recorded, || {
+                speaker_count(vault, &doc.meta)
+            })
+        });
+    Ok(match distill {
+        DistillState::Absent => DistillStateDto {
+            makes_minutes,
+            ..DistillStateDto::absent(true, source_material)
+        },
         DistillState::Present {
             path,
             stale,
@@ -1335,6 +1391,7 @@ fn current_distill_state(
         } => DistillStateDto {
             eligible: true,
             source_material,
+            makes_minutes,
             note_path: Some(path),
             stale,
             edited,
@@ -1359,9 +1416,7 @@ fn is_source_material(state: &AppState, note_rel: &str) -> bool {
 
 /// 生成选项（模板选单的数据源，PRD-06-051）。
 ///
-/// **只在浮层展开时调用**：建议模板要读边车段落数说话人，而 [`distill_status`] 挂在
-/// `vault://changed` 这条高频路径上（且不带路径过滤）——把这份计算搭在那趟车上，等于
-/// 把一次文件 IO 焊死在每一次任意笔记写盘上。
+/// **只在浮层展开时调用**：[`distill_status`] 随这一篇的每次写盘刷新，不必每次都备好整份清单。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn distill_template_options(
@@ -1475,7 +1530,7 @@ async fn build_distill_body(
 ) -> Result<Generated, String> {
     let settings = state.settings_snapshot();
     let ctx = lang_context_from_settings(&settings);
-    let lang = floating_summary_lang(&settings, &ctx);
+    let lang = ctx.native.clone();
 
     // 覆盖边界只算一次，摘要与整理稿共用（末尾那句「覆盖了前一部分」才对得上两者）。
     let budget = distill_budget(state).await;
@@ -1767,7 +1822,10 @@ pub(crate) async fn distill_preview(
                 (path.clone(), body)
             }
             DistillState::Absent => {
-                let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+                let dir = note_type_dir(
+                    &state.landing_settings_for(vault, &[&note_rel]),
+                    NoteType::Note,
+                );
                 (
                     unique_distill_path(vault, &dir, &title, template),
                     String::new(),
@@ -2267,7 +2325,7 @@ pub(crate) fn notify_batch_queued(app: &tauri::AppHandle, count: u32) {
     if let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() {
         nc.publish(
             crate::notifications::NotificationEvent::info_at(
-                "distill_batch_queued",
+                crate::notifications::NotificationKind::DistillBatchQueued,
                 crate::notifications::NotificationTarget::Queue,
             )
             .with_param("count", count.to_string()),
@@ -2283,35 +2341,15 @@ pub(crate) fn notify_batch_queued(app: &tauri::AppHandle, count: u32) {
 // 才成为知识库主体的一部分。两个动作对应两种处理方式：一条值得单独留下就「升级」，
 // 一堆零碎属于同一主题就「整理入库」合成一篇。
 
-/// 「升级为笔记」（PRD-02-055）：把一条速记移进 `notes_dir` 并改 `luna.type` 为 `note`。
+/// 速记「转为笔记」（PRD-02-055 / PRD-06-053）：移进 `notes_dir` 并改 `luna.type` 为 `note`，返回新路径。
+/// 由 [`super::notes::settle_note_as_knowledge`] 委派——缺省记录态的速记没有 `luna.stage`
+/// 键可删，它的毕业就是「换类型 + 搬家」（含移动失败的回滚与知识写入意图）。
 ///
-/// 返回新路径。**顺序是先移动、后改类型**：移动后它仍是一条速记（还在速记清单里，
-/// 只是换了位置）——这是个说得通的中间态；反过来先改类型再移动失败的话，它会从速记
-/// 清单里消失、却仍躺在 `QuickNotes/` 目录下，用户找不着。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn promote_quick_note(
-    app: tauri::AppHandle,
-    note_rel: String,
-) -> Result<String, String> {
-    promote_quick_note_impl(&app, &note_rel)
-}
-
-/// 「升级为笔记」的**唯一实现**——速记清单的 [`promote_quick_note`] 与文件树/页头的
-/// 「沉淀为知识」（[`super::notes::settle_note_as_knowledge`]）共用它。
-///
-/// **速记的沉淀就是升级，不另造第二条路**（PRD-06-053）：缺省记录态的速记没有
-/// `luna.stage` 键可删，删一行对它毫无作用；它的毕业是「换类型 + 搬进 `notes_dir`」，
-/// 而这件事这里已经做对了（含移动失败的回滚与知识写入意图）。两处各写一份的代价是
-/// 「从速记清单升级会搬文件、从文件树沉淀不会」——同一个动作两种结果。
-pub(crate) fn promote_quick_note_impl(
-    app: &tauri::AppHandle,
-    note_rel: &str,
-) -> Result<String, String> {
+/// **顺序是先移动、后改类型**：移动后它仍是一条速记（还在速记清单里，只是换了位置）——
+/// 这是个说得通的中间态；反过来先改类型再移动失败的话，它会从速记清单里消失、却仍躺在
+/// `QuickNotes/` 目录下，用户找不着。
+pub(crate) fn promote_quick_note(app: &tauri::AppHandle, note_rel: &str) -> Result<String, String> {
     let state = app.state::<AppState>();
-    // 观测授权在**动作开始处**取得：下面这一串（读、搬、改类型、提交知识写入意图）跨越
-    // 多次写盘，这期间用户完全可以关掉开关或清除历史（TDD-12 §2.1）。
-    let settle_grant = super::notes::begin_quick_note_settled(app);
     let (target, body) = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -2323,7 +2361,10 @@ pub(crate) fn promote_quick_note_impl(
                 "promote-not-quick-note",
             ));
         }
-        let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+        let dir = note_type_dir(
+            &state.landing_settings_for(vault, &[note_rel]),
+            NoteType::Note,
+        );
         let stem = luna_sync_core::links::title_of(note_rel);
         let target = unique_note_path_in(vault, &dir, &stem);
         (target, luna_vault::body_of(&doc.content).to_owned())
@@ -2355,15 +2396,10 @@ pub(crate) fn promote_quick_note_impl(
     emit_vault_changed(app, &target, false);
     super::relocation::broadcast_relinked(app, "main", &root, &relinked);
     super::knowledge::commit_knowledge_write(app, intent)?;
-    // 速记升级与「标记为待整理」的笔记转正是**同一件事的两条路**（PRD-06-053）——观测
-    // 必须两条都记，否则"转正了多少次"只统计到其中一半，而那个数会被当成全部。
-    if let Some(grant) = settle_grant {
-        super::notes::commit_quick_note_settled(app, grant);
-    }
     Ok(target)
 }
 
-/// 「撤销转为正式笔记」——[`promote_quick_note_impl`] 的逆操作（PRD-06-058 验收「可撤销反馈」）。
+/// 「撤销转为正式笔记」——[`promote_quick_note`] 的逆操作（PRD-06-058 验收「可撤销反馈」）。
 ///
 /// **它不是「标记为待整理」**：那条路只加 `luna.stage` 一行，产物是一篇待整理的**普通
 /// 笔记**，留在「笔记」空间；而用户撤销的是"把速记转正"这个动作，他要的是那条速记**回到
@@ -2386,7 +2422,10 @@ pub(crate) fn demote_to_quick_note(
         if doc.meta.note_type != NoteType::Note || doc.meta.topic || doc.meta.knowledge_map {
             return Err(coded_error(&app, "DEMOTE_NOT_NOTE", "demote-not-note"));
         }
-        let dir = note_type_dir(&state.settings_snapshot(), NoteType::QuickNote);
+        let dir = note_type_dir(
+            &state.landing_settings_for(vault, &[&note_rel]),
+            NoteType::QuickNote,
+        );
         let stem = luna_sync_core::links::title_of(&note_rel);
         unique_note_path_in(vault, &dir, &stem)
     };
@@ -2595,8 +2634,8 @@ pub(crate) async fn run_merge(
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         let generation = state.vault_generation();
-        // 汇总产出是普通笔记，落笔记归档目录。
-        let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+        // 汇总产出是普通笔记，落笔记归档目录；来源同在一个空间就进那个空间。
+        let dir = note_type_dir(&state.landing_settings_for(vault, notes), NoteType::Note);
         let sources = match origin {
             MergeOrigin::Selection => {
                 let sources = resolve_selected_sources(app, vault, notes)?;
@@ -2704,7 +2743,7 @@ pub(crate) async fn merge_notes_into_one(
 
     let settings = state.settings_snapshot();
     let ctx = lang_context_from_settings(&settings);
-    let lang = floating_summary_lang(&settings, &ctx);
+    let lang = ctx.native.clone();
     // 汇总（多篇 → 一篇）**不进模板体系**：候选集来自多个来源，没有统一的"输入形态"可言，
     // 而模板回答的是"这一篇素材是什么体裁"（PRD-06-047）。
     let budget = distill_budget(&state).await;
@@ -2777,7 +2816,6 @@ pub(crate) async fn merge_notes_into_one(
                 // 汇总产出的是叶子知识笔记（不是聚合层），生命周期照叶子走（TDD-06 §3.7.1）。
                 super::knowledge::prepare_knowledge_write_locked(
                     app, vault, target, final_body, "merge", /* aggregate */ false,
-                    /* created_new */ true,
                 )
             },
             |intent| super::knowledge::abandon_knowledge_write(app, intent),
@@ -2943,36 +2981,17 @@ const _: () = assert!(MERGE_NOTE_LIMIT > MERGE_NOTE_MIN);
 
 // ── 触发（边界事件）──────────────────────────────────────────────────────────
 
-/// 蒸馏触发档（设置 `recording.distill_mode` / `transcribe.distill_mode` / `chat.distill_mode`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DistillMode {
-    /// 关闭：只有用户点徽标/右键才生成。
-    Off,
-    /// 完成后提示：不动手，只在既有完成通知里带一句「可生成知识笔记」。
-    Prompt,
-    /// 自动：后台直接生成（仍受「用户编辑过就止步」约束）。
-    Auto,
+/// 哪些笔记是整理的素材（录音、转写、对话）；自动做、只提一句还是不管看 [`luna_config::AutoOrganize`]。
+/// 转写过却没有听到说话声的不是：拿空文稿去整理，模型只能照着标题编。
+fn is_distill_source(doc: &luna_vault::NoteDoc) -> bool {
+    matches!(
+        doc.meta.note_type,
+        NoteType::Recording | NoteType::Transcript | NoteType::Chat
+    ) && !heard_no_speech(doc)
 }
 
-impl DistillMode {
-    fn parse(raw: &str) -> Self {
-        match raw.trim() {
-            "auto" => Self::Auto,
-            "prompt" => Self::Prompt,
-            _ => Self::Off,
-        }
-    }
-}
-
-/// 某类资料的触发档设置键。**按源类型分设**——三条路径的产出频率与价值差别很大
-/// （一天可能有几十次对话、但只有一两场会议），共用一个开关会逼用户为其中一条将就。
-fn distill_mode_key(note_type: NoteType) -> Option<&'static str> {
-    match note_type {
-        NoteType::Recording => Some("recording.distill_mode"),
-        NoteType::Transcript => Some("transcribe.distill_mode"),
-        NoteType::Chat => Some("chat.distill_mode"),
-        _ => None,
-    }
+fn heard_no_speech(doc: &luna_vault::NoteDoc) -> bool {
+    luna_vault::transcript_state(&doc.meta, &doc.content) == luna_vault::TranscriptState::NoSpeech
 }
 
 /// 边界事件触发入口（转写完成 / 会话终局）。
@@ -2980,7 +2999,7 @@ fn distill_mode_key(note_type: NoteType) -> Option<&'static str> {
 /// **只挂边界事件，绝不挂 `vault://changed` 之类的高频写盘信号**——持久对话每轮都写盘，
 /// 逐写重蒸馏既烧算力又毫无意义（结论还没出现）。
 ///
-/// `Auto` 档在此后台生成；`Prompt` 档不动手——提示由完成通知承载，判定见
+/// 「自动」在此后台生成；「先问我」不动手——提示由完成通知承载，判定见
 /// [`distill_hint_for`]（刻意分成两个函数：一个决定"要不要现在做"，一个决定"要不要
 /// 在通知里提一句"，把布尔穿过五层任务返回值只会让每一层都多背一个它不关心的字段）。
 pub(crate) fn spawn_distill_if_configured(app: &tauri::AppHandle, note_rel: &str) {
@@ -2994,9 +3013,9 @@ pub(crate) fn spawn_distill_if_configured(app: &tauri::AppHandle, note_rel: &str
     let Ok(doc) = vault.read(note_rel) else {
         return;
     };
-    let Some(key) = distill_mode_key(doc.meta.note_type) else {
+    if !is_distill_source(&doc) {
         return;
-    };
+    }
     // 已被用户编辑过的蒸馏笔记：自动与提示都止步——反复提示"要不要覆盖你的编辑"
     // 是骚扰，用户想重来时徽标一直在那里（PRD-06-044）。
     if let Ok(DistillState::Present { edited: true, .. }) = vault.distill_state(note_rel) {
@@ -3004,13 +3023,7 @@ pub(crate) fn spawn_distill_if_configured(app: &tauri::AppHandle, note_rel: &str
     }
     drop(guard);
 
-    let mode = DistillMode::parse(
-        &state
-            .settings_snapshot()
-            .get_str(key)
-            .unwrap_or_else(|| "prompt".into()),
-    );
-    if mode == DistillMode::Auto {
+    if state.settings_snapshot().auto_organize() == luna_config::AutoOrganize::Auto {
         // 自动整理进入队列，避免与其他模型任务抢占引擎。
         // 额度预检涉及异步请求。
         let app = app.clone();
@@ -3030,17 +3043,17 @@ fn verify_minutes_source(
     vault: &Vault,
     rel: &str,
     intent: &MeetingIntent,
-) -> Result<(), String> {
+) -> Result<luna_vault::NoteDoc, String> {
     let doc = intent.verify(vault, rel, &MeetingIntent::scope(app, vault.root())?)?;
     if !doc.meta.transcript_authoritative
         || intent.organize != crate::calendar::Organizer::MeetingMinutes
     {
         return Err("CALENDAR_CHANGED".into());
     }
-    Ok(())
+    Ok(doc)
 }
 
-/// 在转写任务结束前交接给同一队列，避免中途退出丢失整理意图。
+/// 在转写任务结束前交接给同一队列，避免中途退出丢失整理意图。没有听到说话声的会不写纪要。
 pub(crate) async fn queue_meeting_minutes(
     app: &tauri::AppHandle,
     rel: &str,
@@ -3055,11 +3068,13 @@ pub(crate) async fn queue_meeting_minutes(
     {
         let guard = state.vault.lock().map_err(|_| "CALENDAR_STORAGE")?;
         let vault = guard.as_ref().ok_or("CALENDAR_VAULT_CHANGED")?;
-        verify_minutes_source(app, vault, rel, intent)?;
-        if matches!(
-            vault.distill_state(rel).map_err(vault_err)?,
-            DistillState::Present { .. }
-        ) {
+        let doc = verify_minutes_source(app, vault, rel, intent)?;
+        if heard_no_speech(&doc)
+            || matches!(
+                vault.distill_state(rel).map_err(vault_err)?,
+                DistillState::Present { .. }
+            )
+        {
             return Ok(());
         }
     }
@@ -3094,7 +3109,7 @@ pub(crate) fn notify_chat_distill_hint(app: &tauri::AppHandle, note_rel: &str) {
     };
     nc.publish(
         crate::notifications::NotificationEvent::completion(
-            "chat_ended_distill",
+            crate::notifications::NotificationKind::ChatEndedDistill,
             // 路由是导航数据不是展示文本（展示文本走 i18n，不含笔记名）；
             // 深链落到那篇对话笔记，历史行右键与其上的入口都在那儿。
             crate::notifications::NotificationTarget::Route(format!("notes://{note_rel}")),
@@ -3104,7 +3119,7 @@ pub(crate) fn notify_chat_distill_hint(app: &tauri::AppHandle, note_rel: &str) {
     );
 }
 
-/// 完成通知是否该带一句「可生成知识笔记」（`Prompt` 档，PRD-06-044）。
+/// 完成通知是否该带一句「可生成知识笔记」（自动整理选「先问我」，PRD-06-044）。
 ///
 /// 只对**还没有**蒸馏笔记、或源已更新且用户没编辑过的情形提示——已经是最新的、
 /// 或用户已自己接手编辑的，再提一次就是骚扰。
@@ -3123,9 +3138,9 @@ pub(crate) fn distill_hint_for(
     let Ok(doc) = vault.read(note_rel) else {
         return false;
     };
-    let Some(key) = distill_mode_key(doc.meta.note_type) else {
+    if !is_distill_source(&doc) {
         return false;
-    };
+    }
     let worth_prompting = match vault.distill_state(note_rel) {
         Ok(DistillState::Absent) => true,
         Ok(DistillState::Present { stale, edited, .. }) => stale && !edited,
@@ -3135,13 +3150,7 @@ pub(crate) fn distill_hint_for(
     if let Some(choice) = organizer {
         return worth_prompting && choice == crate::calendar::Organizer::Prompt;
     }
-    worth_prompting
-        && DistillMode::parse(
-            &state
-                .settings_snapshot()
-                .get_str(key)
-                .unwrap_or_else(|| "prompt".into()),
-        ) == DistillMode::Prompt
+    worth_prompting && state.settings_snapshot().auto_organize() == luna_config::AutoOrganize::Ask
 }
 
 #[cfg(test)]
@@ -3177,27 +3186,50 @@ mod draft_distill_input_tests {
 mod tests {
     use super::*;
 
-    #[test]
-    fn distill_mode_parses_three_levels_and_defaults_to_off() {
-        assert_eq!(DistillMode::parse("auto"), DistillMode::Auto);
-        assert_eq!(DistillMode::parse("prompt"), DistillMode::Prompt);
-        assert_eq!(DistillMode::parse("off"), DistillMode::Off);
-        // 未知取值一律按最保守的档处理——绝不因为读到脏值就替用户跑 LLM。
-        assert_eq!(DistillMode::parse("whatever"), DistillMode::Off);
-    }
-
-    #[test]
-    fn only_source_material_types_have_a_mode_key() {
-        assert!(distill_mode_key(NoteType::Recording).is_some());
-        assert!(distill_mode_key(NoteType::Transcript).is_some());
-        assert!(distill_mode_key(NoteType::Chat).is_some());
-        assert!(distill_mode_key(NoteType::Note).is_none());
-        assert!(distill_mode_key(NoteType::QuickNote).is_none());
-    }
-
     // 模板解析的守护测试住在 `luna_core::distill_template`（判定是纯函数，测试跟着判定走，
     // 不在 IO 层再写一份会漂移的副本）：解析优先级 / 批量与自动档沿用已记录 / 换模板取新
     // 默认值 / 未知与已删模板回退建议，共 5 条。
+
+    /// 按钮叫「会议纪要」只在这一篇整理出来就是会议纪要的时候：录音默认是；导入的文稿看有没有
+    /// 两个人说话；已经整理过的看当时用的模板。速记与手写笔记一律叫「知识笔记」（PRD-06-051）。
+    #[test]
+    fn the_button_names_minutes_only_where_minutes_come_out() {
+        let not_asked = || -> usize { panic!("这一档用不着读边车数说话人") };
+        assert!(makes_minutes(NoteType::Recording, None, not_asked));
+        assert!(!makes_minutes(NoteType::Recording, Some("talk"), not_asked));
+        assert!(makes_minutes(
+            NoteType::Transcript,
+            Some("meeting"),
+            not_asked
+        ));
+        assert!(makes_minutes(NoteType::Transcript, None, || 2));
+        assert!(!makes_minutes(NoteType::Transcript, None, || 1));
+        for other in [NoteType::Chat, NoteType::QuickNote, NoteType::Note] {
+            assert!(!makes_minutes(other, None, not_asked), "{other:?}");
+            assert!(
+                !makes_minutes(other, Some("meeting"), not_asked),
+                "{other:?}"
+            );
+        }
+    }
+
+    /// 没有听到说话声的录音不拿去整理：正文只剩标题，模型只能照着标题编。
+    #[test]
+    fn a_silent_recording_is_not_a_distill_source() {
+        let doc = |authoritative: bool, line: &str| {
+            let content = format!(
+                "---\nluna:\n  type: recording\n  transcript_authoritative: {authoritative}\n---\n\
+                 # 周会\n\n<!-- luna:transcript -->\n{line}<!-- /luna:transcript -->\n"
+            );
+            luna_vault::NoteDoc {
+                path: "录音/周会.md".into(),
+                meta: luna_vault::read_luna(&content),
+                content,
+            }
+        };
+        assert!(!is_distill_source(&doc(true, "")));
+        assert!(is_distill_source(&doc(true, "[00:00:01.000] 大家好\n")));
+    }
 
     #[test]
     fn coverage_boundary_is_shared_by_summary_and_full_text() {
@@ -3494,8 +3526,8 @@ mod tests {
     #[test]
     fn the_quota_shortfall_speaks_the_users_language_with_all_three_numbers() {
         for (language, native, foreign) in [
-            ("zh-CN", "服务端余量", "There is not enough"),
-            ("en-US", "There is not enough", "服务端余量"),
+            ("zh-CN", "云端余量", "There is not enough"),
+            ("en-US", "There is not enough", "云端余量"),
         ] {
             let i18n = crate::i18n::BackendI18n::new(language);
             let text = i18n
@@ -3523,7 +3555,7 @@ mod tests {
         // 那句话不许再出现在 Rust 源码里：`format!` 一次就等于把它钉死在一种语言上。
         let code = crate::ipc::source_without_tests(include_str!("distill.rs"));
         assert!(
-            !code.contains("服务端余量不够跑完这一篇"),
+            !code.contains("余量不够跑完这一篇"),
             "额度缺口说明又被写回 Rust 源码了——英文用户会读到一段中文"
         );
     }
@@ -3937,11 +3969,6 @@ mod tests {
             !code.contains("prepare_knowledge_write(app"),
             "锁里调了会自己取 vault 锁的那一版 = 死锁"
         );
-        let flat = after_job.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            flat.contains("/* created_new */ true"),
-            "`created_new` 不再是显式传入的 true：{flat}"
-        );
 
         // ⑤ 发布走唯一的那条路，且落点只挑一次。
         assert_eq!(after_job.matches("publish_merge_locked(").count(), 1);
@@ -3953,6 +3980,7 @@ mod tests {
         // ⑥ 落点被占与"源变了"共用一个码（§2.1 的错误清单是封闭的），说明文案各说各的。
         // 压平空白再比：`cargo fmt` 会按行宽把同一个调用折成多行，逐字比原文的断言会在
         // 一次纯格式化之后无缘无故变红。
+        let flat = after_job.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             flat.contains("coded_error(app, \"MERGE_SOURCE_CHANGED\", \"merge-target-taken\")")
                 || flat.contains(
@@ -3973,7 +4001,10 @@ mod tests {
     /// 发布原语的源码侧不变量：顺序固定、落点只挑一次、不写蒸馏指针。
     #[test]
     fn the_publish_primitive_keeps_the_one_order_it_is_allowed_to_have() {
-        let code = function_body("pub(crate) fn publish_merge_locked<I>(", "\n/// 蒸馏触发档");
+        let code = function_body(
+            "pub(crate) fn publish_merge_locked<I>(",
+            "\n/// 一次汇总最多合并多少篇笔记",
+        );
         // 顺序：复验 → 挑落点 → 渲染 → 登记 intent → 原子创建。位置一错，"占了就整体放弃"
         // 与"记的是一次新建"两条都不再成立。
         let steps = [

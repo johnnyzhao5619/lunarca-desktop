@@ -82,6 +82,8 @@ pub(crate) struct MemoryMergePreviewDto {
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct MemorySplitPreviewDto {
     pub name: String,
+    /// 页面建在哪个空间（ADR-195 ⑧）；确认时原样带回。
+    pub space: Option<String>,
     /// 「人与项目」里正文含名称的生效条目（只是名称本身的那条不列）。
     pub items: Vec<MemoryItemDto>,
     /// 这个名称已拆出的实体页：非空时确认即追加到这一页。
@@ -161,11 +163,12 @@ pub(crate) fn memory_route(
     })
 }
 
-/// 在对话提交入口执行记忆指令：出预览卡，不进入普通对话。
+/// 在对话提交入口执行记忆指令：出预览卡，不进入普通对话。`space` = 这段对话在哪个空间里找。
 pub(crate) async fn run_memory_command(
     app: &tauri::AppHandle,
     state: &AppState,
     command: MemoryCommand<'_>,
+    space: Option<String>,
     on_event: &tauri::ipc::Channel<ChatEvent>,
 ) -> Result<(), String> {
     let event = match command {
@@ -175,10 +178,31 @@ pub(crate) async fn run_memory_command(
         MemoryCommand::Forget(query) => {
             ChatEvent::MemoryForget(preview_forget(state, None, Some(query))?)
         }
-        MemoryCommand::Split(name) => ChatEvent::MemorySplit(preview_split(state, name)?),
+        MemoryCommand::Split(name) => ChatEvent::MemorySplit(preview_split(state, name, space)?),
     };
     let _ = on_event.send(event);
     Ok(())
+}
+
+/// 「关于我」那篇笔记的路径，供设置页打开；还没有就建一篇空的（与第一次「记住」建的是同一页）。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn memory_open_page(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let zh = super::knowledge::is_zh(&app);
+    let dir = knowledge_product_dir(&state.settings_snapshot());
+    let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
+    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+    if let Some(rel) = vault.memory_pages().map_err(vault_err)?.into_iter().next() {
+        return Ok(rel);
+    }
+    let rel = super::distill::unique_note_path_in(vault, &dir, MemorySection::About.heading(zh));
+    vault
+        .write(&rel, &memory::new_memory_page(zh))
+        .map_err(vault_err)?;
+    Ok(rel)
 }
 
 /// 「记住这条」：对话里用户自己的一条消息（PRD-16-069）。AI 回答与临时对话由 Rust 拒绝。
@@ -233,7 +257,7 @@ pub(crate) fn memory_remember_apply(
         let source = preview.source.as_ref().map(|source| MemorySource {
             path: &source.path,
             title: &source.title,
-            quote: &preview.original,
+            quote: Some(&preview.original),
         });
         let local_only = source.is_some_and(|source| vault.is_local_only(source.path));
         let page = vault.memory_pages().map_err(vault_err)?.into_iter().next();
@@ -383,7 +407,7 @@ pub(crate) fn memory_preview_merge(
     })
 }
 
-/// 确认「合并」：新句写进那一节（不带出处），被合并的条目移进历史、可恢复（ADR-185 ⑩ D4）。
+/// 确认「合并」：新句写进那一节（不带原话），被合并的条目移进历史、可恢复（ADR-185 ⑩ D4）。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn memory_merge_apply(
@@ -408,7 +432,8 @@ pub(crate) fn memory_merge_apply(
                 let content = vault.read(&rel).map_err(vault_err)?.content;
                 let content = marked_by_source(vault, &rel, content, &ids).map_err(vault_err)?;
                 let now = chrono::Local::now().fixed_offset();
-                match memory::merge(&rel, &content, &ids, &text, &id, now, zh) {
+                let spaces = vault.spaces().map_err(vault_err)?;
+                match memory::merge(&spaces, &rel, &content, &ids, &text, &id, now, zh) {
                     Some((next, _))
                         if vault
                             .write_if_current(&rel, &fingerprint, &next)
@@ -543,36 +568,48 @@ fn preview_forget(
     })
 }
 
-fn preview_split(state: &AppState, name: &str) -> Result<MemorySplitPreviewDto, String> {
+fn preview_split(
+    state: &AppState,
+    name: &str,
+    space: Option<String>,
+) -> Result<MemorySplitPreviewDto, String> {
     let name = one_line(name);
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
     let Some(rel) = vault.memory_pages().map_err(vault_err)?.into_iter().next() else {
         return Ok(MemorySplitPreviewDto {
             name,
+            space,
             items: Vec::new(),
             target_path: None,
             fingerprint: None,
         });
     };
     let content = vault.read(&rel).map_err(vault_err)?.content;
-    let (items, target_path) = split_plan(vault, &rel, &content, &name);
+    let spaces = vault.spaces().map_err(vault_err)?;
+    let plan = split_plan(vault, &spaces, &rel, &content, &name, space);
     Ok(MemorySplitPreviewDto {
         name,
-        items: items.iter().map(item_of).collect(),
-        target_path,
+        space: plan.space,
+        items: plan.items.iter().map(item_of).collect(),
+        target_path: plan.target,
         fingerprint: Some(fingerprint_of(&content)),
     })
 }
 
 /// 「拆成一页」的候选与目标（ADR-185 ⑩ D6）：「人与项目」里正文含名称的生效条目（正文只是名称
 /// 本身的不算），以及这个名称已拆出的实体页——正文恰为名称、出处是仍在的实体页的那条名称条目所指。
+///
+/// 限定在 `space` 里时，别的空间的条目不列、页面归那个空间；是整个库时全列，条目的出处都在同一个
+/// 空间才归那里（ADR-195 ⑧）。只认同一处的实体页。
 fn split_plan(
     vault: &luna_vault::Vault,
+    spaces: &[String],
     rel: &str,
     content: &str,
     name: &str,
-) -> (Vec<MemoryItem>, Option<String>) {
+    space: Option<String>,
+) -> SplitPlan {
     let is_name = |item: &MemoryItem| item.text.to_lowercase() == name.to_lowercase();
     let (names, items): (Vec<MemoryItem>, Vec<MemoryItem>) =
         memory::parse_memory_page(rel, content)
@@ -580,36 +617,64 @@ fn split_plan(
             .into_iter()
             .filter(|item| item.section == MemorySection::People)
             .partition(is_name);
-    let target = names.into_iter().find_map(|item| {
-        item.source_path.filter(|path| {
-            vault
-                .read(path)
-                .is_ok_and(|doc| memory::is_entity_page(&doc.meta))
-        })
-    });
-    let items = items
+    let items: Vec<MemoryItem> = items
         .into_iter()
         .filter(|item| memory::text_matches(&item.text, name))
+        .filter(|item| {
+            let source = item.source_path.as_deref();
+            !space
+                .as_deref()
+                .is_some_and(|here| luna_vault::is_from_elsewhere(spaces, source, here))
+        })
         .collect();
-    (items, target)
+    let home_of = |item: &MemoryItem| luna_vault::space_of(spaces, item.source_path.as_deref()?);
+    let space = space.or_else(|| {
+        let first = home_of(items.first()?)?;
+        let all = items.iter().all(|item| home_of(item) == Some(first));
+        all.then(|| first.to_owned())
+    });
+    let target = names.into_iter().find_map(|item| {
+        item.source_path.filter(|path| {
+            luna_vault::space_of(spaces, path) == space.as_deref()
+                && vault
+                    .read(path)
+                    .is_ok_and(|doc| memory::is_entity_page(&doc.meta))
+        })
+    });
+    SplitPlan {
+        space,
+        items,
+        target,
+    }
 }
 
-/// 确认「拆成一页」（ADR-185 ⑩ D6）：勾选的条目原样搬进实体页（没有就在记忆页所在目录新建），
-/// 记忆页按指纹改写。
+struct SplitPlan {
+    /// 页面归哪个空间；`None` = 不在任何空间。
+    space: Option<String>,
+    items: Vec<MemoryItem>,
+    /// 已拆出的实体页。
+    target: Option<String>,
+}
+
+/// 确认「拆成一页」（ADR-185 ⑩ D6）：勾选的条目原样搬进实体页（没有就在记忆页所在目录新建，
+/// 归某个空间的建在那个空间里），记忆页按指纹改写。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn memory_split_apply(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     name: String,
+    space: Option<String>,
     ids: Vec<String>,
     fingerprint: String,
 ) -> Result<MemoryWriteOutcomeDto, String> {
     let zh = super::knowledge::is_zh(&app);
+    let settings = state.settings_snapshot();
     let applied = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        split_apply_in(vault, &one_line(&name), &ids, &fingerprint, zh).map_err(vault_err)?
+        let name = one_line(&name);
+        split_apply_in(vault, &settings, &name, space, &ids, &fingerprint, zh).map_err(vault_err)?
     };
     let outcome = match applied {
         SplitApplied::Saved {
@@ -647,7 +712,9 @@ enum SplitApplied {
 /// 先写实体页、再按指纹写记忆页；后一步不符时撤回前一步（新建的删掉、追加的写回原文）。
 fn split_apply_in(
     vault: &luna_vault::Vault,
+    settings: &luna_config::Settings,
     name: &str,
+    space: Option<String>,
     ids: &[String],
     fingerprint: &str,
     zh: bool,
@@ -659,7 +726,13 @@ fn split_apply_in(
     if fingerprint_of(&content) != fingerprint {
         return Ok(SplitApplied::Stale);
     }
-    let (candidates, target) = split_plan(vault, &rel, &content, name);
+    let spaces = vault.spaces()?;
+    let plan = split_plan(vault, &spaces, &rel, &content, name, space.clone());
+    // 预览之后空间改了名、取消了，或条目换了地方：重新预览。
+    if plan.space != space || space.is_some_and(|space| !spaces.contains(&space)) {
+        return Ok(SplitApplied::Stale);
+    }
+    let (candidates, target) = (plan.items, plan.target);
     let items: Vec<MemoryItemDto> = candidates
         .iter()
         .filter(|item| ids.contains(&item.id))
@@ -678,8 +751,16 @@ fn split_apply_in(
             let Some(stem) = luna_sync_core::naming::sanitized_file_stem(name) else {
                 return Ok(SplitApplied::BadName);
             };
-            let dir = rel.rsplit_once('/').map_or("", |(dir, _)| dir);
-            (super::distill::unique_note_path_in(vault, dir, &stem), None)
+            let space = plan.space.as_deref();
+            let dir = if luna_vault::space_of(&spaces, &rel) == space {
+                rel.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned()
+            } else {
+                super::spaces::knowledge_dir_in(settings, &spaces, space)
+            };
+            (
+                super::distill::unique_note_path_in(vault, &dir, &stem),
+                None,
+            )
         }
     };
     let link_id = uuid::Uuid::now_v7().to_string();
@@ -750,7 +831,9 @@ fn write_split(
     }
     match entity_before {
         Some(old) => vault.write(entity_rel, old)?,
-        None => vault.delete(entity_rel, luna_vault::DeleteMode::Permanent)?,
+        None => {
+            vault.delete(entity_rel, luna_vault::DeleteMode::Permanent)?;
+        }
     }
     Ok(false)
 }
@@ -987,12 +1070,23 @@ mod tests {
     ) -> (Vec<String>, Option<String>, String) {
         let rel = "Knowledge/关于我.md";
         let content = vault.read(rel).unwrap().content;
-        let (items, target) = split_plan(vault, rel, &content, name);
+        let plan = split_plan(vault, &[], rel, &content, name, None);
         (
-            items.into_iter().map(|item| item.id).collect(),
-            target,
+            plan.items.into_iter().map(|item| item.id).collect(),
+            plan.target,
             fingerprint_of(&content),
         )
+    }
+
+    /// 没分空间时的确认。
+    fn split_apply(
+        vault: &luna_vault::Vault,
+        name: &str,
+        ids: &[String],
+        fingerprint: &str,
+    ) -> SplitApplied {
+        let settings = luna_config::Settings::with_defaults();
+        split_apply_in(vault, &settings, name, None, ids, fingerprint, true).unwrap()
     }
 
     fn texts(vault: &luna_vault::Vault, ids: &[String]) -> Vec<String> {
@@ -1013,7 +1107,7 @@ mod tests {
         assert_eq!(texts(&vault, &ids), ["苏蔓负责北极星", "苏蔓周三休假"]);
         assert_eq!(target, None, "名称条目指向的不是实体页");
 
-        let applied = split_apply_in(&vault, "苏蔓", &ids[..1], &fingerprint, true).unwrap();
+        let applied = split_apply(&vault, "苏蔓", &ids[..1], &fingerprint);
         let SplitApplied::Saved {
             entity_rel, items, ..
         } = applied
@@ -1029,7 +1123,7 @@ mod tests {
         let (ids, target, fingerprint) = split_preview(&vault, "苏蔓");
         assert_eq!(texts(&vault, &ids), ["苏蔓周三休假"], "名称条目本身不列");
         assert_eq!(target.as_deref(), Some("Knowledge/苏蔓.md"));
-        let applied = split_apply_in(&vault, "苏蔓", &ids, &fingerprint, true).unwrap();
+        let applied = split_apply(&vault, "苏蔓", &ids, &fingerprint);
         assert!(
             matches!(applied, SplitApplied::Saved { ref entity_rel, .. } if entity_rel == "Knowledge/苏蔓.md")
         );
@@ -1043,6 +1137,88 @@ mod tests {
         );
         assert!(page.contains("苏蔓的周报用中文"), "别的节不动");
         assert!(!vault.snapshots("Knowledge/苏蔓.md").is_empty());
+    }
+
+    /// 在哪个空间的对话里拆，就只列那里的与判不出归属的，页面建在那里；整个库的对话里全列，条目都在
+    /// 同一个空间才建在那里。只往同一处的同名页追加（ADR-195 ⑧）。
+    #[tokio::test]
+    async fn a_split_stays_in_the_space_of_the_conversation() {
+        const REL: &str = "Knowledge/关于我.md";
+        let (_dir, state) = crate::ipc::spaces::tests::state_with_spaces();
+        let settings = state.settings_snapshot();
+        let mut page = memory::new_memory_page(true);
+        for (i, (text, path)) in [
+            ("苏蔓负责北极星", Some("工作/甲.md")),
+            ("苏蔓周六来吃饭", Some("个人/乙.md")),
+            ("苏蔓爱喝茶", None),
+            ("老周管火星", Some("工作/甲.md")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let source = path.map(|path| MemorySource {
+                path,
+                title: "c",
+                quote: None,
+            });
+            let id = format!("019d1a08-7cf3-72d7-90fa-382ef03524c{i}");
+            page = memory::remember(REL, &page, MemorySection::People, text, source, &id, true);
+        }
+        let write = |rel: &str, body: &str| {
+            let guard = state.vault.lock().unwrap();
+            guard.as_ref().unwrap().write(rel, body).unwrap();
+        };
+        write(REL, &page);
+        let preview = |name: &str, space: Option<&str>| {
+            preview_split(&state, name, space.map(str::to_owned)).unwrap()
+        };
+        let listed = |preview: &MemorySplitPreviewDto| -> Vec<String> {
+            preview.items.iter().map(|item| item.text.clone()).collect()
+        };
+        let apply = |preview: &MemorySplitPreviewDto, pick: usize, space: &str| {
+            let guard = state.vault.lock().unwrap();
+            split_apply_in(
+                guard.as_ref().unwrap(),
+                &settings,
+                &preview.name,
+                Some(space.to_owned()),
+                std::slice::from_ref(&preview.items[pick].id),
+                preview.fingerprint.as_deref().unwrap(),
+                true,
+            )
+            .unwrap()
+        };
+
+        let whole = preview("苏蔓", None);
+        assert_eq!((listed(&whole).len(), whole.space.as_deref()), (3, None));
+        assert_eq!(preview("老周", None).space.as_deref(), Some("工作"));
+
+        let work = preview("苏蔓", Some("工作"));
+        assert_eq!(listed(&work), ["苏蔓负责北极星", "苏蔓爱喝茶"]);
+        assert_eq!(work.space.as_deref(), Some("工作"));
+        // 夹带别的空间的条目；预览之后空间改了名，连判不出归属的那条也不写。
+        for (pick, space) in [(0, "个人"), (1, "已改名")] {
+            let applied = apply(&work, pick, space);
+            assert!(matches!(applied, SplitApplied::Stale), "{space}");
+        }
+        let applied = apply(&work, 0, "工作");
+        assert!(
+            matches!(applied, SplitApplied::Saved { ref entity_rel, .. } if entity_rel == "工作/Knowledge/苏蔓.md"),
+            "{applied:?}"
+        );
+        let entity = {
+            let guard = state.vault.lock().unwrap();
+            let doc = guard.as_ref().unwrap().read("工作/Knowledge/苏蔓.md");
+            doc.unwrap().content
+        };
+        assert!(entity.contains("](../甲.md)"), "出处照样点得开：{entity}");
+
+        let again = preview("苏蔓", Some("工作"));
+        assert_eq!(again.target_path.as_deref(), Some("工作/Knowledge/苏蔓.md"));
+        let home = preview("苏蔓", Some("个人"));
+        assert_eq!(listed(&home), ["苏蔓周六来吃饭", "苏蔓爱喝茶"]);
+        assert_eq!(home.target_path, None, "那一页在「工作」");
+        assert_eq!(preview("苏蔓", None).target_path, None);
     }
 
     /// 搬走的条目出自标了「只在本机处理」的笔记：实体页自己也带上标记（ADR-042 ①）。
@@ -1062,7 +1238,7 @@ mod tests {
             );
             vault.write("Knowledge/关于我.md", &page).unwrap();
             let (ids, _, fingerprint) = split_preview(&vault, "苏蔓");
-            split_apply_in(&vault, "苏蔓", &ids, &fingerprint, true).unwrap();
+            split_apply(&vault, "苏蔓", &ids, &fingerprint);
             vault
                 .delete("Knowledge/访谈.md", luna_vault::DeleteMode::Permanent)
                 .unwrap();
@@ -1098,7 +1274,7 @@ mod tests {
             let at = chrono::Local::now().fixed_offset();
             let id = uuid::Uuid::now_v7().to_string();
             let (next, _) =
-                memory::merge(REL, &content, &ids, "预算是 120 万", &id, at, true).unwrap();
+                memory::merge(&[], REL, &content, &ids, "预算是 120 万", &id, at, true).unwrap();
             vault.write(REL, &next).unwrap();
             let merged = vault
                 .shareable_memory_items()
@@ -1148,13 +1324,13 @@ mod tests {
             (other, fingerprint.clone()),
             (Vec::new(), fingerprint.clone()),
         ] {
-            let applied = split_apply_in(&vault, "苏蔓", &ids, &fingerprint, true).unwrap();
+            let applied = split_apply(&vault, "苏蔓", &ids, &fingerprint);
             assert!(matches!(applied, SplitApplied::Stale), "{applied:?}");
         }
         let (ids, _, fingerprint) = split_preview(&vault, "...");
         assert_eq!(texts(&vault, &ids), ["代号...待定"]);
         assert!(matches!(
-            split_apply_in(&vault, "...", &ids, &fingerprint, true).unwrap(),
+            split_apply(&vault, "...", &ids, &fingerprint),
             SplitApplied::BadName
         ));
         assert_eq!(vault.read("Knowledge/关于我.md").unwrap().content, before);
@@ -1220,7 +1396,7 @@ mod tests {
         let (ids, target, fingerprint) = split_preview(&vault, "苏蔓");
         assert_eq!(texts(&vault, &ids).len(), 1);
         assert_eq!(target.as_deref(), Some("Knowledge/人物/苏蔓.md"));
-        let applied = split_apply_in(&vault, "苏蔓", &ids, &fingerprint, true).unwrap();
+        let applied = split_apply(&vault, "苏蔓", &ids, &fingerprint);
         assert!(matches!(applied, SplitApplied::Saved { .. }), "{applied:?}");
         let entity = vault.read("Knowledge/人物/苏蔓.md").unwrap().content;
         assert!(entity.contains("](../会议/周会.md)"), "{entity}");

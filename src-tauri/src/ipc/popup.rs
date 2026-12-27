@@ -46,6 +46,7 @@ pub(crate) fn popup_session_state(
         save_to_translate_space: session.save_to_translate_space(),
         draft: session.draft(),
         clipboard_not_restored: session.clipboard_not_restored(),
+        screen_permission_missing: session.screen_permission_missing(),
     })
 }
 
@@ -447,7 +448,7 @@ pub(crate) async fn popup_generate(
     // 的模型），而它的产出会被「替换原文」直接写进用户的邮件与代码。注入函数与悬浮菜单
     // 共用（`with_job_glossary`），四条翻译 / 润色路径从此真的是同一处。
     let kind = with_job_glossary(kind, &source, &load_glossary_entries(&state));
-    // 记忆「人与项目」词表（ADR-185 ⑭）只进翻译，开关 `memory.translate` 关着时连页面都不读。
+    // 记忆「人与项目」词表（ADR-185 ⑭）只进翻译，开关 `memory.word_list` 关着时连页面都不读。
     let kind = match kind {
         JobKind::Translate { .. } => with_translate_vocabulary(
             kind,
@@ -478,8 +479,6 @@ pub(crate) async fn popup_generate(
             .lock()
             .map_err(|_| "会话锁中毒".to_string())?
             .put_cache(source, preset_id, text.clone());
-        // 首个 AI 任务的「成功时刻」（PRD-14-050）：一次真实译文即算。
-        super::onboarding::mark_first_task_done(&app, &state);
         if auto_copy {
             auto_copy_result(&text, &on_event)?;
         }
@@ -525,7 +524,8 @@ pub(crate) fn popup_show_input(
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn popup_screenshot_translate(app: tauri::AppHandle) -> Result<(), String> {
-    crate::screenshot::run_screenshot_translate(app).await;
+    // 窗开着、按钮就在窗里：缺权限由窗自己说，打到一半的字留着。
+    crate::screenshot::run_screenshot_translate(app, true).await;
     Ok(())
 }
 

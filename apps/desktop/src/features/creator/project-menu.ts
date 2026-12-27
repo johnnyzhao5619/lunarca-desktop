@@ -1,22 +1,23 @@
 /**
  * 项目的操作菜单（ADR-167 ①②，PRD-19-043）：侧栏的项目行、看板各视图的卡片与项目页头「更多」
- * 打开的是**同一份**——打开、打开发布、移到阶段、重命名、在 Finder 中显示、归档 / 取消归档、
- * 删除项目。菜单只在这里定义，三处各自只决定「在哪儿打开」。
+ * 打开的是**同一份**——打开、移到阶段、发布日期、渠道、重命名、在 Finder 中显示、归档 / 取消
+ * 归档、删除项目。菜单只在这里定义，三处各自只决定「在哪儿打开」；页头已经在项目里，「打开项目」
+ * 换成它自己的几条（`here`）。
  *
- * 删除先问 Rust 会删掉什么（`creator_project_deletion`：专属同名文件夹删整个，否则只删主页与
- * 以「<项目>-」开头的笔记），确认框写明篇数与去向，再交给与笔记删除同一条 `vault_delete`。
- * 结果说在当前创作页的页头提示条里（`postPageNotice`），不进全局状态栏。
+ * 删哪几项由 Rust 定（`creator_project_deletion`：专属同名文件夹删整个，否则只删主页与
+ * 以「<项目>-」开头的笔记），与笔记删除同一条通道，做完给撤销（`deleteNotes`）。
+ * 出错说在当前创作页的页头提示条里（`postPageNotice`），不进全局状态栏。
  */
 
 import { useTranslation } from "react-i18next";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { commands, type ProjectStageDto } from "../../ipc/bindings";
-import { useConfirm } from "../../components/ConfirmHost";
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { usePrompt } from "../../components/PromptHost";
-import { useDeleteConsequence } from "../../hooks/use-delete-mode";
-import { buildMenu } from "../../lib/context-menu";
+import { deleteNotes } from "../undo/undo-receipt";
+import { buildMenu, type ContextMenuEntry } from "../../lib/context-menu";
+import { formatMonthDay } from "../../lib/format-datetime";
 import { vaultErrorText } from "../../lib/vault-error";
 import { stageLabelKey } from "./creator-board";
 import { postPageNotice } from "./CreatorPage";
@@ -28,6 +29,8 @@ export interface ProjectMenuTarget {
   title: string;
   stage: ProjectStageDto;
   archived: boolean;
+  /** 计划发布日期（`YYYY-MM-DD`）；没排期为 `null`。 */
+  publishDate: string | null;
 }
 
 /** 菜单动作之后宿主要做的事（导航与刷新归宿主，菜单不知道当前在看哪一页）。 */
@@ -60,11 +63,9 @@ function announceChange(home: string) {
  * @returns 在某个事件位置打开某个项目的菜单。
  */
 export function useProjectMenu(nav: ProjectMenuNav, stages: readonly ProjectStageDto[]) {
-  const { t } = useTranslation("workspace");
+  const { t, i18n } = useTranslation("workspace");
   const menu = useContextMenu();
   const prompt = usePrompt();
-  const confirm = useConfirm();
-  const consequence = useDeleteConsequence();
 
   const changed = (home: string) => {
     announceChange(home);
@@ -97,6 +98,25 @@ export function useProjectMenu(nav: ProjectMenuNav, stages: readonly ProjectStag
     nav.onRenamed(target.home, reply.data);
   };
 
+  const setPublishDate = async (target: ProjectMenuTarget, date: string | null) => {
+    const reply = await commands.creatorSetPublishDate(target.home, date);
+    if (reply.status === "error") {
+      postPageNotice({ text: vaultErrorText(reply.error), tone: "error" });
+      return;
+    }
+    changed(target.home);
+  };
+
+  const pickPublishDate = async (target: ProjectMenuTarget) => {
+    const date = await prompt({
+      title: t("creator.projectMenu.dateTitle", { name: target.title }),
+      label: t("creator.projectMenu.dateLabel"),
+      value: target.publishDate ?? "",
+      type: "date",
+    });
+    if (date !== null && date !== target.publishDate) await setPublishDate(target, date);
+  };
+
   const setArchived = async (target: ProjectMenuTarget, archived: boolean) => {
     const reply = await commands.creatorSetArchived(target.home, archived);
     if (reply.status === "error") {
@@ -111,45 +131,27 @@ export function useProjectMenu(nav: ProjectMenuNav, stages: readonly ProjectStag
   };
 
   const remove = async (target: ProjectMenuTarget) => {
-    const plan = await commands.creatorProjectDeletion(target.home);
-    if (plan.status !== "ok") {
-      postPageNotice({ text: vaultErrorText(plan.error), tone: "error" });
+    const targets = await commands.creatorProjectDeletion(target.home);
+    if (targets.status !== "ok") {
+      postPageNotice({ text: vaultErrorText(targets.error), tone: "error" });
       return;
     }
-    const ok = await confirm({
-      title: t("creator.projectMenu.deleteTitle", { name: target.title }),
-      description: plan.data.whole_folder
-        ? t("creator.projectMenu.deleteFolder", { notes: plan.data.notes, files: plan.data.other_files, consequence })
-        : t("creator.projectMenu.deleteNotes", { notes: plan.data.notes, name: target.title, consequence }),
-      confirmLabel: t("creator.projectMenu.deleteConfirm"),
-    });
-    if (!ok) return;
-    const reply = await commands.vaultDelete(plan.data.targets, null);
-    if (reply.status !== "ok") {
-      postPageNotice({ text: vaultErrorText(reply.error), tone: "error" });
-      return;
-    }
-    const failed = reply.data.failed[0];
-    if (failed) {
-      postPageNotice({ text: vaultErrorText(failed.error), tone: "error" });
-    }
-    if (reply.data.deleted.length > 0) {
-      nav.onDeleted(target.home, reply.data.deleted);
-      if (!failed) postPageNotice({ text: t("creator.projectMenu.deletedNotice", { name: target.title }), tone: "info" });
-    }
+    const deleted = await deleteNotes(targets.data, (text) => postPageNotice({ text, tone: "error" }));
+    if (deleted.length > 0) nav.onDeleted(target.home, deleted);
   };
 
-  return (event: ReactMouseEvent, target: ProjectMenuTarget) => {
+  return (event: ReactMouseEvent, target: ProjectMenuTarget, here?: (ContextMenuEntry | false)[]) => {
     menu.open(
       event,
       buildMenu([
-        { kind: "action", id: "project_open", label: t("creator.projectMenu.open"), onSelect: () => nav.onOpen(target.home, "overview") },
-        {
-          kind: "action",
-          id: "project_publish",
-          label: t("creator.projectMenu.openPublish"),
-          onSelect: () => nav.onOpen(target.home, "publish"),
-        },
+        ...(here ?? [
+          {
+            kind: "action" as const,
+            id: "project_open",
+            label: t("creator.projectMenu.open"),
+            onSelect: () => nav.onOpen(target.home, "overview"),
+          },
+        ]),
         {
           kind: "submenu",
           id: "project_move",
@@ -162,6 +164,27 @@ export function useProjectMenu(nav: ProjectMenuNav, stages: readonly ProjectStag
               label: t(stageLabelKey(stage)),
               onSelect: () => void move(target, stage),
             })),
+        },
+        {
+          kind: "action",
+          id: "project_date",
+          label: target.publishDate
+            ? t("creator.projectMenu.dateSet", { date: formatMonthDay(target.publishDate, i18n.language) })
+            : t("creator.projectMenu.date"),
+          onSelect: () => void pickPublishDate(target),
+        },
+        target.publishDate !== null && {
+          kind: "action",
+          id: "project_date_clear",
+          label: t("creator.projectMenu.dateClear"),
+          onSelect: () => void setPublishDate(target, null),
+        },
+        // 渠道在发布页签的第一行里选（它决定那里要包装几份）。
+        {
+          kind: "action",
+          id: "project_channels",
+          label: t("creator.projectMenu.channels"),
+          onSelect: () => nav.onOpen(target.home, "publish"),
         },
         { kind: "separator", id: "project_sep_edit" },
         { kind: "action", id: "project_rename", label: t("creator.projectMenu.rename"), onSelect: () => void rename(target) },

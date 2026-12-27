@@ -6,12 +6,15 @@
 
 import type { ComponentType } from "react";
 import type { ConfirmOptions } from "../components/ConfirmHost";
+import type { RecordingSlot } from "../features/creator/ProjectWorkspace";
 
 export interface VoiceCloneModule {
   /** 活动栏里的语音克隆空间。`homeRequest` 每变一次，就从二级页回到首页（深链到达）。 */
   Space: ComponentType<{ homeRequest?: number }>;
   /** `voice-clone-twin` 窗口的内容。 */
   TwinFloat: ComponentType;
+  /** 创作项目的录制页签：「我来念 / 配音」（PRD-19-047）。 */
+  RecordingTab: ComponentType<RecordingSlot>;
   /** 切出语音克隆空间前的离页确认（`true` = 照常切换）。 */
   confirmLeaving: (
     fromSpace: string,

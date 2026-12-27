@@ -5,7 +5,6 @@
  * 2. 检查更新三种结局都有字：已是最新 / 有新版本（带发布说明与安装按钮）/ 失败按稳定错误码给原因；
  * 3. 严格本地的错误码是大写的 STRICT_LOCAL_BLOCKED，照样认得；
  * 4. 每个错误码的文案中英都在（缺了就是界面上一行裸 key）；
- * 5. 检查更新是 opt-in 联网：提问卡显不显示只听 Rust，答了就消失、把答案原样交给 Rust。
  */
 
 import { createElement } from "react";
@@ -77,24 +76,6 @@ describe("关于与更新", () => {
     fireEvent.click(screen.getByRole("button", { name: t("settings:app_release.check") }));
     expect(await screen.findByText(t("settings:app_release.error.strict_local_blocked"))).toBeTruthy();
     expect(releaseErrorCode("something_else")).toBe("unknown");
-  });
-
-  it("提问卡：Rust 说要问才显示，点「启动时检查」把 true 交给 Rust，答完消失", async () => {
-    setCommandReply("appReleaseStartupCheckPrompt", true);
-    setCommandReply("appReleaseAnswerStartupCheck", { status: "ok", data: null });
-    mount();
-    expect(await screen.findByText(t("settings:app_release.ask_title"))).toBeTruthy();
-    setCommandReply("appReleaseStartupCheckPrompt", false);
-    fireEvent.click(screen.getByRole("button", { name: t("settings:app_release.ask_enable") }));
-    await waitFor(() => expect(commandMock("appReleaseAnswerStartupCheck")).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(screen.queryByText(t("settings:app_release.ask_title"))).toBeNull());
-  });
-
-  it("提问卡：Rust 说不问就不出现", async () => {
-    setCommandReply("appReleaseStartupCheckPrompt", false);
-    mount();
-    expect(await screen.findByText(t("settings:app_release.version", { version: "1.1.0" }))).toBeTruthy();
-    expect(screen.queryByText(t("settings:app_release.ask_title"))).toBeNull();
   });
 
   it("每个错误码的文案中英都在", () => {

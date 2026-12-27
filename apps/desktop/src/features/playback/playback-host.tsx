@@ -300,6 +300,14 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   const isVideo = playbackState.mediaKind === "video";
   const hasMedia = noteRel !== null && playbackState.hasMedia;
 
+  /** 放过的那一篇：只是点开看了看、没按播放的，离开后不留「正在播放」条与小窗（PRD-04-064）。 */
+  const [playedNote, setPlayedNote] = useState<string | null>(null);
+  const { playing } = playbackState;
+  useEffect(() => {
+    if (playing) setPlayedNote(noteRel);
+  }, [playing, noteRel]);
+  const keepsPlaying = hasMedia && playedNote === noteRel;
+
   /**
    * 画面层此刻的三种形态：
    * - `stage`：贴在回放视图的槽位上（分屏 / 剧场 / 视图内悬浮小窗都走这一档）；
@@ -312,7 +320,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       ? videoPrefs.layout === "audio_only"
         ? "hidden"
         : "stage"
-      : hasMedia && videoPrefs.backgroundVideo === "float"
+      : keepsPlaying && videoPrefs.backgroundVideo === "float"
         ? "background-float"
         : "hidden";
 
@@ -347,8 +355,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
 
   const reopenHref = useMemo(() => {
     if (noteRel === null) return null;
-    // 录音与转写共用同一个回放视图，深链前缀按笔记落点区分（PRD-04-020a ④）。
-    return `${noteRel.startsWith("Recordings/") ? "recording" : "transcribe"}://${noteRel}`;
+    return `recording://${noteRel}`;
   }, [noteRel]);
 
   const value = useMemo<PlaybackHostValue>(
@@ -396,7 +403,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       {/* 小窗与播放条**不同时出现**（真机 2026-09-08）：两者答的是同一个问题
           「现在在放什么、怎么控制它」。小窗在场时字幕与控制都归小窗，屏幕底下不该再压
           一条重复的横幅。 */}
-      {hasMedia && !inPlaybackView && stageMode !== "background-float" && <NowPlayingBar />}
+      {keepsPlaying && !inPlaybackView && stageMode !== "background-float" && <NowPlayingBar />}
     </PlaybackHostContext.Provider>
   );
 }

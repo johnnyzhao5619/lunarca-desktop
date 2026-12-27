@@ -8,21 +8,14 @@
     "nextMeeting": "下一场",
     "inProgress": "进行中",
     "join": "加入会议",
+    "prepare": "查相关笔记",
     "localOnly": "严格本地模式下无法打开会议链接。",
     "captionNow": "开启字幕",
     "play": "回放录音",
     "minutes": "打开纪要",
     "processing": "会后处理中",
-    "scopeLocalAudio": "仅录制本场。按当前设置，转写音频留在本机。请确认与会者同意录音。",
-    "scopeServerAudio": "仅录制本场。按当前授权，音频可发往服务端转写。请确认与会者同意录音。",
-    "twin": {
-      "install": "启用会议分身",
-      "setup": "设置会议分身",
-      "arm": "预约分身（点了才说）",
-      "start": "开启分身（点了才说）",
-      "cancel": "取消分身预约",
-      "view": "查看会议分身"
-    },
+    "scopeLocalAudio": "只录本场，在这台电脑上转写。请确认与会者同意录音。",
+    "scopeServerAudio": "只录本场，音频可能发往云端转写。请确认与会者同意录音。",
     "title": "日历",
     "today": "今天",
     "full": "完整日历",
@@ -30,8 +23,7 @@
     "next": "下个月",
     "add": "新建日程",
     "defaults": "会议默认设置",
-    "loading": "正在加载日历…",
-    "changed": "日历内容有变化，请重新打开后再试。",
+    "changed": "日历有变化，请重新打开再试。",
     "invalid": "请检查日期、时间和会议设置。",
     "unavailable": "日历暂不可用。",
     "empty": "没有日程",
@@ -55,7 +47,7 @@
     "previousWeek": "上一周",
     "nextWeek": "下一周",
     "moreEvents": "还有 {{count}} 个",
-    "timingHint": "提前与延后时间用于预约录音。请在日程中单独启用。",
+    "timingHint": "用于预约录音，请在日程中单独启用。",
     "schedule": "预约录音",
     "arm": "仅启用本次",
     "skip": "跳过本次",
@@ -76,18 +68,18 @@
     "synced": "同步于 {{time}}",
     "untitled": "无标题日程",
     "takeOver": "改为手动结束",
-    "scopeNotice": "仅本场使用麦克风，只保存本机录音，不转写。请确保与会者同意录音。",
-    "lockUnknown": "无法确认屏幕已解锁。请解锁后重试，或手动开始。",
+    "scopeNotice": "只录本场，存在本机，不转写。请确认与会者同意录音。",
+    "lockUnknown": "请先解锁屏幕，或手动开始。",
     "plan": {
       "available": "可预约",
       "armed": "已预约录音",
       "claimed": "自动录音",
       "missed": "已错过，未自动录音",
-      "skipped": "已跳过本次"
+      "skipped": "已跳过本次",
+      "changed": "有改动，预约已取消"
     },
-    "quick": "快速查看日历",
     "recordNow": "开始录音",
-    "captureUnavailable": "暂时无法开始。请检查会议设置，或确认是否有录音正在进行。",
+    "captureUnavailable": "无法开始，请确认没有在录音。",
     "repeat": "重复",
     "every": "每",
     "unit": "单位",
@@ -129,7 +121,7 @@
       "monthly": "每月",
       "custom": "自定义"
     },
-    "more": "更多详情",
+    "more": "更多",
     "zone": "时区",
     "location": "地点",
     "link": "会议链接",
@@ -146,7 +138,7 @@
       "off": "关闭",
       "audio_only": "只录音",
       "after_meeting": "会后转写",
-      "live_and_save": "实时转写并录音",
+      "live_and_save": "实时字幕并录音",
       "captions_only": "只看实时字幕"
     },
     "language": "翻译语言",
@@ -175,12 +167,18 @@
     "timing": "起止时间",
     "early": "提前开始（秒）",
     "late": "延后停止（分钟）",
-    "inherit": "恢复继承"
+    "inherit": "恢复继承",
+    "meet": {
+      "install": "启用会议分身",
+      "setup": "设置会议分身",
+      "arm": "预约开会",
+      "start": "开会",
+      "armed": "已预约开会",
+      "scope": "也录对方的声音，会议分身一起开。"
+    },
+    "audioCheck": "先试音，再预约。"
   },
   "appTitle": "Lunarca",
-  "tabs": {
-    "overview": "概览"
-  },
   "nav": {
     "mainNav": "主导航",
     "systemNav": "系统导航",
@@ -191,34 +189,34 @@
     "notes": "笔记",
     "quickNotes": "速记",
     "knowledge": "知识库",
-    "transcripts": "转写",
     "creator": "创作",
     "teleprompter": "提词器",
     "voiceClone": "语音克隆",
     "apps": "应用",
-    "sectionNav": "二级分区",
     "section": {
       "topics": "主题页",
       "tags": "标签",
-      "network": "知识网络"
+      "network": "图谱"
     }
   },
   "rail": {
-    "hide": "从侧栏隐藏「{{label}}」",
-    "showHidden": "显示已隐藏的空间",
-    "scrollUp": "向上滚动空间列表",
-    "scrollDown": "向下滚动空间列表"
+    "hide": "从侧栏隐藏",
+    "showHidden": "显示已隐藏",
+    "scrollUp": "向上滚动",
+    "scrollDown": "向下滚动",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "moved": "「{{label}}」第 {{position}} / {{total}} 位"
   },
   "tools": {
     "label": "工作区工具",
     "translate": "翻译文本",
     "caption": "启动实时字幕",
-    "desktopLens": "开启译境",
-    "desktopLensClose": "关闭译境"
+    "desktopLens": "打开屏幕翻译",
+    "desktopLensClose": "关闭屏幕翻译"
   },
   "trashPreview": {
     "meta": "{{path}} · 删除于 {{time}}",
-    "loading": "正在读取内容…",
     "error": "无法预览：{{error}}",
     "emptyNote": "此笔记为空。",
     "truncated": "内容较长，仅预览开头部分。",
@@ -232,68 +230,40 @@
     "trashTitle": "回收站",
     "trashSearchLabel": "搜索回收站",
     "trashSearchPlaceholder": "按文件名或路径搜索",
-    "chatTitle": "快捷对话",
-    "chatEmpty": "等待输入",
     "emptyTree": "还没有笔记",
     "emptyTreeHint": "新建第一篇笔记。",
     "emptyList": "暂无匹配条目",
-    "noteList": "笔记列表",
     "noteTree": "笔记文件树",
     "emptyTrash": "回收站为空",
-    "emptyTrashHint": "删除笔记后会先落到这里，随时可以还原；确认不再需要时才永久删除。",
+    "emptyTrashHint": "删除的笔记会先到这里。",
     "restoreFromTrash": "还原",
     "deletedAt": "删除于 {{time}}",
     "purgeOne": "永久删除",
     "purgeAll": "清空回收站",
-    "deleteNoteTitle": "删除这篇笔记？",
-    "deleteQuickNoteTitle": "删除速记「{{path}}」？",
-    "deleteRecordingTitle": "删除录音「{{path}}」？",
-    "deleteRecordingDesc": "录音笔记与关联音频将按当前删除策略处理。",
-    "deleteFolderTitle": "删除文件夹「{{path}}」及其全部内容？",
     "purgeOneTitle": "永久删除「{{path}}」？",
     "purgeAllTitle": "清空回收站？",
     "irreversible": "此操作不可撤销。",
-    "purgeAllDesc": "回收站里的全部笔记将被永久删除，此操作不可撤销。",
+    "purgeAllDesc": "回收站里的全部内容会永久删除，不可撤销。",
     "createNote": "新建",
-    "editNote": "编辑",
-    "deleteNote": "删除",
     "collapseAll": "全部折叠",
-    "loading": "加载中",
-    "recordingSelectHint": "选择一个录音以回放",
-    "noVault": "还没有打开的库。新建一个、把已有文件夹打开为库，或把云端库下载到本机。",
+    "noVault": "没有打开的笔记库。新建、打开文件夹，或下载云端库。",
     "vaultMissingTitle": "上次的库找不到了",
-    "vaultMissing": "上次打开的库在 {{path}}，现在找不到它——可能在外置盘上，或者被移动、删除了。指回它现在的位置，或换一个库。",
+    "vaultMissing": "在 {{path}} 找不到上次的库，可能在外置盘上，或被移动、删除了。",
     "vaultInCloudTitle": "库还在从 iCloud 下载",
-    "vaultInCloud": "{{path}} 里的库文件被 iCloud 移到了云端，已请 iCloud 下载回这台 Mac，下载好会自动打开。iCloud 下载有时很慢甚至会停住，久没动静可以在访达里看看这个文件夹的下载状态；想以后不再出现，右键这个文件夹选「保持下载」。",
+    "vaultInCloud": "iCloud 把 {{path}} 里的文件移到了云端，正在下载，好了会自动打开。久没动静就在访达里看下载状态；想不再出现，右键文件夹选「保持下载」。",
     "retryVaultInCloud": "重试",
     "relocateVault": "重新定位…",
     "chooseAnotherVault": "换一个库",
-    "scanning": "正在后台扫描索引",
     "collapseSidebar": "收起列表侧栏",
     "expandSidebar": "展开列表侧栏",
     "breadcrumbsLabel": "面包屑导航",
     "searchPlaceholder": "搜索…",
     "trashPreview": "预览",
-    "deleteConsequence": {
-      "trash": "删除后进入系统废纸篓，可在系统文件管理器中放回原处。",
-      "vaultTrash": "可从回收站还原。",
-      "permanent": "当前删除方式是「永久删除」，此操作不可恢复。",
-      "unknown": "将按当前设置的删除方式执行。"
-    },
-    "trashSystemTitle": "删除的笔记在系统废纸篓里",
-    "trashSystemDesc": "笔记已移入系统废纸篓，可在那里「放回原处」还原。",
-    "trashOpenSystem": "打开系统废纸篓",
-    "trashSwitchToVault": "改用 Vault 回收站",
-    "trashOpenSystemFailed": "无法打开系统废纸篓：{{error}}",
-    "trashPermanentTitle": "当前删除方式是「永久删除」",
-    "trashPermanentDesc": "当前为永久删除，删除后无法还原。",
-    "trashChangeDeleteMode": "更改删除方式",
-    "trashLegacyNotice": "当前删除方式是「{{mode}}」，新删除的笔记不会进入这里。下面 {{count}} 项是此前留在 Vault 回收站的，仍可还原或永久删除。",
     "restoreConflictTitle": "「{{path}}」的原位置已经被占用",
-    "restoreConflictDesc": "那个位置现在是另一个文件。可以还原为副本（自动取一个不重名的名字），原来的文件不受影响。",
+    "restoreConflictDesc": "那个位置已有另一个文件。可以还原为副本，原来的不受影响。",
     "restoreAsCopy": "还原为副本",
     "restoredAsCopy": "已还原为副本：{{path}}",
-    "purgeFailedSome": "有 {{count}} 项未能删除（可能是权限不足或磁盘只读），它们仍留在回收站里，可以重试。",
+    "purgeFailedSome": "有 {{count}} 项没能删除（可能没有权限或磁盘只读），仍在回收站里。",
     "trashSortLabel": "排序方式",
     "trashSort": {
       "deleted": "最近删除",
@@ -318,19 +288,18 @@
   "capture": {
     "startRecording": "开始录音",
     "startVoiceInput": "语音速记",
-    "recordingActions": "录音操作",
-    "shortcutHint": "全局快捷键（任意应用可用）",
-    "recordingEmptyTitle": "还没有录音",
-    "recordingEmptyBody": "录好的录音会列在这里。",
     "recordingNoMatchTitle": "没有匹配的录音",
-    "recordingLandingTitle": "开始一段录音",
-    "recordingLandingBody": "录音与文稿保存在当前笔记库。",
-    "recordingSettings": "录音设置",
     "hud": {
       "title": "速记",
       "savedCount": "已存 {{count}} 条",
-      "saveFailed": "没有存下，内容仍保留在输入框中。请处理后重试。",
+      "saveFailed": "没有存下，内容还在输入框里，请重试。",
       "openLast": "打开"
+    },
+    "importMedia": "导入音视频",
+    "where": {
+      "device": "声音只在这台电脑上转写",
+      "official_cloud": "声音会发到 Lunarca 云转写",
+      "organization": "声音会发到你所在组织的服务器转写"
     }
   },
   "template": {
@@ -347,7 +316,7 @@
     "transcript": "转写归档",
     "transcript_desc": "创建媒体转写笔记",
     "document": "导入文档",
-    "document_desc": "创建文档资料笔记",
+    "document_desc": "从导入的文档新建笔记",
     "chat": "对话存档",
     "chat_desc": "保存AI对话记录",
     "video-project": "视频项目",
@@ -357,12 +326,12 @@
     "swipe": "灵感条目",
     "swipe_desc": "存一个好开头、好标题或缩略图构思",
     "packTitle": "来自模板包",
-    "packHint": "装上的模板包带来的模板；卸载模板包后从这里消失。",
+    "packHint": "来自模板包，卸载后从这里消失。",
     "fromPack": "来自「{{name}}」",
     "shadowsOthers": "与内置或模板包里的模板同名，用的是这一份",
     "userTitle": "我的 Markdown 模板",
-    "userHint": "模板由你在本地维护；选择后只会创建新笔记，不会修改模板。",
-    "userEmpty": "还没有用户模板。打开模板文件夹，放入任意 .md 文件后重新打开这里。",
+    "userHint": "用它只会新建笔记，不会改模板。",
+    "userEmpty": "还没有自己的模板。把 .md 文件放进模板文件夹。",
     "variables": "可用变量：{{title}}  {{date}}  {{time}}  {{datetime}}  {{date:YYYY-MM-DD}}  {{time:HH:mm}}  {{cursor}}",
     "manage": "打开模板文件夹",
     "manageError": "无法打开模板文件夹：{{error}}",
@@ -384,18 +353,18 @@
     "rename": "重命名",
     "dragCount": "{{count}} 项",
     "draft": "待整理",
-    "draftHint": "待整理：还没定稿的过程性内容。默认不入图谱、不自动打标，库内问答里让位于正式笔记；搜索照常一视同仁。右键「转为正式笔记」即完成整理。",
+    "draftHint": "还没定稿的内容：不进图谱、不打标签，问笔记时排在后面。右键「转为笔记」。",
     "hideDrafts": "隐藏待整理",
     "showDrafts": "显示待整理",
     "emptyFiltered": "都被「隐藏待整理」挡住了",
-    "emptyFilteredHint": "这一片里的内容此刻全都待整理。关掉过滤即可看到它们——文件一个都没动。",
+    "emptyFilteredHint": "这里的内容都待整理，关掉筛选就能看到。",
     "imported": "已复制 {{count}} 个文件进库",
     "importedPartly": "已复制 {{count}} 个文件；{{skipped}} 个没有进来（{{name}}：{{reason}}）",
     "importedNone": "没有文件复制进来（{{name}}：{{reason}}）",
     "importSkipped": {
       "not_a_file": "文件夹不能直接拖进来",
       "hidden": "点开头的文件不算笔记内容",
-      "inside_vault": "它已经在这个库里了，要移动请在文件树里拖",
+      "inside_vault": "已经在这个库里了，要移动请在文件树里拖",
       "not_utf8": "不是 UTF-8 文本",
       "failed": "读写失败"
     }
@@ -405,24 +374,19 @@
   },
   "list": {
     "loadMore": "加载更多",
-    "loading": "正在加载…",
     "loadFailed": "这一页没能加载出来。",
     "retry": "重试",
     "rebuildIndex": "重建索引"
   },
   "tags": {
-    "title": "标签",
     "filterPlaceholder": "过滤标签…",
     "empty": "还没有标签",
-    "emptyHint": "在笔记正文写 #标签 或在 frontmatter 的 tags 字段添加标签，这里会自动聚合。",
+    "emptyHint": "在正文写 #标签，或在属性的 tags 里添加。",
     "noMatch": "没有匹配的标签",
     "emptyNotes": "该标签下暂无笔记",
     "loadError": "标签未能加载",
     "notesLoadError": "相关笔记未能加载",
-    "loadingNotes": "正在加载相关笔记…",
-    "resultHint": "按最近修改排列；父标签同时包含子标签。",
-    "resultHintAi": "按最近修改排列 · 此标签分支完全由 AI 标注",
-    "truncated": "共 {{total}} 篇，当前显示最近修改的 {{shown}} 篇；可用“在搜索中查找”继续缩小范围。",
+    "truncated": "共 {{total}} 篇，只显示最近的 {{shown}} 篇；点「在搜索中查找」缩小范围。",
     "expand": "展开子标签",
     "collapse": "收起子标签",
     "filterByTag": "只看此标签",
@@ -432,46 +396,39 @@
     "collapseChildren": "折叠全部子级",
     "aiOnly": "由 AI 标注",
     "aiBadge": "AI",
-    "onlyUser": "只看用户标签",
-    "onlyUserHint": "隐藏 {{count}} 个完全由 AI 标注产生的标签",
     "mergeIntoNote": "汇总成一篇笔记…",
     "mergeIntoNoteHint": "生成后不会自动更新；原笔记不变。",
-    "createTopic": "合成主题页…",
+    "createTopic": "整理成主题页…",
     "openTopic": "打开主题页",
-    "livingPageHint": "活页：之后有相关的新内容，会先给你看，确认后才写入。",
+    "livingPageHint": "有相关的新内容会先给你看，确认后才写入。",
     "groupUser": "我的标签",
-    "groupUserEmpty": "还没有自己打过标签。在正文写 #标签，或在 frontmatter 的 tags 字段里加。",
+    "groupUserEmpty": "还没打过标签。在正文写 #标签 就有。",
     "groupAi": "AI 关系标签",
     "groupAiEmpty": "还没有生成关系标签。",
     "ignoreAiTag": "全库忽略这个 AI 标签",
     "ignoredAi": "已忽略的 AI 标签（{{count}}）",
     "ignoredAiNotes": "涉及 {{count}} 篇笔记",
     "restoreAiTag": "恢复",
-    "countHint": "这条标签及其子标签下的笔记篇数（同一篇只算一次）"
+    "countHint": "含子标签，同一篇只算一次"
   },
   "topics": {
-    "home": "知识库首页",
-    "homeHint": "最近的变化与下一步",
     "readError": "这一页没能打开",
-    "filterPlaceholder": "过滤主题页…",
+    "filterPlaceholder": "筛选主题",
     "noMatch": "没有匹配的主题页",
     "otherGroup": "其他主题",
     "loadError": "主题页目录未能加载",
     "emptyTitle": "还没有主题页",
-    "emptyHint": "某个标签下聚够 3 篇笔记时，这里会建议建一页主题页。",
-    "candidateLowerBound": "候选 ≥{{count}}",
-    "readyItems": "待确认 {{count}} 条",
-    "readyItemsHint": "已准备好的整理建议：打开这一页逐条确认后才会写入。",
-    "candidateExact": "候选 {{count}}",
-    "candidateHint": "共享标签且尚未被本页引用的来源；只表示可能相关的下限，检索可能找到更多，可添加条目需生成有效计划后才知道。",
+    "emptyHint": "同一个标签下有 3 篇笔记，就会建议建一页。",
     "rowMenu": "《{{title}}》的操作",
-    "recentGroup": "最近更新",
-    "updated": "整理于 {{time}}",
-    "updatedHint": "Lunarca 最近一次写入这一页的时间；你自己改正文不算。",
-    "related": "相关：",
-    "mapMenu": "知识地图文件",
-    "mapOpenExternal": "用默认应用打开地图文件",
-    "mapActionFailed": "没能打开知识地图文件，请稍后重试。"
+    "mapActionFailed": "没能打开知识地图，请稍后重试。",
+    "emptyUntagged": "{{count}} 篇笔记还没有标签，补上后才能归成主题。",
+    "hasNew": "有新内容",
+    "menuCheckup": "检查知识库",
+    "menuDistill": "整理来源…",
+    "menuRescan": "补齐标签…",
+    "menuOpenMap": "打开知识地图",
+    "menuRevealMap": "在系统文件管理器中显示地图",
+    "ask": "问问你的笔记"
   },
   "search": {
     "title": "搜索",
@@ -484,23 +441,23 @@
     "previewReplace": "预览替换",
     "applyReplaceAll": "替换全部（{{matches}} 处 · {{notes}} 篇）",
     "replaceThisNote": "只替换本篇",
-    "replacePreviewHint": "以下为替换预览，确认无误后再落盘；每篇替换前会自动留一份历史版本。",
+    "replacePreviewHint": "替换前会自动留一份版本。",
     "replaceDone": "已替换 {{matches}} 处，涉及 {{notes}} 篇笔记。",
-    "replaceNeedsSingleTerm": "替换需要恰好一个检索词；过滤器（tag:/path:/file:/type:）可照常限定范围。",
+    "replaceNeedsSingleTerm": "替换只能有一个检索词，可加过滤器（tag:/path:/file:/type:）。",
     "summary": "{{matches}} 处命中 · {{notes}} 篇笔记",
     "summaryNotesOnly": "{{notes}} 篇笔记符合筛选",
     "moreMatches": "更多命中未展开",
     "materialGroup": "来源（录音 / 转写 / 对话）",
     "draftGroup": "待整理",
-    "truncated": "结果较多已截断，请补充检索词或用过滤器缩小范围。",
-    "emptyIdle": "输入关键词检索全部笔记正文；命中会按笔记分组列出，点一条即在右侧打开并跳到那一行。",
+    "truncated": "结果太多，请补充检索词或用过滤器缩小范围。",
+    "emptyIdle": "输入关键词，在全部笔记正文里找。",
     "emptyNoResult": "换个关键词，或去掉一个过滤条件再试。",
     "expandNote": "展开命中",
     "collapseNote": "收起命中",
     "expandAll": "全部展开",
     "collapseAll": "全部收起",
     "syntaxTitle": "搜索语法",
-    "syntaxLimits": "多个条件之间是「并且」。不支持 OR 与正则；未识别的 xxx: 会按普通词检索。搜索与替换只作用于正文，frontmatter 与时间码不参与。",
+    "syntaxLimits": "多个条件是「并且」，不支持 OR 与正则。只搜索和替换正文，不含属性与时间码。",
     "syntax": {
       "term": "正文包含全部这些词",
       "phrase": "作为一个短语整体匹配",
@@ -525,30 +482,20 @@
     "emptyNoResultTitle": "没有匹配的笔记",
     "clearQuery": "清空检索条件"
   },
-  "canvas": {
-    "noSelection": {
-      "notes": "未选择笔记",
-      "drafts": "未选择速记"
-    }
-  },
   "panel": {
     "linkMissing": "未创建",
-    "title": "上下文",
-    "tabsLabel": "笔记上下文",
-    "vaultStatus": "Vault 状态",
-    "selected": "当前选择",
+    "title": "信息面板",
+    "tabsLabel": "信息面板页签",
     "noSelection": "未选择笔记",
     "backlinks": "反向链接",
     "outgoing": "外链",
     "version": "版本历史",
     "empty": "无",
     "outline": "大纲",
+    "links": "链接",
     "outlineEmpty": "本篇暂无标题",
-    "openGraph": "在知识网络中查看",
-    "related": "相关",
+    "openGraph": "在图谱中查看",
     "noteTags": "标签",
-    "noteTagsEmpty": "这一篇还没有标签",
-    "noteTagsEmptyHint": "在正文写 #标签，或在 frontmatter 的 tags 字段里添加。",
     "noteTagsOpen": "在标签页中查看「{{tag}}」",
     "noteTagsRemove": "从这篇笔记移除「{{tag}}」",
     "noteTagsRemoveElsewhere": "「{{tag}}」不在笔记开头的标签里：点这里看怎样移除",
@@ -558,7 +505,7 @@
     "noteTagsNotFound": "这篇笔记没有「{{tag}}」。",
     "noteTagsInlineOnly": "「{{tag}}」写在正文里（#{{tag}}），请在正文中删掉它。",
     "noteTagsAiOnly": "「{{tag}}」是 AI 关系标签，可以在「知识库 › 标签」里全库忽略。",
-    "noteTagsSkipped": "这篇笔记开头的标签写法无法安全修改（{{reason}}），请直接编辑文件开头。",
+    "noteTagsSkipped": "开头的标签写法无法安全修改（{{reason}}），请直接编辑文件。",
     "noteTagsFailed": "没能修改标签，请稍后重试。",
     "noteInfo": "信息",
     "noteInfoType": "类型",
@@ -570,17 +517,16 @@
     "noteInfoUnknown": "未记录",
     "noteInfoUnavailable": "读不到这一篇的信息",
     "noteInfoSource": "所在层",
-    "noteInfoSourceHint": "来源层：不入知识网络、不自动打标、搜索中折叠为一组。用「生成知识笔记」把它沉淀进知识库。"
+    "noteInfoSourceHint": "不进图谱、不打标签。用「生成知识笔记」整理进知识库。"
   },
   "status": {
     "indexing": "索引中（{{indexed}} / {{total}}）",
-    "ready": "就绪",
-    "loading": "同步中",
-    "error": "错误"
+    "error": "错误",
+    "cancelIndexing": "取消索引"
   },
   "processing": {
     "kindPhase": "{{kind}} · {{phase}}",
-    "title": "处理队列",
+    "title": "任务",
     "empty": "暂无处理任务",
     "active": "进行中",
     "unsuccessful": "未成功",
@@ -592,7 +538,7 @@
       "busy": "等电脑缓下来"
     },
     "useCloudNow": "现在用云端做",
-    "prepareLocalModel": "准备本地模型",
+    "prepareLocalModel": "准备本机模型",
     "done": "已完成",
     "modelFallback": "所选模型已卸载，按设置的模型转写",
     "open": "打开",
@@ -601,7 +547,7 @@
     "clearUnsuccessful": "清除未成功",
     "clearUnsuccessfulConfirm": {
       "title": "清除全部未成功的任务？",
-      "description": "失败与已取消的任务会从面板移除，之后无法重试；进行中与排队中的任务不受影响。"
+      "description": "失败与已取消的任务会移除，之后无法重试。"
     },
     "close": "关闭",
     "reorder": "调整顺序",
@@ -613,14 +559,14 @@
       "fetch": "链接导入",
       "import": "导入",
       "import_document": "导入文档",
-      "clip_web": "剪藏网页",
-      "retranscribe": "重新转写",
-      "translate": "二次翻译",
+      "clip_web": "导入网页",
+      "retranscribe": "转写",
+      "translate": "翻译",
       "diarize": "区分说话人",
       "distill": "整理成知识笔记",
       "merge": "汇总成一篇",
-      "topic": "合成主题页",
-      "ingest": "归入主题页",
+      "topic": "整理成主题页",
+      "ingest": "整理进主题页",
       "note_ai": "笔记 AI 操作",
       "topic_prepare": "准备整理建议",
       "topic_draft_prepare": "准备主题页初稿",
@@ -631,23 +577,24 @@
     "phase": {
       "fetching": "下载中",
       "decoding": "解码中",
+      "recognizing": "识别文字中",
       "converting": "转换中",
       "ingesting": "归档媒体",
-      "awaiting_server": "服务端排队中",
+      "awaiting_server": "云端排队中",
       "transcribing": "转写中",
-      "translating": "转译中",
-      "diarizing": "细分中",
+      "translating": "翻译中",
+      "diarizing": "区分说话人中",
       "distilling": "整理中",
       "rewriting": "整理稿",
-      "filing": "归入中",
-      "maintaining_knowledge": "维护知识关系中"
+      "filing": "写进主题页中",
+      "maintaining_knowledge": "更新知识关系中"
     },
     "cancel": "取消",
     "cancelled": "已取消",
     "retry": "重试",
     "retryCharged": "重新转写（会再次计费）",
     "executor": {
-      "local_runtime": "服务端",
+      "local_runtime": "云端",
       "third_party": "第三方",
       "unknown": "去向未知",
       "detail": "由 {{name}} 执行 · 模型 {{model}}"
@@ -659,135 +606,80 @@
       "soon": "排队第 {{position}} 位 · 预计不到 1 分钟",
       "tier": {
         "standard": "普通档：用户在等结果，优先派发",
-        "batch": "后台档：让位给正在等结果的任务，因此可能等更久"
+        "batch": "后台档：先让急的，可能等更久"
       }
     },
-    "more": "整理队列"
+    "more": "更多",
+    "view": {
+      "now": "进行中",
+      "history": "历史"
+    }
+  },
+  "dropped": {
+    "title": "拖进来 {{count}} 份文档",
+    "convertHint": "文字变成笔记，能搜索、能提问，原文件一起保存",
+    "copyHint": "原样放进去，不转换",
+    "remember": "以后都这样，不再问"
+  },
+  "folderImport": {
+    "entry": "文件夹…",
+    "fileEntry": "文件…",
+    "files": "导入 {{count}} 个文件",
+    "documentsInto": "文档 {{count}} 份进「{{dir}}」",
+    "mediaInto": "音视频 {{count}} 份进「{{dir}}」",
+    "comma": "，",
+    "split": "各归各位",
+    "newName": "新文件夹",
+    "noNew": "不建了",
+    "title": "导入「{{name}}」",
+    "documents": "文档 {{count}} 份",
+    "media": "音视频 {{count}} 份",
+    "into": "放进",
+    "skipped": "跳过 {{count}} 份",
+    "reason": "{{count}} 份：{{reason}}",
+    "start": "开始导入",
+    "another": "换一个文件夹",
+    "blocked": "不能导入这个文件夹",
+    "nothing": "没有能导入的文件",
+    "kind": "文件夹",
+    "progress": "{{done}} / {{total}} 份",
+    "stop": "停下",
+    "detail": "明细",
+    "imported": "导入 {{count}} 份",
+    "existing": "已在库里 {{count}} 份",
+    "cancelled": "取消 {{count}} 份",
+    "failed": "未成功 {{count}} 份",
+    "recent": "导入过的文件夹",
+    "webEntry": "网页链接…",
+    "web": "导入网页",
+    "webHint": "只请求这一个网页，不带登录信息。"
   },
   "statusbar": {
     "tabFocus": "Tab 移动焦点",
-    "tabFocusTitle": "Tab 键现在在编辑器里移动焦点而不是缩进。点按或按 ⌘⇧M 恢复缩进。",
+    "tabFocusTitle": "Tab 键现在移动焦点，不缩进。点按或按 ⌘⇧M 恢复。",
     "words": "{{count}} 字",
     "wordsSelected": "已选 {{selected}} / {{count}} 字",
     "wordsGoal": "{{count}} / {{goal}} 字",
     "wordsGoalReached": "{{count}} / {{goal}} 字 · 已达成",
-    "dirty": "未保存",
-    "saved": "已保存",
-    "draft": "尚未创建文件",
-    "compute": {
-      "managedService": "服务端托管",
-      "deviceReady": "文本 AI：本机模型 {{model}}",
-      "deviceModelMissing": "文本 AI：本机模型未配置或未安装",
-      "deviceRuntimeUnavailable": "文本 AI：本机运行时不可用",
-      "loading": "文本 AI：状态获取中",
-      "unavailable": "文本 AI：状态暂不可用"
-    },
-    "cpu": "CPU {{pct}}%",
-    "gpu": "GPU {{pct}}%",
-    "resourceLabel": "系统资源占用：CPU {{cpu}}%",
-    "resourceLabelGpu": "系统资源占用：CPU {{cpu}}% · GPU {{gpu}}%",
-    "trash": "回收站",
     "notifications": "通知 {{count}}",
-    "computeTitle": "文本 AI 此刻在哪运行；点击打开「AI 服务」设置",
     "recordingElapsed": "录音中 · {{time}}",
     "recordingPaused": "已暂停 · {{time}}",
     "recordingStopping": "正在停止 · {{time}}",
     "sync": {
-      "title": "云同步；点击打开账户页",
+      "title": "云同步；点击查看",
       "awaitingConfirmation": "同步：待确认删除 {{count}}",
       "awaitingConfirmationEmpty": "同步：待确认",
       "locked": "同步：取不到密钥",
       "readOnly": "同步：只读",
       "accountFrozen": "同步：上传已暂停",
-      "accountErasing": "同步：账户正在注销",
-      "offline": "同步：离线",
+      "accountErasing": "同步：账户正在删除",
       "error": "同步出错",
-      "paused": "同步已暂停",
-      "syncing": "同步中…",
       "conflicts": "同步：冲突 {{count}}",
-      "synced": "已同步",
       "unavailable": "同步：库不在",
-      "syncedMany": "已同步 {{count}} 个库",
-      "largePausedMetered": "大文件暂停中：按流量计费的网络",
-      "largePausedBattery": "大文件暂停中：电量低"
+      "drive": "同步：{{drive}} 也在同步"
     },
     "scriptDuration": "口播 {{duration}}",
     "scriptDurationApprox": "口播约 {{duration}}"
-  },
-  "dashboard": {
-    "continue": {
-      "title": "继续上一次工作",
-      "openHint": "打开 {{path}}",
-      "empty": "记下第一条之后，回到它的入口会出现在这里。",
-      "emptyStatus": "等待开始"
-    },
-    "metrics": {
-      "title": "这段时间的成果",
-      "totalJobs": "AI 处理",
-      "dictationTime": "语音成文",
-      "tokens": "文本处理量",
-      "savings": "估算为你节省",
-      "savingsSetPrice": "设置参考单价后显示",
-      "localComputeDesc": "基于本地算力免费运行",
-      "viewRecords": "逐条看用量"
-    },
-    "engine": {
-      "title": "AI 算力状态",
-      "asr": "语音转写",
-      "llm": "文本生成",
-      "server": "服务端",
-      "device": "本机",
-      "needsSetup": "需设置",
-      "noModel": "未检测到模型",
-      "managedService": "由服务端自动选择模型",
-      "statusUnavailable": "状态暂不可用",
-      "manage": "管理算力与模型"
-    },
-    "shortcuts": {
-      "title": "全局快捷操作",
-      "translate": "弹窗翻译",
-      "voice": "AI 语音输入",
-      "chat": "快捷 AI 对话",
-      "manage": "自定义快捷键",
-      "unbound": "未绑定"
-    },
-    "history": {
-      "title": "最近编辑",
-      "empty": "还没有笔记。从上面的「快速开始」记一条，它就会出现在这里。"
-    },
-    "actions": {
-      "title": "快速开始",
-      "description": "从这里开始一件新东西——完整的添加方式在侧栏的「添加内容」里，这一排是你挑出来最常用的几个。"
-    },
-    "pulse": {
-      "label": "系统状态",
-      "queueIdle": "处理队列空闲",
-      "queueBusy": "{{count}} 件处理中",
-      "compute": {
-        "loading": "正在确认 AI 算力路径",
-        "unavailable": "算力状态暂不可用，去设置",
-        "needs_setup": "本机模型需要设置",
-        "server": "AI 使用服务端算力",
-        "device": "AI 使用本机算力"
-      }
-    },
-    "showOnLaunch": "启动时显示概览（仅当有进行中的任务或未完成的设置）",
-    "knowledgePulse": {
-      "label": "知识库脉搏",
-      "pending": "有 {{count}} 篇录音 / 转写 / 对话还没整理成知识笔记",
-      "editedAside": "（另有 {{count}} 篇你编辑过，不会被自动覆盖）",
-      "settled": "录音 / 转写 / 对话都已沉淀为知识笔记（{{count}} 篇）",
-      "empty": "还没有来源内容——录音、导入媒体或来一次 AI 对话，都会在这里等你沉淀。",
-      "viewMaterial": "查看来源",
-      "distill": "整理成知识笔记…",
-      "topic": "有 {{count}} 篇知识笔记都在讲「{{tag}}」",
-      "topicMore": "另有 {{count}} 个主题也可以合成",
-      "topicPeek": "看看是哪几篇",
-      "topicCreate": "合成主题页",
-      "topicDraftReady": "初稿已备好 · {{count}} 条",
-      "topicReview": "查看初稿",
-      "topicIgnore": "不用了，这个主题不合成"
-    }
   },
   "tabsbar": {
     "emptyTab": "新标签页",
@@ -818,7 +710,7 @@
     "swipe": "灵感"
   },
   "graph": {
-    "title": "知识网络",
+    "title": "图谱",
     "stats": "{{nodes}} 节点 · {{edges}} 连接",
     "searchPlaceholder": "搜索笔记或标签…",
     "searchTopics": "搜索主题…",
@@ -829,7 +721,7 @@
     "showOrphans": "孤立",
     "relayout": "重新布局",
     "focusLabel": "局部聚焦",
-    "depth": "{{depth}} 跳",
+    "depth": "{{depth}} 层",
     "exitFocus": "退出聚焦",
     "lost": {
       "title": "画布里暂时看不到节点",
@@ -839,17 +731,17 @@
     },
     "noMatch": "没有匹配的节点",
     "resetFilters": "清空搜索与过滤器",
-    "empty": "库内还没有可显示的关系——写下第一条链接或标签吧",
-    "hint": "拖拽移动节点 · 滚轮缩放 · 点击打开笔记 · ⌘点击聚焦邻域",
+    "empty": "还没有可显示的关系，写下第一条链接或标签吧",
+    "hint": "拖拽移动节点 · 滚轮缩放 · 点击打开笔记 · ⌘点击聚焦",
     "relationSummary": "链接与标签关系，不表示支持或因果",
     "topicRelationSummary": "共同来源关系，不表示支持或因果",
-    "legend": "实线：链接引用　虚线：标签（只表示链接或共享标签，不表示支持或因果）",
+    "legend": "实线：链接引用　虚线：标签（不表示支持或因果）",
     "mode": "网络",
     "modeTopics": "主题",
     "modeNotes": "笔记",
     "topicHint": "单击预览 · 双击打开 · 拖拽移动节点 · 滚轮缩放",
-    "topicLegend": "连线：两页引用了同一篇来源；越粗表示两页独有的共同来源越多，几乎每页都引用的笔记只算一点（不表示支持或因果）",
-    "topicEmpty": "还没有主题页——在「知识库 › 主题页」里建好第一页后，主题会出现在这里",
+    "topicLegend": "连线：两页引用了同一篇来源；越粗，独有的共同来源越多（不表示支持或因果）",
+    "topicEmpty": "还没有主题页，先在「知识库 › 主题页」建一页",
     "openTopic": "打开主题页",
     "previewTopic": "预览",
     "list": {
@@ -861,8 +753,8 @@
       "open": "打开笔记",
       "openTag": "打开标签",
       "openTopic": "打开主题页",
-      "canvasFailed": "画布无法绘制，已改用列表呈现同一批节点与关系。",
-      "renderFailed": "画布显示出错，已改用列表呈现同一批节点与关系。",
+      "canvasFailed": "画布无法绘制，已改用列表。",
+      "renderFailed": "画布显示出错，已改用列表。",
       "retry": "重试画布",
       "kind": {
         "links_to": "链接到",
@@ -872,62 +764,20 @@
         "shares_source": "共享来源"
       }
     },
-    "canvasSummary": "知识网络：{{nodes}} 个节点，{{edges}} 条连接。可用 Tab 键逐个浏览节点。",
+    "canvasSummary": "图谱：{{nodes}} 个节点，{{edges}} 条连接。按 Tab 键逐个浏览。",
     "accessibleNoteNode": "打开笔记「{{label}}」，{{count}} 个连接",
     "accessibleTopicNode": "主题「{{label}}」，{{count}} 个相关主题；聚焦即预览，回车打开",
     "accessibleTagNode": "按标签「{{label}}」筛选，{{count}} 个连接",
     "accessibleGhostNode": "聚焦未创建笔记「{{label}}」，{{count}} 个连接",
-    "focusDepth": "聚焦此节点（{{depth}} 跳）",
+    "focusDepth": "聚焦此节点（{{depth}} 层）",
     "createNote": "创建这篇笔记",
     "clearSearch": "清空搜索",
     "refresh": "刷新",
     "aiTags": "AI 关系标签",
-    "aiTagsDesc": "由本地模型为笔记提炼主题标签，共享标签即图谱连线。",
-    "nextAction": {
-      "loadError": "下一步建议没能取到。",
-      "title": "让知识库继续变好",
-      "empty": "暂时不用整理。",
-      "topicTitle": "把相近笔记汇成主题页",
-      "topicDesc": "发现 {{count}} 篇共享主题的笔记。",
-      "mapMissingTitle": "建立知识地图",
-      "mapMissingDesc": "已有 {{count}} 页主题内容，可以生成一页总览来快速找到它们。",
-      "mapConflictTitle": "选择保留的知识地图",
-      "mapConflictDesc": "检测到 {{count}} 篇知识地图；Lunarca 会暂停自动更新，直到你选择一篇。",
-      "mapReviewTitle": "知识地图有更新建议",
-      "mapReviewDesc": "{{count}} 篇主题页已经变化；先查看差异，再决定是否更新你的地图。",
-      "mapDiff": "知识地图更新差异",
-      "reviewMap": "查看差异",
-      "applyMapReview": "应用更新并交还 Lunarca 维护",
-      "cancelMapReview": "暂不更新",
-      "runningTitle": "正在维护知识库",
-      "runningTags": "正在补齐关系标签，完成后会重新判断下一步。",
-      "runningCheckup": "正在执行知识体检，完成后会重新判断下一步。",
-      "runningDistill": "正在整理知识笔记，完成后会重新判断下一步。",
-      "createMap": "建立知识地图",
-      "chooseMap": "选择保留哪一篇",
-      "keepMap": "保留这篇作为知识地图",
-      "checkupTitle": "先处理知识体检发现",
-      "checkupDesc": "有 {{count}} 项完整性发现值得先看。",
-      "tagLanguageTitle": "让标签回到同一种语言",
-      "tagLanguageDesc": "{{count}} 篇笔记的标签语言不一致，相同概念被拆成了两个标签。",
-      "tagLanguageCta": "重新生成这些标签",
-      "tagLanguageSample": "受影响的标签",
-      "tagsTitle": "补齐关系标签",
-      "tagsDesc": "有 {{count}} 篇笔记尚未获得关系标签。",
-      "distillTitle": "整理待处理的来源",
-      "distillDesc": "有 {{count}} 篇录音 / 转写 / 对话可以转成知识笔记。",
-      "resolveReadiness": "完成本地 AI 准备",
-      "moreMaintenance": "更多维护",
-      "hideMaintenance": "收起维护",
-      "maintenanceTitle": "更多维护",
-      "maintenanceDesc": "这些事平时不用管；需要时在这儿手动跑一次。",
-      "maintenanceConnect": "让更多笔记建立关系",
-      "maintenanceTidy": "整理现有来源",
-      "maintenanceCheck": "检查知识库"
-    },
-    "rescan": "全库补齐关系标签…",
+    "aiTagsDesc": "有相同标签的笔记会连起来。",
+    "rescan": "补齐标签…",
     "rescanTitle": "全库补齐 AI 关系标签",
-    "rescanDesc": "逐篇提炼主题标签，为笔记补齐图谱连线。",
+    "rescanDesc": "逐篇补上主题标签，让图谱连得起来。",
     "rescanPreflight": "正在盘点笔记…",
     "rescanAlreadyRunning": "已有一次重扫在进行中，可在侧栏查看进度。",
     "rescanStale": "待补齐（从未生成或正文已变化）",
@@ -946,7 +796,7 @@
     "scopeRescan": "为此文件夹生成标签…",
     "rescanExcludedType": "来源层笔记（不打标）",
     "rescanExcludedFolder": "在你停用的文件夹里",
-    "rescanExclusionsHint": "这些文件夹被你停用了 AI 关系标签，里面的笔记不会打标——没有标签，主题页建议就不会出现。",
+    "rescanExclusionsHint": "这些文件夹停用了 AI 标签，里面的笔记不会有主题页建议。",
     "rescanExclusionRemove": "恢复打标",
     "rescanScopeAll": "范围：整个库",
     "rescanScopeFolder": "范围：{{folder}}",
@@ -954,10 +804,10 @@
     "rescanScopeAllValue": "整个库",
     "rescanExecution": "执行位置",
     "rescanExecutionAt": {
-      "strict_local": "这台设备（严格本地）",
-      "on_device": "这台设备",
+      "strict_local": "本机（严格本地）",
+      "on_device": "本机",
       "official_cloud": "Lunarca 云",
-      "organization": "组织服务端"
+      "organization": "组织服务器"
     },
     "rescanWrites": "写入",
     "rescanWritesValue": "仅 AI 关系标签；你写的标签和正文不变",
@@ -972,15 +822,14 @@
   },
   "folder": {
     "ungrouped": "未分组",
-    "namePlaceholder": "文件夹名称",
-    "deleteConfirm": "删除文件夹「{{path}}」及其中的全部内容？"
+    "namePlaceholder": "文件夹名称"
   },
   "distill": {
     "phaseProgress": "{{phase}} {{progress}}",
     "templatePath": "{{template}} · {{path}}",
     "generate": "生成知识笔记",
     "generateSelected": "为选中的 {{count}} 篇生成知识笔记",
-    "generateHint": "让本地 AI 把它整理成一篇可入知识库的笔记",
+    "generateHint": "让 AI 把它整理成一篇知识笔记",
     "running": "正在整理…",
     "open": "打开知识笔记",
     "stale": "源已更新，重新整理",
@@ -990,14 +839,13 @@
       "absolute": "内容不完整 · 已到部署上限"
     },
     "outputTruncatedHint": {
-      "caller": "上次整理在生成中途撞上了 Lunarca 自己的单次输出上限。这道上限由版本固定、切分方式也固定，同一篇重跑一遍会停在同一处——把这一篇拆成几篇短一些的分别整理，才拿得到完整的一篇。",
-      "upstream": "上次整理在生成中途撞上了所用模型的输出上限。再整理一次可能落到别的模型上、把话说完；如果又停在半路，就把这一篇拆短一些。重新整理会覆盖现在这一篇。",
-      "absolute": "上次整理在生成中途撞上了服务端的部署级输出上限。再整理一次有机会写完；如果又停在半路，请把这一篇拆短一些，或联系管理这台服务端的人。重新整理会覆盖现在这一篇。"
+      "caller": "这篇太长，整理到一半就停了，重试也会停在同一处。请拆成几篇分别整理。",
+      "upstream": "这篇太长，模型整理到一半就停了。可以再试，或拆短一些；重新整理会覆盖现在这一篇。",
+      "absolute": "这篇太长，服务器整理到一半就停了。可以再试、拆短一些，或联系管理员；重新整理会覆盖现在这一篇。"
     },
     "failed": "整理失败",
-    "done": "已生成知识笔记",
     "batchTitle": "整理成知识笔记",
-    "batchDesc": "逐篇把录音 / 转写 / 对话交给本地 AI 整理成知识笔记；可随时取消，已整理的会保留。",
+    "batchDesc": "逐篇整理成知识笔记；可随时取消，已整理的会保留。",
     "batchScopeAll": "范围：整个笔记库",
     "batchScopeFolder": "范围：{{folder}}",
     "batchPreflight": "正在盘点…",
@@ -1005,19 +853,17 @@
     "batchFresh": "篇已是最新（跳过）",
     "batchEdited": "篇你已编辑过（不会覆盖）",
     "batchEmpty": "篇没有正文（跳过）",
-    "batchCost": "整理走本地 AI，长录音会花几分钟；期间可继续使用其他功能。",
-    "batchNothing": "这个范围内没有需要整理的录音 / 转写 / 对话。",
+    "batchCost": "长录音会花几分钟，期间可以做别的。",
+    "batchNothing": "这个范围里没有要整理的。",
     "batchCancel": "取消",
     "batchStart": "开始整理（{{count}} 篇）",
     "batchFolderAction": "把此文件夹整理成知识笔记…",
-    "promote": "升级为笔记",
-    "promoted": "已升级为笔记",
     "review": "查看差异",
-    "reviewHint": "重新整理会覆盖你写过的内容——先看差异再决定",
+    "reviewHint": "重新整理会覆盖你写过的内容，请先看差异",
     "previewTitle": "重新整理：先看差异",
-    "previewDesc": "下面是「重新整理」会对这篇知识笔记做的改动。确认后才写入，写入前照例留一份版本。",
-    "previewRunning": "正在重新整理…（走本地 AI，长录音可能要几分钟）",
-    "previewDegraded": "差异区较大，已按整段替换呈现（对比粒度变粗）。",
+    "previewDesc": "确认后才写入，写入前会留一份版本。",
+    "previewRunning": "正在重新整理…（长录音可能要几分钟）",
+    "previewDegraded": "差异较大，按整段显示。",
     "previewIdentical": "重新整理的结果与当前内容一致，无需应用。",
     "previewCounts": "新增 {{added}} 行 · 删除 {{removed}} 行",
     "previewDiscard": "放弃",
@@ -1045,23 +891,22 @@
       "written_notes": "这是你自己写下的内容"
     },
     "fullText": "附整理稿",
-    "fullTextDesc": "在末尾附一份去时间码、去口头语的可读全文，供回头查阅细节。",
+    "fullTextDesc": "在末尾附上去掉时间码和口头语的全文。",
     "fullTextCost": "整理稿要把内容重写一遍，耗时会成倍增加。",
     "optionsCancel": "取消",
     "optionsStart": "开始整理",
     "queued": "排队中",
     "batchRejected": "另有 {{count}} 篇没能加入",
-    "batchRejectedToggle": "看看是哪几篇",
     "phase": {
       "distilling": "整理中",
       "rewriting": "整理稿"
     },
-    "batchQueueBusy": "队列里还有整理任务，新加入的会排在后面依次进行。",
+    "batchQueueBusy": "还有整理任务在排队，新加入的排在后面。",
     "manageTemplates": "管理模板…",
-    "manageTemplatesDesc": "自定义模板决定整理出的笔记有哪些小节。区块顺序即产出顺序，指导语用来告诉 AI 这一节该写什么。",
+    "manageTemplatesDesc": "模板决定笔记有哪些小节；指导语告诉 AI 每节写什么。",
     "customTemplate": "自定义模板",
     "newTemplate": "新建模板",
-    "noCustomTemplates": "还没有自定义模板。新建一个，把你常用的结构固定下来。",
+    "noCustomTemplates": "还没有自定义模板。",
     "templateName": "模板名称",
     "templateNamePlaceholder": "例如：读书笔记",
     "templateSections": "小节",
@@ -1069,7 +914,7 @@
     "sectionGuidancePlaceholder": "这一节该写什么（可留空）",
     "addSection": "添加小节",
     "sectionCount": "{{count}} 个小节",
-    "fullTextDefaultDesc": "选中这个模板时，「附整理稿」默认是勾上的；每次生成前仍可临时改。",
+    "fullTextDefaultDesc": "选中这个模板时默认勾上「附整理稿」。",
     "templateError": {
       "empty_name": "请填写模板名称。",
       "name_too_long": "模板名称太长了。",
@@ -1078,27 +923,29 @@
       "empty_heading": "有小节没有填标题。",
       "heading_too_long": "小节标题太长了。",
       "guidance_too_long": "指导语太长了。",
-      "duplicate_heading": "有两个小节标题重复了——AI 会不知道该往哪一节写。"
+      "duplicate_heading": "有两个小节标题重复了。"
     },
     "fullTextDefault": "默认附整理稿",
     "batchTemplate": "整理成什么结构",
-    "batchTemplateAuto": "自动（按各篇内容适配）"
+    "batchTemplateAuto": "自动（按各篇内容适配）",
+    "openMinutes": "打开会议纪要",
+    "generateMinutes": "生成会议纪要",
+    "generateMinutesHint": "让 AI 把它整理成会议纪要"
   },
   "draft": {
-    "settle": "转为正式笔记",
-    "settled": "已转为正式笔记",
-    "badgeHint": "待整理：还没定稿的内容。它暂不进入图谱、不会被自动打标，库内问答也优先用正式笔记。点击可转为正式笔记。",
-    "title": "待整理",
+    "settle": "转为笔记",
+    "settled": "已转为笔记",
+    "badgeHint": "还没定稿：不进图谱、不打标签，问笔记时排在后面。点击转为笔记。",
     "capturePlaceholder": "随手记点什么…",
-    "captureLabel": "快速捕获",
-    "captureOpen": "快速捕获",
-    "captureCollapse": "收起快速捕获",
+    "captureLabel": "文字速记",
+    "captureOpen": "文字速记",
+    "captureCollapse": "收起文字速记",
     "captureSubmit": "存下这条速记",
-    "captureHint": "回车存下 · ⌘/Ctrl+回车 存下并展开 · Shift+回车 换行",
+    "captureHint": "回车存下 · {{open}} 存下并打开 · {{newline}} 换行",
     "captureHintShort": "回车即存",
     "emptyTitle": "还没有速记",
     "listLabel": "速记列表",
-    "emptyBody": "说一句或写一句，稍后再转为正式笔记。",
+    "emptyBody": "说一句或写一句，稍后再转为笔记。",
     "emptyShortcutText": "{{shortcut}} 在任意应用里写一条",
     "emptyShortcutVoice": "{{shortcut}} 说一条",
     "filterLabel": "筛选速记",
@@ -1115,7 +962,7 @@
     "actionsLabel": "这条速记的操作",
     "undone": "已撤销，这条回到「速记」",
     "openInNotes": "在编辑器中打开",
-    "settledNotice": "已转为正式笔记",
+    "settledNotice": "已转为笔记",
     "undo": "撤销",
     "markAsDraft": "标记为待整理",
     "markedAsDraft": "已标记为待整理",
@@ -1134,8 +981,7 @@
     "pin": "钉到桌面",
     "unpin": "取消钉住",
     "resize": "拖动以调整大小",
-    "loading": "载入中…",
-    "saveConflict": "这篇速记已在别处修改，便签里这段还没存进去。可以把它另存为一条新速记，或改用别处的版本。",
+    "saveConflict": "这篇速记已在别处修改，这段还没存进去。可以另存一条，或改用别处的版本。",
     "saveAsNew": "另存为新速记",
     "useDiskVersion": "改用别处的版本",
     "loadFailed": "没能载入这条速记。",
@@ -1157,36 +1003,36 @@
   "vault": {
     "manage": "管理库…",
     "manageTitle": "管理库",
-    "manageDesc": "这台设备上已知的笔记库。每个库自成一体，有自己的来源层、知识区与索引。",
+    "manageDesc": "这台电脑上的笔记库，各自独立。",
     "current": "当前",
     "missing": "路径已不存在",
     "open": "打开",
     "forget": "移除",
-    "forgetHint": "「移除」只从这份列表移除记录，不会删除磁盘上的任何文件。",
+    "forgetHint": "「移除」只从列表去掉，不会删除磁盘上的文件。",
     "forgetSyncTitle": "移除「{{name}}」？",
-    "forgetSyncing": "这个库正在同步，移除后这台设备将停止同步它；云端副本保留。磁盘上的文件不会被删除。",
-    "forgetLinked": "这个库在这台设备上连着账户 {{account}}（{{server}}）的云同步，移除时这份连接一并解除；云端副本保留。磁盘上的文件不会被删除。",
+    "forgetSyncing": "这台电脑会停止同步这个库；云端副本保留，磁盘上的文件不会删除。",
+    "forgetLinked": "会解除它与 {{account}}（{{server}}）的云同步；云端副本保留，磁盘上的文件不会删除。",
     "forgetConfirm": "移除",
     "rename": "重命名（只改这里的显示名，不动文件夹名）",
     "create": "新建库…",
     "openFolder": "打开文件夹为库…",
-    "oneDrivePickTitle": "新建库：「文档」由 OneDrive 同步，建议放在 {{path}}",
-    "oneDriveConfirmTitle": "这个位置在 OneDrive 里",
-    "oneDriveConfirmBody": "OneDrive 和 Lunarca 同步可能同时改这个库里的文件，生出冲突副本。建议放在 OneDrive 之外。",
-    "oneDriveConfirmUse": "仍然使用",
+    "drivePickTitle": "新建库：文档文件夹由 {{drive}} 同步，建议放在 {{path}}",
+    "driveConfirmTitle": "这个位置在 {{drive}} 里",
+    "driveConfirmBody": "{{drive}} 和 Lunarca 同时改文件会生出冲突副本，建议放在 {{drive}} 之外。",
+    "driveConfirmUse": "仍然使用",
     "switching": "正在切换到 {{name}}…",
     "switchTitle": "切换笔记库",
     "switchTarget": "目标：{{name}}",
-    "blockedRecording": "录音进行中，请先停止录音再切换笔记库——录音正在写入当前库。",
-    "confirmTasks": "有 {{count}} 件处理中的任务将被暂停；回到本库后会自动继续。",
+    "blockedRecording": "正在录音，请先停止再切换笔记库。",
+    "confirmTasks": "有 {{count}} 件任务会暂停，回到本库后自动继续。",
     "confirmMissing": "该库的路径已不存在，无法打开。",
     "switchAnyway": "继续切换",
     "cancel": "取消",
     "gotIt": "知道了",
     "openWindow": "在新窗口打开",
-    "windowHint": "副库窗口：可浏览、编辑、新建与重命名；移动、删除与 AI 功能请切换到该库进行。",
+    "windowHint": "这是另一个笔记库，可以浏览和编辑；移动、删除与 AI 功能要先切换到它。",
     "windowRefresh": "刷新文件树",
-    "windowGone": "此副库窗口已失效，请从「管理库」重新打开。",
+    "windowGone": "这个窗口已失效，请从「管理库」重新打开。",
     "windowGraph": "图谱",
     "windowNotes": "笔记",
     "windowNewNote": "新建笔记",
@@ -1195,63 +1041,61 @@
     "missingEntry": "{{name}} · 已失效",
     "sectionDevice": "本机库",
     "sectionAccount": "{{account}} 的库",
-    "sectionCloud": "云端库（不在这台设备上）",
-    "cloudDownloadHint": "选一个空文件夹，把这个云端库下载到本机并打开它",
+    "sectionCloud": "云端库（不在这台电脑上）",
+    "cloudDownloadHint": "选一个空文件夹，把这个云端库下载下来并打开",
     "noneOpen": "未打开库"
   },
   "related": {
     "mentions": "提到但没链接",
     "notes": "相关笔记",
     "link": "建立链接",
-    "empty": "暂无相关发现",
-    "readonly": "来源层笔记只读：链接请在整理出的知识笔记里建立，以免改动原始记录。"
+    "readonly": "录音和对话这类来源不能加链接，请在知识笔记里加。"
   },
   "topic": {
-    "ai": "主题页 · Lunarca 维护",
+    "ai": "主题页 · Lunarca 整理",
     "user": "主题页 · 已被修改",
-    "mapAi": "知识地图 · Lunarca 维护",
+    "mapAi": "知识地图 · Lunarca 整理",
     "mapUser": "知识地图 · 已被修改",
-    "mapAiHint": "这是主题页的可读导航；Lunarca 会在主题页变化后自动刷新。",
-    "mapUserHint": "这张知识地图被改动过，自动刷新已暂停。点开处理：保留会另存为你的笔记，舍弃会恢复自动刷新。",
+    "mapAiHint": "主题页变化后，Lunarca 会自动刷新。",
+    "mapUserHint": "知识地图被改动过，已停止自动刷新。保留会另存为你的笔记，舍弃则恢复自动刷新。",
     "mapMenu": "知识地图操作",
-    "aiHint": "由 Lunarca 维护：有新内容时先给你看，确认后才写入。想改内容就改来源，或把它转为你的笔记。",
-    "userHint": "这一页被改动过（多半来自外部编辑器），自动维护已暂停。点开处理：保留会另存为你的笔记，舍弃会恢复自动维护。",
-    "draftDone": "已合成主题页《{{title}}》",
-    "open": "打开",
+    "aiHint": "由 Lunarca 整理，新内容确认后才写入。想改就改来源，或转为你的笔记。",
+    "userHint": "这一页被改动过，已停止自动整理。保留会另存为你的笔记，舍弃则恢复自动整理。",
+    "draftDone": "已整理成主题页《{{title}}》",
     "dismiss": "关闭",
     "menu": "主题页操作",
-    "checkupThisPage": "针对本页体检",
-    "reviewTeach": "这一页被改动过（多半来自外部编辑器）。保留改动会把它存成你的笔记；舍弃则恢复自动维护。",
+    "checkupThisPage": "检查这一页",
+    "reviewTeach": "保留会把改动存成你的笔记，舍弃则恢复自动整理。",
     "forkNote": "转为我的笔记",
     "reviewKeep": "保留我的改动（另存为笔记）",
-    "reviewDiscard": "舍弃改动（恢复系统维护）…",
-    "reviewDiscardConfirm": "舍弃后本页恢复由 Lunarca 维护；被舍弃的内容仍可在版本历史找回。",
+    "reviewDiscard": "舍弃改动（恢复自动整理）…",
+    "reviewDiscardConfirm": "舍弃后恢复自动整理，内容可从版本历史找回。",
     "reviewDiscardYes": "舍弃改动",
     "reviewDiscardNo": "先不",
-    "reviewDiscardDone": "已恢复由 Lunarca 维护。",
+    "reviewDiscardDone": "已恢复由 Lunarca 整理。",
     "reviewKeepDone": "已存为你的笔记《{{title}}》。"
   },
   "topicEvidence": {
-    "readyHint": "可以检查共享标签、尚未引用的笔记里有没有能补进本页的内容。",
+    "readyHint": "看看同标签的笔记里有没有能补进本页的内容。",
     "check": "检查可添加内容",
-    "legacyHint": "这一页是旧格式，正文没有逐条出处，暂不能自动补充内容。",
+    "legacyHint": "这一页是旧格式，没有逐条出处，不能自动补充。",
     "upgrade": "升级为证据格式…",
     "preparing": "正在整理可添加的内容，可能需要几分钟…",
-    "backgroundPreparing": "后台正在为这一页准备可添加的内容，好了会显示在这里。",
+    "backgroundPreparing": "后台正在准备可添加的内容。",
     "close": "关闭",
-    "queued": "已加入处理队列，写入完成后会通知你。",
+    "queued": "已加入任务，写入完成后会通知你。",
     "ignored": "已忽略这份建议；同一批来源不会再次推荐。",
     "applied": "已写入本页。",
     "undoApply": "撤销这次写入",
     "undone": "已恢复到写入前的版本。",
-    "undoChanged": "这一页在写入之后又被改过，撤销会覆盖之后的改动，所以没有撤销。可以在版本历史里挑一版恢复。",
-    "undoUnavailable": "找不到写入前的那一版，没有撤销。可以在版本历史里挑一版恢复。",
-    "applyFailed": "上次应用没有完成，本页没有被改动；确认无误后可以再次应用。",
-    "discarded": "已丢弃这份失效的计划。之后有新内容时，仍可再次检查。",
+    "undoChanged": "写入后又改过，撤销会覆盖后来的改动，没有撤销。可从版本历史恢复。",
+    "undoUnavailable": "找不到写入前的那一版，没有撤销。可从版本历史恢复。",
+    "applyFailed": "上次没有写完，本页没有改动，可以再试一次。",
+    "discarded": "已丢弃。之后有新内容时可再次检查。",
     "rejectedByUser": "已否决这份建议；同一批来源不会再次推荐。",
     "failed": "没能完成这一步，可稍后重试。",
     "planTitle": "可添加到本页的内容",
-    "planSummary": "找到 {{count}} 条可写入的内容。确认后只写入这几条（新增或替换），页面其余内容一字不动。",
+    "planSummary": "找到 {{count}} 条。确认后只写入这几条，其余内容不变。",
     "partial": "只覆盖了部分来源：{{count}} 篇未纳入本次整理。",
     "duplicatesSkipped": "另有 {{count}} 条与本页已有内容重复，已略过。",
     "untouched": "点击出处核对原文。",
@@ -1262,15 +1106,15 @@
     "noEvidence": "相关笔记里没有可作为出处的正式内容。",
     "noOp": "没有可添加的新内容。",
     "noOpDuplicates": "没有新内容：{{count}} 条与本页已有内容重复。",
-    "noOpPartial": "这一批里没有可添加的新内容。还有内容没读到，再检查一次会接着看。",
-    "noOpClipped": "没有可添加的新内容，但有的段落太长，只读到了开头。",
+    "noOpPartial": "这一批里没有新内容。还有没读到的，可以再检查一次。",
+    "noOpClipped": "没有新内容，但有的段落太长，只读到了开头。",
     "replacedText": "原文：{{text}}",
     "relatedText": "原说法：{{text}}",
-    "upgradeImpact": "升级后本页范围为「{{scope}}」。正文一字不改；现有 {{count}} 行没有逐条出处，保持原样、不猜补来源，之后新增的内容才带出处。",
-    "upgradeUserEdited": "这一页被人工改过：升级只换格式，之后仍需你先处理改动，不会自动补充内容。",
+    "upgradeImpact": "升级后范围为「{{scope}}」，正文不变。现有 {{count}} 行没有逐条出处，保持原样。",
+    "upgradeUserEdited": "这一页被人工改过：升级只换格式，改动仍要你先处理。",
     "upgradeConfirm": "确认升级",
-    "upgraded": "已升级为证据格式，可以开始检查可添加内容。",
-    "upgradedReview": "已升级为证据格式；这一页被人工改过，自动补充仍暂停。",
+    "upgraded": "已升级，可以检查可添加的内容了。",
+    "upgradedReview": "已升级；这一页被人工改过，自动补充仍暂停。",
     "upgradeUndo": "撤销升级",
     "upgradeRestored": "已恢复为升级前的原文件。",
     "action": {
@@ -1283,11 +1127,11 @@
     "rejection": {
       "invalid_plan": "这份计划不完整或已失效，请重新检查。",
       "incomplete_output": "模型输出不完整，未生成可应用的内容。",
-      "budget_exceeded": "内容超出一次整理的上限，请缩小范围后重试。",
+      "budget_exceeded": "内容太多，请缩小范围后重试。",
       "wrong_vault": "这份计划属于另一个笔记库。",
       "scope_changed": "本页范围已变化，请重新检查。",
       "target_changed": "本页在此期间被修改过，请重新检查。",
-      "target_not_ready": "本页当前不接受自动补充，请先处理页头提示。",
+      "target_not_ready": "本页暂不接受自动补充，请先处理页头提示。",
       "source_changed": "有来源笔记在此期间被修改过，请重新检查。",
       "source_missing": "有来源笔记已不存在，请重新检查。",
       "target_missing": "本页已不存在。",
@@ -1300,62 +1144,44 @@
       "commit_lock_unavailable": "另一个写入正在进行，请稍后重试。",
       "plan_store_unavailable": "无法读取保存的计划，请重新检查。",
       "plan_missing": "这份计划已处理或已失效，请重新检查。",
-      "intent_store_unavailable": "无法写入处理队列，本页未改动；请稍后重试。",
+      "intent_store_unavailable": "任务没能保存，本页未改动；请稍后重试。",
       "apply_pending": "这份计划正在应用，请等它完成。"
     },
     "upgradeRejection": {
       "not_topic": "这不是主题页，无需升级。",
       "already_current": "这一页已经是证据格式。",
-      "unknown_schema": "这一页使用了无法识别的新版格式，未做任何改动。",
+      "unknown_schema": "这一页是更新版本的格式，没有改动。",
       "invalid_metadata": "这一页的元数据损坏，未做任何改动。",
-      "missing_scope": "这一页没有来源标签，无法确定范围，未做任何改动。",
+      "missing_scope": "这一页没有来源标签，无法确定范围，没有改动。",
       "budget_exceeded": "这一页过大，暂不支持升级。",
-      "target_changed": "这一页在此期间被修改过，未做任何改动；请重新预览。",
+      "target_changed": "这一页刚被改过，没有写入，请重新预览。",
       "target_missing": "这一页已不存在。",
       "vault_read_failed": "读取笔记库失败，请稍后重试。",
-      "write_failed": "写入没有完成；原文件已备份，可在版本历史中核对。",
+      "write_failed": "没有写完；原文件已备份，可从版本历史恢复。",
       "backup_failed": "无法保存升级前备份，未做任何改动。",
       "backup_missing": "找不到升级前的备份，无法撤销。",
       "commit_lock_unavailable": "另一个写入正在进行，请稍后重试。"
     },
     "paused": {
-      "metadata_changed": "这一页的范围或出处信息被改动过，自动补充已暂停。可在版本历史中恢复，或把它转为你的笔记。",
-      "missing_baseline": "找不到这一页的系统底版，无法确认内容未被改动，自动补充已暂停。可在版本历史中核对，或把它转为你的笔记。",
-      "unknown_schema": "这一页是更新版本的 Lunarca 写出的格式，当前版本只能阅读，不会自动修改。更新 Lunarca 后即可继续维护。",
-      "invalid_evidence": "这一页的声明或出处结构已损坏，自动补充已停止。可在版本历史中恢复到损坏前的版本。"
+      "metadata_changed": "范围或出处被改动过，已停止自动补充。可从版本历史恢复，或转为你的笔记。",
+      "missing_baseline": "无法确认内容有没有被改过，已停止自动补充。可核对版本历史，或转为你的笔记。",
+      "unknown_schema": "这一页由更新版本的 Lunarca 写出，这里只能阅读。更新 Lunarca 后可继续整理。",
+      "invalid_evidence": "这一页的出处已损坏，已停止自动补充。可从版本历史恢复。"
     },
     "transcripts": {
-      "available": "本页范围内还有 {{count}} 篇已完成转写的录音或转写，可以作为来源。",
+      "available": "还有 {{count}} 篇转写好的录音可以作为来源。",
       "ask": "允许使用录音与转写…",
-      "impact": "允许后，已完成权威转写的录音与转写会和正式笔记一起参与「检查可添加内容」。写入的内容标为「转写记载」并带时间出处，表示这是录音里说过的话，不代表已核实的事实；录音时的实时预览和未完成的转写不会使用。",
-      "scope": "这项授权只在这台设备上、对这个库有效，不会随库同步，可随时撤回；不会改动其他设置或联网许可。",
+      "impact": "允许后，转写好的文稿也会用来找可添加的内容。写入的标为「转写记载」、带时间出处，只表示说过，不代表已核实。",
+      "scope": "只在这台电脑上对这个库有效，不随库同步，可随时撤回。",
       "allow": "允许",
       "notNow": "暂不",
-      "enabled": "录音与转写已可作为本库的来源（仅这台设备）。",
+      "enabled": "录音与转写可作为来源（仅这台电脑）。",
       "revoke": "撤回"
     },
     "openHistory": "打开版本历史",
-    "partialCoverage": "只覆盖了部分来源内容，结论仅就已读到的部分而言。",
+    "partialCoverage": "只读了部分来源，结论只就已读到的而言。",
     "replan": "重新检查",
     "discardStale": "丢弃这份计划"
-  },
-  "knowledgeRecent": {
-    "label": "最近的知识库活动",
-    "continue": "继续阅读《{{title}}》",
-    "weekTitle": "近 7 天",
-    "weekSources": "收进来 {{count}} 篇：{{parts}}",
-    "weekNotes": "笔记 {{count}}",
-    "weekQuickNotes": "速记 {{count}}",
-    "weekRecordings": "录音与转写 {{count}}",
-    "partSeparator": " · ",
-    "weekClaims": "主题页上新写入 {{count}} 条结论",
-    "weekClaimsWithConflicts": "主题页上新写入 {{count}} 条结论，其中 {{conflicts}} 处分歧",
-    "weekTopic": "+{{count}} 条",
-    "weekTopicWithConflicts": "+{{count}} 条 · 分歧 {{conflicts}}",
-    "weekTopicsOmitted": "另有 {{count}} 页有新结论",
-    "weekUnfiled": "还没进任何主题（{{count}}）",
-    "weekUnfiledHint": "近 7 天收进来、尚未被任何主题页引用的内容。打上主题用的标签，或在正文里写到主题名，下次检查可添加内容时就会被看到。",
-    "weekUnfiledMore": "另有 {{count}} 篇"
   },
   "topicPreview": {
     "label": "主题预览",
@@ -1364,32 +1190,32 @@
     "scope": "范围：{{tags}}",
     "counts": "{{count}} 条结论",
     "countsWithConflicts": "{{count}} 条结论 · {{conflicts}} 处分歧",
-    "noSettled": "眼下没有出处都还有效的结论——打开主题页查看全部内容与需要核对的出处。",
-    "legacy": "这是旧格式主题页，没有逐条出处；打开查看正文。"
+    "noSettled": "眼下没有出处都有效的结论，打开主题页查看全部。",
+    "legacy": "旧格式主题页，没有逐条出处。"
   },
   "topicDraft": {
     "title": "新建主题页 · {{tag}}",
-    "preparing": "正在从这个标签下的笔记里整理带出处的内容，可能需要几分钟…",
+    "preparing": "正在整理带出处的内容，可能需要几分钟…",
     "publishing": "正在创建主题页…",
     "failed": "没能整理出初稿，请稍后重试。",
-    "exists": "这个标签已经有主题页了，新内容请在那一页里补充。",
+    "exists": "这个标签已经有主题页了，请在那一页里补充。",
     "openExisting": "打开已有主题页",
-    "no_candidates": "这个标签下还没有可以作为来源的正式笔记。",
+    "no_candidates": "这个标签下还没有可以作为来源的笔记。",
     "no_evidence": "来源笔记里没有可以提取的正文内容。",
-    "no_op": "没有整理出可以写入的内容，没有创建主题页。",
+    "no_op": "没有整理出内容，没有创建主题页。",
     "summary": "将创建《{{title}}》，包含 {{count}} 条带出处的内容：",
     "sources": "出处：{{titles}}",
     "sourceSeparator": "、",
-    "confirmHint": "只有点「创建主题页」才会写入；每条内容都会附带来源链接，之后可在主题页里打开核对。",
+    "confirmHint": "点「创建主题页」才会写入，每条都带来源链接。",
     "create": "创建主题页",
     "discard": "放弃",
-    "prepared": "这份初稿是后台按当前来源准备好的，来源一改就会作废重备。关掉对话框它仍然留着；点「放弃」就不再为这批来源准备。",
-    "teach": "之后与这个主题相关的新内容，会先在这一页上给你看，确认后才写入。"
+    "prepared": "后台准备的，来源改了会重做。点「放弃」就不再为这批来源准备。",
+    "teach": "之后相关的新内容会先给你看，确认后才写入。"
   },
   "topicUpgrade": {
     "title": "升级旧格式主题页",
     "open": "升级旧格式（{{count}}）…",
-    "selectHint": "勾选要升级的页。升级只补文件头的元数据，正文一字不改；下一步会逐页说明影响，确认后才写入，每页都可以撤销。",
+    "selectHint": "升级只补文件头的信息，正文不变。下一步逐页确认后才写入，每页都可以撤销。",
     "omitted": "另有 {{count}} 页，升级完这一批后再处理。",
     "preview": "预览影响（{{count}} 页）",
     "confirm": "确认升级 {{count}} 页",
@@ -1412,7 +1238,7 @@
     "filterOmitted": "另有 {{count}} 条未列出。",
     "conflictTag": "分歧",
     "conflictsWith": "原说法",
-    "conflictsHint": "每条分歧都与原来的说法并列，两边各留出处与记录时间；Lunarca 不判断哪边对，较新的也不一定正确。",
+    "conflictsHint": "两种说法并列，各带出处与记录时间。Lunarca 不判断哪边对，新的也不一定对。",
     "recordedOn": "录于 {{date}}",
     "citationState": {
       "current": "来源未变",
@@ -1432,12 +1258,12 @@
     "state": {
       "source_changed": "写入后被修改过，{{count}} 条声明可能已过时",
       "missing": "已不存在，{{count}} 条声明失去出处",
-      "ambiguous": "引文在原文中出现多次，{{count}} 条声明无法精确定位",
-      "partial": "生成时只读到部分内容，{{count}} 条声明仅就已读部分而言"
+      "ambiguous": "引文在原文中出现多次，{{count}} 条无法精确定位",
+      "partial": "只读到部分内容，{{count}} 条只就已读部分而言"
     }
   },
   "mention": {
-    "hint": "@ 可把这次检索限定在某篇笔记、文件夹或标签里",
+    "hint": "@ 只在某篇笔记、文件夹或标签里找",
     "listLabel": "可提及的范围",
     "chipsLabel": "本条消息的检索范围",
     "remove": "移除范围",
@@ -1448,39 +1274,36 @@
     }
   },
   "checkup": {
-    "title": "知识体检",
+    "title": "检查知识库",
     "close": "关闭",
     "cancel": "取消",
-    "deep": "深度体检…",
+    "deep": "深入检查…",
     "deepStart": "开始",
     "deepCancel": "取消",
     "deepProgress": "正在核对第 {{done}} / {{total}} 条声明",
     "deepFound": " · 已发现 {{count}} 处",
     "deepFailed": " · {{count}} 条判不出来",
-    "lastDeep": "上次深度体检：{{when}}",
-    "neverDeep": "还没做过深度体检",
-    "confirmTitle": "将把 {{topics}} 篇主题页上的 {{claims}} 条声明逐条对着它引用的源核对一遍。",
-    "confirmWithSemantic": "每条一次本地模型判定，跑完还会顺手找一遍近重复的页。可以随时取消，已判出来的会留下。",
-    "confirmNoSemantic": "每条一次本地模型判定。近重复检测这一项会跳过——语义索引还没建好。可以随时取消，已判出来的会留下。",
+    "lastDeep": "上次深入检查：{{when}}",
+    "neverDeep": "还没做过深入检查",
+    "confirmTitle": "核对 {{topics}} 篇主题页上的 {{claims}} 条声明",
+    "confirmWithSemantic": "每条让 AI 判断一次，再找一遍近重复的页。可随时取消，已判出的会留下。",
+    "confirmNoSemantic": "每条让 AI 判断一次。语义索引还没建好，这次不查近重复。可随时取消，已判出的会留下。",
     "clean": "没有发现需要收拾的地方。",
-    "cleanHint": "孤儿页、断链、空页、积压都查过了。深度体检还会对着源核对主题页上的每条声明。",
+    "cleanHint": "没有发现问题。深入检查还会对着来源核对主题页上的每条声明。",
     "focus": "只看《{{title}}》涉及的发现。",
     "focusClear": "看全库",
-    "truncated": "另有 {{count}} 条同类发现没有展开，处理完这些会自动补上。",
-    "dashboardLine": "知识库有 {{count}} 处可以收拾一下",
-    "dashboardOpen": "看看",
-    "memoryForgetFailed": "没能移入历史：记忆页刚被改过或这条已不在。报告已重取，请再看一眼。",
-    "memoryMergeFailed": "没能合并：记忆页刚被改过或其中一条已不在。报告已重取，请再看一眼。",
-    "memoryMoveFailed": "没能移到「人与项目」：记忆页刚被改过或这条已不在。报告已重取，请再看一眼。",
+    "truncated": "另有 {{count}} 条同类没有列出，处理完这些会补上。",
+    "memoryForgetFailed": "没能移入历史：记忆页刚被改过。已刷新，请再看一眼。",
+    "memoryMergeFailed": "没能合并：记忆页刚被改过。已刷新，请再看一眼。",
+    "memoryMoveFailed": "没能移到「人与项目」：记忆页刚被改过。已刷新，请再看一眼。",
     "action": {
       "open": "打开",
-      "openNote": "打开那篇",
       "openCiting": "打开引用它的页",
       "distill": "去整理",
       "showDrafts": "看看那几篇",
-      "fix": "归入主题页…",
+      "fix": "整理进主题页…",
       "ignore": "不用管这条",
-      "rescan": "补齐关系标签…",
+      "rescan": "补齐标签…",
       "reveal": "在访达中显示",
       "keep": "保留",
       "moveToHistory": "移入历史",
@@ -1489,130 +1312,116 @@
     },
     "merge": {
       "label": "合并成这一句",
-      "hint": "确认后这两条移进历史，随时可以在记忆页恢复。合并出的这一句不带出处。",
+      "hint": "原来两条移进历史，可以恢复。合并出的这句不带出处。",
       "confirm": "确认合并",
       "cancel": "取消"
     },
     "card": {
       "contradiction": {
         "title": "这条声明与它引用的源对不上",
-        "desc": "本地模型读了源笔记，认为这条声明与源冲突。它只是提醒，改不改由你定。",
-        "todo": "怎么办：打开那一页、对着源看一眼——是源改了口就改写这一句，是这句本来就写错了就删掉它。Lunarca 不替你判断哪个对。"
+        "desc": "这是 AI 的判断，改不改由你定。",
+        "todo": "对着来源看一眼：来源变了就改这一句，写错了就删掉。"
       },
       "outdated": {
         "title": "源已更新，这条声明多半过时了",
-        "desc": "本地模型认为源笔记已经往前走了，而主题页上这句还停在旧版本。",
-        "todo": "怎么办：打开那一页把这一句更新成源现在的说法；确实还成立就按 ✕ 让它安静。也可以在源笔记上再做一次「归入主题页…」，让 Lunarca 写一条新的。"
+        "desc": "主题页上这句还是旧的。",
+        "todo": "改成来源现在的说法；仍然成立就按 ✕。也可以对来源再做一次「整理进主题页…」。"
       },
       "stale-citation": {
         "title": "引用的源在这之后又改过",
-        "desc": "主题页上这条声明写下之后，它引用的源笔记又被编辑过——值得回头看一眼是否还成立。",
-        "todo": "怎么办：打开那一页扫一眼这条声明——还成立就按 ✕，不成立就顺手改掉。这一类只是提醒你源动过，不是说它一定错了。"
+        "desc": "来源在写下这条之后改过。",
+        "todo": "看一眼：还成立就按 ✕，不成立就改掉。"
       },
       "near-duplicate": {
         "title": "两页内容高度重复",
-        "desc": "这两篇在讲同一件事。留着两份会让以后每次归入都要选一次落在哪儿。",
-        "todo": "怎么办：打开两页比一比，把该留的那一页留下、另一页的内容并进去再删掉——趁现在只有两页，越晚合并越贵。"
+        "desc": "这两篇在讲同一件事。",
+        "todo": "打开两页比一比，并成一页，再删掉另一页。"
       },
       "broken-link": {
         "title": "链接指向一篇不存在的笔记",
         "desc": "「{{subject}}」还没有对应的笔记，被 {{count}} 处引用着。",
-        "todo": "怎么办：打开引用它的那一页，二选一——把链接改成正确的那一篇，或者按这个名字新建一篇。"
+        "todo": "打开引用它的那一页，改成正确的链接，或按这个名字新建一篇。"
       },
       "unreadable-folder": {
         "title": "有文件夹读不了",
-        "desc": "Lunarca 没有权限打开这个文件夹，里面的笔记没进索引：搜不到，链接也认不出。",
-        "todo": "怎么办：在访达里给这个文件夹开放读取权限（显示简介 › 共享与权限），之后重新打开库或在设置里重建索引，这条就会消失。"
+        "desc": "没有权限打开这个文件夹，里面的笔记搜不到。",
+        "todo": "在访达里开放读取权限（显示简介 › 共享与权限），再重新打开这个库。"
       },
       "memory-item-malformed": {
         "title": "记忆页里有写坏的条目",
-        "desc": "有 {{count}} 条记忆的标记不完整（开头或结尾的注释缺了、拼错了，或一块里不止一条），这几条不会被 AI 用上。",
-        "todo": "怎么办：打开记忆页跳到那一处——把成对的标记补齐，或者删掉标记只留下那一行文字（手写的条目照样生效）。"
+        "desc": "有 {{count}} 条记忆的标记缺了或拼错了，AI 用不上它们。",
+        "todo": "打开记忆页补齐成对的标记，或删掉标记只留文字。"
       },
       "memory-source-missing": {
         "title": "这条记忆的出处已被删除",
-        "desc": "它是从一段对话里记下的，那篇对话已不在库里。AI 仍会用上它，但会注明未经核实。",
-        "todo": "怎么办：还算数就「保留」，这张卡不再出现；不再算数就「移入历史」，以后不再带上，随时可以在记忆页恢复。"
+        "desc": "记下它的那篇对话已不在库里。AI 仍会用，但注明未经核实。",
+        "todo": "还算数就「保留」，不算数就「移入历史」，随时可以恢复。"
       },
       "memory-conflict": {
         "title": "这两条记忆互相矛盾",
-        "desc": "本机模型判断这两条不可能同时成立。两条都会照常带进对话，模型不知道该信哪一条。",
-        "todo": "怎么办：不再算数的那一条「移入历史」（随时可以在记忆页恢复）；两条都对就按「保留」。Lunarca 不替你判哪条对。"
+        "desc": "本机模型判断它们不能同时成立，但两条都会带进对话。",
+        "todo": "把不算数的那条「移入历史」；两条都对就「保留」。"
       },
       "memory-duplicate": {
         "title": "这两条记忆说的是同一件事",
-        "desc": "本机模型判断这两条意思相同。重复的条目会多占一份位置。",
-        "todo": "怎么办：「合并…」成一句（可以改），两条原文移进历史、随时可以恢复；想分开留着就按「保留」。"
+        "desc": "本机模型判断它们意思相同。",
+        "todo": "「合并…」成一句，原文移进历史；想分开留着就「保留」。"
       },
       "memory-resident-overflow": {
         "title": "常驻记忆太多了",
-        "desc": "有 {{count}} 条常驻记忆装不下：每次只带最近确认的那些，其余不会被带上。",
-        "todo": "怎么办：打开记忆页，把只在特定话题才用得上的细节移到「人与项目」（相关时会被检到），或者把意思相近的几条合成一条。"
+        "desc": "有 {{count}} 条装不下，每次只带最近确认的那些。",
+        "todo": "把只在特定话题用得上的移到「人与项目」，或把意思相近的合成一条。"
       },
       "memory-resident-stale": {
         "title": "这条常驻记忆很久没用上了",
-        "desc": "它已经 90 天没被带进任何一次提问。常驻条目每次都占位置，用不上的会挤掉别的。",
-        "todo": "怎么办：只在相关时才需要就「移到人与项目」，不再算数就「移入历史」（随时可以在记忆页恢复）；还想每次都带上就按 ✕。"
+        "desc": "90 天没用到了，却每次都占位置。",
+        "todo": "偶尔需要就「移到人与项目」，不算数就「移入历史」；想继续每次都带上就按 ✕。"
       },
       "memory-page-duplicate": {
         "title": "库里不止一页记忆",
         "desc": "只有「{{subject}}」在生效，另外 {{count}} 页里的条目不会被 AI 用上。",
-        "todo": "怎么办：把要留的条目挪进生效的那一页，再删掉多余的页，或在它的属性里去掉 memory: true。"
+        "todo": "把要留的条目挪进生效的那一页，再删掉多余的页。"
       },
       "untagged": {
         "title": "有笔记还没有标签",
-        "desc": "{{count}} 篇知识笔记还没有 AI 关系标签。主题页建议要靠标签成簇（同一个标签下聚够 3 篇），所以在补齐之前，建议不会出现。",
-        "todo": "怎么办：点右边跑一次全库补齐（几分钟，可取消）。那张卡还会列出被你停用的文件夹，可以就地恢复。"
+        "desc": "{{count}} 篇知识笔记还没有 AI 标签。同一标签下聚够 3 篇，才会有主题页建议。",
+        "todo": "点右边补齐全库（几分钟，可取消）。停用的文件夹也在那里恢复。"
       },
       "orphan": {
         "title": "这篇没有和任何东西连着",
-        "desc": "既没有链接也没有标签，于是它不会出现在图谱、标签树与主题页里——写过就等于沉了。",
-        "todo": "怎么办：点「归入主题页…」把它接进某一页（Lunarca 会先给你差异预览），或者给它加个标签让它进标签簇。"
+        "desc": "没有链接也没有标签，图谱、标签树与主题页里都看不到它。",
+        "todo": "点「整理进主题页…」接进某一页，或者加个标签。"
       },
       "empty-note": {
         "title": "这一页是空的",
-        "desc": "有文件、没正文。多半是建了没写，或者内容被清空了。",
-        "todo": "怎么办：打开它——要么把想写的写上，要么删掉。空页会一直占着搜索结果与文件树。"
+        "desc": "多半是建了没写，或者内容被清空了。",
+        "todo": "写上内容，或者删掉。"
       },
       "distill-backlog": {
         "title": "有来源还没整理成知识笔记",
-        "desc": "{{count}} 篇录音/转写/对话还停在来源层。整理过它们才会进知识网络。",
-        "todo": "怎么办：点右边打开批量整理，选好模板一次排队跑完；也可以在文件树里对单篇右键整理。"
+        "desc": "{{count}} 篇录音/转写/对话还没整理。",
+        "todo": "点右边批量整理，也可以在文件树里对单篇右键整理。"
       },
       "settle-backlog": {
         "title": "待整理内容攒下了",
-        "desc": "{{count}} 篇待整理内容还没转成正式笔记，最旧的一篇已经半个月没动过。待整理内容不入图谱、不自动打标，库内问答里也让位于正式笔记。",
-        "todo": "怎么办：点右边打开那几篇——页头「待整理」徽标一点即转为正式笔记；想让 AI 先整理一遍再入库，就点旁边的「生成知识笔记」。哪一篇该整理只有你说了算，Lunarca 不替你判断。"
+        "desc": "{{count}} 篇还待整理，最旧的半个月没动过。",
+        "todo": "打开后点页头的「待整理」转为笔记；想让 AI 先整理，点「生成知识笔记」。"
       }
     },
-    "deepNotReady": "此刻没什么可深检的：库里还没有带出处的主题页声明，语义索引也没就绪。等主题页长起来、或把语义检索打开并建完库，这里就会出现「深度体检」。"
-  },
-  "knowledge": {
-    "status": {
-      "label": "知识库现状",
-      "scale": "{{notes}} 篇知识笔记 · {{materials}} 篇来源",
-      "activeTags": "最近在写：",
-      "unlinked": "有 {{count}} 篇笔记还没有和任何东西连起来——它们不会出现在关系网络里。",
-      "revisit": "很久没回头看："
-    },
-    "landing": {
-      "title": "从第一篇笔记开始",
-      "body": "有相关内容时，这里会显示整理建议；确认后才会写入。"
-    }
+    "deepNotReady": "还没有可深入检查的内容：主题页没有带出处的声明，语义索引也没建好。",
+    "orphans": "清理没用到的附件…"
   },
   "create": {
-    "title": "添加内容",
+    "title": "新建",
     "repair": "去解决",
     "textQuickNote": "文字速记",
     "voiceQuickNote": "语音速记",
     "newNote": "新建笔记",
     "startRecording": "开始录音",
-    "importMaterial": "导入资料",
+    "importMaterial": "导入",
     "destination": {
-      "quickNotes": "存到「速记」",
-      "allNotes": "存到「笔记」",
       "recordings": "持续录制，存到「录音」",
-      "imports": "音视频进「转写」，文档进「笔记」"
+      "imports": "音视频进「录音」，文档进「笔记」"
     },
     "reason": {
       "vaultUnavailable": "还没有打开的笔记库。",
@@ -1621,34 +1430,40 @@
       "audioBusy": "麦克风正被另一处采集占用。",
       "voiceSessionBusy": "已经有一次语音输入在进行中。",
       "asrUnavailable": "还没有可用的转写模型。",
-      "serviceConsentRequired": "转写要走服务端，需要你先同意。",
+      "serviceConsentRequired": "转写要在云端做，需要你先同意。",
       "unsupportedPlatform": "本平台暂不支持。",
       "recordingInProgress": "这场录音正在进行中。"
     },
     "repairReturnToRecording": "回到录音",
     "creatorIntro": {
       "label": "做视频？试试「创作」",
-      "destination": "一期视频一个项目：选题到发布都在一处。在「应用」里启用"
+      "destination": "选题到发布都在一处，在「应用」里启用"
     }
   },
   "archive": {
-    "searchRecordings": "搜索录音",
     "status": {
       "queued": "排队中",
       "running": "处理中",
       "failed": "处理失败",
-      "untranscribed": "未转写"
+      "untranscribed": "未转写",
+      "no_speech": "没有听到说话声"
     },
-    "sortRecorded": "录制时间"
+    "source": {
+      "label": "来源",
+      "all": "全部",
+      "recording": "录下来的",
+      "transcript": "导入的"
+    },
+    "more": "筛选与排序"
   },
   "tagRename": {
     "menu": "改名或合并…",
     "title": "改名或合并标签「{{tag}}」",
-    "hint": "新名字会用在所有带这个标签（及其子标签）的笔记上，包括正文里的 #标签。先看影响，确认后才改。",
+    "hint": "会改所有带这个标签（及子标签）的笔记，包括正文里的 #标签。先看影响，确认后才改。",
     "newName": "新的标签名",
     "preview": "查看影响",
     "impact": "将把「{{from}}」及其子标签改为「{{to}}」，涉及 {{count}} 篇笔记。",
-    "merge": "「{{to}}」已经存在，这次会合并到它，合并后不会自动拆开（可以撤销）。",
+    "merge": "「{{to}}」已经存在，会合并到它。合并后不会自动拆开（可以撤销）。",
     "confirm": "确认改名（{{count}} 篇）",
     "confirmMerge": "确认合并（{{count}} 篇）",
     "back": "返回修改",
@@ -1661,7 +1476,7 @@
     "undoKept": "{{count}} 篇在改名之后又被改过，保持现状没有恢复。",
     "failed": "没能完成，请稍后重试。",
     "error": {
-      "invalid_name": "这个名字不能用：不能为空、不能含空格，也不能以 / 开头或结尾。",
+      "invalid_name": "名字不能为空、不能含空格，也不能以 / 开头或结尾。",
       "same_tag": "新名字和原来一样。"
     },
     "reason": {
@@ -1674,48 +1489,49 @@
   "reviewInbox": {
     "title": "待你看",
     "acceptLowRisk": "接受 {{count}} 页低风险建议",
-    "acceptLowRiskHint": "只含引用正式笔记的新增，不含替换、分歧、转写或速记记载；写入前的每一句都列在下面。",
-    "items": "{{count}} 条",
-    "apply": "应用到本页",
-    "open": "去主题页看",
+    "acceptLowRiskHint": "只含新增、且只引用笔记的内容；要写入的每一句都在下面。",
+    "apply": "写进主题页",
     "ignore": "不采用",
     "more": "还有 {{count}} 条，去主题页看全部。",
     "partialInput": "这一批只看了部分来源，之后还会接着整理。",
-    "omitted": "另有 {{count}} 页有待确认的建议，打开对应主题页处理。",
-    "queued": "已加入队列：{{count}} 页。写入后在各主题页可以撤销。",
-    "queuedPartly": "已加入队列 {{count}} 页；{{failed}} 页没能接受，内容可能已变，去主题页重新检查。",
-    "itemsLowRisk": "{{count}} 条 · 低风险"
+    "omitted": "另有 {{count}} 页有建议，去主题页处理。",
+    "queued": "已加入任务：{{count}} 页。写入后在各主题页可以撤销。",
+    "queuedPartly": "已加入任务 {{count}} 页；{{failed}} 页可能已变，去主题页再检查。",
+    "from": "来自《{{title}}》",
+    "newTopic": "{{count}} 篇笔记都在讲它，可以整理成一页主题。",
+    "createTopic": "建主题页",
+    "viewDraft": "查看初稿"
   },
   "cloud": {
     "badge": "未下载",
-    "hint": "这篇还在 iCloud 上，没有下载到这台电脑。点一下开始下载。",
+    "hint": "还在 iCloud 上，点一下开始下载。",
     "downloading": "正在从 iCloud 下载「{{name}}」，下载完成后可以打开。",
     "sync_badge": "仅云端",
-    "sync_hint": "这个文件只在云端，没有下载到这台电脑。点一下下载并打开。",
+    "sync_hint": "只在云端，点一下下载并打开。",
     "sync_progress": "下载中 {{pct}}%",
     "sync_downloading": "正在从云端下载「{{name}}」……",
     "sync_download": "下载到本机",
     "sync_evict": "释放本机空间",
-    "sync_missing": "云端已经没有「{{name}}」的这一版了，下一次同步后会更新。",
+    "sync_missing": "云端已经没有「{{name}}」的这一版了，下次同步后更新。",
     "sync_failed": "「{{name}}」没有下载下来，稍后再试。",
-    "sync_evicted": "已释放「{{name}}」的本机空间，它仍在云端，需要时再下载。",
+    "sync_evicted": "已释放「{{name}}」的本机空间，云端还有。",
     "sync_evict_unsynced": "「{{name}}」还有没同步完的改动，同步完再释放。",
     "sync_evict_not_synced": "「{{name}}」还没同步到云端，现在释放会丢掉它。",
     "sync_evict_failed": "「{{name}}」的本机空间没有释放成功，稍后再试。"
   },
   "vaultLink": {
     "switch_title": "打开另一个库「{{name}}」？",
-    "switch_desc": "这个链接指向「{{name}}」里的内容。切换后当前库的标签页会保留，可以随时切回来。",
+    "switch_desc": "这个链接指向「{{name}}」。当前库的标签页会保留，可以随时切回来。",
     "switch_confirm": "切换并打开",
     "new_title": "用链接新建笔记",
-    "new_desc": "一个外部链接请求新建这篇笔记。确认名字后才会创建；链接不会写入任何正文。",
+    "new_desc": "一个外部链接请求新建这篇笔记。确认后才创建，链接不能写入正文。",
     "new_label": "笔记名",
     "new_confirm": "新建",
     "rejected": {
       "invalid": "打不开这个 Lunarca 链接：格式不对或缺少参数。",
-      "bad_path": "打不开这个 Lunarca 链接：它指向笔记库之外或隐藏的数据。",
-      "unknown_vault": "打不开这个 Lunarca 链接：它指向的笔记库不在这台设备上。",
-      "not_found": "打不开这个 Lunarca 链接：笔记库里没有这篇（可能已改名或删除）。"
+      "bad_path": "打不开：它指向笔记库之外或隐藏的数据。",
+      "unknown_vault": "打不开：它指向的笔记库不在这台电脑上。",
+      "not_found": "打不开：笔记库里没有这篇（可能已改名或删除）。"
     }
   },
   "bookmarks": {
@@ -1738,16 +1554,19 @@
   "externalRename": {
     "one": "「{{from}}」在外部被改名为「{{to}}」，有 {{links}} 处链接仍指向旧名",
     "many": "{{renamed}} 篇笔记在外部被改了名，共 {{links}} 处链接仍指向旧名",
-    "batch": "检测到批量外部变动（{{changes}} 处），其中 {{renamed}} 篇改名后有 {{links}} 处链接仍指向旧名",
+    "batch": "外部改动 {{changes}} 处，{{renamed}} 篇改了名，{{links}} 处链接仍指向旧名",
     "repair": "修复",
     "repairAll": "全部修复",
     "dismiss": "忽略"
   },
-  "relocation": {
-    "updated": "已更新 {{notes}} 篇笔记中的 {{count}} 处链接",
-    "noLinks": "已移动，没有链接需要更新",
-    "undo": "撤销",
-    "undone": "已撤销：名字、位置和链接都恢复了原样"
+  "undo": {
+    "action": "撤销",
+    "deletedOne": "「{{name}}」已移到回收站",
+    "deleted": "{{count}} 项已移到回收站",
+    "moved": "已移动",
+    "relocated": "已更新 {{notes}} 篇笔记中的 {{count}} 处链接",
+    "appPaused": "已停用「{{name}}」",
+    "restored": "已恢复"
   },
   "creator": {
     "projects": "项目",
@@ -1756,9 +1575,9 @@
     "newSwipe": "新建灵感",
     "boardLabel": "视频项目看板",
     "emptyTitle": "还没有视频项目",
-    "emptyDescription": "一期视频一个项目：选题、资料、脚本放在同一个文件夹里，在看板上按阶段推进。",
+    "emptyDescription": "一期视频一个项目。先打开示例看一遍，看完可以整个删掉。",
     "swipesEmptyTitle": "灵感库是空的",
-    "swipesEmptyDescription": "看到好开头、好标题就存一条，写脚本时随手翻。",
+    "swipesEmptyDescription": "看到好开头、好标题就存一条。",
     "loadFailedTitle": "看板没能读出来",
     "retry": "重试",
     "stage": {
@@ -1773,20 +1592,25 @@
     "nextAction": {
       "write_idea": "写一句话选题",
       "import_material": "添加来源…",
-      "open_teleprompter": "打开提词器",
       "start_follow": "准备录制",
       "import_final_cut": "导入成片…",
       "open_publish": "做发布包",
-      "distribute": "改写与短视频"
+      "distribute": "改写与短视频",
+      "write_script": "继续写脚本",
+      "mark_published": "标记为已发布"
     },
     "page": {
       "crumbLabel": "位置",
       "openInNotes": "在笔记中打开",
       "dismiss": "收起这条提示",
-      "more": "更多"
+      "openExample": "打开示例项目",
+      "status": {
+        "running": "处理中",
+        "queued": "排队中",
+        "failed": "失败"
+      }
     },
     "columns": "看板列",
-    "columnsInSettings": "在设置中调整列的顺序…",
     "hideColumn": "隐藏「{{stage}}」这一列",
     "showHiddenColumns": "显示已隐藏的列",
     "atStage": "停在：{{stage}}",
@@ -1801,12 +1625,12 @@
       "resetRate": "恢复默认",
       "sample": "来自 {{recordings}} 条录音、约 {{minutes}} 分钟你自己说的话",
       "calibrated": "已按 {{recordings}} 条录音校准",
-      "notEnough": "录音里你自己说的话目前约 {{minutes}} 分钟，中文或英文至少各要 1 分钟才能校准。多录几段口播再试。",
+      "notEnough": "录音里你说的话约 {{minutes}} 分钟，中文或英文至少要 1 分钟才能校准。",
       "reorderHint": "拖动段名，或按 {{up}} / {{down}}，调整段落顺序",
       "toolbarLabel": "脚本工具",
       "rewrite": "AI 改稿",
       "sections": "段落",
-      "noSections": "用二级标题（## ）把脚本分段，这里就会列出每段约念多久，并可以拖动调整顺序。",
+      "noSections": "用二级标题（## ）分段，就能看到每段约念多久，并拖动排序。",
       "swipes": "灵感",
       "inspectorLabel": "脚本检查器",
       "banner": "这是《{{project}}》的脚本",
@@ -1836,57 +1660,43 @@
       "start": "口述一段",
       "stop": "说完了",
       "recognizing": "正在识别…",
-      "inserted": "原话已插进脚本并选中，可在选区的 AI ▸ 脚本 ▸「整理口述」里整理。",
+      "inserted": "原话已插进脚本，可用选区的 AI ▸ 脚本 ▸「整理口述」整理。",
       "nothing": "没听到要插入的字。",
       "failed": "口述没能完成，请稍后再试。"
     },
     "quotes": {
-      "none": "这个项目的研究笔记里还没有引文。在转写稿里选中一段，点选区气泡上的「存为引文」。",
+      "none": "还没有引文。在文稿里选中一段，右键「存为引文」。",
       "title": "本项目引文",
       "insertHint": "点一下插到脚本光标处"
     },
     "swipeLibrary": {
       "title": "灵感库",
-      "open": "打开灵感库",
       "count": "共 {{count}} 条",
       "suggest": "归类套路",
       "suggesting": "正在归类…",
       "proposal": "归类提案",
-      "proposalHint": "类名可以改，不合适的条目点 × 挪出；确认后每条灵感会得到一个「套路/类名」标签。",
-      "proposalPartial": "这次只归了最近的 {{considered}} 条（共 {{total}} 条）。类名可以改，不合适的条目点 × 挪出。",
+      "proposalHint": "类名可以改，× 挪出条目；确认后每条加上「套路/类名」标签。",
+      "proposalPartial": "只归了最近的 {{considered}} 条（共 {{total}} 条）。类名可以改，× 挪出条目。",
       "groupName": "第 {{index}} 类的名字",
       "removeMember": "把「{{title}}」挪出这一类",
       "apply": "写回标签",
       "discard": "放弃",
       "applied": "已给 {{count}} 条灵感写上套路标签。",
-      "appliedWithSkips": "已给 {{count}} 条灵感写上套路标签；{{skipped}} 条没写成（写法改不了或刚被改过）。",
-      "loose": "未归类"
+      "appliedWithSkips": "已给 {{count}} 条灵感写上标签；{{skipped}} 条没写成。",
+      "loose": "未归类",
+      "more": "「{{name}}」的更多操作",
+      "needMore": "再加 {{count}} 条就能归类。"
     },
     "overview": {
-      "clipQueued": "已排进处理队列；剪藏好后放在项目的「素材」文件夹，并在研究笔记「来源」里记下原网页。",
-      "materialQueued": "已把 {{count}} 个文件排进处理队列；转写或转换好后放在项目的「素材」文件夹，并链进研究笔记。",
-      "emptyTitle": "这个项目里还没有东西",
-      "emptyHint": "点「添加来源…」放进文件、网页、文字或库里的笔记，或者直接把文件拖到这里；在主页笔记里链上的笔记也会列出来。",
-      "linkedFromHome": "主页链到它",
-      "linksToHome": "它链到主页",
-      "inFolder": "在项目文件夹里",
-      "exports": "已导出的文件",
-      "group": {
-        "scripts": "脚本",
-        "sources": "素材与来源",
-        "footage": "成片",
-        "research": "研究与笔记",
-        "swipes": "灵感",
-        "publish": "发布包"
-      },
-      "title": "项目里的东西",
+      "clipQueued": "已加入任务，导入后放进项目的「素材」。",
+      "materialQueued": "已把 {{count}} 个文件加入任务，完成后放进项目的「素材」。",
+      "title": "材料",
       "more": "「{{name}}」的更多操作",
       "addSources": "添加来源…",
-      "textAdded": "已存为一篇来源，放在项目的「素材」文件夹，并链进了研究笔记。",
-      "notesLinked": "已把 {{count}} 篇笔记链进项目（记在研究笔记的「素材」一节，笔记留在原处）。",
+      "textAdded": "已存进项目的「素材」。",
+      "notesLinked": "已把 {{count}} 篇笔记链进项目，笔记留在原处。",
       "removeFromProject": "移出项目",
       "removedNotice": "已把「{{name}}」移出项目；笔记本身没动。",
-      "linkedFromResearch": "研究笔记链到它",
       "kind": {
         "media": "音视频",
         "document": "文档",
@@ -1894,22 +1704,22 @@
         "text": "文字",
         "note": "笔记"
       },
-      "status": {
-        "running": "处理中",
-        "queued": "排队中",
-        "failed": "失败"
-      },
-      "videoQueued": "已把 {{count}} 条视频排进处理队列；下载并转写好后放在项目的「素材」文件夹，并链进研究笔记。",
+      "videoQueued": "已把 {{count}} 条视频加入任务，完成后放进项目的「素材」。",
       "sourceGuide": "来源指南",
       "writeBrief": "写研究简报…",
       "fromBrief": "从简报出发…",
       "topicSaved": "已把选题写进主页的「选题」一节。",
       "scriptDrafted": "已按研究简报起草脚本，写进了项目脚本。",
-      "scriptDraftAside": "项目脚本里已经有字了，草稿另存为一篇「脚本初稿」，原脚本没动。"
+      "scriptDraftAside": "脚本里已经有字了，这版另存为「脚本初稿」。",
+      "scriptLibrary": "{{drafted}}参考了笔记：{{titles}}",
+      "actions": "研究简报",
+      "notStarted": "还没开始",
+      "publishKit": "发布包",
+      "exported": "已导出"
     },
     "addSources": {
       "title": "添加来源",
-      "description": "把这期视频要用的资料放进项目：文件放进项目的「素材」文件夹，库里已有的笔记只链进来、不复制。",
+      "description": "文件放进项目的「素材」；库里已有的笔记只链进来，不复制。",
       "tab": {
         "file": "文件",
         "web": "网页",
@@ -1920,11 +1730,11 @@
       "dropHint": "把文件拖到这里（或项目概览上），也可以——",
       "pickFiles": "选择文件…",
       "importing": "正在加入…",
-      "fileTypes": "音频和视频会转写成文字稿；Word、PDF、表格、网页文件、Markdown 和纯文本会转成笔记，原文件一并保留。",
+      "fileTypes": "音视频转写；Word、PPT、PDF、表格、网页、Markdown、纯文本转成笔记，原文件保留。",
       "webLabel": "网页链接",
       "webPlaceholder": "https://…",
-      "webHint": "只请求这一个网页，不带登录信息、不执行网页脚本；正文存进「素材」，原网页记进研究笔记的「来源」。需要登录才能看的页面，请在浏览器里另存为网页后从「文件」导入。",
-      "clip": "剪藏",
+      "webHint": "只请求这一个网页，不带登录信息。要登录的页面，请在浏览器里另存后从「文件」导入。",
+      "clip": "导入",
       "clipping": "正在提交…",
       "textTitle": "标题",
       "textTitlePlaceholder": "可不填，默认叫「粘贴的文字」",
@@ -1934,9 +1744,8 @@
       "vaultLabel": "库里的笔记",
       "vaultPlaceholder": "按标题或路径筛选",
       "vaultEmpty": "没有找到笔记。",
-      "vaultHint": "只把链接记进研究笔记的「素材」一节，笔记留在原处；之后可以在这一行的菜单里「移出项目」。",
+      "vaultHint": "只记一个链接，笔记留在原处。",
       "link": "链进项目（{{count}}）",
-      "openClipSetting": "打开设置",
       "videoLabel": "粘贴视频网址",
       "videoPlaceholder": "https://www.youtube.com/watch?v=…",
       "videoProbe": "检查链接",
@@ -1944,22 +1753,23 @@
       "videoEntries": "可导入的视频",
       "videoAdd": "加入项目（{{count}}）",
       "videoNeedsComponents": "下载组件还没装好。",
-      "videoOpenApp": "去「从链接导入」"
+      "videoOpenApp": "去「从链接导入」",
+      "enableClip": "打开并继续"
     },
     "research": {
       "guideTitle": "来源指南：{{name}}",
-      "guideHint": "AI 读这一条来源，写出摘要和可以用进视频的要点；只依据原文，不加观点。",
+      "guideHint": "AI 读这一条来源，写出摘要和要点；只依据原文。",
       "points": "要点",
-      "cached": "这是按当前正文生成过的那一份；正文改了会重新生成。",
+      "cached": "这是之前生成的，正文改了会重新生成。",
       "regenerate": "重新生成",
       "generating": "正在生成…",
       "briefTitle": "写研究简报",
-      "briefHint": "勾选要读的来源（最多 {{max}} 条），AI 把它们合成一篇简报：概述、带出处的要点、还要查的问题。写成项目里的一篇新笔记，不覆盖已有的。",
+      "briefHint": "选来源（最多 {{max}} 条），AI 写成一篇新的研究简报：概述、带出处的要点、待查的问题。",
       "sources": "来源",
       "write": "写研究简报（{{count}}）",
       "writing": "正在写…",
       "nextTitle": "从研究简报出发",
-      "nextHint": "读这个项目最新的一份研究简报：提几个选题，或按选题与简报起草一版口播脚本。只依据简报里的内容。",
+      "nextHint": "按最新的研究简报和笔记库，提几个选题或起草口播脚本。",
       "suggest": "提三个选题",
       "suggestAgain": "换一批选题",
       "suggesting": "正在想…",
@@ -1973,6 +1783,8 @@
       "title": "发布包",
       "common": {
         "generating": "正在生成…",
+        "regenerate": "重新生成",
+        "replaceHint": "重新生成会替换上面的文字。",
         "save": "写进发布笔记",
         "copy": "复制",
         "copied": "已复制{{what}}。",
@@ -1981,20 +1793,18 @@
         "issues": "不合规的地方"
       },
       "sources": "成片",
-      "noSources": "这个项目里还没有转写好的成片",
-      "noSourcesHint": "导入剪好的视频或音频，转写好后就会列在这里；转写笔记直接建在这个项目的文件夹里。",
+      "noSources": "还没有成片",
+      "noSourcesHint": "把剪好的视频或音频导进来，转写好就能导出字幕。",
       "importFinalCut": "导入成片…",
       "importing": "正在选择…",
-      "importQueued": "已把 {{count}} 个文件排进处理队列，转写好后会出现在这里。",
+      "importAnother": "再导入一个…",
       "hasTranslation": "有译文",
       "noTranslation": "还没有译文",
-      "translateHint": "这篇还没有译文，翻好后才能导出译文和双语字幕。",
       "translateTarget": "译成",
       "translate": "翻译",
-      "translateQueued": "已排进处理队列，翻好后这里会自动更新。",
       "subtitles": "字幕",
-      "subtitlesHint": "一次导出原文、译文、双语三份字幕，写进项目里的「发布」文件夹；同名文件不覆盖。",
-      "subtitlesSourceOnly": "这篇没有译文，只导出原文字幕；翻好后再导出就会多出译文和双语两份。",
+      "subtitlesHint": "一次导出原文、译文、双语三份到「发布」文件夹，同名文件不覆盖。",
+      "subtitlesSourceOnly": "只导出原文。要译文和双语，先翻译。",
       "format": "格式",
       "bcc": "每份再存一个 B 站 CC 字幕（BCC）",
       "export": "导出字幕",
@@ -2002,11 +1812,9 @@
       "written": "已写入「{{folder}}」，共 {{count}} 个文件：",
       "chapters": {
         "title": "章节",
-        "hint": "由 AI 从成片转写里分出章节，时间对齐到句子开头；也可以直接在下面按「0:00 标题」一行一章地写。",
-        "hintReplace": "再生成会替换下面的文字。",
         "generate": "生成章节",
-        "placeholder": "0:00 开场\n1:05 第一件事\n3:20 结尾",
-        "valid": "符合 YouTube 章节的要求，可以直接贴进简介。",
+        "placeholder": "也可以自己写，一行一章：0:00 开场",
+        "valid": "可以直接贴进 YouTube 简介。",
         "fix": "按建议修正",
         "copied": "已复制。",
         "saved": "已写进「{{note}}」的「章节」一节。",
@@ -2021,12 +1829,11 @@
         }
       },
       "package": {
-        "hint": "由 AI 读成片转写，按这个渠道的上限与口吻写出三个标题、简介、封面字、分类和标签；章节、参考来源（研究笔记的「来源」）和链接（发布笔记的「链接」一节，写一次就行）会按顺序拼进简介。只出文字，发布由你在渠道上自己做。",
-        "hintReplace": "再生成会替换下面五块文字。",
+        "hint": "AI 按这个渠道的上限与口吻写，章节、来源与链接自动拼进简介。发布由你自己做。",
         "generate": "生成包装",
         "limits": "这个渠道的上限：{{list}}。",
         "limitSeparator": "，",
-        "noLimits": "这个渠道没有确定的长度上限，这里不核对长度。",
+        "noLimits": "这个渠道没有确定的长度上限，不核对长度。",
         "limit": {
           "title": "标题 {{count}} 字",
           "description": "简介 {{count}} 字",
@@ -2040,7 +1847,7 @@
         "cover": "封面文字",
         "coverPlaceholder": "一两行大字，每行别太长",
         "category": "分类",
-        "categoryPlaceholder": "这个渠道上最合适的分区或分类；没有就留空",
+        "categoryPlaceholder": "这个渠道上合适的分区，没有就留空",
         "tags": "标签",
         "tagsPlaceholder": "一行一个，从宽到窄",
         "saved": "已写进「{{note}}」的「{{section}}」一节。",
@@ -2072,29 +1879,25 @@
         "goTo": "去「{{step}}」",
         "missing": "「{{step}}」还没做。",
         "issue": "{{step}}：{{text}}",
-        "allClear": "都齐了：每一步都已完成，没有超限或不合规的地方。"
+        "allClear": "都齐了，没有超限或不合规的地方。"
       }
     },
     "recording": {
       "check": "开录前检查",
       "microphone": "麦克风",
-      "transcriber": "跟读用的实时转写",
-      "ready": "就绪",
+      "transcriber": "跟读用的转写",
       "startFollow": "开始跟读",
       "openOnly": "只打开提词器",
-      "hint": "跟读会打开提词器、边念边带到你念到的那一行。念砸了在提词器上点「标记重来」（或按录音打点键），停止跟读时标记写回脚本。",
+      "hint": "画面用相机或录屏软件录。剪好后回到这里导入成片。",
       "retakes": "重来标记",
-      "noRetakes": "脚本里还没有重来标记。",
       "retakeHint": "回到脚本里的这一行",
       "enableFollow": "开启跟读并开始"
     },
     "project": {
       "newTitle": "新建视频项目",
-      "newDescription": "项目名会用作项目文件夹和主页、研究、脚本三篇笔记的名字，之后可以在项目页头的「更多」里改名；渠道和日期也都能随时改。",
+      "newDescription": "名字、渠道和日期之后都能改。",
       "nameLabel": "项目名",
       "create": "创建并打开",
-      "stagesLabel": "项目阶段",
-      "moveToStage": "把项目移到「{{stage}}」",
       "tabsLabel": "项目页签",
       "tab": {
         "overview": "概览",
@@ -2107,11 +1910,6 @@
       "closeDoc": "关闭这一篇，回到概览",
       "missingTitle": "打不开这个项目",
       "backToBoard": "回到看板",
-      "date": {
-        "label": "计划发布",
-        "clear": "清掉计划发布日期",
-        "set": "设计划日期"
-      },
       "more": {
         "label": "更多",
         "archivedStatus": "已归档"
@@ -2121,36 +1919,30 @@
       "newDate": "计划发布日期（可不填）",
       "newTemplate": "脚本模板",
       "newTemplateNone": "不用模板",
-      "hint": {
-        "idea": "选题写好了。",
-        "research": "已经存下引文了。",
-        "writing": "脚本已经有一稿了。",
-        "recording": "录音已经在项目里了。",
-        "editing": "成片已经转写好了。",
-        "publishing": "发布清单都齐了。",
-        "move": "进入「{{stage}}」",
-        "dismiss": "先不用"
+      "progress": {
+        "done": "做完了",
+        "current": "正在做"
       }
     },
     "projectMenu": {
       "open": "打开项目",
-      "openPublish": "打开发布",
       "moveTo": "移到",
       "rename": "重命名…",
       "renameTitle": "重命名「{{name}}」",
-      "renameDescription": "项目文件夹、项目主页和以项目名开头的笔记会一起改名，库里指向它们的链接也会跟着改。",
+      "renameDescription": "项目文件夹、主页和以项目名开头的笔记会一起改名，链接也跟着改。",
       "nameLabel": "项目名",
       "renameConfirm": "重命名",
       "archive": "归档",
       "restore": "取消归档",
-      "archivedNotice": "已归档：它不再出现在看板和项目清单里，侧栏「已归档」里还能找到，文件一字未动。",
+      "archivedNotice": "已归档，在侧栏「已归档」里。",
       "restoredNotice": "已取消归档，项目回到了看板。",
-      "delete": "删除项目…",
-      "deleteTitle": "删除项目「{{name}}」？",
-      "deleteFolder": "整个项目文件夹会删掉：{{notes}} 篇笔记、{{files}} 个其它文件（素材、附件、导出文件）。{{consequence}}",
-      "deleteNotes": "只删项目主页和以「{{name}}-」开头的笔记，共 {{notes}} 篇；同一文件夹里别的东西不动。{{consequence}}",
-      "deleteConfirm": "删除项目",
-      "deletedNotice": "已删除项目「{{name}}」。"
+      "delete": "删除项目",
+      "date": "发布日期…",
+      "dateSet": "发布日期：{{date}}…",
+      "dateClear": "清掉发布日期",
+      "dateTitle": "「{{name}}」哪天发布",
+      "dateLabel": "计划发布日期",
+      "channels": "渠道…"
     },
     "card": {
       "date": "计划 {{date}}",
@@ -2165,25 +1957,24 @@
       "next": "下个月",
       "today": "本月",
       "unscheduled": "未排期",
-      "unscheduledHint": "把项目拖到某一天排期；拖回这里清掉排期。",
+      "unscheduledHint": "拖到某一天，或点那一天来选；拖回这里清掉。",
       "noneUnscheduled": "都排上了。",
-      "more": "还有 {{count}} 个"
+      "more": "还有 {{count}} 个",
+      "schedule": "排到 {{date}}"
     },
     "setup": {
       "title": "开始使用创作",
-      "lede": "三步，都可以跳过；之后都能再改。",
+      "lede": "之后都能改。",
       "platforms": "你常发哪些渠道",
       "folder": "项目放在哪",
       "folderValue": "库里的「{{folder}}」文件夹",
-      "changeFolder": "更改…",
       "start": "从哪开始",
-      "example": "打开示例项目",
       "blank": "新建第一个项目",
       "skip": "跳过入门"
     },
     "distribute": {
       "rewrite": "改写成其他形式",
-      "rewriteHint": "AI 按原稿改写，每一份存成项目里的一篇笔记、开头链回项目，生成完就打开给你改。",
+      "rewriteHint": "每一份存成项目里的一篇笔记。",
       "from": "从",
       "fromScript": "脚本",
       "noSource": "还没有脚本或成片转写可以改写。",
@@ -2194,16 +1985,15 @@
         "shorts": "短视频脚本"
       },
       "about": {
-        "blog": "给没看视频的人读：标题、引子、分节、结尾。",
-        "newsletter": "发给订阅者的一期：主题、开场、三到五个要点、看完整视频的邀请。",
-        "thread": "四到八条，第一条能单独成立；每条按目标渠道的上限写（不指定渠道时每条 280 字以内），领英、小红书图文写成一整条。",
-        "shorts": "两到五段，每段给入点、出点和一段念给短视频的脚本；时长按目标渠道的上限筛。"
+        "blog": "标题、引子、分节、结尾。",
+        "newsletter": "主题、开场、三到五个要点、看完整视频的邀请。",
+        "thread": "四到八条；领英、小红书图文写成一整条。",
+        "shorts": "两到五段，每段给入点、出点和要念的脚本。"
       },
       "generate": "生成",
       "generating": "正在生成…",
       "shorts": "短视频片段",
-      "shortsHint": "从成片转写里挑出能单独成立的几段，入点和出点对齐到句子开头；只出脚本与时间点，剪辑还是你来。",
-      "shortsFrom": "从「{{title}}」的转写里挑。",
+      "shortsFrom": "从「{{title}}」的转写里挑出能单独成立的几段。",
       "needsCut": "要先有转写好的成片。",
       "goToPublish": "去「发布」导入成片",
       "target": "{{channel}} · {{kind}}",
@@ -2212,7 +2002,7 @@
         "post": "第 {{post}} 条超出 {{max}} 字的上限，多了 {{over}} 个字。",
         "title": "标题超出 {{max}} 字的上限，多了 {{over}} 个字。",
         "body": "全文超出 {{max}} 字的上限，多了 {{over}} 个字。",
-        "postWeighted": "第 {{post}} 条超出 {{max}} 的上限，多了 {{over}}——这个渠道把中日韩文字算作两个。"
+        "postWeighted": "第 {{post}} 条超出 {{max}} 的上限，多了 {{over}}（中日韩文字算两个）。"
       }
     },
     "channel": {
@@ -2250,10 +2040,10 @@
       "edit": "修改…",
       "delete": "删除",
       "deleteTitle": "删除渠道「{{name}}」？",
-      "deleteHint": "已经勾了它的项目里记着它，不会改动；删掉后这些项目在判定时不再算它。",
+      "deleteHint": "选过它的项目记录不变，只是判定时不再算它。",
       "newTitle": "新建自定义渠道",
       "editTitle": "修改自定义渠道",
-      "editorHint": "上限留空就是没有上限；风格说明会在以后生成文案时带上。",
+      "editorHint": "上限留空就是没有上限。",
       "name": "名字",
       "format": "形态",
       "limit": {
@@ -2269,7 +2059,7 @@
       "save": "保存",
       "others": "其他渠道",
       "managerTitle": "管理渠道",
-      "managerHint": "勾上的进「我的渠道」，各处选渠道时只列这些，其余收在「其他渠道」里；勾「新项目默认」的会在新建项目时预先选上。上限按各平台官方说明核对（2026-10），没核对到的不检查。",
+      "managerHint": "勾上的列在「我的渠道」；「新项目默认」会预先选上。上限按各平台官方说明核对（2026-10）。",
       "limitShort": {
         "title_max": "标题 {{n}} 字",
         "body_max": "正文 {{n}} 字",
@@ -2286,15 +2076,13 @@
     },
     "extra": {
       "label": "这次的额外要求",
-      "placeholder": "可选，比如：这次面向新手，标题别用问句",
-      "hint": "会和设置里的「我的频道风格」一起带给 AI，只管这一页的这几次生成。"
+      "placeholder": "可选，比如：这次面向新手，标题别用问句"
     },
     "sidebar": {
-      "filterLabel": "按阶段筛选",
-      "filterAll": "全部阶段",
-      "filterEmpty": "这个阶段没有项目。",
       "archived": "已归档",
-      "more": "「{{name}}」的更多操作"
+      "more": "「{{name}}」的更多操作",
+      "views": "看板、日历与更多",
+      "stageAndDate": "{{stage}} · {{date}}发布"
     },
     "shots": {
       "title": "镜头清单 {{done}} / {{total}}",
@@ -2305,19 +2093,99 @@
       "exported": "已导出「{{file}}」，在系统文件管理器里打开了。"
     },
     "channelNotice": {
-      "youtube": "YouTube：用 AI 生成或改动了逼真的人物、声音或场景，上传时要在「改动或合成内容」里如实勾选。",
-      "youtube_shorts": "YouTube：用 AI 生成或改动了逼真的人物、声音或场景，上传时要在「改动或合成内容」里如实勾选。",
-      "bilibili": "B 站：按《人工智能生成合成内容标识办法》，含 AI 生成内容时要在投稿页的「创作者声明」里声明。",
-      "douyin": "抖音：按《人工智能生成合成内容标识办法》，含 AI 生成内容时要在发布页「高级设置」里做「自主声明」。",
-      "kuaishou": "快手：按《人工智能生成合成内容标识办法》，含 AI 生成内容时发布时要主动声明。",
-      "weixin_channels": "视频号：按《人工智能生成合成内容标识办法》，含 AI 生成内容时发表时要主动声明。",
-      "xiaohongshu_video": "小红书：按《人工智能生成合成内容标识办法》，含 AI 生成内容时发布时要在笔记设置里声明。",
-      "xiaohongshu_note": "小红书：按《人工智能生成合成内容标识办法》，含 AI 生成内容时发布时要在笔记设置里声明。",
-      "wechat_article": "公众号：按《人工智能生成合成内容标识办法》，含 AI 生成内容时发表时要主动声明。",
-      "weibo": "微博：按《人工智能生成合成内容标识办法》，含 AI 生成内容时发布时要在「内容声明」里声明。",
+      "youtube": "YouTube：AI 生成或改动了逼真的人物、声音或场景时，在「改动或合成内容」里勾选。",
+      "youtube_shorts": "YouTube：AI 生成或改动了逼真的人物、声音或场景时，在「改动或合成内容」里勾选。",
+      "bilibili": "B 站：含 AI 生成内容时，要在投稿页的「创作者声明」里声明。",
+      "douyin": "抖音：含 AI 生成内容时，要在发布页「高级设置」里做「自主声明」。",
+      "kuaishou": "快手：含 AI 生成内容时，发布时要主动声明。",
+      "weixin_channels": "视频号：含 AI 生成内容时，发表时要主动声明。",
+      "xiaohongshu_video": "小红书：含 AI 生成内容时，要在笔记设置里声明。",
+      "xiaohongshu_note": "小红书：含 AI 生成内容时，要在笔记设置里声明。",
+      "wechat_article": "公众号：含 AI 生成内容时，发表时要主动声明。",
+      "weibo": "微博：含 AI 生成内容时，要在「内容声明」里声明。",
       "tiktok": "TikTok：含 AI 生成的逼真内容时，发布前要打开「AI 生成内容」标签。",
       "instagram_reels": "Instagram：含 AI 生成或改动的逼真内容时，发布时要加 AI 标签。",
-      "podcast": "Apple Podcasts：节目里有 AI 生成的音频（例如合成人声）要在节目说明里如实写明。"
+      "podcast": "Apple Podcasts：有 AI 生成的音频（例如合成人声）时，要在节目说明里写明。"
+    },
+    "moveColumnLeft": "左移",
+    "moveColumnRight": "右移",
+    "youtube": {
+      "terms": "YouTube 服务条款",
+      "privacy": "Lunarca 隐私说明",
+      "connect": {
+        "action": "连接 YouTube…",
+        "title": "连接 YouTube 频道",
+        "reads": "读取频道名、订阅数、视频列表，和每条视频的观看、喜欢、评论数与观看时长",
+        "untouched": "不上传，不改动，也不删除频道里的任何内容",
+        "stays": "数字只留在这台电脑：不写进笔记，不同步，不给 AI",
+        "consent": "继续即表示同意 YouTube 服务条款。",
+        "googlePrivacy": "Google 隐私政策",
+        "continue": "在浏览器里继续",
+        "failed": "没连上 YouTube，请再试一次。",
+        "waiting": "在浏览器里同意授权",
+        "waitingHint": "同意后会自动回到这里",
+        "reopen": "重新打开浏览器",
+        "choose": "连接哪个频道？",
+        "pick": "连接",
+        "noChannel": "这个账号没有 YouTube 频道",
+        "otherAccount": "换个账号"
+      },
+      "page": {
+        "title": "我的频道",
+        "updated": "更新于{{when}}",
+        "refresh": "刷新",
+        "openChannel": "在 YouTube 打开频道",
+        "disconnect": "断开连接…",
+        "subscribers": "订阅者",
+        "totalViews": "总观看",
+        "videoCount": "视频",
+        "open": "在 YouTube 打开",
+        "copyLink": "复制链接",
+        "review": "写复盘笔记…",
+        "reviewProject": "写进哪个项目？",
+        "videoMore": "「{{title}}」的更多操作",
+        "source": "数字来自 YouTube，订阅数由它取整。",
+        "sourceLate": "数字来自 YouTube，订阅数由它取整，后两列晚两三天。"
+      },
+      "column": {
+        "video": "视频",
+        "visibility": "公开范围",
+        "published": "发布",
+        "views": "观看",
+        "likes": "喜欢",
+        "comments": "评论",
+        "avgDuration": "平均观看时长",
+        "avgPercent": "平均看完"
+      },
+      "visibility": {
+        "public": "公开",
+        "unlisted": "不公开列出",
+        "private": "私享"
+      },
+      "problem": {
+        "failed": "没刷新成功，下面是{{when}} 的数字",
+        "failedEmpty": "没刷新成功",
+        "quota": "YouTube 今天的查询次数已用完，{{when}} 恢复",
+        "strictLocal": "「严格本地」已开启，这里只显示上次的数字",
+        "revoked": "YouTube 授权已失效，这台电脑上的数字也删掉了",
+        "choose": "这个账号有几个频道",
+        "reconnect": "重新连接",
+        "pick": "选频道…"
+      },
+      "leave": {
+        "title": "断开「{{name}}」？",
+        "description": "会取消授权，并删掉这台电脑上的频道数字。YouTube 上的视频不受影响，你写的笔记也留着。",
+        "confirm": "断开",
+        "first": "会先断开已连接的 YouTube 频道，并删掉这台电脑上的频道数字。",
+        "failed": "没能删掉本机的 YouTube 授权，请再试一次。"
+      },
+      "unreachable": {
+        "title": "没能通知 Google，授权还没取消",
+        "description": "可以联网后再断开。也可以现在就删掉本机的授权和数字，之后到 Google 账号的安全页自己取消。",
+        "page": "Google 账号的安全页",
+        "later": "以后再断开",
+        "now": "现在就删"
+      }
     }
   },
   "teleprompter": {
@@ -2334,13 +2202,13 @@
       "resize": "拖动改变大小",
       "less": "{{what}}减一档",
       "more": "{{what}}加一档",
-      "empty": "在任意一篇笔记里选「在提词器中打开」，要念的文字会显示在这里。",
+      "empty": "在笔记里选「在提词器中打开」，文字会显示在这里。",
       "follow": "跟读",
       "followStop": "停止跟读",
-      "followFailed": "跟读没能开始，请稍后再试。",
+      "followFailed": "跟读没能开始。",
       "mark": "标记重来",
-      "markPending": "已标记 {{count}} 次，停止跟读或收起提词器时写回脚本。",
-      "markHint": "念砸了就点一下：标在此刻这一行上，停止跟读或收起提词器时写回脚本。",
+      "markPending": "已标记 {{count}} 次，停止跟读或收起时写回脚本。",
+      "markHint": "念砸了就点一下，停止跟读或收起时写回脚本。",
       "marksWritten": "已把 {{count}} 处录制标记写回脚本。",
       "clock": "{{elapsed}} · 约剩 {{remaining}}",
       "clockLabel": "已用时间与预计剩余时间",
@@ -2354,32 +2222,37 @@
         "remote": "遥控模式（翻页器 / 脚踏板）"
       },
       "remoteOn": "遥控中",
-      "remoteHint": "遥控模式开着：浮窗显示时，空格、方向键、PageUp / PageDown、Home、B、C、= / -、Esc 归提词器，翻页器与脚踏板直接可用。在「···」里关掉。",
+      "remoteHint": "遥控已开：空格、方向键、PageUp / PageDown、Home、B、C、= / -、Esc 归提词器。在「···」里关掉。",
       "followLocal": "本机识别",
-      "followLocalHint": "跟读只在这台电脑上识别你的声音：不录音、不留识别文字，即使实时转写设成了服务端也不外发。",
-      "pauseMark": "停顿"
+      "followLocalHint": "只在这台电脑上识别，不录音、不留文字，也不外发。",
+      "pauseMark": "停顿",
+      "followNeedsMic": "没有允许麦克风，跟读开不了。",
+      "followNeedsModel": "跟读要先下载转写模型。"
     },
     "home": {
       "title": "提词器",
-      "lede": "打开一篇稿子，它会显示在镜头旁的浮动窗里。",
-      "sendHint": "在这一页按 ⌘V 粘贴、或把 .txt / .md / .docx / .pdf 文件拖到这里，就能直接提词；在别的应用里选中文字（Google Docs 里先 ⌘C）后按「送进提词器」快捷键（默认 ⌃⌥P）。",
+      "sendHint": "按 {{paste}} 粘贴文字，或把 TXT、MD、DOCX、PDF 文件拖到这里。",
       "start": "开始提词",
       "startCurrent": "继续提词《{{title}}》",
-      "startHint": "打开当前或最近一篇稿子；也可以在任意笔记的命令面板里选「提词器：在提词器中打开这篇」。",
       "recent": "最近提词",
-      "recentEmpty": "还没有提词过的稿子。",
+      "recentEmpty": "还没有提词过的稿子",
       "open": "提词",
       "newDraft": "新建提词稿",
       "fromClipboard": "从剪贴板新建",
-      "draftHint": "提词稿是「{{dir}}」文件夹里的普通笔记。",
-      "settings": "跟读",
       "follow": "跟读",
-      "followDesc": "打开后，开始跟读时用麦克风在本机识别你念到哪里；不录音、不留识别文字。默认关闭。",
-      "loading": "正在读取…"
+      "followDesc": "在本机识别你念到哪里，不录音、不留文字。",
+      "shortcuts": "快捷键",
+      "shortcutsOpen": "打开",
+      "keys": {
+        "send": "选中文字按 {{key}} 送进提词器",
+        "play": "{{key}} 开始或暂停",
+        "top": "{{key}} 回到开头",
+        "close": "{{key}} 收起"
+      }
     }
   },
   "apps": {
-    "lede": "按需添加功能。卸载或暂时停用只收起它的入口，库里的内容不受影响。",
+    "lede": "卸载只收起入口，库里的内容不受影响。",
     "byline": "{{developer}} 官方 · 开源（{{license}}）",
     "bylineClosedSource": "{{developer}} 官方 · 闭源",
     "highlights": {
@@ -2391,7 +2264,7 @@
     },
     "privacy": {
       "title": "权限与隐私",
-      "noCollection": "不收集数据：Lunarca 不收集这个应用的使用数据；联网与 AI 只在下面写明的时候发生。"
+      "noCollection": "不收集使用数据。联网与 AI 只在下面写明的时候发生。"
     },
     "info": {
       "label": "信息",
@@ -2402,13 +2275,13 @@
       "licenseProprietary": "专有",
       "platforms": "平台",
       "platformsValue": "macOS · Windows",
-      "price": "价格",
+      "access": "资格",
       "sizeIncluded": "包含在 Lunarca 中",
       "sizeNothingExtra": "不占额外空间（用的是本机已有的程序）"
     },
     "installedEmpty": {
       "title": "还没有安装应用",
-      "description": "在「应用」里挑一个装上。卸载不会删除你库里的任何内容。",
+      "description": "在「应用」里挑一个装上。",
       "browse": "浏览应用"
     },
     "tabs": {
@@ -2431,7 +2304,7 @@
       "update_available": "可更新"
     },
     "meta": {
-      "subscription": "需订阅",
+      "invite_only": "邀请制",
       "version": "版本 {{version}}",
       "size": "约 {{size}}"
     },
@@ -2442,15 +2315,18 @@
       "repair": "修复",
       "leave_strict_local": "关闭严格本地",
       "open": "打开",
-      "update": "更新"
+      "update": "更新",
+      "pasteLink": "粘贴链接",
+      "frameArea": "开始框选"
     },
     "more": "更多",
     "can": {
       "vault_folder": "在你的库里新建与改写笔记",
       "microphone": "在你点了之后使用麦克风",
-      "network": "在你操作时联网（严格本地模式下不联网）",
-      "ai": "调用 AI（按你的算力设置，本机优先）",
-      "external_programs": "在本机运行开源下载工具"
+      "network": "在你操作时联网（严格本地下不联网）",
+      "ai": "调用 AI（按「设置 › AI」里选的运行位置）",
+      "external_programs": "在本机运行开源下载工具",
+      "screen_capture": "在你按下时看一眼取景框里的画面"
     },
     "progress": {
       "installing": "正在安装…",
@@ -2461,9 +2337,8 @@
     "disable": {
       "action": "暂时停用",
       "title": "暂时停用「{{name}}」？",
-      "description": "它的入口会从活动栏、命令面板、编辑器和设置里收起。库里的内容一字不动，在「笔记」「搜索」「知识库」里照常可见；重新启用即恢复原样。",
       "confirm": "停用",
-      "note": "卸载或暂时停用都只收起入口，不删除、不移动、不改写库里的任何文件。"
+      "note": "只收起入口，不改动库里的任何文件。"
     },
     "notFound": {
       "title": "没有这个应用",
@@ -2472,61 +2347,67 @@
     },
     "creator": {
       "name": "创作",
-      "summary": "一期视频一个项目：选题、研究、脚本、提词器与双语发布包，全部存成你库里的 Markdown。",
-      "description": "为做视频的创作者准备：素材在本机转写，引文带着时间戳回到原声，脚本按你的语速估时长，提词器跟着你说话滚动，剪完一次导出双语字幕、B 站字幕文件、章节，以及发到每个渠道的标题与简介。",
+      "summary": "写脚本、看提词器录，再把剪好的成片变成字幕、章节和标题简介。不剪辑，也不出成片。",
+      "description": "一期视频一个项目，都存成你库里的 Markdown。素材转写后，引文能回到原声。",
       "contribution": {
-        "space": "活动栏上的「创作」：项目看板、项目概览、灵感库与发布包，命令面板里的「前往：创作」",
-        "editor_actions": "选区气泡里的「存为引文」（存进所属项目的研究笔记）；视频脚本的时长、口述、插入引文与 AI 改稿（精简 / 重写开头 / 改成口语 / 整理口述）",
+        "space": "活动栏和命令面板里的「创作」",
+        "editor_actions": "右键「存为引文」；视频脚本的时长、口述、插入引文与 AI 改稿",
         "templates": "模板里的「视频项目」「视频脚本」「灵感条目」",
         "windows": "提词器浮窗",
-        "settings": "设置里的创作看板列与视图、我的频道风格、创作目录、网页剪藏开关",
-        "prompts": "AI 提示词：发布包与分发用的提示词随应用一起发布，离线可用；更新应用就会更新它们"
+        "settings": "本页的「设置」：我的频道风格",
+        "prompts": "发布与分发用的 AI 提示词"
       },
       "permission": {
-        "vault_folder": "文件：项目建在库里的创作目录下，素材与发布产物放在各自项目的文件夹里",
-        "microphone": "麦克风：只在你点「口述一段」或打开提词器跟读时使用，跟读不录音、不留转写",
-        "network": "网络：只在你剪藏网页时请求那一个地址；严格本地模式下不联网，也可以在隐私设置里关掉",
-        "ai": "AI：改稿、章节、简介与归类套路按你的算力设置执行，本机优先"
+        "vault_folder": "文件：写在库里的创作目录，每个项目一个文件夹",
+        "microphone": "麦克风：只在「口述一段」或跟读时使用；跟读不录音、不留文字",
+        "network": "网络：导入网页时只请求那一个地址，可关；连接了 YouTube 频道才访问 Google；严格本地下都不联网",
+        "ai": "AI：按你的 AI 设置执行，本机优先"
       },
       "highlight": {
-        "pipeline": {
-          "title": "从选题到发布",
-          "body": "选题、研究、脚本、录制、发布、分发，一期视频的每一步都在一个项目里。"
-        },
         "teleprompter": {
-          "title": "提词器跟着你说话",
-          "body": "跟读录制时自动滚动，脚本按你的语速估出时长。"
+          "title": "脚本和提词器",
+          "body": "按你的语速估时长，录的时候跟着你滚。"
+        },
+        "subtitles": {
+          "title": "成片变字幕",
+          "body": "导入剪好的视频，转写后导出字幕。"
         },
         "publish": {
-          "title": "一次导出发布包",
-          "body": "双语字幕、章节，以及每个渠道的标题与简介。"
+          "title": "译文、章节、标题简介",
+          "body": "由 AI 写，要登录或下载本机模型。"
         }
       }
     },
+    "starter": {
+      "title": "做视频",
+      "hint": "写脚本、看提词器录、做字幕和标题简介",
+      "example": "从示例开始",
+      "confirm": "安装并打开示例"
+    },
     "teleprompter": {
       "name": "提词器",
-      "summary": "出镜念稿用的提词器：贴着镜头显示，跟着你说话滚动，库里任何一篇笔记都能直接念。",
-      "description": "把要念的稿子放在镜头旁的浮动窗里：不抢录屏 / 录像软件的焦点，改稿保存后立即生效，不用重新导入。打开「跟读」后，本机识别你念到哪里并把那一行带到阅读线上；说错重说也接得上。",
+      "summary": "贴着镜头显示稿子，跟着你说话滚动；库里的笔记都能直接念。",
+      "description": "稿子放在镜头旁的浮动窗里，不抢录屏软件的焦点，改稿保存就生效。打开「跟读」后，在本机识别你念到哪里并跟着滚动。",
       "contribution": {
-        "space": "活动栏上的「提词器」：开始提词、最近提词过的稿子、新建提词稿与跟读开关；命令面板里的「提词器：」一组",
+        "space": "活动栏上的「提词器」，命令面板里的「提词器：」一组",
         "windows": "提词器浮窗（与「创作」共用同一扇）",
-        "settings": "设置「笔记库」里的提词稿目录",
-        "editor_actions": "编辑器 AI 面板里的「提词器」一组：改成口播稿、压到 30 / 60 / 90 秒、标注停顿与强调；结果以差异呈现，确认才替换",
-        "prompts": "AI 提示词：口播动作的提示词随应用一起发布，离线可用；更新应用就会更新它们"
+        "settings": "本页的「设置」：全部提词器快捷键",
+        "editor_actions": "AI 面板里的「提词器」：改成口播稿、压缩时长、标注停顿；确认才替换",
+        "prompts": "口播动作用的 AI 提示词，随应用更新，离线可用"
       },
       "permission": {
-        "microphone": "麦克风：只在你打开「跟读」并开始跟读时使用，只在本机识别，不录音、不留识别文字",
-        "vault_folder": "文件：新建的提词稿是库里提词稿目录下的普通笔记",
-        "ai": "AI：口播动作按你的算力设置执行，本机优先；只发选中的那段"
+        "microphone": "麦克风：只在跟读时使用，在本机识别，不录音、不留文字",
+        "vault_folder": "文件：新建的提词稿存在库里的提词稿目录",
+        "ai": "AI：按你的 AI 设置执行，本机优先；只发选中的那段"
       },
       "highlight": {
         "any_note": {
           "title": "任何笔记都能念",
-          "body": "稿子就是库里的 Markdown，改了保存就生效，不用重新导入。"
+          "body": "改了保存就生效。"
         },
         "follow": {
           "title": "跟着你说话滚动",
-          "body": "打开跟读后在本机识别，说错重说也接得上；默认关闭。"
+          "body": "在本机识别，说错重说也接得上；默认关闭。"
         },
         "camera": {
           "title": "不抢焦点的浮窗",
@@ -2536,18 +2417,17 @@
     },
     "link_import": {
       "name": "从链接导入",
-      "summary": "把视频网站上的公开视频下载下来，在本机转写成文字稿。",
-      "description": "粘贴视频链接，下载音频或视频并转写成文字稿；在创作项目里也可以把视频链接作为来源加进项目。安装时会一并下载所需的开源下载工具。",
+      "summary": "下载网站上的公开视频，在本机转写成文稿。",
+      "description": "粘贴视频链接，下载并转写成文稿。安装时会一并下载开源下载工具。",
       "contribution": {
-        "link_import": "「转写」里的「从链接导入」，以及创作「添加来源」里的「视频链接」",
-        "settings": "设置「录音与转写」里的下载形态与下载代理"
+        "link_import": "导入里的「从链接导入」，创作「添加来源」里的「视频链接」"
       },
       "permission": {
-        "network": "网络：只在你粘贴链接并开始下载、或点了安装 / 检查更新时联网；严格本地模式下一概不联网",
-        "external_programs": "下载开源工具：安装时从官方发布下载所需的开源下载工具，下载后在本机校验；本机已经有的直接用，不再下载",
-        "vault_folder": "文件：转写稿写进库里的转写文件夹，从创作项目加的写进那个项目的「素材」文件夹"
+        "network": "网络：只在开始下载、安装或检查更新时联网；严格本地下不联网",
+        "external_programs": "下载开源工具：从官方发布下载并在本机校验；本机已有的直接用",
+        "vault_folder": "文件：文稿写进转写文件夹，或创作项目的「素材」文件夹"
       },
-      "legal": "只导入你拥有或已获授权使用的内容，并遵守来源平台的服务条款。Lunarca 不读取浏览器的登录信息，不绕过登录、付费墙或 DRM；下载与使用内容的责任在使用者。",
+      "legal": "只导入你拥有或已获授权的内容，并遵守来源平台的条款，责任在使用者。Lunarca 不读取浏览器登录信息，不绕过登录、付费墙或 DRM。",
       "highlight": {
         "paste": {
           "title": "粘贴链接就能导入",
@@ -2555,7 +2435,7 @@
         },
         "local": {
           "title": "在本机转写",
-          "body": "下载后在这台电脑上转成带时间戳的文字稿。"
+          "body": "转成带时间戳的文稿。"
         },
         "sources": {
           "title": "直接进创作项目",
@@ -2566,7 +2446,7 @@
     "calendar": {
       "name": "日历",
       "summary": "安排会议，设置本场录音偏好。",
-      "description": "安排例会，需要时只调整本场的录音和会后处理偏好。",
+      "description": "安排例会，可以单独调整某一场的录音和会后处理。",
       "highlight": {
         "offline": {
           "title": "离线安装",
@@ -2584,7 +2464,7 @@
     "components": {
       "title": "开源组件与许可证",
       "item": "{{name}}（{{need}}）",
-      "hint": "组件是这个应用要用到的第三方程序；下载、更新与卸载都要你点了才进行。",
+      "hint": "应用要用的第三方程序；下载、更新与卸载都要你点了才进行。",
       "name": {
         "yt_dlp": "yt-dlp",
         "js_runtime": "JS 运行时（Deno / Node / Bun）",
@@ -2610,11 +2490,11 @@
     "install": {
       "title": "安装「{{name}}」？",
       "failed": "没能装上，请再试一次。",
-      "limited": "已安装，但有组件没装上，部分网站可能受影响。可在下方组件里补装。",
+      "limited": "已安装，但有组件没装上，部分网站可能用不了。可在下方补装。",
       "canLead": "它可以：",
-      "downloads": "从官方发布下载约 {{size}} 的开源组件，下载后在本机校验",
+      "downloads": "从官方发布下载约 {{size}} 的开源组件，在本机校验",
       "usesExisting": "本机已有的组件直接使用，不再下载",
-      "note": "随时可以在「应用」里卸载；卸载不会删除你库里的内容。"
+      "note": "随时可以卸载，库里的内容不会删除。"
     },
     "repair": {
       "title": "修复「{{name}}」？"
@@ -2633,41 +2513,41 @@
       "failed": "没能检查更新，请稍后再试。",
       "strictLocal": "严格本地模式下不联网，没法检查更新。",
       "calendarHostUpdate": "请先更新 Lunarca，再安装新版日历。",
-      "trustChanged": "服务器的身份和上次不一样了，这次没有采用它发来的内容。请到「设置 › 账户」核对连接的服务器。"
+      "trustChanged": "服务器的身份变了，没有采用它发来的内容。请到「设置 › 账户与同步」核对。"
     },
     "themes": {
-      "lede": "主题只换配色，不改布局；浅色和深色仍跟着设置里的「明暗模式」。",
+      "lede": "主题只换配色；浅色和深色仍跟着「设置 › 通用」里的「外观」。",
       "installFromFile": "从文件安装…",
       "installing": "正在安装…",
       "builtin": "内置 · 随 Lunarca 发布",
-      "localMeta": "本地安装 · {{author}} · {{license}} · 版本 {{version}}",
-      "localMetaUpdate": "本地安装 · {{author}} · {{license}} · 版本 {{version}}，可更新到 {{to}}",
+      "localMeta": "从文件安装 · {{author}} · {{license}} · 版本 {{version}}",
+      "localMetaUpdate": "从文件安装 · {{author}} · {{license}} · 版本 {{version}}，可更新到 {{to}}",
       "inUse": "正在使用",
       "tryOn": "预览",
       "use": "使用",
-      "previewing": "正在预览「{{name}}」：没有保存，离开这一页就换回原来的主题。",
+      "previewing": "正在预览「{{name}}」，离开这一页就换回原来的主题。",
       "stopPreview": "结束预览",
       "installed": "已安装并启用「{{name}}」。",
-      "rejected": "主题包没通过格式或对比度校验，现在的主题保持不变。",
-      "alreadyInstalled": "已经装了这个主题的同一版本或更新的版本，没有覆盖。",
+      "rejected": "主题包没通过格式或对比度校验，主题没有改变。",
+      "alreadyInstalled": "已经装了同一版本或更新的版本。",
       "failed": "主题包没装上，现在的主题保持不变。",
       "saveFailed": "没能保存这次改动，请再试一次。",
       "uninstall": {
         "action": "卸载",
         "title": "卸载主题「{{name}}」？",
-        "description": "只删除 Lunarca 里的这份主题包，库里的内容不受影响。",
-        "descriptionInUse": "你正在用它：卸载后先换回 Lunarca 主题。只删除 Lunarca 里的这份主题包，库里的内容不受影响。",
+        "description": "只删除这份主题包，库里的内容不受影响。",
+        "descriptionInUse": "你正在用它，卸载后换回 Lunarca 主题。库里的内容不受影响。",
         "confirm": "卸载"
       },
-      "formatHint": "可以安装 Lunarca 主题包（TOML，只含两套配色）；不执行 CSS、脚本或远程资源。",
+      "formatHint": "支持 Lunarca 主题包（TOML），只含配色。",
       "disabled": {
         "title": "已停用",
-        "lede": "服务端因安全原因封禁了这些主题，Lunarca 已在本机停用它们，用到它们的地方换回了 Lunarca 主题。文件没有删除，解除封禁后会自动恢复。",
+        "lede": "服务器因安全原因封禁了这些主题，已在本机停用并换回 Lunarca 主题。解除封禁后自动恢复。",
         "reason": "停用原因：{{reason}}"
       },
       "market": {
         "title": "获取更多主题",
-        "lede": "经过审核、签名的主题，来自你登录的服务端。装上后和上面的主题一样可以预览、使用与卸载，离线也照常可用。",
+        "lede": "来自你登录的服务器，经过审核与签名。装上后离线也能用。",
         "meta": "{{author}} · {{license}} · 版本 {{version}}",
         "updateMeta": "{{author}} · {{license}} · 可从 {{from}} 更新到 {{to}}",
         "get": "获取",
@@ -2676,11 +2556,11 @@
         "installed": "已安装",
         "needsNewerApp": "需要更新 Lunarca",
         "updated": "已把「{{name}}」更新到 {{version}}。",
-        "unavailable": "在线主题此刻不可用：可能已退出登录、开了严格本地，或服务端撤下了它。已装的主题不受影响。"
+        "unavailable": "在线主题暂时不可用：可能退出了登录、开着严格本地，或已被撤下。已装的不受影响。"
       }
     },
     "templates": {
-      "lede": "写作的起点：用它新建一篇笔记，模板本身不会被改动。",
+      "lede": "用它新建一篇笔记，模板本身不变。",
       "use": "用它新建",
       "createFailed": "没能新建笔记，请再试一次。",
       "openFolderFailed": "没能打开模板文件夹，请再试一次。",
@@ -2693,13 +2573,13 @@
       "mine": {
         "title": "我的模板 · 库里的 Markdown",
         "openFolder": "打开模板文件夹",
-        "empty": "还没有自己的模板：打开模板文件夹，放进任意 .md 文件，它就会出现在这里和「新建笔记」的模板里。"
+        "empty": "还没有自己的模板。把 .md 文件放进模板文件夹。"
       },
       "distill": {
         "title": "AI 整理模板",
         "manage": "管理整理模板",
         "sections": "{{count}} 个小节",
-        "empty": "还没有自己写的整理模板：整理时用的是内置结构，也可以在这里新建一份。"
+        "empty": "还没有自己的整理模板，现在用内置结构。"
       },
       "getMore": "获取更多模板",
       "market": {
@@ -2715,24 +2595,23 @@
         "size": "大小 {{size}}",
         "isInstalled": "已安装",
         "needsNewerApp": "需要更新 Lunarca",
-        "installed": "已获取「{{name}}」（版本 {{version}}）：它带来的模板出现在各自的列表里。",
+        "installed": "已获取「{{name}}」（版本 {{version}}）。",
         "updated": "已把「{{name}}」更新到 {{version}}。",
-        "mismatch": "下载到的包与目录登记的不一致，为了安全没有安装。",
+        "mismatch": "下载到的包与目录登记的不一致，没有安装。",
         "downloadFailed": "没能下载这个模板包，请稍后再试。",
         "needsUpdate": "这个模板包需要更新版本的 Lunarca。",
-        "strictLocal": "严格本地模式下不联网，没法获取或检查在线模板。",
+        "strictLocal": "严格本地下不能获取在线模板。",
         "failed": "模板包没装上，请再试一次。"
       },
       "packs": {
         "title": "模板包",
         "importFromFile": "从文件导入…",
-        "importing": "正在读取…",
         "empty": "还没有装模板包。",
         "meta": "{{publisher}} · {{license}} · 版本 {{version}}",
         "copy": {
           "summary": "包里的内容 · 复制到库",
           "action": "复制到库",
-          "done": "已复制为「{{name}}」：这一份归你的库，随库同步，卸载或停用这个包都不影响它。",
+          "done": "已复制为「{{name}}」，卸载或停用这个包都不影响它。",
           "presetsFull": "AI 预设已经满了，先删掉几条再复制。",
           "distillFull": "整理模板已经满了，先删掉几份再复制。",
           "noVault": "先打开一个库，才能复制到库里。",
@@ -2743,15 +2622,15 @@
             "distill_template": "整理模板"
           }
         },
-        "disabled": "已停用：{{reason}}。它带来的模板、预设与工作流已从各处隐藏，文件没有删除，解除封禁后自动恢复；复制进库的副本不受影响。",
-        "unreviewed": "这个模板包没有经过 Lunarca 审核。只导入你信任的来源。",
+        "disabled": "已停用：{{reason}}。它的模板与工作流暂时隐藏，解除封禁后自动恢复；复制进库的不受影响。",
+        "unreviewed": "没有经过 Lunarca 审核，只导入你信任的来源。",
         "confirmTitle": "导入模板包「{{name}}」？",
         "confirm": "导入",
         "updating": "会从版本 {{from}} 更新到 {{to}}。",
         "canLead": "它会：",
         "canNothing": "它不会调用 AI，也不会新建或导出任何东西。",
         "can": {
-          "usesAi": "调用 AI（走你在「AI 服务」里选的算力）",
+          "usesAi": "调用 AI（按「设置 › AI」里选的运行位置）",
           "transcribes": "转写音视频",
           "translates": "翻译文字",
           "createsNotesIn": "在库里的 {{dir}}/ 下新建笔记",
@@ -2764,55 +2643,83 @@
           "recipes": "{{count}} 个工作流",
           "separator": " · "
         },
-        "recipesLater": "从文件导入的包里的工作流只列出来、不会运行；只有从「获取更多模板」装的包才能运行工作流。",
+        "recipesLater": "从文件导入的包，里面的工作流不会运行；从「获取更多模板」装的才会。",
         "recipes": "工作流（只展示，不会运行）：{{titles}}",
         "installed": "已导入「{{name}}」：它带来的模板出现在各自的列表里。",
-        "rejected": "这个文件不是可用的模板包，或者包里有内容没通过校验，什么都没装。",
+        "rejected": "这个文件不是可用的模板包，什么都没装。",
         "incompatible": "这个模板包需要更新版本的 Lunarca，什么都没装。",
-        "alreadyInstalled": "已经装了这个模板包的同一版本或更新的版本，没有覆盖。",
-        "changed": "文件在确认期间被改过，为了安全没有导入。请重新选一次。",
+        "alreadyInstalled": "已经装了同一版本或更新的版本。",
+        "changed": "文件刚被改过，没有导入。请重新选一次。",
         "failed": "模板包没装上，请再试一次。",
         "uninstall": {
           "action": "卸载",
           "title": "卸载模板包「{{name}}」？",
-          "description": "它带来的模板、预设与整理模板会从各自的列表里消失。用它新建的笔记和库里的内容不受影响。",
+          "description": "它带来的模板与预设会移除，用它建的笔记不受影响。",
           "confirm": "卸载"
         },
-        "recipesRunnable": "工作流：{{titles}}——在笔记或录音的右键菜单「运行工作流」里使用"
+        "recipesRunnable": "工作流：{{titles}}。右键笔记或录音，选「运行工作流」"
       }
     },
     "uninstall": {
       "action": "卸载",
       "title": "卸载「{{name}}」？",
-      "description": "它的入口会全部收起。库里的内容一字不动，在「笔记」「搜索」「知识库」里照常可见。",
-      "descriptionWithComponents": "它的入口会全部收起，Lunarca 下载的组件（约 {{size}}）会被删除；你自己安装的程序不受影响。库里的内容一字不动。",
+      "description": "它的入口会收起，库里的内容不变。",
+      "descriptionWithComponents": "它的入口会收起，Lunarca 下载的组件（约 {{size}}）会删除；你自己装的程序和库里的内容不变。",
       "confirm": "卸载"
-    }
+    },
+    "settings": "设置",
+    "screen_translate": {
+      "name": "屏幕翻译（实验）",
+      "summary": "在屏幕上框住一块，按一下就翻译。",
+      "description": "框住字幕、演示稿等不能选中文字的地方，按快捷键识别并翻译，可以存成笔记。",
+      "platforms": "macOS",
+      "contribution": {
+        "windows": "屏幕上的取景框与控制条",
+        "settings": "本页的「设置」：两个快捷键"
+      },
+      "permission": {
+        "screen_capture": "屏幕录制：只在你按下时取一次框里的画面，识别后就丢掉",
+        "ai": "AI：按「设置 › AI」里选的运行位置翻译识别出的文字",
+        "vault_folder": "文件：只在你点「存为笔记」时写进笔记库"
+      },
+      "highlight": {
+        "frame": {
+          "title": "框住就能翻译",
+          "body": "图片、视频、演示稿里的文字都行，不用先选中。"
+        },
+        "quiet": {
+          "title": "不挡正在做的事",
+          "body": "不抢焦点，可以直接点取景框下面的窗口。"
+        }
+      }
+    },
+    "inviteOnlyLead": "目前是邀请制，受邀的账户才能用。"
   },
   "recipes": {
     "run": "运行工作流",
     "confirmTitle": "运行「{{title}}」？",
     "confirm": "运行",
-    "from": "来自模板包「{{pack}}」{{version}}，经服务端审核与签名。",
+    "from": "来自模板包「{{pack}}」{{version}}，经服务器审核与签名。",
     "stepsLead": "它会依次：",
-    "note": "只做上面这几步：不联网下载别的东西、不执行命令、不改动别的笔记。新建的笔记是一篇普通笔记，不想要可以直接删。",
+    "note": "只做上面这几步：不下载别的东西、不执行命令、不改动别的笔记。",
     "running": "正在运行「{{title}}」…",
     "done": "「{{title}}」已完成。",
     "step": {
-      "transcribe": "取这条录音的转写稿",
+      "transcribe": "取这条录音的文稿",
       "translate": "翻译成{{lang}}",
       "llm": "用 AI 按包里的提示词「{{prompt}}」处理",
       "createNote": "在库里的 {{dir}}/ 下新建一篇笔记（不覆盖已有的）",
       "export": "导出为 {{format}} 文件（存到哪里由你选）"
     },
     "error": {
-      "noTranscript": "这条录音还没有转写稿，转写完成后再运行。",
+      "noTranscript": "这条录音还没有转写，转写完成后再运行。",
+      "noSpeech": "没有听到说话声，这条录音没有文稿可用。",
       "wrongInput": "这个工作流要从录音出发，这篇笔记没有录音。",
       "empty": "这篇笔记是空的，没有可处理的内容。",
-      "tooLong": "内容太长，超过了这一步一次能处理的长度；没有截断，也没有生成任何东西。",
-      "confirmAgain": "这个模板包刚刚更新过，它会做的事变了。请重新运行并确认一次。",
-      "gone": "这个工作流已经不能运行了（模板包被卸载或停用）。",
-      "export": "这一步的导出格式用不了：字幕格式只能在还没被翻译或改写的转写稿上导出。",
+      "tooLong": "内容太长，这一步处理不了；没有生成任何东西。",
+      "confirmAgain": "模板包刚更新过，要做的事变了。请重新运行并确认。",
+      "gone": "这个工作流已不能运行（模板包被卸载或停用）。",
+      "export": "字幕格式只能从没翻译、没改写过的文稿导出。",
       "failed": "工作流没跑完。已经新建的笔记会留着，可以直接删。"
     }
   },
@@ -2825,7 +2732,7 @@
         },
         "create_unknown": {
           "label": "结果待确认",
-          "next": "服务端会继续核对，不会重复创建。"
+          "next": "云端会继续核对，不会重复创建。"
         },
         "processing": {
           "label": "处理中",
@@ -2845,7 +2752,7 @@
         },
         "delete_unknown": {
           "label": "结果待确认",
-          "next": "服务端会继续核对删除结果。"
+          "next": "云端会继续核对删除结果。"
         },
         "disabled": {
           "label": "被停用",
@@ -2860,6 +2767,32 @@
           "next": "云端已没有这个声音，已停止使用。"
         }
       }
+    }
+  },
+  "continueRecent": "继续上次",
+  "spaces": {
+    "heading": "新内容存进",
+    "hint": "新内容存进这里，新对话也只在这里找",
+    "none": "不分空间",
+    "make": "设为空间",
+    "unmake": "取消空间",
+    "whole": "整个库",
+    "here": "当前空间",
+    "rest": "看整个库（还有 {{count}} 条）",
+    "add": "加一个空间…",
+    "addTitle": "加一个空间",
+    "addHint": "在库里建一个同名文件夹；已经有同名的，就直接用它。",
+    "addConfirm": "加上",
+    "name": "空间名称",
+    "purpose": "这个库用来放什么？",
+    "purposeHint": "各建一个文件夹，内容和提问都分开。",
+    "create": "建 {{count}} 个空间",
+    "own": "自己起名",
+    "dismiss": "不用了",
+    "preset": {
+      "work": "工作",
+      "personal": "个人",
+      "study": "学习"
     }
   }
 }

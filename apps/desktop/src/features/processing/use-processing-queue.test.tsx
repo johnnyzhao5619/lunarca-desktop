@@ -27,8 +27,8 @@ function running(id: string, noteRel: string, done: number): ProcTaskDto {
     queue: null,
     held: null,
     restored: false,
-    notify_in_background: null,
     asr_model_fallback: false,
+    folder_import: null,
   } as ProcTaskDto;
 }
 
@@ -86,7 +86,7 @@ describe("useProcessingQueueSelector", () => {
     expect(renders).toBe(before + 1);
   });
 
-  it("晚回来的启动快照不覆盖已到的事件；全部卸载后撤掉监听、回到「还没读回来」", async () => {
+  it("晚回来的启动快照不覆盖已到的事件；全部卸载后撤掉监听并清空", async () => {
     let answer: (items: ProcTaskDto[]) => void = () => {};
     setCommandReply(
       "processingQueueSnapshot",
@@ -97,12 +97,11 @@ describe("useProcessingQueueSelector", () => {
     act(() => emitEvent("processingQueue", { items: [running("1", "a.md", 10)] }));
     await act(async () => answer([]));
     expect(first.result.current.items).toHaveLength(1);
-    expect(first.result.current.loaded).toBe(true);
 
     first.unmount();
     await waitFor(() => expect(listenerCount("processingQueue")).toBe(0));
     setCommandReply("processingQueueSnapshot", () => new Promise<ProcTaskDto[]>(() => {}));
-    const second = renderHook(() => useProcessingQueueSelector((state) => state.loaded));
-    expect(second.result.current).toBe(false);
+    const second = renderHook(() => useProcessingQueueSelector((state) => state.items));
+    expect(second.result.current).toEqual([]);
   });
 });

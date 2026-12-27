@@ -135,6 +135,28 @@ describe("效果在卡片缺席时整段跳过，不做半套", () => {
   });
 });
 
+describe("叠着的卡片只有最上面那张响应", () => {
+  it("Esc 只关最上面的；它关掉之后下面那张才响应；下层改 closeOnEscape 不改变谁在上面", () => {
+    const [lower, upper] = [vi.fn(), vi.fn()];
+    const tree = (open: boolean, busy = false) =>
+      createElement(
+        "div",
+        null,
+        createElement(Dialog, { key: "lower", onClose: lower, closeOnEscape: !busy }),
+        open ? createElement(Dialog, { key: "upper", onClose: upper }) : null,
+      );
+    const view = render(tree(false));
+    view.rerender(tree(true));
+    view.rerender(tree(true, true));
+    view.rerender(tree(true));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect([lower.mock.calls.length, upper.mock.calls.length]).toEqual([0, 1]);
+    view.rerender(tree(false));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect([lower.mock.calls.length, upper.mock.calls.length]).toEqual([1, 1]);
+  });
+});
+
 describe("Escape 是键盘用户的逃生通道", () => {
   it("按 Escape 调用 onClose", () => {
     const onClose = vi.fn();

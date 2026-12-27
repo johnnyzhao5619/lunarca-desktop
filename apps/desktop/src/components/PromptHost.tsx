@@ -12,7 +12,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useDialogBehavior } from "../hooks/use-dialog-behavior";
-import { isImeKeyEvent } from "../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 export interface PromptOptions {
   /** 标题：说清**在给什么起名字**（如「重命名「周会纪要」」）。 */
@@ -25,6 +25,8 @@ export interface PromptOptions {
   value: string;
   /** 确认按钮文案；缺省为通用「确认」。 */
   confirmLabel?: string;
+  /** `date`：选一天，返回 `YYYY-MM-DD`。 */
+  type?: "text" | "date";
 }
 
 /** 取消返回 `null`；确认返回**已 trim** 的输入（空输入等同取消）。 */
@@ -124,7 +126,7 @@ function PromptDialog({
         </header>
         <input
           ref={inputRef}
-          type="text"
+          type={pending.type ?? "text"}
           className="luna-input"
           value={draft}
           aria-label={pending.label}

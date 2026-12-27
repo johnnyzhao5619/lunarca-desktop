@@ -237,6 +237,7 @@ async fn realtime_transcription_end_to_end() {
                 speech_len: w.speech_len,
                 samples: w.samples,
                 abs_start: w.abs_start,
+                peek: false,
             }));
             if sent.is_err() {
                 return;
@@ -390,6 +391,7 @@ async fn cancelling_in_silence_stops_promptly() {
                 speech_len: w.speech_len,
                 samples: w.samples,
                 abs_start: w.abs_start,
+                peek: false,
             }))
             .expect("投窗");
     }
@@ -467,6 +469,7 @@ async fn flipping_to_strict_local_stops_the_uplink_at_once() {
             speech_len: first.speech_len,
             samples: first.samples,
             abs_start: first.abs_start,
+            peek: false,
         }));
         std::thread::sleep(Duration::from_millis(500));
         flip.close();
@@ -475,6 +478,7 @@ async fn flipping_to_strict_local_stops_the_uplink_at_once() {
                 speech_len: w.speech_len,
                 samples: w.samples,
                 abs_start: w.abs_start,
+                peek: false,
             }));
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -561,6 +565,7 @@ async fn running_out_of_quota_says_so_instead_of_service_unavailable() {
                     speech_len: w.speech_len,
                     samples: w.samples,
                     abs_start: w.abs_start,
+                    peek: false,
                 }))
                 .is_err()
             {
@@ -646,6 +651,7 @@ async fn a_broken_link_hands_over_to_local_without_rewriting_committed() {
                     speech_len: w.speech_len,
                     samples: w.samples,
                     abs_start: w.abs_start,
+                    peek: false,
                 }))
                 .is_err()
             {
@@ -895,6 +901,7 @@ async fn stopping_the_capture_side_tears_the_live_session_down() {
                 speech_len: w.speech_len,
                 samples: w.samples,
                 abs_start: w.abs_start,
+                peek: false,
             }));
             if sent.is_err() {
                 return;
@@ -1020,6 +1027,7 @@ fn the_fixture_really_produces_redecode_windows() {
             samples: w.samples.clone(),
             abs_start: w.abs_start,
             speech_len: w.speech_len,
+            peek: false,
         };
         deduped += input.fresh_after(sent).map_or(0, <[f32]>::len);
         sent = sent.max(input.span().end);

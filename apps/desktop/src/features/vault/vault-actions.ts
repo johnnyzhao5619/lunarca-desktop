@@ -9,6 +9,7 @@
 
 import { commands } from "../../ipc/bindings";
 import { downloadCloudVault } from "../account/cloud-vault-download";
+import type { SyncDriveCheck } from "../account/use-sync-drive-check";
 import { refreshVaultList } from "./vault-list-store";
 
 export type VaultActionOutcome =
@@ -21,17 +22,17 @@ export type VaultActionOutcome =
 
 /** 选库位置时要对用户说的话（文案由调用方按 i18n 出，判定在 Rust；见 `use-vault-pick-prompts`）。 */
 export interface VaultPickPrompts {
-  /** 「文档」在 OneDrive 里时新建库选择器的标题：说明为什么建议放到 `suggested`。 */
-  oneDriveTitle: (suggested: string) => string;
-  /** 选中的位置在 OneDrive 里：提示可能与 OneDrive 双重同步冲突，返回是否仍然使用（不拦）。 */
-  confirmOneDrive: () => Promise<boolean>;
+  /** 「文档」由别的盘同步时新建库选择器的标题：说明为什么建议放到 `suggested`。 */
+  driveTitle: (suggested: string, drive: string) => string;
+  /** 选中的位置在别的同步盘里：提示可能双重同步冲突，返回是否仍然使用（不拦）。 */
+  confirmDrive: (drive: string) => Promise<boolean>;
 }
 
-/** 新建库的选择器标题：只有「文档」在 OneDrive 里、默认位置因此改到别处时才说明原因。 */
+/** 新建库的选择器标题：只有「文档」由别的盘同步、默认位置因此改到别处时才说明原因。 */
 async function createPickTitle(prompts: VaultPickPrompts): Promise<string | null> {
   const suggested = await commands.defaultVaultPath();
-  return suggested.status === "ok" && suggested.data.avoided_onedrive
-    ? prompts.oneDriveTitle(suggested.data.path)
+  return suggested.status === "ok" && suggested.data.avoided_drive !== null
+    ? prompts.driveTitle(suggested.data.path, suggested.data.avoided_drive)
     : null;
 }
 
@@ -42,7 +43,8 @@ export async function pickAndOpenVault(create: boolean, prompts: VaultPickPrompt
     return { kind: "cancelled" };
   }
   const path = picked.data;
-  if ((await commands.vaultPathInOnedrive(path)) === true && !(await prompts.confirmOneDrive())) {
+  const drive = await commands.syncDriveOf(path);
+  if (drive !== null && !(await prompts.confirmDrive(drive))) {
     return { kind: "cancelled" };
   }
   const result = create ? await commands.createVaultRoot(path) : await commands.selectVault(path);
@@ -56,9 +58,10 @@ export async function pickAndOpenVault(create: boolean, prompts: VaultPickPrompt
 export async function downloadCloudVaultHere(
   remoteVaultId: string,
   title: string,
+  checkDrive: SyncDriveCheck,
   onPicked?: () => void,
 ): Promise<VaultActionOutcome> {
-  const outcome = await downloadCloudVault(remoteVaultId, title, onPicked);
+  const outcome = await downloadCloudVault(remoteVaultId, title, checkDrive, onPicked);
   if (outcome.kind === "done") {
     refreshVaultList();
   }

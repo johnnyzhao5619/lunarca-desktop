@@ -10,7 +10,7 @@ export const commands = {
 	/**  列出设置注册表及当前生效值。 */
 	listSettings: () => typedError<SettingSpecDto[], string>(__TAURI_INVOKE("list_settings")),
 	/**
-	 *  主题库（设置 › 外观、「应用 › 主题」与「应用 › 已安装」共用）。**零网络**：「可更新」读已验签主题目录的
+	 *  主题库（「设置 › 通用」、「应用 › 主题」与「应用 › 已安装」共用）。**零网络**：「可更新」读已验签主题目录的
 	 *  本地副本，入口不该出现时（严格本地、未登录、没有生效目录）一条也不标。
 	 */
 	themeLibrary: () => __TAURI_INVOKE<ThemeLibraryDto>("theme_library"),
@@ -77,7 +77,7 @@ export const commands = {
 	 */
 	checkContentUpdates: (catalogs: ContentCatalogDto[]) => typedError<null, string>(__TAURI_INVOKE("check_content_updates", { catalogs })),
 	/**
-	 *  打开「应用」或「设置 › 本地模型」时的重验（ADR-170 ②）：门控放行且距上次刷新超过 5 分钟才在这里拉一遍全部
+	 *  打开「应用」或「设置 › AI」时的重验（ADR-170 ②）：门控放行且距上次刷新超过 5 分钟才在这里拉一遍全部
 	 *  目录；界面先用缓存渲染，交付一变由 `themes://changed` / `templates://changed` 与调用方重读带出。门控不放行
 	 *  （未登录、严格本地）时一个字节都不发（ADR-037），也不报错——这不是用户点的动作。
 	 */
@@ -99,32 +99,10 @@ export const commands = {
 	 *  `TEMPLATE_PACK_*`。
 	 */
 	installMarketTemplate: (id: string, acceptNewCapabilities: boolean) => typedError<TemplatePackDto, string>(__TAURI_INVOKE("install_market_template", { id, acceptNewCapabilities })),
-	/**  Summary is available even after collection is disabled: disabling stops writes, not history. */
-	localKnowledgeMetricsSummary: () => __TAURI_INVOKE<LocalKnowledgeMetricsDto>("local_knowledge_metrics_summary"),
-	/**  User-facing destructive action: it removes the database and its WAL/SHM, never a Vault asset. */
-	clearLocalKnowledgeMetrics: () => typedError<null, string>(__TAURI_INVOKE("clear_local_knowledge_metrics")),
-	retryLocalKnowledgeMetrics: () => __TAURI_INVOKE<KnowledgeMetricsStatusDto>("retry_local_knowledge_metrics"),
-	exportLocalKnowledgeMetrics: (startDay: string | null, endDay: string | null, format: KnowledgeMetricsExportFormatDto) => typedError<KnowledgeMetricsExportOutcomeDto, string>(__TAURI_INVOKE("export_local_knowledge_metrics", { startDay, endDay, format })),
-	/**
-	 *  Frontend may report only actual visibility. Rust owns dedupe and immediately transforms this
-	 *  stable Phase-10 token before it can touch disk.
-	 */
-	knowledgeSuggestionShown: (suggestionToken: string, surface: SuggestionSurfaceDto) => typedError<boolean, string>(__TAURI_INVOKE("knowledge_suggestion_shown", { suggestionToken, surface })),
 	/**  设置一个非密钥配置项。密钥必须走系统钥匙链，不写入 TOML。 */
 	setSetting: (key: string, value: SettingValueDto) => typedError<SettingValueDto, string>(__TAURI_INVOKE("set_setting", { key, value })),
 	/**  恢复单项默认。 */
 	resetSetting: (key: string) => typedError<null, string>(__TAURI_INVOKE("reset_setting", { key })),
-	/**
-	 *  恢复**整组**默认（PRD-09-052 分层粒度：单项 / 单组 / 全量）。
-	 *
-	 *  只作用于该组内**用户可见**的项（内部状态如首启进度、HUD 几何有专属交互面，不该被
-	 *  「恢复本组默认」顺手清掉）；密钥项本就不走 TOML。返回实际恢复的项数供 UI 如实反馈。
-	 *
-	 *  # Errors
-	 *  分组不存在、含 Vault 级项而未打开 Vault、或写盘失败时返回错误。
-	 */
-	resetSettingGroup: (group: string, scope: ResetScope, fingerprint: string) => typedError<number, string>(__TAURI_INVOKE("reset_setting_group", { group, scope, fingerprint })),
-	previewSettingGroupReset: (group: string, scope: ResetScope) => typedError<SettingGroupResetPlanDto, string>(__TAURI_INVOKE("preview_setting_group_reset", { group, scope })),
 	/**
 	 *  快捷键运行诊断（PRD-09-003 ②③）：注册失败（被他应用占用）、双击型绑定的按键观测
 	 *  状态（缺辅助功能权限 / 启动失败）、系统保留键警告——每键至多一条，按严重度取第一条。
@@ -144,7 +122,7 @@ export const commands = {
 	 *  同步原生窗口外观（NSWindow/NSPanel 边框与原生控件明暗）。
 	 *
 	 *  前端 theme.ts 负责 webview 内明暗；此命令把解析后的明暗（`"dark"`/`"light"`/`"system"`）
-	 *  投影到 App 级 `NSAppearance`（TDD-11 §主题）。非 macOS 平台为 no-op。
+	 *  投影到 App 级 `NSAppearance`（TDD-11 §主题），再按此刻的明暗与主题重铺主窗底色。
 	 */
 	setNativeTheme: (theme: string) => typedError<null, string>(__TAURI_INVOKE("set_native_theme", { theme })),
 	/**  同步后端 Fluent 语言（前端解析 `system` 后传入具体语言）。 */
@@ -167,26 +145,10 @@ export const commands = {
 	 *  执行记录里留下一条（`JobOrigin::SelfCheck`），那是**有意**的：用户能在账上看到自己
 	 *  点过这一次。
 	 *
-	 *  **只由用户显式点触发**（ADR-037 默认零云网络行为不变）：不在进入页面、切换落点或
-	 *  任何后台时机自动跑。
+	 *  两个时机：用户改完「在哪里运行」之后试跑一次，与诊断里手动点。进入页面、启动与后台都不跑
+	 *  （ADR-037 默认零云网络行为不变）。
 	 */
 	computeSelfCheck: () => typedError<SelfCheckResultDto, string>(__TAURI_INVOKE("compute_self_check")),
-	/**
-	 *  模型分配的唯一事务入口：配置落盘与 Provider 刷新必须同成同败。
-	 *  一次性算力交接提示的两个出口（ADR-059 ④）。
-	 *
-	 *  `hand_over = true` → 把 `pending_handover` 里那几条的显式本机分配清掉（清空 = 跟随，
-	 *  而跟随此刻落到服务端托管）；`false` → 什么都不改。两条路都记下「这台服务端已经问过」，
-	 *  于是提示不再出现——直到用户换一台服务端。
-	 *
-	 *  # 只清 `pending_handover` 算出来的那几条，绝不「一键全交」
-	 *
-	 *  名单由 [`compute_status`] 用同一条判据算出（显式钉在本机 **且** 服务端跑得了）。让前端
-	 *  传槽位名进来，就等于把「哪些该交」这个业务判断挪到前端（ADR-003），而它一旦与 Rust
-	 *  分叉，用户点一下「交给服务端」会把一个服务端根本跑不了的槽位也清掉——表现是那条能力
-	 *  直接不可用。
-	 */
-	computeResolveHandover: (handOver: boolean) => typedError<null, string>(__TAURI_INVOKE("compute_resolve_handover", { handOver })),
 	/**
 	 *  一次性「要用云端转写吗」的两个出口（ADR-187 ⑤ / PRD-04-070）。
 	 *
@@ -197,9 +159,9 @@ export const commands = {
 	 */
 	computeResolveTranscriptionOffer: (useServer: boolean) => typedError<null, string>(__TAURI_INVOKE("compute_resolve_transcription_offer", { useServer })),
 	listModels: () => typedError<ModelEntryDto[], string>(__TAURI_INVOKE("list_models")),
-	/**  模型管理页的一致快照：目录、分配、存储与真实计算服务只探测一次。 */
+	/**  本机模型清单的一致快照：条目（含是否适合这台电脑）与存储。 */
 	modelManagementSnapshot: () => typedError<ModelManagementSnapshotDto, string>(__TAURI_INVOKE("model_management_snapshot")),
-	/**  只读删除计划；永久删除前必须先把释放空间与阻塞槽位呈现给用户。 */
+	/**  只读删除计划；永久删除前必须先把释放空间呈现给用户。 */
 	planDeleteModel: (modelId: string) => typedError<ModelDeletePlanDto, string>(__TAURI_INVOKE("plan_delete_model", { modelId })),
 	startDeleteModel: (planId: string) => typedError<null, string>(__TAURI_INVOKE("start_delete_model", { planId })),
 	/**  只读安装计划：联网、空间、License 与装机代价在开始下载前一次下发。 */
@@ -207,107 +169,34 @@ export const commands = {
 	startInstallModel: (planId: string) => typedError<string, string>(__TAURI_INVOKE("start_install_model", { planId })),
 	/**  暂停一次进行中的模型下载 / 拉取（PRD-14-020）。没有在装则如实报错。 */
 	pauseInstallModel: (modelId: string) => typedError<null, string>(__TAURI_INVOKE("pause_install_model", { modelId })),
-	/**
-	 *  安装 CoreML 编码器（PRD-14-020 / ADR-115）：下载预转换 zip → 解压到权重旁 →
-	 *  子进程探针（首次 ANE 编译在这里发生、有人看着）→ 清 ASR 缓存让下一次加载用上。
-	 *
-	 *  只在本构建编入了 CoreML 且权重已装时可用；暂停走 `pause_install_model("<id>#coreml")`。
-	 */
-	installCoremlEncoder: (modelId: string) => typedError<string, string>(__TAURI_INVOKE("install_coreml_encoder", { modelId })),
-	/**  移除 CoreML 编码器（含被探针禁用的那份）；权重不动。 */
-	removeCoremlEncoder: (modelId: string) => typedError<null, string>(__TAURI_INVOKE("remove_coreml_encoder", { modelId })),
 	/**  分配一个已就绪且能力匹配的模型。唯一写入口；路径和模型名解析都留在 Rust。 */
 	assignModel: (slot: string, targetId: string) => typedError<null, string>(__TAURI_INVOKE("assign_model", { slot, targetId })),
-	/**  清除显式分配并回到该槽位的继承或设备策略。 */
-	clearModelAssignment: (slot: string) => typedError<null, string>(__TAURI_INVOKE("clear_model_assignment", { slot })),
-	/**  读取首启引导状态。 */
-	onboardingState: () => typedError<OnboardingStateDto, string>(__TAURI_INVOKE("onboarding_state")),
 	/**
-	 *  标记一个引导步骤**到访过**（追加去重到 `onboarding.completed_steps`）。
-	 *  未知 id 拒绝——步骤表是唯一来源。
-	 */
-	onboardingMarkStep: (step: string) => typedError<null, string>(__TAURI_INVOKE("onboarding_mark_step", { step })),
-	/**
-	 *  标记首启引导整体收场（进工作区）。
+	 *  收场首次启动（进工作区）。
 	 *
-	 *  收场前被暂扣的启动通知（本机没装 LLM 之类的「需你决定」类）在此刻补发——它们
-	 *  说的正是引导刚讲过的事，引导期间弹出来只会抢戏（ADR-114 ③）。
+	 *  收场前被暂扣的启动通知（本机没装 LLM 之类的「需你决定」类）在此刻补发——选库那一屏
+	 *  上弹出来只会抢戏（ADR-114 ③）。
 	 */
 	onboardingComplete: () => typedError<null, string>(__TAURI_INVOKE("onboarding_complete")),
-	/**
-	 *  开关「完成设置」提醒（PRD-14-064）。
-	 *
-	 *  关掉的是提醒，不是能力：横幅不再出现，启动概览也不再因为"设置还没做完"而弹（那两件
-	 *  事是同一个提醒的两个面，只关一半等于没关）；引导本身照常可从设置里重新运行。
-	 *  一个永远收不掉、又没有关闭办法的横幅，最后被读成的是"这个应用坏了"。
-	 */
-	onboardingSetReminderDismissed: (dismissed: boolean) => typedError<null, string>(__TAURI_INVOKE("onboarding_set_reminder_dismissed", { dismissed })),
-	/**
-	 *  随包示例语音在不在（前端据此决定出不出那张卡）。
-	 *
-	 *  单独一条命令而不是塞进 `setup_status`：那份状态每次窗口聚焦都重读，而这是一个
-	 *  全程不变的事实——它只在「第一个任务」那一步挂载时问一次就够了。
-	 */
-	onboardingSampleAvailable: () => __TAURI_INVOKE<boolean>("onboarding_sample_available"),
-	/**
-	 *  「转写一段示例」——PRD-14-051 的替代成功路径。
-	 *
-	 *  它存在是因为一条真实的死胡同：拒绝了麦克风、又没有本机语言模型的用户，语音输入与
-	 *  弹窗翻译两张卡同时是灰的，而「第一个任务」是激活漏斗的最后一环。随包示例语音让他
-	 *  不必交出任何权限、也不必等任何下载，就能真跑一次本机转写。
-	 *
-	 *  送进的是与「拖入一个音频文件」**同一条**导入路径（`import_media_paths`），不另起调用栈：
-	 *  转写、落笔记、进处理队列、记用量全部照旧。于是 `onboarding.first_task_done` 由**真实
-	 *  产生的 AI 结果**经用量回填写成，而不是给这条路另开一个标记——「第一个任务」判的是
-	 *  「它真的能用」，不是「你从哪个入口进来的」。
-	 */
-	onboardingTranscribeSample: () => typedError<number, string>(__TAURI_INVOKE("onboarding_transcribe_sample")),
-	/**  首屏录音转写。返回处理队列 ID，由该任务的真实产物定位笔记。 */
-	onboardingTranscribeFirst: (path: string | null, expectedRoot: string) => typedError<string, string>(__TAURI_INVOKE("onboarding_transcribe_first", { path, expectedRoot })),
-	/**  首屏长任务的完成提醒。切库和终态后不再接受修改。 */
-	onboardingSetTaskNotification: (id: string, expectedRoot: string, enabled: boolean) => __TAURI_INVOKE<boolean>("onboarding_set_task_notification", { id, expectedRoot, enabled }),
-	/**
-	 *  记一条「进了哪一步」（PRD-14 §1 的本机漏斗记录）。
-	 *
-	 *  由壳层在切步时调用。**只写步骤 id 与时刻**，不带任何用户内容；未知 id 直接丢弃而不是
-	 *  报错——它是度量，不该因为前端多报了一个名字就在界面上冒出一条错误。
-	 */
-	onboardingFunnelEnter: (step: string) => __TAURI_INVOKE<void>("onboarding_funnel_enter", { step }),
-	/**
-	 *  读回本机记录（`scripts/onboarding-funnel.py` 之外的第二个读取点；设置界面**不**呈现它
-	 *  ——用户不关心自己在哪一屏停了多久，这份数据服务的是真机作业）。
-	 */
-	onboardingFunnel: () => __TAURI_INVOKE<FunnelMarkDto[]>("onboarding_funnel"),
-	/**
-	 *  读取装机就绪状态。
-	 *
-	 *  转写模型就绪只看本机目录；文本模型就绪看引擎最近一次编排记下的已装清单——
-	 *  还没问到过引擎时如实回 `false`，不猜。
-	 */
-	setupStatus: () => __TAURI_INVOKE<SetupStatusDto>("setup_status"),
 	/**  读取启动快照。 */
 	appBootstrap: () => typedError<AppBootstrapDto, string>(__TAURI_INVOKE("app_bootstrap")),
 	/**
 	 *  前端打一枚启动里程碑（只允许「首帧」「工作区就绪」，其余由 Rust 自己打）。
 	 *
 	 *  「首帧」的第一次到达同时是**主窗显示的时刻**（PRD-14-066）：主窗隐藏创建，前端画出
-	 *  第一面（引导页或工作区）之后才亮，用户看不到空白 WebView。
+	 *  第一面（选库那一屏或工作区）之后才亮，用户看不到空白 WebView。
 	 */
 	startupMark: (milestone: StartupMilestone) => typedError<null, string>(__TAURI_INVOKE("startup_mark", { milestone })),
-	/**  读回本次与上一次启动时间线（设置 › 系统与诊断）。 */
-	startupDiagnostics: () => __TAURI_INVOKE<StartupDiagnosticsDto>("startup_diagnostics"),
-	/**  设备算力摘要 + 推荐模型档位（PRD-14-010/011）。采样在阻塞线程，避免占用 async worker。 */
-	hardwareSummary: () => typedError<HardwareSummaryDto, string>(__TAURI_INVOKE("hardware_summary")),
 	/**
-	 *  默认建议的 Vault 位置：文档目录下 `LunaVault`；文档目录在 OneDrive 里时改到用户目录下
-	 *  `Lunarca`；文档目录不可得时退家目录（判定见 [`crate::vault_location`]）。仅是建议值，不创建目录。
+	 *  默认建议的 Vault 位置：文档目录下 `LunaVault`；文档目录由别的同步盘同步时改到用户目录
+	 *  下 `Lunarca`；文档目录不可得时退家目录（判定见 [`crate::vault_location`]）。仅是建议值，不创建目录。
 	 */
 	defaultVaultPath: () => typedError<DefaultVaultPathDto, string>(__TAURI_INVOKE("default_vault_path")),
 	/**
-	 *  这个位置在 OneDrive 的同步文件夹里：用户自己选的库位置据此提示「可能与 OneDrive 双重同步
-	 *  冲突」，不拦。
+	 *  这个文件夹由哪个别的同步盘同步（盘名）；`None` = 不在任何一个里。选库位置时据此提示、不拦；
+	 *  开启 Lunarca 同步与下载云端库据此先出风险说明（ADR-148 ⑨）。
 	 */
-	vaultPathInOnedrive: (path: string) => __TAURI_INVOKE<boolean>("vault_path_in_onedrive", { path }),
+	syncDriveOf: (path: string) => __TAURI_INVOKE<string | null>("sync_drive_of", { path }),
 	/**  读取当前 Vault 状态。 */
 	vaultStatus: () => __TAURI_INVOKE<VaultStatusDto>("vault_status"),
 	/**
@@ -387,10 +276,8 @@ export const commands = {
 	 *  **两种记录态各有各的毕业方式，路由在 Rust**（ADR-003 前端零业务）：
 	 *  - 显式 `luna.stage` 的笔记 → 去掉这一个键（frontmatter 局部改写，正文与第三方键
 	 *    逐字节保留，TDD-06 §4.4）；路径不变。
-	 *  - **缺省**记录态的速记 → 它根本没有该键可删，毕业动作是既有的「升级为笔记」
-	 *    （PRD-02-055 的 type 改写已含毕业语义）——故此处委派给
-	 *    [`super::distill::promote_quick_note_impl`]，**不另造一条路径**。返回的新路径与
-	 *    速记清单里点「升级为笔记」得到的完全一致（同一实现），前端据此重映射打开中的标签。
+	 *  - **缺省**记录态的速记 → 它根本没有该键可删，毕业是换类型并搬进 `notes_dir`
+	 *    （[`super::distill::promote_quick_note`]）；前端据返回的新路径重映射打开中的标签。
 	 *
 	 *  **绝无自动档**：只有用户点了页头徽标或树行右键才会走到这里（与
 	 *  [`tidy_list_levels_apply`] 同一纪律）。已是知识态的笔记原样返回、不写盘。
@@ -459,6 +346,8 @@ export const commands = {
 	vaultTree: () => typedError<NoteTreeDto, string>(__TAURI_INVOKE("vault_tree")),
 	/**  本地 Vault 搜索（非 Job、不耗 token）。 */
 	search: (query: SearchQueryDto) => typedError<SearchHitDto[], string>(__TAURI_INVOKE("search", { query })),
+	/**  录音清单（PRD-07-012）：录下来的与导入的，可只列一个空间（PRD-06-066）。 */
+	listRecordings: (noteTypes: NoteTypeDto[], space: string | null, sort: ListSortDto, cursor: string | null) => typedError<RecordingListDto, string>(__TAURI_INVOKE("list_recordings", { noteTypes, space, sort, cursor })),
 	listUsage: (limit: number | null) => __TAURI_INVOKE<UsageRecordDto[]>("list_usage", { limit }),
 	usageSummary: () => __TAURI_INVOKE<UsageSummaryDto>("usage_summary"),
 	clearUsage: () => __TAURI_INVOKE<number>("clear_usage"),
@@ -537,34 +426,25 @@ export const commands = {
 	 */
 	vaultUndoRelocation: (undo: RelocationUndoDto[]) => typedError<RelocationUndoneDto, string>(__TAURI_INVOKE("vault_undo_relocation", { undo })),
 	/**
-	 *  删除若干 Vault 对象；`mode=None` 时走 registry 默认策略（PRD-06-009）。
+	 *  删除若干 Vault 对象（PRD-06-005）：一律进库内回收站，结果带上可撤销的凭据。
 	 *
-	 *  **N=1 不是特例**：多选删除若另起一条命令，"走系统回收站还是库内 `.trash`"这类
-	 *  策略迟早在两条路上各说一次。选择集先剪枝（去重 + 丢掉已被选中目录覆盖的子孙），
+	 *  **N=1 不是特例**：多选删除不另起命令。选择集先剪枝（去重 + 丢掉已被选中目录覆盖的子孙），
 	 *  再逐项删。
 	 *
 	 *  **已经不存在的对象按「已达成」计入 `deleted`**：删除表达的是"让它不在"，而多选删除
-	 *  与外部改动（另一个窗口、Finder）天然会撞上这一种。真实失败（权限、系统回收站不可用）
-	 *  **只属于那一项**，逐项交代且不中止整批——已删掉的不回滚，它们在回收站里。
+	 *  与外部改动（另一个窗口、Finder）天然会撞上这一种。真实失败（权限、只读盘）**只属于
+	 *  那一项**，逐项交代且不中止整批——已删掉的不回滚，它们在回收站里。
 	 *
 	 *  广播在锁外、整批只触发一次派生刷新（`emit_vault_changes`）。
 	 */
-	vaultDelete: (paths: string[], mode:
-/**  系统回收站。 */
-"trash" |
-/**  Vault 内 `.trash/`。 */
-"vault_trash" |
-/**  永久删除。 */
-"permanent" | null) => typedError<VaultDeleteResultDto, string>(__TAURI_INVOKE("vault_delete", { paths, mode })),
+	vaultDelete: (paths: string[]) => typedError<VaultDeleteResultDto, string>(__TAURI_INVOKE("vault_delete", { paths })),
 	/**
-	 *  当前生效的删除策略（PRD-06-009 回收站三态 + 删除确认文案）。
+	 *  撤销一次删除：按凭据把条目从回收站放回原处，并把随之去掉的研究索引行补回来。
 	 *
-	 *  **判定不下放到前端**：策略是 `vault.delete_mode` 经 `vault_delete_mode_from_settings`
-	 *  归一化的结果（`vault-trash` 连字符写法、缺省回落都在那一处），前端拿到的是一枚已经
-	 *  定好的值，只负责按它渲染（ADR-003）。回收站页据此在「库内清单 / 指向系统废纸篓 /
-	 *  永久删除警示」三态间选择，删除确认卡据此说出这一刀删到哪里去。
+	 *  原位置这期间又被占了就还原成副本——撤销的人要的是「东西回来」，不该在这时被问一句。
+	 *  某一条放不回去只属于那一条（它仍在回收站里），其余照放。返回实际落点。
 	 */
-	vaultDeleteMode: () => __TAURI_INVOKE<DeleteModeDto>("vault_delete_mode"),
+	vaultUndoDelete: (undo: DeletionUndoDto) => typedError<string[], string>(__TAURI_INVOKE("vault_undo_delete", { undo })),
 	/**  列出一篇笔记的快照。 */
 	snapshots: (path: string) => __TAURI_INVOKE<SnapshotDto[]>("snapshots", { path }),
 	/**  读取一篇笔记的指定快照内容（只读预览，不写回 Vault）。 */
@@ -681,9 +561,7 @@ export const commands = {
 	/**
 	 *  生成选项（模板选单的数据源，PRD-06-051）。
 	 *
-	 *  **只在浮层展开时调用**：建议模板要读边车段落数说话人，而 [`distill_status`] 挂在
-	 *  `vault://changed` 这条高频路径上（且不带路径过滤）——把这份计算搭在那趟车上，等于
-	 *  把一次文件 IO 焊死在每一次任意笔记写盘上。
+	 *  **只在浮层展开时调用**：[`distill_status`] 随这一篇的每次写盘刷新，不必每次都备好整份清单。
 	 */
 	distillTemplateOptions: (noteRel: string) => typedError<DistillOptionsDto, string>(__TAURI_INVOKE("distill_template_options", { noteRel })),
 	/**
@@ -721,15 +599,7 @@ export const commands = {
 	 */
 	distillBatchStart: (scope: string | null, template: string | null, fullText: boolean | null) => typedError<DistillBatchStartDto, string>(__TAURI_INVOKE("distill_batch_start", { scope, template, fullText })),
 	/**
-	 *  「升级为笔记」（PRD-02-055）：把一条速记移进 `notes_dir` 并改 `luna.type` 为 `note`。
-	 *
-	 *  返回新路径。**顺序是先移动、后改类型**：移动后它仍是一条速记（还在速记清单里，
-	 *  只是换了位置）——这是个说得通的中间态；反过来先改类型再移动失败的话，它会从速记
-	 *  清单里消失、却仍躺在 `QuickNotes/` 目录下，用户找不着。
-	 */
-	promoteQuickNote: (noteRel: string) => typedError<string, string>(__TAURI_INVOKE("promote_quick_note", { noteRel })),
-	/**
-	 *  「撤销转为正式笔记」——[`promote_quick_note_impl`] 的逆操作（PRD-06-058 验收「可撤销反馈」）。
+	 *  「撤销转为正式笔记」——[`promote_quick_note`] 的逆操作（PRD-06-058 验收「可撤销反馈」）。
 	 *
 	 *  **它不是「标记为待整理」**：那条路只加 `luna.stage` 一行，产物是一篇待整理的**普通
 	 *  笔记**，留在「笔记」空间；而用户撤销的是"把速记转正"这个动作，他要的是那条速记**回到
@@ -813,7 +683,8 @@ export const commands = {
 	 *  保存不成功时什么都不动，留在当前应用。只有失败才返回。
 	 *
 	 *  # Errors
-	 *  重启闸门拦下（`restart_*`，见 `restart_guard`）或备份、写设置失败。
+	 *  重启闸门拦下（`restart_*`，见 `restart_guard`）、还连着 YouTube 频道
+	 *  （`YOUTUBE_STILL_CONNECTED`）或备份、写设置失败。
 	 */
 	resetApp: () => typedError<null, string>(__TAURI_INVOKE("reset_app")),
 	/**
@@ -847,7 +718,7 @@ export const commands = {
 	importSettings: (path: string, confirmed: string[]) => typedError<SettingsImportSummaryDto, string>(__TAURI_INVOKE("import_settings", { path, confirmed })),
 	/**
 	 *  清除全部本地模型（PRD-09-026「清除全部模型」）：模型库里每一个已安装条目走与逐个
-	 *  删除**同一条**路径；被分配槽引用的先解除分配（回到设备策略），捆绑模型不动。
+	 *  删除**同一条**路径，捆绑模型不动。
 	 *  返回删除条数。
 	 */
 	clearAllLocalModels: () => typedError<number, string>(__TAURI_INVOKE("clear_all_local_models")),
@@ -909,10 +780,10 @@ export const commands = {
 	 */
 	createNoteFromTemplate: (template: TemplateFileDto) => typedError<NoteDocDto, string>(__TAURI_INVOKE("create_note_from_template", { template })),
 	/**
-	 *  选一个模板包文件并预览（高级模式，PRD-18-024）。不写任何东西；用户在选文件时取消返回 `None`。
+	 *  选一个模板包文件并预览（PRD-18-024）。不写任何东西；用户在选文件时取消返回 `None`。
 	 *
 	 *  # Errors
-	 *  `TEMPLATE_PACK_ADVANCED_ONLY`、`TEMPLATE_PACK_REJECTED`（格式、校验、过大）、
+	 *  `TEMPLATE_PACK_REJECTED`（格式、校验、过大）、
 	 *  `TEMPLATE_PACK_INCOMPATIBLE`（要更新 Lunarca）、`TEMPLATE_PACK_ALREADY_INSTALLED`（已装同一或更新
 	 *  版本）、`TEMPLATE_PACK_READ_FAILED`。
 	 */
@@ -967,8 +838,8 @@ export const commands = {
 	 *
 	 *  # Errors
 	 *  `RECIPE_NOT_FOUND` / `RECIPE_NOT_RUNNABLE`（本地导入或已被封禁）/ `RECIPE_CONFIRM_AGAIN`（包变了）/
-	 *  `RECIPE_WRONG_INPUT`（录音配方用在了普通笔记上）/ `RECIPE_NO_TRANSCRIPT` / `RECIPE_EMPTY_INPUT` /
-	 *  `RECIPE_INPUT_TOO_LONG` / `RECIPE_STEP_FAILED` / `RECIPE_UNKNOWN_FORMAT` / `RECIPE_EXPORT_NEEDS_TIMING`，
+	 *  `RECIPE_WRONG_INPUT`（录音配方用在了普通笔记上）/ `RECIPE_NO_TRANSCRIPT` / `RECIPE_NO_SPEECH`（转写过但没有听到
+	 *  说话声）/ `RECIPE_EMPTY_INPUT` / `RECIPE_INPUT_TOO_LONG` / `RECIPE_STEP_FAILED` / `RECIPE_UNKNOWN_FORMAT` / `RECIPE_EXPORT_NEEDS_TIMING`，
 	 *  库未打开与写盘失败。前面的步骤已经写下的笔记不会被撤回（它是一篇普通笔记，可以直接删）。
 	 */
 	runRecipe: (noteRel: string, pack: string, recipe: string, confirmed: PackCapabilitiesDto) => typedError<RecipeRunDto, string>(__TAURI_INVOKE("run_recipe", { noteRel, pack, recipe, confirmed })),
@@ -1029,7 +900,7 @@ export const commands = {
 	/**  列出库里没有任何笔记引用的文件（含回收站里的笔记与版本快照的引用，PRD-06-012 ②）。 */
 	orphanAssets: () => typedError<OrphanReportDto, string>(__TAURI_INVOKE("orphan_assets")),
 	/**
-	 *  移走勾选的孤儿：按当前删除策略（与删除笔记同一条路，可还原）；Rust 在这一刻重判，
+	 *  移走勾选的孤儿：进回收站（与删除笔记同一条路，可撤销）；Rust 在这一刻重判，
 	 *  列出之后被引用上的原样留下。整批只广播一次。
 	 */
 	removeOrphanAssets: (paths: string[]) => typedError<OrphanRemovalDto, string>(__TAURI_INVOKE("remove_orphan_assets", { paths })),
@@ -1037,12 +908,10 @@ export const commands = {
 	 *  粘贴 / 拖入的附件**已落盘、插入却被取消**（结果回来前撤销了、或这一格换成了别的笔记）时回收它们
 	 *  （PRD-06-012 ②）：否则每取消一次就在库里留一份没人引用的文件（E5 真机 2026-10-06：粘贴大图后立刻
 	 *  ⌘Z，留下一张 20 MB 的图）。`links` 是落盘命令回给前端的**笔记相对链接**，换算到库内路径归 Rust；移走走孤儿移除同一条
-	 *  路——此刻重判引用、按删除策略（可还原），被别处引用上的原样留下。作用在发起窗口的那个库上。
+	 *  路——此刻重判引用、进回收站（可还原），被别处引用上的原样留下。作用在发起窗口的那个库上。
 	 */
 	discardPastedAssets: (notePath: string, links: string[]) => typedError<null, string>(__TAURI_INVOKE("discard_pasted_assets", { notePath, links })),
-	/**  当前的排除规则（库相对路径，排序去重）。 */
-	excludedPaths: () => typedError<string[], string>(__TAURI_INVOKE("excluded_paths")),
-	/**  增删一条排除规则（文件树右键、设置页清单），返回更新后的完整清单。 */
+	/**  增删一条排除规则（文件树右键），返回更新后的完整清单。 */
 	setExcludedPath: (path: string, excluded: boolean) => typedError<string[], string>(__TAURI_INVOKE("set_excluded_path", { path, excluded })),
 	/**  这个库要不要给「沿用 Obsidian 设置」的建议；不是 Obsidian 库、问过了或没有不同时为 `null`。 */
 	obsidianSuggestion: () => typedError<{
@@ -1062,8 +931,15 @@ export const commands = {
 	/**  在原文件旁边复制一份，返回副本的库相对路径（前端据此打开它）。 */
 	duplicateVaultEntry: (path: string) => typedError<string, string>(__TAURI_INVOKE("duplicate_vault_entry", { path })),
 	/**
-	 *  把系统拖进来的文件复制进 `folder`（库相对路径，`""` = 库根）。`paths` 是系统给的绝对路径，
-	 *  原样转发；收不收、叫什么名字全在 Rust 判。
+	 *  看从系统拖进来的一批文件哪些要先问；只看，不导入。
+	 *
+	 *  # Errors
+	 *  没打开库。
+	 */
+	dropPlan: (paths: string[]) => typedError<DropPlanDto, string>(__TAURI_INVOKE("drop_plan", { paths })),
+	/**
+	 *  把系统拖进来的文件复制进 `folder`（库相对路径，`""` = 库根；还没有就建）。`paths` 是系统给的
+	 *  绝对路径，原样转发；收不收、叫什么名字全在 Rust 判。
 	 */
 	importFilesIntoFolder: (paths: string[], folder: string) => typedError<ImportReportDto, string>(__TAURI_INVOKE("import_files_into_folder", { paths, folder })),
 	/**  一段文字里拼错的西文词（编辑器送可见段落，按返回的区间画波浪线）。 */
@@ -1110,7 +986,7 @@ export const commands = {
 	 */
 	creatorSetChannelFavorites: (favorites: ChannelFavoriteDto[]) => typedError<ChannelFavoriteDto[], string>(__TAURI_INVOKE("creator_set_channel_favorites", { favorites })),
 	/**
-	 *  打开一个项目（项目工作区的数据）。
+	 *  打开一个项目（项目工作区的数据）；做完了的阶段顺手往前推（只往前，见 [`advanced_stage`]）。
 	 *
 	 *  # Errors
 	 *  库未打开、`home` 不是视频项目主页时返回错误。
@@ -1153,12 +1029,12 @@ export const commands = {
 	 */
 	creatorRenameProject: (home: string, title: string) => typedError<string, string>(__TAURI_INVOKE("creator_rename_project", { home, title })),
 	/**
-	 *  删除项目之前先问清会删掉什么（ADR-167 ②，PRD-19-043）。
+	 *  删除项目要移走哪几项（ADR-167 ②，PRD-19-043）；前端原样交给 `vault_delete`（可撤销）。
 	 *
 	 *  # Errors
 	 *  创作未启用、库未打开、主页读不出或不是视频项目时返回错误。
 	 */
-	creatorProjectDeletion: (home: string) => typedError<ProjectDeletionDto, string>(__TAURI_INVOKE("creator_project_deletion", { home })),
+	creatorProjectDeletion: (home: string) => typedError<string[], string>(__TAURI_INVOKE("creator_project_deletion", { home })),
 	/**
 	 *  「添加来源 ▸ 粘贴文字」：在项目的「素材」文件夹里存成一篇笔记（标题即文件名，空了用
 	 *  「粘贴的文字」），链进研究笔记的「素材」一节。返回新笔记的库相对路径。
@@ -1184,13 +1060,6 @@ export const commands = {
 	 */
 	creatorUnlinkSource: (home: string, path: string) => typedError<boolean, string>(__TAURI_INVOKE("creator_unlink_source", { home, path })),
 	/**
-	 *  「从链接导入」第一次使用前的权利声明：用户在确认卡上点「我确认」后记下（ADR-167 ④）。
-	 *
-	 *  # Errors
-	 *  写设置失败时返回错误。
-	 */
-	confirmLinkImportRights: () => typedError<null, string>(__TAURI_INVOKE("confirm_link_import_rights")),
-	/**
 	 *  「来源指南」：一条来源的摘要与要点（ADR-167 ⑥）。`refresh` = 不用缓存、重新生成。
 	 *
 	 *  # Errors
@@ -1213,7 +1082,7 @@ export const commands = {
 	 *  创作未启用、不是项目主页、还没有研究简报（`CREATOR_RESEARCH_NO_BRIEF`）、模型失败或回复解析
 	 *  不了时返回错误。
 	 */
-	creatorBriefTopics: (home: string) => typedError<TopicIdeaDto[], string>(__TAURI_INVOKE("creator_brief_topics", { home })),
+	creatorBriefTopics: (home: string) => typedError<TopicIdeasDto, string>(__TAURI_INVOKE("creator_brief_topics", { home })),
 	/**
 	 *  把选定的选题写进项目主页的「选题」一节（整节换成这一句；其余各节不动）。
 	 *
@@ -1301,6 +1170,8 @@ export const commands = {
 	 *  时归一化会把它留下，与设置页的「至少一列」同源。
 	 */
 	creatorSetStageVisible: (stage: ProjectStageDto, visible: boolean) => typedError<CreatorBoardDto, string>(__TAURI_INVOKE("creator_set_stage_visible", { stage, visible })),
+	/**  看板的一列与相邻的显示列换位（列头菜单的「左移 / 右移」），返回刷新后的看板。 */
+	creatorMoveStage: (stage: ProjectStageDto, left: boolean) => typedError<CreatorBoardDto, string>(__TAURI_INVOKE("creator_move_stage", { stage, left })),
 	/**  切换看板视图（页头的「看板 / 列表 / 表格」），返回刷新后的看板。走与设置页同一条写入通路。 */
 	creatorSetBoardView: (view: CreatorBoardViewDto) => typedError<CreatorBoardDto, string>(__TAURI_INVOKE("creator_set_board_view", { view })),
 	/**
@@ -1384,12 +1255,63 @@ export const commands = {
 	 *  某个类名写不成标签（空或全是标点）时整批不写、返回错误；库未打开时返回错误。
 	 */
 	creatorApplySwipePatterns: (groups: SwipeAssignmentDto[]) => typedError<SwipeApplyDto, string>(__TAURI_INVOKE("creator_apply_swipe_patterns", { groups })),
+	/**  此刻的连接与上次读到的数字；`None` = 这个构建没有这项功能。不联网。 */
+	youtubeStatus: () => __TAURI_INVOKE<{
+	strict_local: boolean,
+	connected: boolean,
+	channel: YouTubeChannel | null,
+	/**  数字超过 6 小时（或还没有），打开页面时该刷新一次。 */
+	due: boolean,
+} | null>("youtube_status"),
+	/**
+	 *  在系统浏览器里授权并连接，等到有结果为止（用户同意、拒绝、取消，或满 10 分钟）。
+	 *
+	 *  # Errors
+	 *  「创作」没启用时返回稳定错误码；授权与联网的结果都在返回值里。
+	 */
+	youtubeConnect: () => typedError<YouTubeConnect, string>(__TAURI_INVOKE("youtube_connect")),
+	/**
+	 *  等待授权时「重新打开浏览器」。
+	 *
+	 *  # Errors
+	 *  「创作」没启用，或系统打不开浏览器。
+	 */
+	youtubeReopenBrowser: () => typedError<null, string>(__TAURI_INVOKE("youtube_reopen_browser")),
+	/**  不连了：停止等待，或不选频道；已经给了的授权一并撤销。 */
+	youtubeCancelConnect: () => __TAURI_INVOKE<void>("youtube_cancel_connect"),
+	/**
+	 *  账号下有几个频道时，连接选中的这一个。
+	 *
+	 *  # Errors
+	 *  「创作」没启用时返回稳定错误码。
+	 */
+	youtubeChooseChannel: (id: string) => typedError<YouTubeConnect, string>(__TAURI_INVOKE("youtube_choose_channel", { id })),
+	/**
+	 *  取一次最新的数字；没取到时带回上次的与原因。
+	 *
+	 *  # Errors
+	 *  「创作」没启用时返回稳定错误码。
+	 */
+	youtubeRefresh: () => typedError<YouTubeRefresh, string>(__TAURI_INVOKE("youtube_refresh")),
+	/**
+	 *  断开：先撤销授权，再删本机的授权与数字。`local_only` = 撤销送不到、用户选了「现在就删」。
+	 *  「创作」停用着也能断开（卸载要先走这一步）。
+	 */
+	youtubeDisconnect: (localOnly: boolean) => __TAURI_INVOKE<YouTubeDisconnect>("youtube_disconnect", { localOnly }),
+	/**
+	 *  在项目里写一篇复盘笔记（PRD-19-027）：`<项目>-复盘.md`，写好视频链接与三个小标题，返回它的
+	 *  库相对路径。已有这篇时只把还没写进去的链接加在末尾。数字与标题不写进去（ADR-196 ⑤）。
+	 *
+	 *  # Errors
+	 *  「创作」没启用、库未打开或写盘失败时返回错误。
+	 */
+	youtubeReviewNote: (home: string, videoId: string) => typedError<string, string>(__TAURI_INVOKE("youtube_review_note", { home, videoId })),
 	/**
 	 *  「存为引文」（PRD-19-007）：选区 → 所属项目研究笔记「引文」一节末尾的一行卡片。`start_line`
 	 *  是选区起点在编辑器里的行（1 起，含 frontmatter）。
 	 *
 	 *  # Errors
-	 *  选区去掉时间码后为空、这篇不属于任何视频项目、写盘失败时返回错误。
+	 *  选区去掉时间码后为空、这篇不属于任何视频项目、已有的研究笔记读不出来或写盘失败时返回错误。
 	 */
 	creatorSaveQuote: (source: string, startLine: number, text: string) => typedError<SavedQuoteDto, string>(__TAURI_INVOKE("creator_save_quote", { source, startLine, text })),
 	/**
@@ -1417,13 +1339,39 @@ export const commands = {
 	 */
 	pickMaterialFiles: () => typedError<string[], string>(__TAURI_INVOKE("pick_material_files")),
 	/**
-	 *  「添加内容 ▸ 导入资料」（ADR-164 ⑩）：选好的文件按格式分流——文档建在文档文件夹，音视频照旧
-	 *  进转写文件夹。返回入队件数（文档 + 音视频）。
+	 *  看一批文件会怎么导入；只看，不导入。
 	 *
 	 *  # Errors
-	 *  选了音视频而批量转写不可用时返回错误（文档已照常入队）。
+	 *  后台线程异常时返回错误。
 	 */
-	importMaterialPaths: (paths: string[], options: MediaImportOptionDto[]) => typedError<number, string>(__TAURI_INVOKE("import_material_paths", { paths, options })),
+	materialImportPlan: (paths: string[]) => typedError<MaterialPlanDto, string>(__TAURI_INVOKE("material_import_plan", { paths })),
+	/**
+	 *  「添加内容 ▸ 导入资料」（ADR-164 ⑩）：选好的文件按格式分流——文档建在文档文件夹，音视频照旧
+	 *  进转写文件夹；指定了 `into`（库里的文件夹，可以还没建）就都放进那里。返回入队件数（文档 + 音视频）。
+	 *
+	 *  # Errors
+	 *  `into` 的名字不能用；选了音视频而批量转写不可用时返回错误（文档已照常入队）。
+	 */
+	importMaterialPaths: (paths: string[], into: string | null, options: MediaImportOptionDto[]) => typedError<number, string>(__TAURI_INVOKE("import_material_paths", { paths, into, options })),
+	/**
+	 *  盘点一个文件夹：几份文档、哪些音视频、哪些会跳过和原因。只看，不导入。
+	 *  `into` = 放进库里哪个文件夹，可以是还没建的（`None` = 文档文件夹）。
+	 *
+	 *  # Errors
+	 *  没打开库、落点的名字不能用、文件夹读不了、文件太多，或选的就是当前笔记库里的文件夹。
+	 */
+	scanImportFolder: (path: string, into: string | null) => typedError<FolderScanDto, string>(__TAURI_INVOKE("scan_import_folder", { path, into })),
+	/**
+	 *  导入一个文件夹：保留层级，逐份排进处理队列。`options` 是音视频逐个的参数。
+	 *
+	 *  # Errors
+	 *  同 [`scan_import_folder`]；里面没有一份可以导入时也返回错误。
+	 */
+	importFolder: (path: string, into: string | null, options: MediaImportOptionDto[]) => typedError<FolderImportDto, string>(__TAURI_INVOKE("import_folder", { path, into, options })),
+	/**  每次文件夹导入的进度或结果，最近的在前；队列有变化时重新取。 */
+	folderImports: () => __TAURI_INVOKE<FolderImportDto[]>("folder_imports"),
+	/**  停下一次文件夹导入：还没做的不做了，正在做的那份取消；已导入的留着。 */
+	cancelFolderImport: (id: number) => __TAURI_INVOKE<void>("cancel_folder_import", { id }),
 	/**
 	 *  项目概览「剪藏网页…」：校验地址与护栏后排进处理队列。
 	 *
@@ -1431,6 +1379,13 @@ export const commands = {
 	 *  `home` 不是视频项目主页、地址不是 http(s)、严格本地模式开着或剪藏已关时返回错误。
 	 */
 	creatorClipWeb: (home: string, url: string) => typedError<null, string>(__TAURI_INVOKE("creator_clip_web", { home, url })),
+	/**
+	 *  「导入 ▸ 网页链接…」（PRD-06-065）：存成一篇普通的资料笔记，不属于任何创作项目。
+	 *
+	 *  # Errors
+	 *  地址不是 http(s)、是视频页、`into` 的名字不能用、严格本地开着或「导入网页」关着时返回错误。
+	 */
+	importWebPage: (url: string, into: string | null) => typedError<null, string>(__TAURI_INVOKE("import_web_page", { url, into })),
 	/**
 	 *  脚本大纲「口述一段」（ADR-162 ⑮，PRD-19-013）：与普通语音输入同一采集与识别主干、同一麦克风
 	 *  持有者，落点是 [`VoiceInputSink::ScriptDraft`]——原话经 `FieldInput` 交回发起的界面，由它插进
@@ -1444,12 +1399,12 @@ export const commands = {
 	creatorCheckChapters: (text: string, durationMs: number | null) => __TAURI_INVOKE<ChaptersCheckDto>("creator_check_chapters", { text, durationMs }),
 	/**
 	 *  一个项目的发布清单（PRD-19-039）：从项目的渠道、成片候选、发布笔记各节与「发布」文件夹
-	 *  判定每一步（只读）。
+	 *  判定每一步（只读）。`source` 是页面上选中的那一篇成片，章节按它的时长检查。
 	 *
 	 *  # Errors
 	 *  库未打开、`home` 不是视频项目主页时返回错误。
 	 */
-	creatorPublishChecklist: (home: string) => typedError<PublishChecklistDto, string>(__TAURI_INVOKE("creator_publish_checklist", { home })),
+	creatorPublishChecklist: (home: string, source: string | null) => typedError<PublishChecklistDto, string>(__TAURI_INVOKE("creator_publish_checklist", { home, source })),
 	/**
 	 *  一个渠道已写进发布笔记的包装（表单打开时填回）；还没写过为 `None`。
 	 *
@@ -1483,7 +1438,7 @@ export const commands = {
 	 *  把一个渠道的包装写进发布笔记的「〈渠道〉包装」一节（已有就替换），返回这篇笔记的库相对路径。
 	 *
 	 *  # Errors
-	 *  库未打开、渠道不在目录里或写盘失败时返回错误。
+	 *  库未打开、渠道不在目录里、已有的那篇读不出来或写盘失败时返回错误。
 	 */
 	creatorSavePackage: (home: string, channel: string, draft: PackageDto) => typedError<string, string>(__TAURI_INVOKE("creator_save_package", { home, channel, draft })),
 	/**
@@ -1495,11 +1450,18 @@ export const commands = {
 	 */
 	creatorGenerateChapters: (home: string, source: string, extra: string | null) => typedError<ChaptersDraftDto, string>(__TAURI_INVOKE("creator_generate_chapters", { home, source, extra })),
 	/**
+	 *  发布笔记里已写的章节（页面打开时填回）；没写过时为 `None`。
+	 *
+	 *  # Errors
+	 *  库未打开时返回错误。
+	 */
+	creatorChapters: (home: string) => typedError<string | null, string>(__TAURI_INVOKE("creator_chapters", { home })),
+	/**
 	 *  把章节写进项目的发布笔记（`<项目>-发布.md` 的「章节」一节；已有就替换，没有这篇就新建），
 	 *  返回这篇笔记的库相对路径。
 	 *
 	 *  # Errors
-	 *  库未打开或写盘失败时返回错误。
+	 *  库未打开、已有的那篇读不出来或写盘失败时返回错误。
 	 */
 	creatorSaveChapters: (home: string, text: string) => typedError<string, string>(__TAURI_INVOKE("creator_save_chapters", { home, text })),
 	/**
@@ -1599,6 +1561,18 @@ export const commands = {
 	bookmarks: () => typedError<VaultBookmarkDto[], string>(__TAURI_INVOKE("bookmarks")),
 	/**  加入 / 移除一条书签，返回更新后的书签。 */
 	setBookmark: (path: string, bookmarked: boolean) => typedError<VaultBookmarkDto[], string>(__TAURI_INVOKE("set_bookmark", { path, bookmarked })),
+	/**  这个库的空间与当前空间（副库窗口没有当前空间）。 */
+	vaultSpaces: () => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("vault_spaces")),
+	/**  清单里的「移动到」：这一类内容在其他空间里的文件夹，还没建的也给（移过去时才建）。 */
+	noteTypeDirsElsewhere: (noteType: NoteTypeDto) => __TAURI_INVOKE<string[]>("note_type_dirs_elsewhere", { noteType }),
+	/**  把一个顶层文件夹指定为空间，或取消；不动任何文件。 */
+	setVaultSpace: (path: string, on: boolean) => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("set_vault_space", { path, on })),
+	/**  加几个空间：在库顶层各建一个同名文件夹，已有的直接用；`enter` = 把第一个设为当前空间。 */
+	addSpaces: (names: string[], enter: boolean) => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("add_spaces", { names, enter })),
+	/**  关掉空库的「用来放什么」：这个库在这台设备上不再出现。 */
+	stopAskingPurpose: () => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("stop_asking_purpose")),
+	/**  切换当前空间；`null` = 不分空间。只影响之后新建的内容，已有的与已经开始的都不动。 */
+	setCurrentSpace: (space: string | null) => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("set_current_space", { space })),
 	/**  渲染一份模板供插入。`note_path` 是正在编辑的那一篇（`{{title}}` 取它的文件名）。 */
 	renderTemplateForInsert: (template: TemplateFileDto, notePath: string | null) => typedError<TemplateInsertDto, string>(__TAURI_INVOKE("render_template_for_insert", { template, notePath })),
 	/**  取此刻待处理的链接（不清除——要切库时界面会重挂载，切完再取一次；被拒的取一次即清）。 */
@@ -1712,7 +1686,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	conflictCopies: () => typedError<ConflictCopyDto[], string>(__TAURI_INVOKE("conflict_copies")),
 	/**
 	 *  选保留哪份：`keep_copy` = 用副本替换原文（原文留版本可回滚），否则保留原文；副本都按
-	 *  当前删除策略移走（可还原）。返回原文路径（前端据此把标签切过去）。
+	 *  进回收站（可还原）。返回原文路径（前端据此把标签切过去）。
 	 */
 	resolveConflictCopy: (path: string, keepCopy: boolean) => typedError<string, string>(__TAURI_INVOKE("resolve_conflict_copy", { path, keepCopy })),
 	/**  文件树上点「未下载」的那一行（TDD-06 §4.1 ②）：请系统下载。 */
@@ -1721,8 +1695,11 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	appsList: () => __TAURI_INVOKE<AppDto[]>("apps_list"),
 	calendarSnapshot: (date: string | null, weekStart: number | null) => typedError<Snapshot, string>(__TAURI_INVOKE("calendar_snapshot", { date, weekStart })),
 	calendarSourceAction: (key: string, action: SourceAction) => typedError<null, string>(__TAURI_INVOKE("calendar_source_action", { key, action })),
-	calendarRecord: (request: MeetingRecordingRequest) => typedError<null, string>(__TAURI_INVOKE("calendar_record", { request })),
+	/**  从日程卡开录。`twin` = 「开会」：两路都录，会议分身一起开；写了会议链接的顺手打开。 */
+	calendarRecord: (request: MeetingRecordingRequest, twin: boolean) => typedError<null, string>(__TAURI_INVOKE("calendar_record", { request, twin })),
 	calendarJoin: (request: MeetingRecordingRequest) => typedError<null, string>(__TAURI_INVOKE("calendar_join", { request })),
+	/**  会前准备（PRD-24-022）：把这一场的标题写成问题、备注作上下文，带进快捷对话，由用户自己发出。 */
+	calendarPrepare: (request: MeetingRecordingRequest) => typedError<null, string>(__TAURI_INVOKE("calendar_prepare", { request })),
 	calendarAutomation: (request: {
 	revision: number,
 	id: string,
@@ -1770,6 +1747,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *
 	 *  # Errors
 	 *  未知应用、设置写入失败、组件删除失败（权限等）时返回稳定错误码；删除失败时应用已是未安装。
+	 *  「创作」还连着 YouTube 频道时是 `YOUTUBE_STILL_CONNECTED`，什么都没动。
 	 */
 	appUninstall: (id: string) => typedError<null, string>(__TAURI_INVOKE("app_uninstall", { id })),
 	/**
@@ -1811,15 +1789,6 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  （`restart_*`，见 `restart_guard`）、下载或验签失败（`update_install_failed`）。
 	 */
 	appReleaseInstall: () => typedError<null, string>(__TAURI_INVOKE("app_release_install")),
-	/**  提问卡显示与否（判定在 Rust，ADR-003）。 */
-	appReleaseStartupCheckPrompt: () => __TAURI_INVOKE<boolean>("app_release_startup_check_prompt"),
-	/**
-	 *  提问卡的两个出口：`enable = true` → 「启动时检查、由你确认」；`false` → 保持仅手动。两种都记作答过。
-	 *
-	 *  # Errors
-	 *  设置落盘失败。
-	 */
-	appReleaseAnswerStartupCheck: (enable: boolean) => typedError<null, string>(__TAURI_INVOKE("app_release_answer_startup_check", { enable })),
 	/**  归一化后的活动栏布局（含隐藏项及其位置——前端据此在原位临时显示）。 */
 	workspaceRailLayout: () => typedError<RailLayoutItemDto[], string>(__TAURI_INVOKE("workspace_rail_layout")),
 	/**
@@ -1876,7 +1845,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  并广播 `vaultChanged`（词典面板据此刷新）。
 	 *
 	 *  # Errors
-	 *  Vault 未打开、文件不可读或写回失败时返回错误。
+	 *  Vault 未打开、文件不可读、已有词表读不出来或写回失败时返回错误。
 	 */
 	importGlossaryEntries: () => typedError<GlossaryImportResultDto, string>(__TAURI_INVOKE("import_glossary_entries")),
 	/**
@@ -1897,7 +1866,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  静默改掉一条用户可能忘了自己加过的词。
 	 *
 	 *  # Errors
-	 *  Vault 未打开、词条为空或写回失败时返回错误。
+	 *  Vault 未打开、词条为空、已有词表读不出来或写回失败时返回错误。
 	 */
 	upsertGlossaryEntry: (term: string, canonical: string) => typedError<GlossaryUpsertDto, string>(__TAURI_INVOKE("upsert_glossary_entry", { term, canonical })),
 	/**
@@ -1943,15 +1912,18 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  已链接时写回同一笔记。**并把会话转为持久**（临时对话经此转正，后续轮次自动归档，PRD-03-012）。
 	 */
 	chatSaveToNote: (scope: ChatScope) => typedError<NoteDocDto, string>(__TAURI_INVOKE("chat_save_to_note", { scope })),
-	/**  取走待带入的选区文本（单次消费，PRD-03-008）。 */
-	chatPrefillTake: () => typedError<string | null, string>(__TAURI_INVOKE("chat_prefill_take")),
+	/**  取走待带入的内容（单次消费，PRD-03-008）。 */
+	chatPrefillTake: () => typedError<{
+	context: string | null,
+	question: string | null,
+	mention: MentionScopeDto | null,
+} | null, string>(__TAURI_INVOKE("chat_prefill_take")),
+	/**  「就这篇提问」（PRD-06-014）：打开快捷对话，这一问限定在这一篇，问题由用户自己写。 */
+	chatAskAboutNote: (path: string) => __TAURI_INVOKE<void>("chat_ask_about_note", { path }),
 	/**
 	 *  历史会话列表（PRD-03-013）：Vault `type: chat` 笔记按修改时间倒序，键集游标分页。
 	 *  Vault 未打开（首启引导前）→ 空列表，不报错。
-	 *
-	 *  此前是写死 100 条的 top-N，而侧栏徽标显示的是**已加载条数**——第 101 场对话之后，
-	 *  那个数字就永远停在 100，且第 101 场在界面上根本不存在（2026-09-09 复盘）。列表语义
-	 *  是「全部会话」，故与速记流同一形态：总数走 `COUNT(*)`，条目沿游标穷尽。
+	 *  列表语义是「全部会话」：条目沿游标穷尽，没有条数上限。
 	 */
 	chatHistoryList: (cursor: string | null) => typedError<ChatHistoryDto, string>(__TAURI_INVOKE("chat_history_list", { cursor })),
 	/**
@@ -2007,6 +1979,15 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	seek_ms: number | null,
 } | null, string>(__TAURI_INVOKE("vault_link_location", { notePath, href })),
 	/**
+	 *  点了指向原文件的链接（PDF 的「第 N 页」、「导入自 ○○」，PRD-19-008）：用系统默认程序打开。
+	 *  打开了、或链接指的不是文档，回 `None`。
+	 */
+	openLinkedDocument: (notePath: string, href: string) => typedError<{
+	title: string,
+	/**  真 = 文件不在了；假 = 系统没能打开它。 */
+	missing: boolean,
+} | null, string>(__TAURI_INVOKE("open_linked_document", { notePath, href })),
+	/**
 	 *  一批 wikilink 目标各自指向哪一篇（编辑器 / 阅读视图着色用）；指不到为 `None`。
 	 *
 	 *  解析与图谱、反链同一份 `LinkIndex`（ADR-003）：同名笔记先取写链接那篇所在目录的，
@@ -2039,7 +2020,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  使用（自定义指令/追问，PRD-06-021）；`context_before` / `context_after` 是选区前后
 	 *  段落的**原样切片**——取不取、取多少、怎么拼全在这里定（`editor.floating_context`、
 	 *  每侧上限，ADR-003）。流首先发 `FloatingMenu` 事实（建议落地、执行位置、发送字数），
-	 *  超长输入再按 `FLOATING_MENU_INPUT_MAX_CHARS` 截断并发 `Truncated`（PRD-06-025）。
+	 *  超长输入再按 `luna_core::note_ai::INPUT_MAX_CHARS` 截断并发 `Truncated`（PRD-06-025）。
 	 *  进行中任务登记取消令牌（单槽）：新任务顶替旧任务，`floating_menu_stop` 可随时停止。
 	 */
 	submitFloatingMenu: (text: string, action: FloatingMenuAction, scope: FloatingMenuScope, instruction: string | null, noteRel: string | null, context: {
@@ -2177,7 +2158,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  只为交互手感，落盘以本处为准。
 	 *
 	 *  **退出调整态与写盘成败解耦**：几何存不下（配置目录只读 / 损坏恢复态）不该把用户困在调整
-	 *  面板里，故无论成败都退出调整态；失败改由通知如实告知"本次位置不会被记住"，绝不静默——
+	 *  面板里，故无论成败都退出调整态——
 	 *  前端此后不再重复调用一次退出，退出时机由本命令单点拥有（ADR-003 业务在 Rust）。
 	 */
 	desktopLensSaveGeometry: (x: number, y: number, width: number, height: number) => typedError<null, string>(__TAURI_INVOKE("desktop_lens_save_geometry", { x, y, width, height })),
@@ -2203,18 +2184,6 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	openExternalUrl: (url: string) => typedError<null, string>(__TAURI_INVOKE("open_external_url", { url })),
 	openVaultPath: (path: string) => typedError<null, string>(__TAURI_INVOKE("open_vault_path", { path })),
 	revealVaultPath: (path: string) => typedError<null, string>(__TAURI_INVOKE("reveal_vault_path", { path })),
-	/**
-	 *  在系统文件管理器里打开**系统回收站**（PRD-06-009：`trash` 策略下不在应用内重复实现）。
-	 *
-	 *  **这是"回收站"这条安全网在默认策略下的唯一落点**：`vault.delete_mode` 默认是系统
-	 *  废纸篓，删掉的东西根本不进库内 `.trash/`，应用内再画一份列表既是重复实现、也会与
-	 *  访达的真实内容分叉（用户在访达里还原了，我们的列表并不知道）。故这一格只负责把人
-	 *  送到系统那一处。
-	 *
-	 *  不接受任何入参——目标由平台固定（macOS `~/.Trash`、Windows 回收站、其余 `trash:///`），
-	 *  没有可被注入的路径面。
-	 */
-	openSystemTrash: () => typedError<null, string>(__TAURI_INVOKE("open_system_trash")),
 	/**  显式打开用户模板目录。只有这个用户操作会创建缺失目录，模板枚举保持严格只读。 */
 	openUserTemplatesDir: () => typedError<null, string>(__TAURI_INVOKE("open_user_templates_dir")),
 	/**  查询权限状态 + 降级动作 + 中文引导（TDD-05 §4）。前端据此展示状态与引导（Phase 6 设置 UI 消费）。 */
@@ -2242,7 +2211,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 */
 	popupShowInput: (text: string) => typedError<null, string>(__TAURI_INVOKE("popup_show_input", { text })),
 	voiceInputState: () => __TAURI_INVOKE<VoiceInputState>("voice_input_state"),
-	voiceInputSetMode: (landingMode: LandingMode, inputMode: VoiceInputMode, autoRefine: boolean, translateEnabled: boolean, translateTargetLang: string) => typedError<VoiceInputState, string>(__TAURI_INVOKE("voice_input_set_mode", { landingMode, inputMode, autoRefine, translateEnabled, translateTargetLang })),
+	voiceInputSetMode: (landingMode: LandingMode, autoRefine: boolean, translateEnabled: boolean, translateTargetLang: string) => typedError<VoiceInputState, string>(__TAURI_INVOKE("voice_input_set_mode", { landingMode, autoRefine, translateEnabled, translateTargetLang })),
 	voiceInputSubscribeLevels: (channel: Channel<RawBytes>) => typedError<null, string>(__TAURI_INVOKE("voice_input_subscribe_levels", { channel })),
 	voiceInputStart: (clientSessionId: string | null, refineMode: VoiceRefineMode, onEvent: Channel<VoiceInputEvent>) => typedError<VoiceInputState, string>(__TAURI_INVOKE("voice_input_start", { clientSessionId, refineMode, onEvent })),
 	popupVoiceInputStart: (onEvent: Channel<VoiceInputEvent>) => typedError<VoiceInputState, string>(__TAURI_INVOKE("popup_voice_input_start", { onEvent })),
@@ -2252,7 +2221,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	/**
 	 *  显示语音输入 HUD 非激活面板（不触发热键桥、不开始采音）。
 	 *
-	 *  应用内入口（「添加内容 / 快速开始」的语音速记、仪表盘快速操作）与全局热键共用同一
+	 *  应用内入口（「新建」菜单的语音速记）与全局热键共用同一
 	 *  预热窗口；用户在 HUD 内自行选择按住/切换模式开始说话。
 	 *
 	 *  **`preset` 必填**：不给缺省值，也不留旧签名——普通入口显式传 `current`，语音速记
@@ -2285,12 +2254,12 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  `note_rel` 为预先创建好的归档笔记相对路径（由 `create_note` 生成后传入）。
 	 *  停止后自动调 `luna_vault::finalize_recording` 归档（TDD-06 §2.1/§2.2）。
 	 */
-	recordingStart: (sessionId: string, noteRel: string, confirmMicrophoneFallback: boolean, onEvent: Channel<RecordingEvent>) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_start", { sessionId, noteRel, confirmMicrophoneFallback, onEvent })),
-	recordingStartMeeting: (sessionId: string, request: MeetingRecordingRequest, confirmMicrophoneFallback: boolean, onEvent: Channel<RecordingEvent>) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_start_meeting", { sessionId, request, confirmMicrophoneFallback, onEvent })),
+	recordingStart: (sessionId: string, noteRel: string, twin: boolean, confirmMicrophoneFallback: boolean, onEvent: Channel<RecordingEvent>) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_start", { sessionId, noteRel, twin, confirmMicrophoneFallback, onEvent })),
+	recordingStartMeeting: (sessionId: string, request: MeetingRecordingRequest, twin: boolean, confirmMicrophoneFallback: boolean, onEvent: Channel<RecordingEvent>) => typedError<RecordingState, string>(__TAURI_INVOKE("recording_start_meeting", { sessionId, request, twin, confirmMicrophoneFallback, onEvent })),
 	/**  试音只读取当前指定声源的电平。 */
 	recordingCheckSound: (systemAudio: boolean) => typedError<SoundCheckOutcome, string>(__TAURI_INVOKE("recording_check_sound", { systemAudio })),
 	/**  静默读取会前准备情况，不触发系统请求或打开采集设备（PRD-04-069）。 */
-	recordingAudioPreflight: () => __TAURI_INVOKE<RecordingAudioPreflight>("recording_audio_preflight"),
+	recordingAudioPreflight: (twin: boolean) => __TAURI_INVOKE<RecordingAudioPreflight>("recording_audio_preflight", { twin }),
 	/**  主动进入会前准备时只展开试音面板。 */
 	recordingShowAudioPreparation: () => typedError<null, string>(__TAURI_INVOKE("recording_show_audio_preparation")),
 	recordingCancelSoundCheck: () => __TAURI_INVOKE<void>("recording_cancel_sound_check"),
@@ -2315,12 +2284,12 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 */
 	recordingHudDismiss: () => __TAURI_INVOKE<void>("recording_hud_dismiss"),
 	/**
-	 *  显示录音 HUD 非激活面板（不切换录音状态、不开始采音）。
+	 *  显示录音 HUD 非激活面板；`start` = 顺手开始这一场（PRD-04-001）。
 	 *
-	 *  应用内入口（工作区录音页 / 仪表盘「开始录音」）与全局热键共用同一常驻面板；
-	 *  用户在 HUD 内自行点击开始（与 `voice_input_show_hud` 同语义，PRD-04-001）。
+	 *  应用内的「开始录音」与全局热键走同一条路：开始前的权限预检、选项与失败提示都在 HUD 那一份
+	 *  实现里，已有会话时不重复开始。只想回到现场（状态栏、托盘）时传 `false`。
 	 */
-	recordingShowHud: () => typedError<null, string>(__TAURI_INVOKE("recording_show_hud")),
+	recordingShowHud: (start: boolean) => typedError<null, string>(__TAURI_INVOKE("recording_show_hud", { start })),
 	/**
 	 *  面板内文本框获得/失去焦点时调用（TDD-05 §5.1.1）：编辑中把面板降到
 	 *  `NSFloatingWindowLevel`，让输入法候选窗浮在面板之上；失焦回 `NSStatusWindowLevel`。
@@ -2510,13 +2479,21 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	enqueueTranslate: (noteRel: string, targetLang: string) => typedError<null, string>(__TAURI_INVOKE("enqueue_translate", { noteRel, targetLang })),
 	/**
 	 *  入队一件**说话人细分**任务（PRD-04-054/055）：进入统一处理队列由单 worker 顺序处理
-	 *  （decode → 本地 diarization → 权威写回标签）。前置校验细分模型已装 + 笔记有音频与转写段；
+	 *  （decode → 本地 diarization → 权威写回标签）。前置校验笔记有音频与转写段；
 	 *  同一笔记已有细分任务在队列则幂等不重复入队。进度/记录经 `processing://queue` 事件。
+	 *  `adjust` = 上一次分得太细或太粗，先把聚类阈值挪一步再重来；挪过的值留给以后的区分用。
+	 *
+	 *  返回 `None` = 排进去了。缺模型而 `download_models` 为假时什么都不做，返回还要下载多少字节，
+	 *  由界面问一次；同意了带着 `download_models` 再来，下载就是这件任务的第一步。
 	 *
 	 *  # Errors
-	 *  细分模型未装、Vault 未打开、无音频分片或尚无转写段时返回错误。
+	 *  Vault 未打开、无音频分片、尚无转写段，或缺模型而此刻下不了（严格本地 / 磁盘不够）时返回错误。
 	 */
-	enqueueDiarize: (noteRel: string) => typedError<null, string>(__TAURI_INVOKE("enqueue_diarize", { noteRel })),
+	enqueueDiarize: (noteRel: string, adjust:
+/**  同一个人被拆成了几个：并少一些。 */
+"fewer_speakers" |
+/**  几个人被并成了一个：分多一些。 */
+"more_speakers" | null, downloadModels: boolean) => typedError<number | null, string>(__TAURI_INVOKE("enqueue_diarize", { noteRel, adjust, downloadModels })),
 	/**
 	 *  导出录音转写（PRD-11-001/003：SRT / 带时间戳文本 / 纯文本；内容三态与回放显示一致）。
 	 *
@@ -2529,7 +2506,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 */
 	exportTranscript: (noteRel: string, format: TranscriptExportFormat, content: TranscriptExportContent, options: TranscriptExportOptionsDto) => typedError<string | null, string>(__TAURI_INVOKE("export_transcript", { noteRel, format, content, options })),
 	/**
-	 *  **导出文件名预览**（PRD-11-007，2026-10-08 C47）：用设置页上**正在编辑的那一份**模板，
+	 *  **导出文件名预览**（PRD-11-007，2026-10-08 C47）：用导出对话框里**正在编辑的那一份**模板，
 	 *  按导出时同一个渲染函数（[`luna_core::filename_template::render`]）、此刻的日期时间，渲染出
 	 *  一个示例文件名（示例笔记名由界面给、字幕格式与原文口径固定）。模板不合法时返回 `None`——
 	 *  不合法的原因由设置写入那条路径说，这里不另造一份错误。
@@ -2603,6 +2580,11 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  仅作用于当前会话；持久默认值由前端另行写 `realtime.translate_enabled` 设置。
 	 */
 	recordingSetTranslate: (sessionId: string | null, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("recording_set_translate", { sessionId, enabled })),
+	/**
+	 *  译文停了之后接着译（PRD-04-003）：重建翻译管线；译出第一句时会话发 `TranslateResumed`，
+	 *  还是译不了就再发一次 `TranslateStopped`。
+	 */
+	recordingRetryTranslate: (sessionId: string | null) => typedError<null, string>(__TAURI_INVOKE("recording_retry_translate", { sessionId })),
 	/**
 	 *  现场切换实时转译目标外语（录音/字幕面板下拉，PRD-04-041）。
 	 *
@@ -2765,7 +2747,7 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	role: ImportedModelRoleDto,
 } | null, string>(__TAURI_INVOKE("import_local_gguf")),
 	/**
-	 *  列出一个 HF 仓库当前提交上的 GGUF 文件（高级模式「按 HF 仓库 id 添加」；联网，用户显式动作）。
+	 *  列出一个 HF 仓库当前提交上的 GGUF 文件（「按 HF 仓库 id 添加」；联网，用户显式动作）。
 	 *
 	 *  # Errors
 	 *  严格本地拦截、`MODEL_IMPORT_UNAVAILABLE` 或 `MODEL_IMPORT_HF_*`。
@@ -2920,9 +2902,9 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  后台已为这个标签备好、仍可直接发布的初稿（PRD-16-060）；没有即 `None`，对话框当场准备。
 	 *  只读：不调用模型、不写文件。
 	 */
-	topicDraftReady: (tag: string) => typedError<
+	topicDraftReady: (tag: string, space: string | null) => typedError<
 /**  这个标签已经有主题页：去那一页补充，不另造。 */
-{ status: "exists"; path: string } | { status: "no_candidates" } | { status: "no_evidence"; omitted_sources: number } | { status: "no_op"; input_complete: boolean; omitted_sources: number } | { status: "rejected"; rejection: PlanRejectionDto } | { status: "planned"; operation_id: string; target_path: string; result_hash: string; items: SealedPlanItemDto[]; input_complete: boolean; omitted_sources: number } | null, string>(__TAURI_INVOKE("topic_draft_ready", { tag })),
+{ status: "exists"; path: string } | { status: "no_candidates" } | { status: "no_evidence"; omitted_sources: number } | { status: "no_op"; input_complete: boolean; omitted_sources: number } | { status: "rejected"; rejection: PlanRejectionDto } | { status: "planned"; operation_id: string; target_path: string; result_hash: string; items: SealedPlanItemDto[]; input_complete: boolean; omitted_sources: number } | null, string>(__TAURI_INVOKE("topic_draft_ready", { tag, space })),
 	/**  主题节点单击时的预览：范围、摘要、三条带出处的结论。只读，不调用模型。 */
 	topicPreview: (topicPath: string) => typedError<TopicPreviewDto, string>(__TAURI_INVOKE("topic_preview", { topicPath })),
 	/**
@@ -2961,10 +2943,6 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 } | null, string>(__TAURI_INVOKE("topic_claims", { topicPath, filter })),
 	/**  筛选清单里点一条出处：按出处 ID 取定位锚、版本优先打开（与正文链接同一条解析）。 */
 	openTopicCitation: (topicPath: string, citationId: string) => typedError<TopicLinkOpenDto, string>(__TAURI_INVOKE("open_topic_citation", { topicPath, citationId })),
-	/**  知识库工作台的「继续阅读」与「近 7 天」。只读，不调用模型。 */
-	knowledgeRecentActivity: () => typedError<KnowledgeRecentActivityDto, string>(__TAURI_INVOKE("knowledge_recent_activity")),
-	/**  阅读视图打开了一页知识产物：记为「继续阅读」的目标（库内 `.luna` 界面现场，只存路径）。 */
-	recordKnowledgeVisit: (path: string) => typedError<null, string>(__TAURI_INVOKE("record_knowledge_visit", { path })),
 	/**  忽略或否决一份封存计划。这条命令不调用模型、不写主题；决定写进随库 meta store。 */
 	decideSealedIngestPlan: (operationId: string, decision: SealedIngestDecisionKindDto) => typedError<SealedIngestDecisionDto, string>(__TAURI_INVOKE("decide_sealed_ingest_plan", { operationId, decision })),
 	/**  批量升级的选择范围：列出旧格式主题页。只读，不写文件。 */
@@ -3025,79 +3003,9 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  知识地图不受此限（确定性重建，恒有底版）。写盘留快照，舍弃错了可从版本历史找回。
 	 */
 	topicReviewDiscard: (topicRel: string) => typedError<null, string>(__TAURI_INVOKE("topic_review_discard", { topicRel })),
-	/**
-	 *  知识库脉搏的一次取数（PRD-16-027）。
-	 *
-	 *  两个来源合成一个命令：脉搏渲染的是**一个优先级栈的栈顶**，分两次 IPC 取会让它先渲染
-	 *  一态、再跳成另一态——那正是「只渲染栈顶一行」想避免的抖动。两者都是纯 Rust 零 LLM。
-	 */
-	knowledgePulse: () => typedError<KnowledgePulseDto, string>(__TAURI_INVOKE("knowledge_pulse")),
-	/**
-	 *  默认维护位的单推荐（TDD-06 §3.7.5）。候选彼此互斥，前端只消费结果、不再对各 hook 的
-	 *  到达顺序做排序。运行态由各任务自身的进度卡接管。
-	 *
-	 *  `scope` = 这一枚要摆在哪一格（`PRD-16-039` 2026-08-30 修订）。**排序对两格是同一条**，
-	 *  变的只是各自取其中哪几档：不合本格的候选**跳过并继续往下找**，而不是让这一格空着——
-	 *  否则图谱那格会因为「此刻排第一的是主题页机会」而显示「暂时不用整理」，而它自己那两档
-	 *  明明有事可做。
-	 */
-	knowledgeNextAction: (scope: KnowledgeActionScope) => typedError<{
-	suggestion_token: string,
-	kind: KnowledgeNextActionKind,
-	count: number,
-	/**  主动作由 Rust 决定；前端只派发这个穷尽枚举，不再按 kind 猜。 */
-	action: KnowledgeNextActionCommand,
-	blocker: KnowledgeActionBlocker | null,
-	/**  只有修复就绪性时携带精确深链。 */
-	target: string | null,
-	/**  地图冲突时的候选清单；其它种类恒空。 */
-	maps: NoteRefDto[],
-	/**  用户接管的地图需要更新时，携带基于当前磁盘正文生成的唯一差异。 */
-	map_review: KnowledgeMapReviewDto | null,
-	/**  仅主题机会携带；其余候选不让前端反查另一个来源决定动作。 */
-	topic: TopicSuggestionDto | null,
-	/**  仅「标签语言不一致」携带：出现最多的几条另一种语言的标签（C16）；其余种类恒空。 */
-	tags: string[],
-} | null, string>(__TAURI_INVOKE("knowledge_next_action", { scope })),
 	/**  五类创建动作此刻的可用性（唯一只读查询，TDD-07 §2.2）。 */
 	createActionStates: () => typedError<CreateActionSnapshotDto, string>(__TAURI_INVOKE("create_action_states")),
 	/**
-	 *  记一条工作区事实（唯一 UI 写入口，TDD-12 §2.1）。
-	 *
-	 *  关闭授权时**静默 no-op**：前端不必先问"能不能记"再决定要不要调——那会让每个观测点
-	 *  都多一次往返，而它们本来就该是最便宜的一行。
-	 */
-	recordWorkspaceMetric: (event: WorkspaceMetricEventDto) => typedError<null, string>(__TAURI_INVOKE("record_workspace_metric", { event })),
-	/**  工作区观测摘要（关掉授权后仍可读历史）。 */
-	localWorkspaceMetricsSummary: (range: {
-	/**  起始日（含）。 */
-	start_day: string,
-	/**  结束日（含）。 */
-	end_day: string,
-} | null) => typedError<LocalWorkspaceMetricsDto, string>(__TAURI_INVOKE("local_workspace_metrics_summary", { range })),
-	/**  导出同口径聚合（用户手势打开原生保存对话框）。 */
-	exportLocalWorkspaceMetrics: (range: {
-	/**  起始日（含）。 */
-	start_day: string,
-	/**  结束日（含）。 */
-	end_day: string,
-} | null, format: WorkspaceMetricsExportFormatDto) => typedError<WorkspaceMetricsExportOutcomeDto, string>(__TAURI_INVOKE("export_local_workspace_metrics", { range, format })),
-	/**  清除工作区观测（二次确认由界面承担）。 */
-	clearLocalWorkspaceMetrics: () => typedError<null, string>(__TAURI_INVOKE("clear_local_workspace_metrics")),
-	knowledgeMapCreate: () => typedError<string | null, string>(__TAURI_INVOKE("knowledge_map_create")),
-	/**
-	 *  只回原始分组，刻意不在 SQL 里写第二遍 `type IN (…)`：那条线已经被四五个面共用，
-	 *  再画一次必然漏掉将来新增的类型。认不出的 type 值一律计入知识面（与 `luna.type` 缺省
-	 *  即 `note` 的互操作口径一致，不把陌生类型丢掉）。
-	 *
-	 *  **本命令只回「现状」，不回任何建议**：下一步归 `knowledge_next_action` 与
-	 *  `knowledge_pulse`，两处排序不得在这里出现第三份。
-	 */
-	knowledgeOverview: (nowMs: number | null) => typedError<KnowledgeOverviewDto, string>(__TAURI_INVOKE("knowledge_overview", { nowMs })),
-	/**
-	 *  概览的现状事实（PRD-07-024a ①）。
-	 *
-	 *  **「知识 vs 资料」的折叠在这里做，判据取 [`NoteType::is_source_material`]**——索引层
 	 *  全部知识产物的路径（主题页 + 知识地图，ADR-096）。
 	 *
 	 *  前端拿它做**路由闸口**：编辑桌、独立窗口与「在全部笔记中显示」据此把产物让路到
@@ -3105,25 +3013,23 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  前端持有的只是缓存、不是第二份判定（ADR-003）；随 `vault://changed` 重取。
 	 */
 	knowledgeProductPaths: () => typedError<string[], string>(__TAURI_INVOKE("knowledge_product_paths")),
+	/**
+	 *  当前空间的知识地图此刻在哪（PRD-16-023）；没选空间时是不在任何空间的那一份。只回答位置：没有、或有多份时都是 `None`。
+	 *  身份由 frontmatter 判：用户重命名或移动之后仍是同一页，前端不得按文件名去猜。
+	 */
 	knowledgeMapEntry: () => typedError<string | null, string>(__TAURI_INVOKE("knowledge_map_entry")),
-	/**  用户确认地图差异后应用。预览后的正文或所有权有变化即拒绝，不能拿旧差异覆盖新编辑。 */
-	knowledgeMapApplyReview: (path: string, currentHash: string, suggestionToken: string) => typedError<null, string>(__TAURI_INVOKE("knowledge_map_apply_review", { path, currentHash, suggestionToken })),
-	knowledgeMapResolveConflict: (keepPath: string) => typedError<null, string>(__TAURI_INVOKE("knowledge_map_resolve_conflict", { keepPath })),
 	/**  `@` 提及的候选（PRD-16-009）。判定与排序恒在 Rust，前端只渲染并原样回传选中项。 */
 	mentionCandidates: (query: string) => typedError<MentionCandidateDto[], string>(__TAURI_INVOKE("mention_candidates", { query })),
 	/**  建库预检（确认卡 + 设置页状态行共用的唯一取数口）。只读、不跑模型。 */
 	embedPreflight: () => typedError<EmbedPreflightDto, string>(__TAURI_INVOKE("embed_preflight")),
-	/**  把嵌入槽改成 `target_id`（空串 = 清除显式分配、回到跟随）会付出什么。只读。 */
-	embedSwitchImpact: (targetId: string) => typedError<EmbedSwitchImpactDto, string>(__TAURI_INVOKE("embed_switch_impact", { targetId })),
 	/**  启动全量建库。返回本次总篇数；单例——已有一次在跑即拒绝第二次。 */
 	embedRebuildStart: () => typedError<number, string>(__TAURI_INVOKE("embed_rebuild_start")),
 	/**
-	 *  「改用本机并重建」（ADR-187 ⑦）：丢掉这个库在服务端建的索引，落点随之回到本机，再走同一条
-	 *  全量建库。条件不成立（不在服务端 / 本机没装模型 / 有一次建库在跑）时什么都不删，
-	 *  由 [`start_rebuild`] 如实报原因。重建期间语义检索按关键词降级，界面在确认时说明。
+	 *  「改用本机并重建」（ADR-187 ⑦）：记下用户选了本机那一套，落点随之回到本机，再走同一条全量建库。
+	 *  服务端那一套不删，建完整之前照旧用它检索（查得了的话），之后留作上一套。条件不成立（不在
+	 *  服务端 / 本机没装模型 / 有一次建库在跑）时什么都不改，由 [`start_rebuild`] 如实报原因。
 	 *
-	 *  **先确认本机加载得了再删**：删掉服务端那一批是不可逆的，而内存放不下嵌入模型时重建必然
-	 *  失败——库会停在「没有索引、也建不出来」。
+	 *  **先确认本机加载得了**：内存放不下嵌入模型时建不出来，不把落点改过去。
 	 */
 	embedSwitchToLocal: () => typedError<number, string>(__TAURI_INVOKE("embed_switch_to_local")),
 	/**  请求取消进行中的建库（当前那一篇收尾后停下；幂等）。 */
@@ -3187,26 +3093,31 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  终态 → 封闭解析 → 同锁复核代际与来源 → 封存。只返回预览，不写主题；用户确认时凭
 	 *  operation ID 与预览指纹发布同一份字节（`confirm_topic_draft`）。
 	 */
-	prepareTopicDraft: (tag: string) => typedError<TopicDraftPlanDto, string>(__TAURI_INVOKE("prepare_topic_draft", { tag })),
-	/**  忽略一条主题页建议（PRD-16-004：✕ 即对该对象永久安静）。 */
-	ignoreTopicSuggestion: (tag: string, suggestionToken: string) => typedError<null, string>(__TAURI_INVOKE("ignore_topic_suggestion", { tag, suggestionToken })),
+	prepareTopicDraft: (tag: string, space: string | null) => typedError<TopicDraftPlanDto, string>(__TAURI_INVOKE("prepare_topic_draft", { tag, space })),
+	/**  忽略一条主题页建议（PRD-16-004：✕ 即对该对象永久安静）；`space` 原样回传建议上的那个。 */
+	ignoreTopicSuggestion: (tag: string, space: string | null) => typedError<null, string>(__TAURI_INVOKE("ignore_topic_suggestion", { tag, space })),
 	/**
 	 *  切换本会话是否检索知识库（PRD-16-005 输入区芯片）。
 	 *
-	 *  会话级覆盖设置默认档——设置 `chat.grounding` 只回答「新会话默认怎样」，
-	 *  此刻要不要查库是用户当下的决定（PRD-16 D1：全局布尔不是主控件）。
+	 *  此刻要不要查库是用户当下的决定（PRD-16 D1：全局布尔不是主控件）；这次的选择记进设置
+	 *  `chat.grounding`，下一个新对话沿用。
 	 */
 	chatSetGrounding: (scope: ChatScope, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("chat_set_grounding", { scope, enabled })),
 	/**
+	 *  把这段对话改成在另一个空间里找；`null` = 整个库（PRD-06-066）。只影响这一段，不动当前空间；
+	 *  之后重新生成即按新范围重答。
+	 */
+	chatSetSpace: (scope: ChatScope, space: string | null) => typedError<null, string>(__TAURI_INVOKE("chat_set_space", { scope, space })),
+	/**
 	 *  设置**下一轮**检索的一次性覆盖（PRD-16-006/008/041：透明行里剔除某篇 / 临时纳入对话
-	 *  笔记 / 整组排除记录态）。
+	 *  笔记 / 整组排除记录态 / 这一问在整个库里找）。
 	 *
 	 *  设完由前端触发一次重新生成即可换一批依据重答。覆盖项在该轮收尾时自动复位——
 	 *  它们是对"这一次检索"的纠正，不是会话级偏好（下一个问题重新按默认口径检索）。
 	 */
-	chatSetRetrievalOverrides: (scope: ChatScope, includeChat: boolean, excludeDrafts: boolean, excluded: string[], excludedMemory: string[], mentions: MentionScopeDto[]) => typedError<null, string>(__TAURI_INVOKE("chat_set_retrieval_overrides", { scope, includeChat, excludeDrafts, excluded, excludedMemory, mentions })),
+	chatSetRetrievalOverrides: (scope: ChatScope, includeChat: boolean, excludeDrafts: boolean, excluded: string[], excludedMemory: string[], entireLibrary: boolean, mentions: MentionScopeDto[]) => typedError<null, string>(__TAURI_INVOKE("chat_set_retrieval_overrides", { scope, includeChat, excludeDrafts, excluded, excludedMemory, entireLibrary, mentions })),
 	/**
-	 *  洞见回流（PRD-16-010）：把某条回答存成**知识笔记**，并自动拼「来源」区。
+	 *  「存为笔记」（PRD-16-010）：把某条回答整条存成笔记，引用过笔记就自动写出处。
 	 *
 	 *  与 `save_ai_result_to_note`（悬浮菜单单次结果）分开是因为这条要带出处——
 	 *  而出处只有 Rust 知道（前端只拿到渲染用的投影）。参数是**投影后的下标**
@@ -3217,6 +3128,8 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	memoryPreviewRemember: (scope: ChatScope, messageIndex: number) => typedError<MemoryRememberPreviewDto, string>(__TAURI_INVOKE("memory_preview_remember", { scope, messageIndex })),
 	/**  确认「记住」：校验出处是用户那一轮原话（ADR-185 ③）后按指纹写入。 */
 	memoryRememberApply: (preview: MemoryRememberPreviewDto) => typedError<MemoryWriteOutcomeDto, string>(__TAURI_INVOKE("memory_remember_apply", { preview })),
+	/**  「关于我」那篇笔记的路径，供设置页打开；还没有就建一篇空的（与第一次「记住」建的是同一页）。 */
+	memoryOpenPage: () => typedError<string, string>(__TAURI_INVOKE("memory_open_page")),
 	/**  「忘掉」的候选：按条目 id（透明行条目旁），或按关键词（输入框「忘掉：」）。 */
 	memoryPreviewForget: (id: string | null, query: string | null) => typedError<MemoryForgetPreviewDto, string>(__TAURI_INVOKE("memory_preview_forget", { id, query })),
 	/**  确认「忘掉」：把勾选的条目移进历史（ADR-185 ⑦）。 */
@@ -3230,13 +3143,13 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	memoryMoveToPeople: (id: string) => typedError<MemoryWriteOutcomeDto, string>(__TAURI_INVOKE("memory_move_to_people", { id })),
 	/**  「合并」预览：列出要合并的条目，初始句取较新确认的那条原文——不让模型改写用户的话。 */
 	memoryPreviewMerge: (ids: string[]) => typedError<MemoryMergePreviewDto, string>(__TAURI_INVOKE("memory_preview_merge", { ids })),
-	/**  确认「合并」：新句写进那一节（不带出处），被合并的条目移进历史、可恢复（ADR-185 ⑩ D4）。 */
+	/**  确认「合并」：新句写进那一节（不带原话），被合并的条目移进历史、可恢复（ADR-185 ⑩ D4）。 */
 	memoryMergeApply: (ids: string[], text: string, fingerprint: string) => typedError<MemoryWriteOutcomeDto, string>(__TAURI_INVOKE("memory_merge_apply", { ids, text, fingerprint })),
 	/**
-	 *  确认「拆成一页」（ADR-185 ⑩ D6）：勾选的条目原样搬进实体页（没有就在记忆页所在目录新建），
-	 *  记忆页按指纹改写。
+	 *  确认「拆成一页」（ADR-185 ⑩ D6）：勾选的条目原样搬进实体页（没有就在记忆页所在目录新建，
+	 *  归某个空间的建在那个空间里），记忆页按指纹改写。
 	 */
-	memorySplitApply: (name: string, ids: string[], fingerprint: string) => typedError<MemoryWriteOutcomeDto, string>(__TAURI_INVOKE("memory_split_apply", { name, ids, fingerprint })),
+	memorySplitApply: (name: string, space: string | null, ids: string[], fingerprint: string) => typedError<MemoryWriteOutcomeDto, string>(__TAURI_INVOKE("memory_split_apply", { name, space, ids, fingerprint })),
 	/**
 	 *  从辅助窗口（弹窗翻译等）唤起主窗口并导航到指定 route——服务失败引导
 	 *  「打开模型设置」等动作（PRD-01 §异常）。
@@ -3264,16 +3177,18 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	/**
 	 *  为一个已知库新建云端库并开启同步。库主密钥在本机生成，作为账户托管信封交给服务端
 	 *  （ADR-150 ①）——不设密码，没有恢复密钥。`take_over` = 这个库连在另一个账户下、用户确认了
-	 *  改为同步到当前账户（ADR-151 修订 2026-10-15）。
+	 *  改为同步到当前账户（ADR-151 修订 2026-10-15）；`drive_accepted` = 用户看过风险说明、确认库在别的
+	 *  同步盘里也要开启（ADR-148 ⑨）。
 	 */
-	syncEnable: (vaultPath: string, takeOver: boolean) => typedError<null, string>(__TAURI_INVOKE("sync_enable", { vaultPath, takeOver })),
+	syncEnable: (vaultPath: string, takeOver: boolean, driveAccepted: boolean) => typedError<null, string>(__TAURI_INVOKE("sync_enable", { vaultPath, takeOver, driveAccepted })),
 	/**
 	 *  让一个已知库加入本账户的一个已有云端库：库主密钥从账户托管信封取回。
 	 *
 	 *  同一个云端库在这台设备上只对应一个本地库——两份本地文件夹同步到同一个云端库，它们就成了
-	 *  彼此的镜像，删一边另一边跟着删，那不是用户想要的「多选」。`take_over` 同 [`sync_enable`]。
+	 *  彼此的镜像，删一边另一边跟着删，那不是用户想要的「多选」。`take_over` 与 `drive_accepted` 同
+	 *  [`sync_enable`]。
 	 */
-	syncJoin: (vaultPath: string, remoteVaultId: string, takeOver: boolean) => typedError<null, string>(__TAURI_INVOKE("sync_join", { vaultPath, remoteVaultId, takeOver })),
+	syncJoin: (vaultPath: string, remoteVaultId: string, takeOver: boolean, driveAccepted: boolean) => typedError<null, string>(__TAURI_INVOKE("sync_join", { vaultPath, remoteVaultId, takeOver, driveAccepted })),
 	/**
 	 *  预览：`at_ms` 那一刻对应的状态，以及恢复到哪个新文件夹（`parent` 缺省 = 库旁边）。
 	 *  读操作，失去同步权益（只读宽限）时照样可用。
@@ -3286,6 +3201,8 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	syncRestoreToFolder: (vaultPath: string, atSeq: number | null, destination: string) => typedError<RestoreReportDto, string>(__TAURI_INVOKE("sync_restore_to_folder", { vaultPath, atSeq, destination })),
 	/**  立即同步一轮。 */
 	syncNow: () => typedError<null, string>(__TAURI_INVOKE("sync_now")),
+	/**  大文件因为流量计费或电量低暂停时「仍要继续」（ADR-156 ③）：只管这一次，条件恢复正常即作废。 */
+	syncLargeFilesAnyway: () => typedError<null, string>(__TAURI_INVOKE("sync_large_files_anyway")),
 	/**  打开的库里按需下载一个只在云端的文件（ADR-156；进度经 `sync://download-progress`）。 */
 	syncMaterialize: (path: string) => typedError<OnDemandDto, string>(__TAURI_INVOKE("sync_materialize", { path })),
 	/**  释放本机空间：本机这份与云端一致时移除本机副本，变回只在云端（ADR-156；不进回收站）。 */
@@ -3310,11 +3227,12 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	/**
 	 *  把一个不在这台设备上的云端库下载到本机：在用户选的存放位置 `folder` 里建与云端库同名的文件夹作
 	 *  为库（[`download_target`]），登记进库清单（不切换当前库），再加入这个云端库（库主密钥从账户托管
-	 *  信封取回）。首次同步随即把云端内容拉下来。返回新库的路径。
+	 *  信封取回）。首次同步随即把云端内容拉下来。返回新库的路径。`folder` 在别的同步盘里时要带
+	 *  `drive_accepted`（ADR-148 ⑨）。
 	 *  中途失败就把这一步建的东西撤掉：新建的那一层整个删掉；原有的空文件夹只撤库清单那一行、`.luna/`
 	 *  与 `.gitignore`，回到原样。
 	 */
-	syncCloudVaultDownload: (remoteVaultId: string, folder: string) => typedError<string, string>(__TAURI_INVOKE("sync_cloud_vault_download", { remoteVaultId, folder })),
+	syncCloudVaultDownload: (remoteVaultId: string, folder: string, driveAccepted: boolean) => typedError<string, string>(__TAURI_INVOKE("sync_cloud_vault_download", { remoteVaultId, folder, driveAccepted })),
 	/**
 	 *  删除云端库：所有设备停止同步，各设备上的本地文件都保留；30 天内可在账户页恢复，期满彻底清除。
 	 *  这台设备正同步它就当场断开（[`release_local`]，本地文件不动），也不再收到「在另一台设备上被
@@ -3342,12 +3260,10 @@ export const events = {
 	editorFlushRequested: makeEvent<EditorFlushRequested>("editor://flush-requested"),
 	embedProgress: makeEvent<EmbedProgress>("embed://progress"),
 	graphRescan: makeEvent<GraphRescanProgress>("graph://rescan"),
-	knowledgeMetricsAvailability: makeEvent<KnowledgeMetricsAvailabilityChanged>("knowledge-metrics://availability"),
 	knowledgeReceipt: makeEvent<KnowledgeReceiptDto>("knowledge://receipt"),
 	localEngineChanged: makeEvent<LocalEngineStatusChanged>("local-engine://changed"),
 	meetingCountdown: makeEvent<MeetingCountdown>("meeting-countdown"),
 	meetingRecordingRequested: makeEvent<MeetingRecordingRequested>("meeting-recording-requested"),
-	modelCoremlPhase: makeEvent<CoremlPhase>("model://coreml-phase"),
 	modelDownloadProgress: makeEvent<ModelDownloadProgress>("model://download-progress"),
 	modelsRelocation: makeEvent<StorageRelocationProgress>("models://relocation"),
 	noteWritten: makeEvent<NoteWritten>("note://written"),
@@ -3356,10 +3272,8 @@ export const events = {
 	processingQueue: makeEvent<ProcessingQueueEvent>("processing://queue"),
 	recordingPrepareAudio: makeEvent<PrepareRecordingAudio>("recording://prepare-audio"),
 	recordingStateChanged: makeEvent<RecordingStateChanged>("recording://state-changed"),
-	resourceUsage: makeEvent<ResourceUsage>("resource://usage"),
 	scanProgress: makeEvent<ScanProgress>("scan://progress"),
 	settingsChanged: makeEvent<SettingsChanged>("settings://changed"),
-	setupChanged: makeEvent<SetupStatusChanged>("setup://changed"),
 	syncDownloadProgress: makeEvent<SyncDownloadProgress>("sync://download-progress"),
 	syncRestoreProgress: makeEvent<SyncRestoreProgress>("sync://restore-progress"),
 	syncStatus: makeEvent<SyncStatusChanged>("sync://status"),
@@ -3373,7 +3287,6 @@ export const events = {
 	vaultSwitchedByApp: makeEvent<VaultSwitchedByApp>("vault://switched-by-app"),
 	vaultsChanged: makeEvent<VaultsChanged>("vaults://changed"),
 	voiceInputHudOpened: makeEvent<VoiceInputHudOpened>("voice-input://hud-opened"),
-	workspaceMetricsAvailability: makeEvent<WorkspaceMetricsAvailabilityChanged>("workspace-metrics://availability"),
 	workspaceNavigate: makeEvent<WorkspaceNavigate>("workspace-navigate"),
 };
 
@@ -3419,11 +3332,6 @@ export type AccountStateDto = {
 	incoming_link: IncomingLinkDto | null,
 };
 
-export type ActiveTagDto = {
-	tag: string,
-	count: number,
-};
-
 export type AnchorKeysDto = {
 	/**  完整 64 位 hex 按 4 字符分组（[`group_hex`]；**不是**短指纹）。 */
 	lease_pubkey: string,
@@ -3450,11 +3358,12 @@ export type AnswerSegmentKind = "knowledge_evidence" | "model_supplement";
 export type AppActionDto = "install" | "open" | "enable" | "repair" | "update" | "leave_strict_local";
 
 /**
- *  启动快照（PRD-14-066）：主窗首帧需要的几份事实**一次**取回——此前外观、引导门控、
- *  概览门控、状态栏各自读一遍全量设置，同一份数据在启动期跨进程走了四趟。
+ *  启动快照（PRD-14-066）：主窗首帧需要的几份事实**一次**取回——此前外观、首启门控、
+ *  状态栏各自读一遍全量设置，同一份数据在启动期跨进程走了好几趟。
  */
 export type AppBootstrapDto = {
-	onboarding: OnboardingStateDto,
+	/**  首次启动那一屏答过没有（`onboarding.completed`）。 */
+	onboarded: boolean,
 	vault: VaultStatusDto,
 	settings: SettingSpecDto[],
 };
@@ -3595,7 +3504,9 @@ export type AppPermissionDto = "vault_folder" | "microphone" | "network" | "ai" 
 /**  训练本人声线并用它合成（语音克隆）。 */
 "voice_clone" |
 /**  接收外部助手的草稿并回传最终文字（会议分身）。 */
-"external_drafts";
+"external_drafts" |
+/**  截取屏幕上框出来的那一块（屏幕翻译）。 */
+"screen_capture";
 
 /**  启动就绪事件（低频 typed event）。 */
 export type AppReady = {
@@ -3614,13 +3525,13 @@ export type AppReleaseDto = {
 
 /**  商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。 */
 export type AppStoreCopyDto = {
-	/**  要订阅才能用：列表与信息栏写明。 */
-	requires_subscription: boolean,
+	/**  按邀请开放：列表与信息栏写明；连着组织服务端时恒为 `false`。 */
+	invite_only: boolean,
 	/**  详情页「权限与隐私」的首条。 */
 	privacy_lead: string,
 	/**  安装确认里在权限之后另列的条目。 */
 	install_notes: string[],
-	/**  停用确认正文（`None` = 通用）。 */
+	/**  停用前先问的正文（`None` = 不问，停完给撤销）。 */
 	disable_description: string | null,
 	/**  卸载确认正文（`None` = 通用）。 */
 	uninstall_description: string | null,
@@ -3639,14 +3550,6 @@ export type AsrModelChoiceDto = {
 	/**  展示名。 */
 	name: string,
 };
-
-/**
- *  转写为什么选不到服务端（见 [`ModelAssignmentDto::server_gate`]）。
- *
- *  两种性质不同：`ConsentOff` 是用户还没给那次同意（ADR-038 ④），去开关那里打开即可；
- *  `Blocked` 是同意项本身此刻勾不动，原因与算力卡同一份（[`TranscriptionServerBlocker`]）。
- */
-export type AsrServerGate = { kind: "consent_off" } | { kind: "blocked"; blocker: TranscriptionServerBlocker };
 
 /**  音频输入设备 DTO（HUD 设备选择）。 */
 export type AudioInputDeviceDto = {
@@ -3672,9 +3575,11 @@ export type AuthorizationRequestView = {
 	expires_at: string,
 };
 
-export type BookingAction = "arm" | "arm_twin" | "skip_twin" | "skip" | "pause" | "resume" | "take_over" | "extend";
+export type BookingAction = "arm" | "arm_meeting" | "skip" | "pause" | "resume" | "take_over" | "extend";
 
-export type BookingState = "available" | "armed" | "missed" | "claimed" | "skipped";
+export type BookingState = "available" | "armed" | "missed" | "claimed" | "skipped" |
+/**  日程或采音选择改了，约好的那次不作数，等人重新约。 */
+"changed";
 
 /**
  *  同步回放聚合包（`load_sync_playback` 返回值）。
@@ -3884,20 +3789,8 @@ export type ChatFailureDto = {
 	retry_after_secs: number | null,
 };
 
-/**
- *  历史会话的一页（PRD-03-013）。
- *
- *  游标挂在**信封**上而不是逐行：这条命令的返回本来就要带一个权威总数，套信封没有额外
- *  代价（与 `DraftInboxDto` 同一形态；裸数组那几个消费者才把游标挂末行）。
- */
+/**  历史会话的一页（PRD-03-013）。 */
 export type ChatHistoryDto = {
-	/**
-	 *  全库会话总数（侧栏计数徽标用）。
-	 *
-	 *  **不受列表上限截断**：徽标承诺的是「一共有几场」，拿已加载条数去充数，
-	 *  在满页时就是谎报一个上限值。
-	 */
-	total: number,
 	/**  **这一页**的条目（修改时间倒序）。 */
 	entries: ChatHistoryEntryDto[],
 	/**  下一页的键集游标；`null` = 已遍历到底（TDD-07 §4.1a）。游标不透明，前端只回传。 */
@@ -3955,6 +3848,16 @@ export type ChatMessageDto = {
 };
 
 /**
+ *  带入快捷对话的内容：`context` 作引用块附在问题前面；`question` 填进输入框，由用户自己发出；
+ *  `mention` 是这一问限定的范围（与 `@` 同一枚芯片）。
+ */
+export type ChatPrefillDto = {
+	context: string | null,
+	question: string | null,
+	mention: MentionScopeDto | null,
+};
+
+/**
  *  选区带入就绪广播（PRD-03-008）：**不携带正文**（正文经 `chat_prefill_take` 单次拉取，
  *  不进事件系统，TDD-12 日志/事件脱敏纪律）。
  */
@@ -3996,6 +3899,8 @@ export type ChatSnapshotDto = {
 	note_path: string | null,
 	/**  本会话是否检索知识库（PRD-16-005 输入区芯片的真值）。 */
 	grounding: boolean,
+	/**  在哪个空间里找（PRD-06-066）；`null` = 整个库。没指定过空间的库恒为 `null`。 */
+	space: string | null,
 };
 
 /**
@@ -4027,11 +3932,6 @@ export type CheckupFindingDto = {
 	count: number,
 	/**  这条能不能被 ✕（积压卡不能——它会自己消失，判定在 Rust）。 */
 	ignorable: boolean,
-	/**
-	 *  这条是不是**流水线积压**：知识库脉搏已把它放在主位，故启动概览的体检一行
-	 *  **不数它**（否则同一件事在同一屏说两遍）。判定在 Rust，前端只按结果过滤。
-	 */
-	backlog: boolean,
 	/**  「修复经预览」走哪条既有流程；`None` = 这一类没有确定性修复，只给「打开」。 */
 	fix: string | null,
 	/**
@@ -4411,7 +4311,7 @@ export type ComputeLocation =
  *  才能发现「原来是我某次自己钉的」。同行做法（Cursor / Copilot / Raycast）一律把有效
  *  位置与理由摆在一起，并就地给切换入口。
  *
- *  判定全在 Rust（ADR-003）：前端拿 `reason` 取一句文案、拿 `setting_key` 拼深链，不自己推。
+ *  判定全在 Rust（ADR-003）：前端拿 `reason` 取一句文案，不自己推。
  */
 export type ComputeRouteDto = {
 	/**  `chat` / `embedding` / `transcription`。前端按它取标题，不解析槽位名。 */
@@ -4420,20 +4320,12 @@ export type ComputeRouteDto = {
 	location: ModelExecutionLocation,
 	/**  为什么是这个位置。 */
 	reason: ComputeRouteReason,
-	/**  决定这条能力的槽位设置键——就地切换入口（`settings://ai_services/<key>`）。 */
-	setting_key: string,
-	/**  这条能力此刻**可以**交给服务端吗。`false` 时不摆一个点了也没用的入口。 */
-	can_use_server: boolean,
 };
 
 /**  「为什么是这个执行位置」。 */
 export type ComputeRouteReason =
 /**  「仅本地」隐私档硬拦：任何服务端选择此刻都不生效（ADR-038 ④）。 */
 "strict_local" |
-/**  用户在这条能力上**显式**选了本机模型。连接状态不改写它（ADR-037/048）。 */
-"explicit_device" |
-/**  用户**显式**把这条能力交给了服务端。 */
-"explicit_server" |
 /**  没人选过，服务端在，按「连上即用」落到服务端（ADR-037）。 */
 "server_default" |
 /**  没人选过，也没有可用服务端，落到设备策略档（ADR-059 起按已装清单挑）。 */
@@ -4464,18 +4356,6 @@ export type ComputeRouteReason =
  */
 "index_on_server";
 
-export type ComputeServiceDto = {
-	id: string,
-	name: string,
-	/**  `ready` / `unavailable`。 */
-	status: string,
-	managed_by: string,
-	/**  网络服务的实际端点；进程内运行时为空。 */
-	endpoint: string | null,
-	model_count: number,
-	latency_ms: number | null,
-};
-
 /**  算力的去向可能变了（额度状态、本机忙不忙）：算力卡与状态栏据此重取。 */
 export type ComputeStatusChanged = Record<string, never>;
 
@@ -4498,17 +4378,8 @@ export type ComputeStatusDto = {
 	 *  才能发现是自己某次钉的。同一事实不留两种表示（ADR-046）。
 	 */
 	routes: ComputeRouteDto[],
-	/**
-	 *  服务端路径可用时的本机候选。`chat` / `transcription` 可在严格边界内兜底，
-	 *  `embedding` 明确为 `explicit_only`，避免把云端嵌入透明改写为本地索引结果。
-	 */
+	/**  每条能力在本机跑时用哪个模型、此刻能不能用。 */
 	local_candidates: LocalCandidateDto[],
-	/**
-	 *  仍显式钉在本机、而服务端此刻跑得了的能力（一次性交接提示的对象）。
-	 *
-	 *  空 = 不提示：要么没有这种槽位，要么这台服务端已经问过一次（`compute.handover_prompted_for`）。
-	 */
-	pending_handover: string[],
 	/**
 	 *  `managed_service` / `on_device`。
 	 *  前端据此选择展示文案，不得再从本机模型目录推断当前执行路径。
@@ -4551,7 +4422,7 @@ export type ConflictCopyDto = {
 };
 
 /**  冲突副本从哪来。 */
-export type ConflictKindDto = "syncthing" | "dropbox" | "icloud" | "git_markers";
+export type ConflictKindDto = "lunarca" | "syncthing" | "dropbox" | "icloud" | "git_markers";
 
 /**  链接被拒的原因。每一条都指向一个用户能做的动作（同 `OrgConfigRejection` 的纪律）。 */
 export type ConnectLinkRejection =
@@ -4571,23 +4442,6 @@ export type ContentCatalogDto = "themes" | "templates" | "calendar";
 export type CopiedToVaultDto = {
 	name: string,
 };
-
-/**
- *  CoreML 编码器的安装阶段（`model://coreml-phase`，ADR-115 / PRD-14-020「转换带进度」）。
- *
- *  字节进度仍走 `model://download-progress`（`model_id` = `<id>#coreml`）；本事件只讲
- *  阶段：`downloading` → `extracting` → `compiling`（子进程探针里的首次 ANE 编译，可达
- *  数分钟）→ `ready`；探针没过则 `failed`（编码器被挪到 `.disabled`，转写照常走 Metal/CPU）；
- *  用户移除即 `removed`。
- */
-export type CoremlPhase = {
-	model_id: string,
-	phase: CoremlPhaseKind,
-	/**  阶段起点（Unix 毫秒）：前端据此显示「已编译 N 秒」。 */
-	started_at_ms: number | null,
-};
-
-export type CoremlPhaseKind = "downloading" | "extracting" | "compiling" | "ready" | "failed" | "removed";
 
 export type Countdown = {
 	session: string,
@@ -4657,6 +4511,8 @@ export type CreateActionRepairDto =
 route: CreateActionSettingsRouteDto } |
 /**  申请麦克风权限（复用既有 `request_permission`）。 */
 { kind: "request_microphone_permission" } |
+/**  打开系统设置的麦克风那一页（复用 `open_permission_settings`）：被拒之后系统不再弹框，只能去那里改。 */
+{ kind: "open_microphone_settings" } |
 /**  把已在进行的语音会话 HUD 显示出来（复用 `voice_input_show_hud` 的保留会话行为）。 */
 { kind: "show_voice_session" } |
 /**  回到进行中的录音（`recording_show_hud`：只显示常驻面板，不碰会话）。 */
@@ -4671,10 +4527,8 @@ route: CreateActionSettingsRouteDto } |
 export type CreateActionSettingsRouteDto =
 /**  笔记库路径那一行。 */
 "settings://notes/storage.vault_root" |
-/**  存储与隐私页。 */
-"settings://notes" |
-/**  AI 算力与模型页。 */
-"settings://ai_services";
+/**  AI 页。 */
+"settings://ai";
 
 /**  一次完整快照：**每个已支持 id 恰好一条**。 */
 export type CreateActionSnapshotDto = {
@@ -4793,18 +4647,17 @@ export type DataFootprintDto = {
 /**  默认建议的 Vault 位置（PRD-14-040：给出默认建议而非空输入框）。 */
 export type DefaultVaultPathDto = {
 	path: string,
-	/**  「文档」在 OneDrive 里，所以建议放到了用户目录下（首启与新建库据此说明原因）。 */
-	avoided_onedrive: boolean,
+	/**  「文档」由这个盘同步，所以建议放到了用户目录下（首启与新建库据此说明原因）。 */
+	avoided_drive: string | null,
 };
 
-/**  Vault delete mode DTO。 */
-export type DeleteModeDto =
-/**  系统回收站。 */
-"trash" |
-/**  Vault 内 `.trash/`。 */
-"vault_trash" |
-/**  永久删除。 */
-"permanent";
+/**  撤销一次删除的凭据。 */
+export type DeletionUndoDto = {
+	/**  回收站里的条目 id；空 = 没有可撤销的（本来就都不在了）。 */
+	trash_ids: string[],
+	/**  删除时从项目研究笔记里去掉的索引行。 */
+	research_links: ResearchLinkDto[],
+};
 
 /**  译境运行态变更。只投影“会话是否仍在运行”，不携带区域、截图或 OCR 内容。 */
 export type DesktopLensChanged = {
@@ -4833,14 +4686,12 @@ export type DeviceLimitDto = {
 	expires_at: string,
 };
 
-/**  设备档位（按内存划分，推导在 [`crate::hardware::derive_tier`]；PRD-14-010，TDD-04 §4）。 */
-export type DeviceTier =
-/**  低配（<8GiB）：只推荐小档，避免下载跑不动的大模型（PRD-14-011）。 */
-"low" |
-/**  标准（8–16GiB）：平衡档。 */
-"standard" |
-/**  高配（≥16GiB）：精度优先档。 */
-"high";
+/**  上一次区分得不对时往哪边调：把人并少一些，还是分多一些。 */
+export type DiarizeAdjustDto =
+/**  同一个人被拆成了几个：并少一些。 */
+"fewer_speakers" |
+/**  几个人被并成了一个：分多一些。 */
+"more_speakers";
 
 /**  一行差异。 */
 export type DiffLineDto = {
@@ -4887,9 +4738,8 @@ export type DistillBatchStartDto = {
 /**
  *  生成选项（模板选单的数据源，PRD-06-051）。
  *
- *  **惰性获取**：只在用户展开选项浮层时调用一次。建议模板要读边车段落数说话人，而徽标的
- *  [`DistillStateDto`] 每次 `vault://changed` 都会刷新（且不带路径过滤）——把这份计算挂在
- *  那条路径上等于把一次文件 IO 焊死在高频面上。
+ *  **惰性获取**：只在用户展开选项浮层时调用一次——徽标的 [`DistillStateDto`] 随这一篇的
+ *  每次写盘刷新，不必每次都把整份清单备好。
  */
 export type DistillOptionsDto = {
 	/**
@@ -4947,6 +4797,8 @@ export type DistillStateDto = {
 	 *  说的三条待遇（不入图谱、不打标、搜索折叠成资料组）对记录**一条都不对**。
 	 */
 	source_material: boolean,
+	/**  整理出来是会议纪要——按钮写「会议纪要」，否则写「知识笔记」（PRD-06-051）。 */
+	makes_minutes: boolean,
 	/**  已生成的蒸馏笔记路径（`null` = 未生成，含指针悬空）。 */
 	note_path: string | null,
 	/**  源正文已变，蒸馏内容不再反映此刻的源。 */
@@ -4973,8 +4825,8 @@ export type DistillStateDto = {
 	 *  已生成产物所用的模板键（`null` = 未生成或存量产物）。
 	 *
 	 *  只作**呈现**（徽标 hover 说明「会议纪要式 · 已生成」）。它直接来自已读的目标笔记
-	 *  frontmatter，零额外 IO——而「建议模板」要读边车数段落，故**刻意不放这里**：本 DTO
-	 *  挂在 `vault://changed` 这条高频路径上，见 [`distill_template_options`]。
+	 *  frontmatter，零额外 IO——而「建议模板」要读边车数段落，故**刻意不放这里**：
+	 *  见 [`distill_template_options`]。
 	 */
 	template: string | null,
 };
@@ -4995,6 +4847,8 @@ export type DistillTemplateChoiceDto = {
 export type DistributionDto = {
 	/**  项目的脚本（没有为 `None`，界面上「从脚本改写」不可选）。 */
 	script: string | null,
+	/**  项目此刻的渠道（有序，与「发布」页签同一份）。 */
+	channels: string[],
 	/**  按种类排，同种类按项目渠道的顺序。 */
 	targets: DistributionTargetDto[],
 	outputs: DistributionOutputDto[],
@@ -5132,6 +4986,20 @@ export type DraftNoteDto = {
 	can_merge: boolean,
 };
 
+/**  拖进来的一批文件。 */
+export type DropPlanDto = {
+	/**  能转成资料笔记的文档：先问怎么办。 */
+	documents: string[],
+	/**  其余的，照落点原来的规则处理。 */
+	rest: string[],
+	/**  不指定落点时文档放进哪个文件夹（库相对路径，可能还没建）。 */
+	documents_dir: string,
+	remembered: DroppedDocuments,
+};
+
+/**  拖进来的文档怎么办（设置 `vault.dropped_documents`）。 */
+export type DroppedDocuments = "ask" | "convert" | "copy";
+
 export type EditorFlushCancelled = null;
 
 export type EditorFlushRequested = {
@@ -5148,9 +5016,9 @@ export type EmbedHitDto =
 /**  一篇笔记或其中一节：正文已去 frontmatter，相对链接已按宿主改写。 */
 { kind: "note"; path: string; content: string } | { kind: "missing" };
 
-/**  把这个库的索引从服务端改到本机要付出什么：全库在本机重算一遍。 */
+/**  把这个库的索引从服务端改到本机要付出什么：本机那一套还缺的都要算（上一套就在本机的只补改过的）。 */
 export type EmbedLocalSwitchDto = {
-	/**  要重算的篇数。 */
+	/**  要算的篇数。 */
 	notes: number,
 	/**  预估耗时（秒，同 `eta_seconds` 的口径）。 */
 	eta_seconds: number,
@@ -5160,8 +5028,6 @@ export type EmbedLocalSwitchDto = {
 export type EmbedPreflightDto = {
 	/**  当前模型（空 = 未配，前端据此给「去下载」引导而不是开始按钮）。 */
 	model: string,
-	/**  语义检索总开关的真值。 */
-	enabled: boolean,
 	/**  嵌入能力此刻可用（身份可核实 + profile 基准已过）。 */
 	available: boolean,
 	/**
@@ -5185,13 +5051,15 @@ export type EmbedPreflightDto = {
 	/**  是否已有一次建库在跑。 */
 	running: boolean,
 	/**
-	 *  嵌入在服务端跑（建库会把笔记正文发到服务端算向量）。此时不自动补建，只询问一次，
-	 *  面板在标准模式下也给出建库入口（B1，所有者裁决 2026-12-08）。
+	 *  嵌入在服务端跑（建库会把笔记正文发到服务端算向量）。此时不自动补建，只询问一次
+	 *  （B1，所有者裁决 2026-12-08）。
 	 */
 	server_hosted: boolean,
+	/**  索引建在服务端、运行方式却是「本机」：建不了也查不了，只给「改用本机并重建」。 */
+	server_blocked: boolean,
 	/**
 	 *  「改用本机并重建」的代价（ADR-187 ⑦）。`None` = 不给这个入口：索引不在服务端、本机没装
-	 *  嵌入模型、用户显式选过落点，或运行方式是「云端」。
+	 *  嵌入模型，或运行方式是「云端」。
 	 */
 	switch_to_local: EmbedLocalSwitchDto | null,
 };
@@ -5212,14 +5080,6 @@ export type EmbedProgress = {
 	cancelled: boolean,
 	/**  连续失败提前中止（引擎不可用的典型指纹）。 */
 	halted: boolean,
-};
-
-/**  换嵌入模型的代价（切换前由界面如实陈述，Rust 判定，前端只渲染）。 */
-export type EmbedSwitchImpactDto = {
-	/**  换了之后要重新算向量的篇数（0 = 向量空间不变，或现在还没有向量）。 */
-	rebuild_notes: number,
-	/**  换了之后笔记正文要发到服务端算向量。 */
-	leaves_device: boolean,
 };
 
 /**  预估的一项消耗。 */
@@ -5334,7 +5194,7 @@ export type FetchInstallComponentDto = {
  *  「让 Lunarca 安装」在**点击之前**的完整计划（PRD-05-007 2026-10-08 修订）。
  *
  *  不联网：组件取舍只看本机文件，体积是约数。两个安装入口（「从链接导入」对话框与
- *  「外部工具」面板）都渲染它，并把看过的组件 id 原样交回 `install_fetch_tool` 核对。
+ *  应用页）都渲染它，并把看过的组件 id 原样交回 `install_fetch_tool` 核对。
  */
 export type FetchInstallPlanDto = {
 	/**  将要下载的组件（按安装顺序）。 */
@@ -5385,8 +5245,6 @@ export type FetchToolStatusDto = {
 	using_managed_js: boolean,
 	/**  Lunarca 代装的那份运行时的版本（`None` = 没代装过，或是本轮之前装的、没记版本）。 */
 	managed_js_version: string | null,
-	/**  第一次用之前确认过权利声明没有（ADR-167 ④）；没有就先给确认卡。 */
-	rights_confirmed: boolean,
 };
 
 /**  受管工具的上游更新查询结果（用户点「检查更新」时才联网，见 `check_fetch_tool_update`）。 */
@@ -5502,6 +5360,8 @@ export type FloatingMenuOptionsDto = {
 	target_seconds: number | null,
 	/**  透明行上「这次不用」排除的记忆条目 id（ADR-185 ⑥）；只有 Ask 带记忆，其它动作不读。 */
 	excluded_memory: string[],
+	/**  写之前先到笔记库里找参考（ADR-026 ⑤）；只有 Ask 读它。 */
+	use_library: boolean,
 };
 
 /**
@@ -5574,6 +5434,34 @@ export type FloatingRejectReason =
 /**  总结风格（PRD-06-020，Notion / Apple 写作工具的「要点 / 段落 / 一句话」）。 */
 export type FloatingSummaryStyle = "bullets" | "paragraph" | "one_line";
 
+/**  一次文件夹导入的进度或结果。 */
+export type FolderImportDto = {
+	id: number,
+	name: string,
+	/**  笔记所在的文件夹（库相对路径）。 */
+	folder: string,
+	/**  还没做完的份数；`0` = 已结束。 */
+	pending: number,
+	imported: number,
+	/**  之前已导入过、没有重复新建的份数。 */
+	existing: number,
+	cancelled: number,
+	failed: ReasonGroupDto[],
+	skipped: ReasonGroupDto[],
+};
+
+/**  盘点一个文件夹的结果：导入之前给用户看的清单。 */
+export type FolderScanDto = {
+	name: string,
+	/**  笔记会放进哪个文件夹（库相对路径）。 */
+	folder: string,
+	/**  可以导入的文档份数。 */
+	documents: number,
+	/**  可以转写的音视频（绝对路径），供任务前预估与逐个改参数。 */
+	media: string[],
+	skipped: ReasonGroupDto[],
+};
+
 /**
  *  足迹里的一项：`id` 是稳定码（前端据此取文案），路径与占用是事实，`clearable` 说明
  *  本面板有没有它的清除动作（没有的在文案里指向它自己的入口）。
@@ -5589,19 +5477,6 @@ export type FootprintEntryDto = {
 };
 
 export type Frequency = "daily" | "weekly" | "monthly";
-
-/**  一条记录：进了哪一步、什么时刻。 */
-export type FunnelMarkDto = {
-	/**  步骤 id，或收场标记 [`COMPLETED_MARK`]。 */
-	step: string,
-	/**
-	 *  Unix 毫秒。与 `VaultEntryDto::last_opened_ms` 同一口径（`f64`）——specta 禁止导出
-	 *  `i64`（怕精度丢失），而毫秒时刻约 1.8e12，远在 `f64` 的精确整数范围（2^53）之内。
-	 *  用绝对时刻而不是相对偏移：本仓的设备级文件本就记绝对时刻，另造一套只会让两份
-	 *  记录对不上。
-	 */
-	at_ms: number | null,
-};
 
 /**  全部暂停（ADR-151 ③）。 */
 export type GlobalPauseDto = {
@@ -5732,39 +5607,6 @@ export type HanVariantDto =
 "traditional_taiwan" |
 /**  繁体（香港）。 */
 "traditional_hong_kong";
-
-/**  设备算力摘要（命令响应；首启引导「硬件检测」步骤渲染）。 */
-export type HardwareSummaryDto = {
-	/**  芯片/CPU 型号（如 "Apple M3"）。 */
-	chip: string,
-	/**  CPU 架构（如 "arm64"）。 */
-	arch: string,
-	/**  逻辑核心数。 */
-	logical_cores: number,
-	/**  物理内存字节数（f64 供 JS number 消费，字节数远不及 2^53）。 */
-	memory_bytes: number | null,
-	/**  操作系统与版本（如 "macOS 15.5"）。 */
-	os: string,
-	/**  推导出的设备档位。 */
-	tier: DeviceTier,
-	/**  推荐的 LunaManaged whisper 模型 id（用于生成模型安装计划）。 */
-	recommended_asr_model_id: string,
-	/**  推荐 whisper 档展示名。 */
-	recommended_asr_model_name: string,
-	/**  推荐 whisper 档下载体积（字节，下载前披露，PRD-14-020）。 */
-	recommended_asr_size_bytes: number | null,
-	/**
-	 *  推荐的对话模型（随包目录条目 id，如 `qwen3.5-2b-q8_0-gguf`）。服务端形态恒为最小兜底档，完全本机
-	 *  形态才按设备性能推荐主力档。
-	 */
-	recommended_llm_model: string,
-	/**
-	 *  服务端形态下预选的两个本机小模型（目录条目 id）：最小的专用翻译模型 + 默认嵌入模型。
-	 *  它们在「自动」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
-	 *  那条路按档位推荐主力模型。
-	 */
-	recommended_short_task_models: string[],
-};
 
 /**  HF 仓库里的一个 GGUF 文件。 */
 export type HfGgufFileDto = {
@@ -5927,26 +5769,6 @@ export type JobErrorCodeDto = "MODEL_MISSING" | "PERMISSION_DENIED" |
  */
 "INPUT_TOO_LONG" | "TIMEOUT" | "CANCELLED" | "INVALID_INPUT" | "UPSTREAM" | "COMMAND_FAILED";
 
-export type KnowledgeActionBlocker = "local_model_unavailable";
-
-/**
- *  这一枚推荐要摆在哪一格（`PRD-16-039` 2026-08-30 修订）。
- *
- *  **判据一句话：这条建议做完之后，结果在图谱那一屏看得见吗？**
- *  把维护区放在图谱的原始依据是「动机产生地（图谱怎么这么稀疏）与结果可见地（图谱变密）
- *  都在同一屏」——补齐标签、收敛标签语言满足它（标签就是图谱的边，补完当场变密）；而
- *  合成主题页 / 归入 / 蒸馏 / 体检**不满足**：它们产出的是笔记，图谱上至多多一个点，
- *  用户看不到自己刚才那一下的结果。
- *
- *  **分流在 Rust，不在前端**：前端按 kind 自己挑该不该显示，就是把「哪条归哪一格」
- *  这个判据复制到两个渲染面上，而它们必然各自演化（本文件既有纪律：前端只翻译 kind）。
- */
-export type KnowledgeActionScope =
-/**  图谱维护区：只要**做完之后图谱当场变密**的那两档。 */
-"graph" |
-/**  「知识库 → 概览」的下一步（PRD-07-024a ②）：其余全部。 */
-"overview";
-
 /**  计数的计算边界。下界不得显示成精确总数，未生成计划不得显示为零条可添加声明。 */
 export type KnowledgeCountDto = { kind: "not_computed" } | { kind: "lower_bound"; count: number } | { kind: "exact"; count: number };
 
@@ -5957,116 +5779,6 @@ export type KnowledgeMaintenanceStep = "tag" | "embed" |
 "index" |
 /**  文件已写成，系统底版未能记录；此后自动维护会保守停下。 */
 "baseline";
-
-export type KnowledgeMapReviewDto = {
-	path: string,
-	current_hash: string,
-	diff: LineDiffDto,
-};
-
-export type KnowledgeMetricKindDto = "suggestions" | "topic_time" | "linked_within24_hours" | "citations" | "model_supplement";
-
-export type KnowledgeMetricTrendDto = {
-	day: string,
-	metric: KnowledgeMetricKindDto,
-	numerator: number,
-	denominator: number,
-	censored: number,
-	percentage_basis_points: number | null,
-};
-
-/**
- *  指标持久层在后台完成激活后的状态变更。事件不携带任何度量值或设备标识；前端收到后
- *  重新读取当前 Vault 的汇总投影，避免冷启动设置页停在瞬时的“未就绪”状态。
- */
-export type KnowledgeMetricsAvailabilityChanged = {
-	status: KnowledgeMetricsStatusDto,
-};
-
-export type KnowledgeMetricsExportFormatDto = "json" | "csv";
-
-export type KnowledgeMetricsExportOutcomeDto = "exported" | "cancelled";
-
-/**  Phase 11 的纯聚合投影：没有 token、路径、事件明细或自由文本，前端只负责显示。 */
-export type KnowledgeMetricsStatusDto = "ready" | "cleared" | "vault_unavailable" | "keychain_unavailable" | "key_missing" | "invalid_key" | "database_unavailable";
-
-export type KnowledgeNextActionCommand = "create_topic" | "open_checkup" | "rescan_tags" |
-/**
- *  重扫并**预选「全部重新生成」档**（PRD-06-035d ①）。与 `RescanTags` 分成两个值
- *  而不是给 DTO 加一个布尔：前端只派发这个穷尽枚举、不按 kind 猜动作（本 DTO 的
- *  既有纪律），而「补缺口」与「全部重来」是两件代价差很远的事——语言分裂的笔记
- *  指纹是最新的，只补缺口一篇都扫不到，等于给一张按下去什么都不发生的卡。
- */
-"rescan_tags_force" | "distill_batch" | "resolve_ai_readiness" | "create_knowledge_map" | "resolve_knowledge_map_conflict" | "review_knowledge_map";
-
-export type KnowledgeNextActionDto = {
-	suggestion_token: string,
-	kind: KnowledgeNextActionKind,
-	count: number,
-	/**  主动作由 Rust 决定；前端只派发这个穷尽枚举，不再按 kind 猜。 */
-	action: KnowledgeNextActionCommand,
-	blocker: KnowledgeActionBlocker | null,
-	/**  只有修复就绪性时携带精确深链。 */
-	target: string | null,
-	/**  地图冲突时的候选清单；其它种类恒空。 */
-	maps: NoteRefDto[],
-	/**  用户接管的地图需要更新时，携带基于当前磁盘正文生成的唯一差异。 */
-	map_review: KnowledgeMapReviewDto | null,
-	/**  仅主题机会携带；其余候选不让前端反查另一个来源决定动作。 */
-	topic: TopicSuggestionDto | null,
-	/**  仅「标签语言不一致」携带：出现最多的几条另一种语言的标签（C16）；其余种类恒空。 */
-	tags: string[],
-};
-
-/**  图谱维护区的唯一推荐类型。排序与可执行性由 Rust 一次决定。 */
-export type KnowledgeNextActionKind = "topic_opportunity" | "knowledge_map_missing" | "knowledge_map_conflict" | "knowledge_map_review" | "checkup_finding" |
-/**
- *  库内 AI 标签分裂成两种语言（PRD-06-035d ②）。排在 `MissingTags` **之前**：
- *  缺标签只是这一篇没参与进来，而语言分裂会让**每一个**标签的覆盖面减半，
- *  「同标签 ≥3 篇」的主题页判据因此整体失效——它坏掉的是机制，不是单篇。
- */
-"tag_language_mismatch" | "missing_tags" | "pending_distill";
-
-/**
- *  知识地图此刻在哪（[PRD-16-023] 的「入口在知识库 → 概览与图谱侧栏」中的前一半）。
- *
- *  **只回答位置，不承担建议**：不存在（还没有主题页）与存在多份（外部操作造出的
- *  冲突态）都返回 `None`——这两种情形各自有自己的闭环，都在图谱维护区那一条排好序的
- *  建议里（「建立知识地图」/「选择保留的知识地图」）。概览这个入口若也去处理它们，
- *  应用就有了第二个维护推荐面，两处排序迟早不一致。
- *
- *  **身份由 frontmatter 判、路径按真实 path 回**：地图是普通 Markdown，用户重命名或
- *  移动之后仍是同一页（PRD-16-023），故前端不得按固定文件名去猜它在哪。
- *  「知识库 → 概览」上半部的**现状**（PRD-07-024a ①）。
- */
-export type KnowledgeOverviewDto = {
-	/**  知识面的篇数（笔记 + 速记）。 */
-	knowledge_notes: number,
-	/**  资料区的篇数（录音 + 转写 + 对话）。 */
-	materials: number,
-	/**
-	 *  还没有任何关系（既无链接也无标签）的知识笔记篇数——「图谱稀疏」的用户语言版。
-	 *  与体检的孤儿页**同源同数**（判据在 `luna_vault::checkup::classify_connectivity`）。
-	 */
-	unlinked_notes: number,
-	/**  近期活跃标签，按窗口内命中篇数降序。 */
-	active_tags: ActiveTagDto[],
-	/**  一条值得回看的旧笔记；`None` = 没有够旧的（新库或刚全面整理过）。 */
-	revisit: NoteRefLabelDto | null,
-};
-
-/**
- *  知识库脉搏的**一次取数**（PRD-16-027 下一步引擎）。仅下行。
- *
- *  三个来源（批量蒸馏预检 / 主题页建议 / 待归入）合成一个命令而不是三次 IPC：脉搏渲染的
- *  是**一个优先级栈的栈顶**，三次往返里任何一次晚到都会让它先渲染一态再跳成另一态。
- */
-export type KnowledgePulseDto = {
-	/**  批量蒸馏四桶（判据与单篇徽标同源，不另造第二套盘点）。 */
-	distill: DistillPreflightDto,
-	/**  主题页建议（纯 Rust 零 LLM）。 */
-	topics: TopicSuggestionDto[],
-};
 
 export type KnowledgeReceiptAction = "open_note";
 
@@ -6091,40 +5803,16 @@ export type KnowledgeReceiptDto = {
 
 export type KnowledgeReceiptKind = "distill" | "merge" | "topic" | "chat_writeback" | "knowledge_map" | "ingest";
 
-/**  知识库工作台的回访入口：继续阅读 + 近 7 天。 */
-export type KnowledgeRecentActivityDto = {
-	continue_reading: KnowledgeVisitDto | null,
-	week: KnowledgeWeekDto,
-};
-
-/**  知识库首页「待你看」：各主题页上等你确认的整理建议，按主题分组（PRD-16-059）。 */
+/**
+ *  知识库首页「待你看」：各主题页上等你确认的整理建议，按主题分组（PRD-16-059），以及够格
+ *  新建的主题（PRD-16-016）。
+ */
 export type KnowledgeReviewInboxDto = {
 	groups: ReviewGroupDto[],
+	/**  够格新建的主题，至多 [`REVIEW_TOPIC_LIMIT`] 条；处理掉一条，下一条补上。 */
+	new_topics: TopicSuggestionDto[],
 	/**  超出上限没列出的主题页数。 */
 	omitted: number,
-};
-
-/**  「继续阅读」的目标页。 */
-export type KnowledgeVisitDto = {
-	path: string,
-	title: string,
-};
-
-/**  知识库首页的「近 7 天」（PRD-16-067 / ADR-136 ⑦）：全部由既有事实确定性派生，不调用模型。 */
-export type KnowledgeWeekDto = {
-	/**  按「录于何时」收进来的来源篇数，分三类（录音含导入媒体的转写）。 */
-	notes: number,
-	quick_notes: number,
-	recordings: number,
-	/**  这 7 天整理出、此刻仍在主题页上的结论数（其中分歧数）。 */
-	claims: number,
-	conflicts: number,
-	/**  新结论最多的至多 5 页；其余只计数。 */
-	topics: WeekTopicDto[],
-	topics_omitted: number,
-	/**  这 7 天收进来、还没被任何主题页引用的来源（新近在前，至多 5 篇）与总数。 */
-	unfiled: WeekSourceDto[],
-	unfiled_count: number,
 };
 
 export type LandingMode = "inject" | "clipboard" | "quick_note";
@@ -6183,32 +5871,16 @@ export type ListSortDto =
 
 /**  一条能力在服务端路径上的本机候选及下一步动作（ADR-038 / ADR-085）。 */
 export type LocalCandidateDto = {
-	/**  `chat` / `embedding` / `transcription`。与 [`ComputeRouteDto`] 共用稳定能力名。 */
+	/**
+	 *  `chat` / `translate` / `embedding` / `transcription`。与 [`ComputeRouteDto`] 共用稳定能力名；
+	 *  `translate` 只有候选、没有单独的去向（它跟着对话走）。
+	 */
 	capability: string,
-	/**  自动兜底或显式选择的边界。 */
-	policy: LocalCandidatePolicy,
 	/**  已解析的本机候选展示名；没有候选时为空，绝不打印内部 target id。 */
 	model_name: string | null,
 	/**  真实就绪结论及不可用原因。 */
 	readiness: LocalCandidateReadiness,
-	/**  仅转写候选有意义：它是否为随包 tiny；其他能力恒为 `false`。 */
-	is_minimal: boolean,
-	/**  本条能力的模型设置入口；嵌入也只允许从这里显式配置。 */
-	setting_key: string,
 };
-
-/**
- *  服务端路径上的本机候选如何参与执行。
- *
- *  这不是「是否可重试」的另一种说法：它投影的是 `JobError::failover_disposition` 的
- *  用户可见边界。只有链路不可达时，文本/转写才会在首个可见输出前换到本机；嵌入的
- *  向量空间是索引身份，绝不能把一次云端请求悄悄改写成本地索引结果。
- */
-export type LocalCandidatePolicy =
-/**  `ProviderUnavailable` / `Timeout` 且尚无可见输出时，允许从服务端切到本机。 */
-"unreachable_before_visible_output" |
-/**  该能力只接受显式选择；不在服务端失败时自动改写执行位置。 */
-"explicit_only";
 
 /**  本机候选的实际就绪结论。前端只渲染此枚举，不由模型名或 Provider 前缀反推。 */
 export type LocalCandidateReadiness = "ready" | "model_missing" | "runtime_unavailable" | "not_applicable";
@@ -6287,53 +5959,12 @@ export type LocalEngineStatusDto = {
 	state: LocalEngineState,
 	/**  重启中时：已连续失败次数。 */
 	failures: number,
-	/**  最近一次故障类别。 */
+	/**  最近一次故障类别；引擎又就绪就清掉。 */
 	last_failure: LocalEngineFailure | null,
 	/**  进了引擎的模型（按加载优先级）。 */
 	models: LocalEngineModelDto[],
 	/**  因内存没进引擎的模型。 */
 	refused: LocalEngineRefusalDto[],
-};
-
-export type LocalKnowledgeMetricsDto = {
-	status: KnowledgeMetricsStatusDto,
-	range_start_day: string | null,
-	range_end_day: string | null,
-	suggestion_accepted: number,
-	suggestion_shown: number,
-	suggestion_dismissed: number,
-	suggestion_rolled_back: number,
-	suggestion_percentage_basis_points: number | null,
-	topic_completed: number,
-	topic_censored: number,
-	topic_open: number,
-	topic_median_minutes: number | null,
-	linked_within_24h: MetricRatioDto,
-	linked_automatic: number,
-	linked_confirmed: number,
-	linked_manual: number,
-	citation_attempts: number,
-	citation_succeeded: number,
-	citation_stale_anchor: number,
-	citation_source_missing: number,
-	model_supplement: MetricRatioDto,
-	trend: KnowledgeMetricTrendDto[],
-};
-
-/**  一次查询的完整结果。 */
-export type LocalWorkspaceMetricsDto = {
-	/**  开关此刻的状态。与 `availability` **正交**：关掉之后仍可读历史。 */
-	enabled: boolean,
-	/**  存储状态。 */
-	availability: WorkspaceMetricsAvailabilityDto,
-	/**  实际查询的窗口。 */
-	range: WorkspaceMetricsRangeDto,
-	/**  保留多少天。 */
-	retention_days: number,
-	/**  比率的最小样本数（界面据此解释"为什么这里没有百分比"）。 */
-	minimum_ratio_samples: number,
-	/**  聚合行。 */
-	rows: WorkspaceMetricAggregateDto[],
 };
 
 /**  应用内登录被拒的原因（服务端稳定码，ADR-154）。每一条对应界面上的一句话。 */
@@ -6347,6 +5978,8 @@ export type LoginRejection =
 "account_disabled" |
 /**  账户所在组织已归档。 */
 "organization_archived" |
+/**  账户只能用组织的单点登录，不认密码和一次性码（ADR-069 ①）。 */
+"enterprise_sign_in_only" |
 /**  新密码不合规（长度 8–128，或与当前密码相同）。 */
 "password_invalid";
 
@@ -6425,6 +6058,16 @@ export type MatchSegmentDto = {
 	hit: boolean,
 };
 
+/**  选好的一批文件各是什么、默认各放进哪里：导入之前给用户看的卡（PRD-06-065）。 */
+export type MaterialPlanDto = {
+	/**  文档与音视频的绝对路径；认不出的两边都没有。 */
+	documents: string[],
+	media: string[],
+	/**  不指定落点时各自放进的文件夹（库相对路径）。 */
+	documents_dir: string,
+	media_dir: string,
+};
+
 /**  一批导入里某个文件自己的转写参数（PRD-05-003 单文件覆盖）。 */
 export type MediaImportOptionDto = {
 	/**  文件绝对路径（匹配键）。 */
@@ -6468,6 +6111,9 @@ export type MediaServerInfoDto = {
 	token: string,
 };
 
+/**  「开会」此刻是哪一种。 */
+export type MeetAction = "install" | "setup" | "arm" | "start";
+
 export type MeetingCountdown = Countdown | null;
 
 export type MeetingEdit = {
@@ -6481,8 +6127,11 @@ export type MeetingEdit = {
 
 export type MeetingLaunch = {
 	automatic: boolean,
-	request: MeetingRecordingRequest,
+	/**  哪一场日程；从会议分身直接开会的没有。 */
+	request: MeetingRecordingRequest | null,
 	live: boolean,
+	/**  会议分身一起开。 */
+	twin: boolean,
 	target: string | null,
 };
 
@@ -6580,6 +6229,8 @@ export type MemorySourceDto = {
 /**  「拆成一页」的预览卡（ADR-185 ⑩ D6，PRD-16-077）：列出可搬走的条目让用户勾选。 */
 export type MemorySplitPreviewDto = {
 	name: string,
+	/**  页面建在哪个空间（ADR-195 ⑧）；确认时原样带回。 */
+	space: string | null,
 	/**  「人与项目」里正文含名称的生效条目（只是名称本身的那条不列）。 */
 	items: MemoryItemDto[],
 	/**  这个名称已拆出的实体页：非空时确认即追加到这一页。 */
@@ -6621,15 +6272,6 @@ export type MergePreviewDto = {
 	differ: number,
 };
 
-export type MetricRatioDto = {
-	numerator: number,
-	denominator: number,
-	censored: number,
-	open: number,
-	/**  百分比的万分位（10000 = 100%）；无分母为 `None`，前端不反算事实。 */
-	percentage_basis_points: number | null,
-};
-
 /**  一段文字里的一个错词：UTF-16 区间 `[start, end)`（与 CodeMirror 的位置同一单位）。 */
 export type MisspellingDto = {
 	start: number,
@@ -6638,82 +6280,11 @@ export type MisspellingDto = {
 
 export type Mode = "off" | "audio_only" | "after_meeting" | "live_and_save" | "captions_only";
 
-export type ModelAssignmentCandidateDto = {
-	target_id: string,
-	name: string,
-	/**  `device` / `server`。前端只据此分组展示，不解析 target id 前缀。 */
-	location: ModelExecutionLocation,
-};
-
-/**  列出本地可见模型（模型库里的 whisper 与随包引擎条目），含来源/License/占用（TDD-04）。 */
-export type ModelAssignmentDto = {
-	/**  稳定槽位名。 */
-	slot: string,
-	/**
-	 *  该槽位对应的设置 key（`ai.assignment.<slot>`）。
-	 *
-	 *  面板据此给自己那一行打 `data-setting-key`，于是搜索命中这一项时的深链能滚动定位过来。
-	 *  由 Rust 下发而不是前端拼 `"ai.assignment." + slot`：槽位名与 key 的对应关系是注册表
-	 *  知识，抄第二遍就会在改名那天悄悄失配（表现为深链跳过去后停在页面顶端，无人会红）。
-	 */
-	setting_key: string,
-	/**  用户明确写入的目标；空值代表继承或设备策略。 */
-	configured_target: string | null,
-	/**  此刻实际解析出的目标。 */
-	effective_target: string | null,
-	/**
-	 *  有效目标的**展示名**。
-	 *
-	 *  前端不得再从 `candidates` 里反查它：候选表结构性地**只含已就绪的模型**，而"有效目标
-	 *  尚未就绪"恰恰是最需要说清楚的那一档——反查必然落空，界面就会把 `whisper-tiny-bundled`、
-	 *  `bge-m3-q8_0-gguf` 这类**给解析器看的串**直接摆给用户（真机坐实）。目录里没有这个目标时
-	 *  为 `None`，此时由前端呈现"未解析"，而不是退回打印 id。
-	 */
-	effective_name: string | null,
-	/**  `explicit` / `inherited` / `device_policy`。 */
-	source: string,
-	/**
-	 *  `ready` / `missing` / `incompatible` / `profile_unverified` / `unresolved`
-	 *  （托管嵌入档的就绪与执行同源于注册表——见 `ServerManagedFacts`）。
-	 */
-	readiness: string,
-	/**  该槽位所需的有效能力。 */
-	required_capability: string,
-	/**
-	 *  `model` / `managed` / `profile` / `channel`。`managed` 表示服务端选择文本模型；
-	 *  `profile` 表示服务端执行固定版本的向量 Profile，而非按请求切换向量空间。
-	 *  「此刻实际在哪执行」不在本 DTO 重复下发——那份事实只归 `compute_status`（DRY）。
-	 */
-	selection_mode: ModelSelectionMode,
-	/**
-	 *  **清掉本槽的显式分配后是否落到「服务端托管」**（ADR-037 连上服务端即用它、
-	 *  ADR-048 服务端托管）。
-	 *
-	 *  存在的理由是一条真机缺陷：用户显式钉了本机模型后，唯一的切回路径是清掉分配（下拉的
-	 *  空选项 = 跟随），而那个空选项在有本机 pin 时写着「跟随设备策略」——没人看得出它其实
-	 *  是「交回服务端托管」。转写槽位有一档显式的「服务端转写」可选，对话/嵌入却没有对应的
-	 *  「服务端托管」，于是连着组织服务端、服务端明明能跑 chat/embed，用户却找不到切回去的路。
-	 *  由 Rust 判定（前端零业务，ADR-003）：= 端点原生托管**且**清掉本槽后整条继承链不再有
-	 *  本机显式立场；前端据此把那个空选项如实标成「服务端托管」而不是泛化的「跟随」。
-	 */
-	follow_is_server_managed: boolean,
-	/**
-	 *  转写槽位连着服务端、下拉里却选不到「服务端托管」的原因（真机 2026-11-03：开关在上方
-	 *  算力卡，下拉一句不提，用户以为是选择器坏了）。其余槽位、没连服务端、已经选得到时为 `None`。
-	 *  只在模型管理快照里填（[`asr_server_gate`]）：它要问端点与组织开放清单，
-	 *  [`model_assignment_dtos`] 是不碰 `AppState` 的纯函数。
-	 */
-	server_gate: AsrServerGate | null,
-	/**  已由 Rust 按安装、实测能力与运行条件裁决的可选目标；前端不得再次筛选。 */
-	candidates: ModelAssignmentCandidateDto[],
-};
-
 export type ModelDeletePlanDto = {
 	plan_id: string,
 	model_id: string,
 	name: string,
 	release_bytes: number | null,
-	blocking_slots: string[],
 	permanent: boolean,
 	can_delete: boolean,
 	blocking_reason: string | null,
@@ -6776,14 +6347,6 @@ export type ModelEntryDto = {
 	 *  只对 LunaManaged 直下条目有意义。
 	 */
 	partial_bytes: number | null,
-	/**  这一档有没有 CoreML 编码器可装（本构建编入了 CoreML **且**目录里登记了工件）。 */
-	coreml_available: boolean,
-	/**  编码器已就位（whisper.cpp 加载时会自动用它跑 encoder）。 */
-	coreml_installed: boolean,
-	/**  编码器 zip 体积（可装时才有）。 */
-	coreml_size_bytes: number | null,
-	/**  编码器下载的断点字节（暂停 / 断网留下的 `.part`）。 */
-	coreml_partial_bytes: number | null,
 	/**
 	 *  有可用更新时新版本的下载体积（目录里这一条换了权重）；没有更新为空。更新从不自动发生，
 	 *  由用户确认后走同一条安装编排（ADR-145 ④）。
@@ -6833,14 +6396,8 @@ export type ModelInstallPlanDto = {
 
 export type ModelManagementSnapshotDto = {
 	models: ModelEntryDto[],
-	assignments: ModelAssignmentDto[],
 	storage: StorageInfoDto,
-	services: ComputeServiceDto[],
-	/**  计算服务端点已配置时非空。为空 = 全本地（绝大多数用户的路径）。 */
-	remote_compute: RemoteComputeDto | null,
 };
-
-export type ModelSelectionMode = "model" | "managed" | "profile" | "channel";
 
 export type MonthDay = {
 	date: string,
@@ -6918,7 +6475,9 @@ export type NewProjectOptionsDto = {
 };
 
 /**  项目页头的「下一步」（ADR-165 ⑥）：阶段到动作的映射在 `luna_vault::next_action`。 */
-export type NextActionDto = "write_idea" | "import_material" | "open_teleprompter" | "start_follow" | "import_final_cut" | "open_publish" | "distribute";
+export type NextActionDto = "write_idea" | "import_material" | "write_script" | "start_follow" | "import_final_cut" | "open_publish" |
+/**  发布清单都齐了：由用户说「发出去了」（应用不知道，不替用户改）。 */
+"mark_published" | "distribute";
 
 /**  Note document DTO。 */
 export type NoteDocDto = {
@@ -7021,11 +6580,6 @@ export type NotePropertyEditDto = { op: "set"; key: string; value: PropertyValue
 /**  笔记引用 DTO（路径，供 Backlinks/Outgoing 面板使用）。 */
 export type NoteRefDto = {
 	path: string,
-};
-
-export type NoteRefLabelDto = {
-	path: string,
-	title: string,
 };
 
 export type NoteSaveDto = { kind: "saved"; index_updated: boolean } | { kind: "conflict"; current_content: string | null };
@@ -7261,7 +6815,7 @@ export type Occurrence = {
 	results: MeetingResult[],
 	next: boolean,
 	automation: Projection | null,
-	twin: TwinAction | null,
+	meet: MeetAction | null,
 };
 
 /**  按需下载 / 释放本机空间的结果（ADR-156）。 */
@@ -7272,29 +6826,6 @@ export type OnDemandDto = "done" |
 "not_found" |
 /**  那个位置有别的文件，或本机这份改过还没同步完（不能释放）。 */
 "changed" | "failed";
-
-/**  首启引导状态（仅读写 `onboarding.*` Device 设置）。 */
-export type OnboardingStateDto = {
-	/**  是否已完成首启引导。 */
-	completed: boolean,
-	/**  到访过的步骤 id（来自 `onboarding.completed_steps` CSV）。 */
-	completed_steps: string[],
-};
-
-/**  步骤三态（PRD-14-060 修订）。 */
-export type OnboardingStepState =
-/**  尚未到访。 */
-"pending" |
-/**  到访过，但它所代表的真实条件仍不成立（模型没装、权限没给、任务没做）。 */
-"skipped" |
-/**  真实条件成立。 */
-"done";
-
-/**  一步的 id 与状态。 */
-export type OnboardingStepStatusDto = {
-	id: string,
-	state: OnboardingStepState,
-};
 
 export type Organizer = "off" | "prompt" | "meeting_minutes";
 
@@ -7311,6 +6842,7 @@ export type OrphanRemovalDto = {
 	/**  列出来之后又被引用上了：没动。 */
 	kept: string[],
 	failed: VaultActionFailureDto[],
+	undo: DeletionUndoDto,
 };
 
 /**  孤儿附件清单（按体积倒序）与合计。 */
@@ -7341,14 +6873,10 @@ export type OverviewItemDto = {
 	group: OverviewGroupDto,
 	/**  来源的类型；不在「素材与来源」里为 `null`。 */
 	kind: SourceKindDto | null,
-	/**  研究笔记链到它（可「移出项目」）。 */
-	linked_from_research: boolean,
-	/**  项目主页链到它。 */
-	linked_from_home: boolean,
-	/**  它链到项目主页。 */
-	links_to_home: boolean,
-	/**  它在项目文件夹里。 */
-	in_folder: boolean,
+	/**  能「移出项目」（研究笔记链到它、文件不在项目文件夹里）。 */
+	removable: boolean,
+	/**  动笔了没有：只有小节标题的骨架为 `false`。 */
+	started: boolean,
 };
 
 /**  由包内容推导出的能力（确认框与已装清单写「它会做的事」；运行配方时原样交回比对）。 */
@@ -7403,7 +6931,7 @@ export type PendingTaskDto =
 export type PermissionDegradation =
 /**  无需降级（已授予 / 不影响功能）。 */
 "none" |
-/**  双击复制不可用 → 用备用热键 `Cmd+Shift+T` + 剪贴板（辅助功能未授权）。 */
+/**  双击复制不可用 → 自动启用备用键（`POPUP_TRANSLATE_FALLBACK_KEY`）+ 剪贴板（辅助功能未授权）。 */
 "double_copy_to_hotkey" |
 /**  文本注入不可用 → 放入剪贴板，用户手动粘贴。 */
 "injection_to_clipboard" |
@@ -7527,6 +7055,8 @@ export type PopupSessionState = {
 	draft: string | null,
 	/**  这一次取选区借用了剪贴板、却没能原样还原（Windows 热键取选区，ADR-163 ②）：弹窗如实提示。 */
 	clipboard_not_restored: boolean,
+	/**  这一次是截屏翻译缺屏幕录制权限才打开的（PRD-01-007）：窗里给去开权限的按钮。 */
+	screen_permission_missing: boolean,
 };
 
 export type PrepareRecordingAudio = null;
@@ -7574,6 +7104,8 @@ export type ProcPhase =
 "fetching" |
 /**  解码媒体音轨。 */
 "decoding" |
+/**  识别 PDF 扫描页上的文字（按页计数，ADR-164 ⑬）。 */
+"recognizing" |
 /**  把文档转成 Markdown（ADR-164）。 */
 "converting" |
 /**  媒体落库（视频拷原容器 / 音频编 WAV；大文件拷贝可观耗时，故独立成阶段，PRD-04-058）。 */
@@ -7701,6 +7233,11 @@ export type ProcTaskDto = {
 	label: string,
 	/**  归属笔记相对路径（导入完成后为其建的笔记；供内联状态按笔记过滤）。 */
 	note_rel: string | null,
+	/**
+	 *  这件音视频导入指定的文件夹（库相对路径）；没指定、或不是音视频导入为 `None`。笔记还没建出来时，
+	 *  发布页靠它认出「正在转写的是这个项目的成片」。
+	 */
+	folder: string | null,
 	/**  当前状态。 */
 	status: ProcStatus,
 	/**
@@ -7723,10 +7260,10 @@ export type ProcTaskDto = {
 	held: HoldReason | null,
 	/**  来自上次会话的历史（PRD-04-062）：没有载荷，不可重试，只供回看原因与移除。 */
 	restored: boolean,
-	/**  首屏任务自己的完成提醒，其他任务由通知策略统一处理。 */
-	notify_in_background: boolean | null,
 	/**  这件导入选的模型已被卸载、改按设置转写了（PRD-05-003）。 */
 	asr_model_fallback: boolean,
+	/**  属于哪一次文件夹导入（`FolderImportDto::id`）；`None` = 单独导入的。 */
+	folder_import: number | null,
 };
 
 /**  队列快照事件（整队列推送，前端替换渲染）。 */
@@ -7764,18 +7301,6 @@ export type ProjectCardDto = {
 	publish_date: string | null,
 	/**  卡片信号（PRD-19-040）。 */
 	signals: ProjectSignalsDto,
-};
-
-/**
- *  删除一个项目会删掉什么（ADR-167 ②）：确认框据此写明篇数，确认后前端把 `targets` 交给
- *  `vault_delete`（与笔记删除同一条路，按设置里的删除方式移走）。
- */
-export type ProjectDeletionDto = {
-	targets: string[],
-	/**  删的是整个项目文件夹（否则只删主页与以「<项目>-」开头的笔记）。 */
-	whole_folder: boolean,
-	notes: number,
-	other_files: number,
 };
 
 /**  一个项目的概览（ADR-162 ⑫）：类与类内顺序都已由 Rust 排好。 */
@@ -7816,7 +7341,7 @@ export type ProjectWorkspaceDto = {
 	title: string,
 	/**  所处阶段。 */
 	stage: ProjectStageDto,
-	/**  阶段步进条（七个阶段，按看板默认列序）。 */
+	/**  全部阶段（按看板默认列序；菜单「移到」列的就是它们）。 */
 	stages: ProjectStageDto[],
 	/**  研究笔记（不在了为 `null`，研究页签随之不出现）。 */
 	research: string | null,
@@ -7830,15 +7355,14 @@ export type ProjectWorkspaceDto = {
 	publish_date: string | null,
 	/**  已归档（页头写明，「更多」菜单给「取消归档」）。 */
 	archived: boolean,
-	/**
-	 *  阶段推进提示：这个阶段的活看起来做完了时建议进入的下一个阶段（只提示、不替用户改）；
-	 *  没有为 `None`。
-	 */
-	stage_hint: ProjectStageDto | null,
+	/**  这次打开顺手把阶段往前推了一步：看板与侧栏据此重读。 */
+	advanced: boolean,
 };
 
 export type Projection = {
 	status: BookingState,
+	/**  约的是「开会」：会议分身一起开。 */
+	twin: boolean,
 	audio_to_server: boolean,
 	start: string,
 	stop: string,
@@ -8020,6 +7544,14 @@ export type RawBytes = number[];
 export type ReadOnlyGraceDto = {
 	since_ms: number | null,
 	purge_after_ms: number | null,
+};
+
+/**  按原因归在一起的文件。 */
+export type ReasonGroupDto = {
+	/**  与任务面板的失败原因同一形状（`码: 说明`）。 */
+	reason: string,
+	/**  相对于所选文件夹的路径。 */
+	files: string[],
 };
 
 export type ReceiptOutcome = "saved" | "queued" | "updated" | "degraded" | "failed";
@@ -8231,7 +7763,16 @@ export type RecordingEvent =
 	 *  `STRICT_LOCAL_BLOCKED` …；无正文，log-safe）。UI 据此给可执行提示。
 	 */
 	code: string,
-} };
+} } |
+/**  停了的译文接上了（PRD-04-003）：界面收起「译文已停」。 */
+{ kind: "translate_resumed" };
+
+/**  录音清单的一页。 */
+export type RecordingListDto = {
+	items: SearchHitDto[],
+	/**  只列一个空间时，整个库里还有几条没列出来；列整个库时为 0。 */
+	elsewhere: number,
+};
 
 /**
  *  发给前端的录音会话状态快照（脱敏）。
@@ -8364,26 +7905,6 @@ export type RelocationUndoneDto = {
 };
 
 /**
- *  计算服务端点接管 LLM 后的目录状态（PRD-17 私有化形态）。
- *
- *  存在的理由：配了端点之后，本机那些**只会做 LLM**的模型既不再被调用、也删不得
- *  （分配槽位还指着它们的名字），却仍占满整个目录页——用户看到的是一份与实际执行
- *  路径无关的清单。这里让「哪些被接管、藏了几个」成为 Rust 下发的事实，而不是前端
- *  按模型名去猜（ADR-003）。
- */
-export type RemoteComputeDto = {
-	/**
-	 *  端点地址（[`compute_endpoint_source`] 的解析结果）。展示用，便于用户核对打到了哪
-	 *  ——**给解析后的值而不是原始设置**：只填了组织服务端地址的用户，原值是空的。
-	 */
-	endpoint: string,
-	/**  已安装或随包可用的本机模型数。标准云端投影隐藏它们，完整设置会原样显示。 */
-	available_local_models: number,
-	/**  被端点接管的能力（前端原样展示，不在 TS 里再抄一份常量）。 */
-	taken_over_capabilities: string[],
-};
-
-/**
  *  一个远端库（加入已有库时选）。库名用托管的库主密钥解开；解不开（端到端的高级档、
  *  信封取不到）时为 `None`，界面退回按创建时间认。
  */
@@ -8445,15 +7966,10 @@ export type ReplacePlanDto = {
 	truncated: boolean,
 };
 
-/**  整组恢复的显示范围。Rust 按注册表算实际 key，前端绝不从 DOM 拼列表。 */
-export type ResetScope = "standard" | "all";
-
-/**  系统资源占用快照（状态栏渲染）。 */
-export type ResourceUsage = {
-	/**  全局 CPU 占用百分比（0–100）。 */
-	cpu_percent: number | null,
-	/**  GPU 利用率百分比（0–100）；`None` = 该平台不可得（状态栏仅显示 CPU）。 */
-	gpu_percent: number | null,
+/**  项目研究笔记「素材」一节里指向某篇笔记的那一行。 */
+export type ResearchLinkDto = {
+	research: string,
+	note: string,
 };
 
 /**  还原落点被占时的处置 DTO（[`RestoreConflict`] 的线上形态）。 */
@@ -8506,6 +8022,10 @@ export type RetrievalInfoDto = {
 	exclude_drafts: boolean,
 	/**  本次被剔除的笔记路径。 */
 	excluded: string[],
+	/**  只在这个空间里找的（PRD-06-066）；`null` = 没限定，或这一条用 `@` 另定了范围。 */
+	space: string | null,
+	/**  这一问是用户点了「在整个库里找」（PRD-06-066）；再调整依据重答时照旧。 */
+	entire_library: boolean,
 	/**  候选触顶——结果不完整，UI 须如实提示。 */
 	truncated: boolean,
 	/**  本轮语义那一半的状态（PRD-16-029：降级要诚实，也要看得见）。 */
@@ -8538,12 +8058,16 @@ export type RetrievalSourceDto = {
 	draft: boolean,
 	/**  hover 预览摘要。 */
 	snippet: string,
+	/**  出自 PDF 时在第几页。 */
+	page: number | null,
 	/**  复合锚（点击跳转时回传给 `resolve_citation`）。 */
 	anchor: CitationAnchorDto,
 };
 
 /**  「待你看」里一页主题的待确认内容（PRD-16-059）：后台已准备好、仍然有效的那份封存计划。 */
 export type ReviewGroupDto = {
+	/**  这一页在哪个空间；`None` = 不在任何空间。 */
+	space: string | null,
 	topic_path: string,
 	topic_title: string,
 	operation_id: string,
@@ -8588,6 +8112,8 @@ export type ScriptDraftDto = {
 	path: string,
 	/**  写进了项目脚本（它原本还是空骨架）；否则是另起的一篇「脚本初稿」。 */
 	into_script: boolean,
+	/**  参考了库里哪几篇笔记；`None` = 没找。 */
+	library: RetrievalInfoDto | null,
 };
 
 /**  一篇脚本的分段与时长（PRD-19-012）。 */
@@ -8694,8 +8220,8 @@ export type SearchHitDto = {
 	duration_ms: number | null,
 	/**  创建时间（RFC3339 原样；`null` = frontmatter 无该键）。录音行显示「录于何时」（PRD-07-007）。 */
 	created: string | null,
-	/**  关联媒体是否至少一条已转写。录音行据此挂「未转写」（PRD-07-007）。 */
-	transcribed: boolean,
+	/**  文稿状态。录音行据此挂「未转写」或「没有听到说话声」（PRD-07-007）。 */
+	transcript: TranscriptStateDto,
 	/**  `created` 解析成的 Unix 毫秒；`null` = 无键或解析不了。行显示与「录制时间」排序同一个数。 */
 	created_ms: number | null,
 	/**
@@ -8747,8 +8273,8 @@ export type SearchNoteDto = {
 export type SearchQueryDto = {
 	/**  全文检索词。 */
 	text: string | null,
-	/**  类型过滤。 */
-	note_type: NoteTypeDto | null,
+	/**  类型过滤：命中任一即可，空 = 不限。 */
+	note_types: NoteTypeDto[],
 	/**  标签过滤。 */
 	tag: string | null,
 	/**  路径前缀过滤。 */
@@ -8845,11 +8371,9 @@ export type SelfCheckResultDto = {
 export type SemanticState =
 /**  语义命中已参与本轮检索。 */
 "ready" |
-/**  用户关掉了语义检索（`knowledge.semantic`）——这是选择，不是故障。 */
-"disabled" |
-/**  模型就绪、库里还没有向量，补建正在跑。 */
+/**  模型就绪、没有查得了的索引，补建正在跑。 */
 "building" |
-/**  模型就绪、库里还没有向量，也没有补建在跑。 */
+/**  模型就绪、没有查得了的索引，也没有补建在跑。 */
 "no_vectors" | "no_model" | "unsupported_model" | "profile_unverified" | "not_installed" | "server_unavailable" |
 /**  本次问题的嵌入失败（引擎忙 / 刚被取消 / 网络）。 */
 "query_failed";
@@ -8895,24 +8419,10 @@ min: number;
 max: number;
 /**  步长。 */
 step: number;
-/**  单位语义（`percent` / `millisecond` / `gibibyte` …）。 */
+/**  单位语义（`percent` / `second` …）。 */
 unit: string;
-/**  显示比例，原值除以它；不改变写入值、范围与步长。 */
-display_divisor: number;
-/**  显示单位由 Rust 给出，前端不按 key 或单位猜换算。 */
-display_unit: string;
 /**  形态（`slider` / `stepper`）。 */
 style: string } |
-/**  小数（字符串存储）。 */
-{ kind: "decimal";
-/**  下界（含）。 */
-min: number | null;
-/**  上界（含）。 */
-max: number | null;
-/**  步长。 */
-step: number | null;
-/**  单位语义。 */
-unit: string } |
 /**  自由文本。 */
 { kind: "text";
 /**
@@ -8932,28 +8442,13 @@ path_kind: string } |
  */
 { kind: "shortcut";
 /**  响应方。 */
-scope: string;
-/**  触发方式编辑器的显示层级。 */
-trigger_mode_visibility: string } |
+scope: string } |
 /**  模型分配（候选、能力和就绪状态由 Rust 分配服务下发）。 */
 { kind: "model_assignment";
 /**  槽位。 */
 slot: string } |
 /**  音频输入设备（候选来自系统枚举）。 */
 { kind: "audio_input_device" } |
-/**
- *  有序多选（`string_list`）：有限选项、无重复、顺序有意义（TDD-05 §7.5a）。
- *
- *  **不导出 `require_each_category`**：那是**领域约束**而不是控件形态，导给前端
- *  只会诱使它复制一份校验；最终合法性只由 Rust 裁决，前端整数组提交、就地解释拒绝码。
- */
-{ kind: "ordered_multi_select";
-/**  合法选项全集（与 Rust 校验同源）。 */
-options: string[];
-/**  至少几项。 */
-min: number;
-/**  至多几项。 */
-max: number } |
 /**
  *  有序开关列表（`string_list`）：全集有序、每项可开关、锁定项不可关（PRD-07-003 /
  *  TDD-05 §7.5a）。值是 token 列表：`<id>` = 显示，`<hidden_prefix><id>` = 隐藏。
@@ -8966,26 +8461,16 @@ hidden_prefix: string;
 /**  至少显示几项（锁定项计入）；`0` = 不设下限。前端据此不让关掉最后几项。 */
 min_visible: number };
 
-/**  设置说明的呈现方式（`luna_config::SettingDescPresentation` 的投影）。 */
-export type SettingDescPresentationDto =
-/**  常显一句（影响、风险、作用范围）。 */
-"inline" |
-/**  按需展开：行内给可聚焦的帮助入口；搜索命中或深链定位时展开。 */
-"disclosure" |
-/**  不显示常态说明：标签与控件已说清；说明仍参与搜索。 */
-"label_only";
-
-export type SettingGroupResetPlanDto = {
-	fingerprint: string,
-	changes: SettingSpecDto[],
-};
-
 /**  设置规格 DTO：前端只消费注册表投影，不复制业务逻辑。 */
 export type SettingSpecDto = {
 	/**  稳定设置 key。 */
 	key: string,
-	/**  设置中心一级分组。 */
-	group: string,
+	/**  在设置中心的哪一页（`null` = 不在设置中心）。 */
+	page: string | null,
+	/**  页内哪一节；标题文案 `settings:section.<页>.<节>`，渲染顺序即列表顺序。 */
+	section: string | null,
+	/**  那一节是否折在页底。 */
+	folded: boolean,
 	/**  配置归属层。 */
 	scope: string,
 	/**  注册表默认值。 */
@@ -9000,52 +8485,36 @@ export type SettingSpecDto = {
 	resettable: boolean,
 	/**  是否需重启生效。 */
 	requires_restart: boolean,
-	/**  这一项呈现在哪：设置行 / 由某个面板承载（带深链）/ 内部键。 */
+	/**  这一项呈现在哪：设置行 / 某个面板 / 某个现场 / 没有。 */
 	surface: SettingSurfaceDto,
-	/**  只读显示层级；不反映设置是否运行或是否已修改。 */
-	visibility: string,
-	/**
-	 *  组内分节 id（`PRD-09-070` ⑦；`None` = 该组不分节）。节标题文案走
-	 *  `settings:section.<group>.<id>`，渲染顺序即注册表顺序。
-	 */
-	section: string | null,
 	/**  i18n 标签 key。 */
 	i18n_key: string,
-	/**  i18n 说明 key（注册表约定派生：标签 key + `_desc`）。 */
+	/**  i18n 说明 key（标签 key + `_desc`）；有这条文案才显示，没有就是标签已经说清。 */
 	desc_i18n_key: string,
-	/**
-	 *  说明默认怎么呈现（常显 / 按需展开 / 不显示）。由注册表逐键声明，前端穷尽消费，
-	 *  不按文案长度或 key 前缀猜；说明资源本身仍参与搜索（2026-10-08 D1）。
-	 */
-	desc_presentation: SettingDescPresentationDto,
 	/**  控件契约（怎么编辑 + 合法取值）。 */
 	control: SettingControlDto,
 	/**
-	 *  快捷键项：此刻的键位与哪一项**已经**撞键（那一项的 key；W3b）。改键时的冲突当场拒绝，
+	 *  快捷键项：此刻的键位与哪一项**已经**撞键（W3b）。改键时的冲突当场拒绝，
 	 *  这里说的是早已存在的——升级加了新的默认键、或配置是手改的。非快捷键项恒为 `null`。
 	 */
-	shortcut_conflict: string | null,
+	shortcut_conflict: ShortcutConflictDto | null,
 };
 
-/**
- *  一个设置键呈现在哪。
- *
- *  取代此前的 `hidden_in_list: bool`——那个布尔把两件语义相反的事压成一个值：内部键是
- *  「界面上根本没有它」，面板承载的键是「看得见、改得了，只是入口在别处」。压平之后
- *  **面板承载的键连搜索都命中不到**：转写同意（一个隐私开关）此前是设置行、搜得到，
- *  归给算力卡片之后就搜不到了。用户搜「上传」「转写」找不到它，得到的结论是"没这功能"。
- */
+/**  一个设置键呈现在哪（`luna_config::SettingSurface` 的投影，ADR-130）。 */
 export type SettingSurfaceDto =
-/**  普通设置行。 */
+/**  设置页上的一行。 */
 { kind: "row" } |
-/**  由分组专属面板 / 卡片承载：不渲染成行，但搜索照常命中，命中后走 `route` 深链过去。 */
+/**  设置页上由某个面板画出来：搜索照常命中，走 `route` 过去。 */
 { kind: "panel";
-/**
- *  `settings://<分组>/<key>`——切组 + 揭示高级 + 滚动定位到承载它的那一格。
- *  由 Rust 拼是因为「哪个分组承载它」是注册表知识；前端拼等于把它抄第二遍。
- */
+/**  `settings://<页>/<key>`：切到那一页、展开它所在的折叠节并滚动定位。 */
 route: string } |
-/**  内部状态与全局投影控件：界面上没有它的位置，搜索也不该命中。 */
+/**  在用它的地方改，设置页没有它的行；搜索命中时指路。 */
+{ kind: "in_place";
+/**  地点名（文案 `settings:place.<名>`）。 */
+place: string;
+/**  能直接打开的地点给一条路由；要用时才出现的窗口为 `null`。 */
+route: string | null } |
+/**  界面上没有它的位置，搜索也不命中。 */
 { kind: "internal" };
 
 /**  设置值 DTO（TOML 基础类型：bool / int / string）。 */
@@ -9094,58 +8563,12 @@ export type SettingsImportSummaryDto = {
 	vault: number,
 };
 
-/**
- *  「装机就绪状态可能变了」（`setup://changed`）：引擎就绪核查完清单之后发一次——那是
- *  启动后第一次能回答「本机文本模型到底装没装」的时刻；不发的话横幅要等窗口重新聚焦
- *  才会更新。
- */
-export type SetupStatusChanged = Record<string, never>;
-
-/**  装机就绪状态（`setup_status`）：引导页、「完成设置」横幅与就地引导共用的一份事实。 */
-export type SetupStatusDto = {
-	/**  引导是否已收场（`onboarding.completed`）——收场后才进工作区；剩余项由横幅承接。 */
-	completed: boolean,
-	/**  算力此刻落在哪。 */
-	compute_location: ComputeLocation,
-	/**
-	 *  转写模型就绪：完全本机形态 = 推荐档已装；服务端形态 = 随包 tiny 兜底即可。
-	 *
-	 *  **这是「模型准备那一步做完了吗」，不是「现在能不能转写」**——两者自随包档落地起
-	 *  就分家了：高配机器的推荐档是 Large v3 Turbo，没装即为假，而随包 tiny 一直在、
-	 *  转写一直能跑。想问后者的用 [`SetupStatusDto::asr_usable`]。
-	 */
-	asr_ready: boolean,
-	/**
-	 *  此刻**能不能真的转写**：任何一档可用的转写权重在场即为真（随包档也算）。
-	 *
-	 *  「第一个任务」问的是这个。用 `asr_ready` 去判的话，一台只有随包档的机器会在
-	 *  模型页看到「内置模型已就绪，零下载即可开始转写」，翻到下一屏却被告知「转写模型
-	 *  还没准备好」——两屏对同一件事说相反的话，而功能上它明明跑得起来（真机 2026-09-11）。
-	 */
-	asr_usable: boolean,
-	/**  文本模型就绪：服务端形态恒为真；本机形态 = 随包引擎里装着可用的默认对话模型。 */
-	llm_ready: boolean,
-	/**
-	 *  此刻**能不能翻译**：服务端形态恒为真；本机形态 = 「翻译与实时档」就绪（专用翻译模型
-	 *  或继承来的对话模型）。「第一个任务」的弹窗翻译问的是这个，不是 `llm_ready`——只装了
-	 *  专用翻译模型时两者不同。
-	 */
-	translate_ready: boolean,
-	microphone: PermissionStatus,
-	accessibility: PermissionStatus,
-	notification: PermissionStatus,
-	vault_bound: boolean,
-	/**  首个 AI 任务是否已在这台设备上成功过一次（语音输入落地或弹窗翻译出结果）。 */
-	first_task_done: boolean,
-	/**  各步骤三态，顺序即呈现顺序。 */
-	steps: OnboardingStepStatusDto[],
-	/**  工作区提示所跟踪的 Vault 和首次任务。 */
-	tracked_ids: string[],
-	/**
-	 *  用户关掉了「完成设置」提醒。横幅与启动概览的「有事才弹」共读这一个事实——
-	 *  只关一半等于没关。
-	 */
-	reminder_dismissed: boolean,
+/**  与这一项撞键的另一个快捷键。 */
+export type ShortcutConflictDto = {
+	/**  那一项的 key，前端翻成名字。 */
+	key: string,
+	/**  去哪儿改它：设置页的那一行，或那个应用的详情页。 */
+	route: string | null,
 };
 
 /**
@@ -9164,12 +8587,16 @@ export type ShortcutDiagnosticDto = {
 	 *  `double_tap_unsupported`（本平台尚未接入按键观测）。
 	 */
 	code: string,
+	/**  双击手势用不了时自动启用的备用键（只有划词翻译有，PRD-01-002）；没启用为 `null`。 */
+	fallback: string | null,
 };
 
 export type Snapshot = {
 	revision: number,
 	automation_paused: boolean,
 	has_plans: boolean,
+	/**  实时转写由服务端做：预约「开会」前要说清音频会发出去。 */
+	transcribes_on_server: boolean,
 	connections: CalendarConnection[],
 	today: string,
 	selected_date: string,
@@ -9246,20 +8673,6 @@ export type SpellingSuggestionsDto = {
 	guesses: string[],
 };
 
-/**  「上一次启动 / 本次启动」两份时间线。 */
-export type StartupDiagnosticsDto = {
-	/**  本次启动到目前为止已到达的里程碑。 */
-	current: StartupMarkDto[],
-	/**  上一次启动的完整时间线；首次运行为 `None`。 */
-	previous: StartupMarkDto[] | null,
-};
-
-/**  一枚里程碑：名字 + 距进程起点的毫秒数。 */
-export type StartupMarkDto = {
-	milestone: StartupMilestone,
-	elapsed_ms: number,
-};
-
 /**  里程碑名——**封闭集合**，前端只能打这两枚；其余由 Rust 自己打。 */
 export type StartupMilestone =
 /**  Tauri `setup` 开始。 */
@@ -9320,15 +8733,6 @@ export type SubtitleIssueDto =
 /**  单条显示过久：在该处拆成两条即可。 */
 "too-long";
 
-export type SuggestionSurfaceDto =
-/**  启动概览**弹窗**（每次运行只呈现一次）。 */
-"startup_overview" |
-/**
- *  「知识库 → 概览」这一格的常驻下一步。与上一格复用同一个组件，但**不是同一格**
- *  ——合并上报会让这条度量答不出「用户到底在哪儿看见的」。
- */
-"knowledge_overview" | "graph" | "note";
-
 /**  写回结果：写了几条；没写成的（写法改不了、写回期间被改过、已不是灵感）列出标题。 */
 export type SwipeApplyDto = {
 	written: number,
@@ -9361,6 +8765,8 @@ export type SwipeItemDto = {
 export type SwipeLibraryDto = {
 	groups: SwipeGroupDto[],
 	total: number,
+	/**  还差几条才能「归类套路」（够了为 0）：界面据此把按钮置灰并写明。 */
+	missing_to_group: number,
 };
 
 /**  归类提案：先给用户改，确认后再写。`considered` 条参与了归类（最多 200 条、且放得进模型）。 */
@@ -9447,6 +8853,8 @@ export type SyncPhase =
 export type SyncPlaybackDto = {
 	/**  分片表（会话时间轴升序）。 */
 	parts: PlaybackPartDto[],
+	/**  文稿状态：没有字幕行时据此说「还没有文稿」还是「没有听到说话声」。 */
+	transcript: TranscriptStateDto,
 	/**  给人读的字幕行（绝对时钟升序）：与字幕导出同一份重切分（PRD-04-023）。 */
 	cues: CuePointDto[],
 	/**  原始转写段（绝对时钟升序）：改字、拆分、合并、删除都按它来。 */
@@ -9557,6 +8965,8 @@ export type TagSummaryDto = {
 
 /**  一条标签此刻的**动作资格**（PRD-06-033 的首选/次选分流）。仅下行、纯 Rust 零 LLM。 */
 export type TagTopicActionsDto = {
+	/**  下面几项说的是哪个空间；`None` = 不在任何空间的那一组。准备初稿时原样回传。 */
+	space: string | null,
 	/**  已有主题页以它为出身时的路径；`None` = 还没有。 */
 	topic_page: string | null,
 	/**  够不够合成一页：≥3 篇知识笔记 **且** 尚无主题页（PRD-16-016 判据，忽略态不参与）。 */
@@ -9571,8 +8981,6 @@ export type TagTopicActionsDto = {
 	 *  分开下发，前端不得把它接到显隐上。
 	 */
 	dismissed: boolean,
-	/**  建议身份（与另外两个表面同一个 token）；不够格时为空串。 */
-	suggestion_token: string,
 };
 
 /**  标签树的一次取数（PRD-06-033 / PRD-16-043）。 */
@@ -9580,7 +8988,7 @@ export type TagTreeDto = {
 	/**  层级摘要：中间层、去重笔记数与整支来源均由 Rust 给出，前端只接树。 */
 	tags: TagSummaryDto[],
 	/**
-	 *  这个库此刻生成 AI 关系标签吗（`vault.graph_ai_tags`）。
+	 *  这个库此刻生成 AI 关系标签吗（自动整理没关）。
 	 *
 	 *  **关着时「AI 标签」分组整组不出现**（PRD-07-024 / PRD-16-043）——不是渲染一个
 	 *  空分组、也不是渲染一个带说明的占位：那是在向明确关掉该能力的用户反复提起它
@@ -9931,24 +9339,20 @@ export type TopicDirectoryDto = {
 	groups: TopicDirectoryGroupDto[],
 	/**  只在 `rows` 为空时有值——有页的时候不去跑体检扫描（那是一次全库遍历）。 */
 	empty: TopicDirectoryEmptyDto | null,
-	/**  「最近更新」的那几页（路径，至多 5 页）——与知识地图同一个函数（`luna_vault::recent_topics`）。 */
-	recent: string[],
 };
 
 /**
- *  0 页时那句空态说什么（PRD-16-016 的三态，**判据在 Rust，前端只渲染**）。
+ *  0 页时那句空态说什么（PRD-16-016，**判据在 Rust，前端只渲染**）。够格建页的标签簇不在这里：
+ *  那是「待你看」的一条（[`super::knowledge_curation::knowledge_review_inbox`]）。
  *
- *  **③「一个字都不提」是靠结构成立的**，不是靠前端记得别渲染：总开关关着时
- *  `checkup_t0` 根本不产出「还没有标签的知识笔记」这条发现（PRD-16-030），于是
- *  [`Self::Untagged`] 这一档**不可能**被取到，自然落到教学空态。
+ *  总开关关着时 `checkup_t0` 根本不产出「还没有标签的知识笔记」这条发现（PRD-16-030），
+ *  [`Self::Untagged`] 这一档就取不到，自然落到教学空态。
  */
 export type TopicDirectoryEmptyDto =
-/**  ① 有合格标签簇 → 建议一行 + [合成主题页]。与另外两个表面**同一份状态与动作**。 */
-{ kind: "suggestion"; suggestion: TopicSuggestionDto } |
-/**  ② 无簇，但体检存在「还没有标签的知识笔记」→ 直说这件事 + 通向全库补齐。 */
+/**  有「还没有标签的知识笔记」→ 直说这件事 + 通向全库补齐。 */
 { kind: "untagged"; count: number } |
-/**  ③ 无话可说 → 纯教学空态（含总开关关闭的情形）。 */
-{ kind: "teaching" };
+/**  无话可说 → 纯教学空态（含总开关关闭的情形）。库里已有笔记时首页给「问问你的笔记」。 */
+{ kind: "teaching"; has_notes: boolean };
 
 /**  目录里的一组主题（PRD-16-050）。 */
 export type TopicDirectoryGroupDto = {
@@ -9965,6 +9369,8 @@ export type TopicDirectoryGroupDto = {
 export type TopicDirectoryRowDto = {
 	/**  库相对路径（行动作的落点；主题页是一篇真实 Markdown）。 */
 	path: string,
+	/**  这一页在哪个空间；`None` = 不在任何空间。 */
+	space: string | null,
 	/**  页名（= 文件名 stem，与文件树同一口径）。 */
 	title: string,
 	/**
@@ -9983,11 +9389,6 @@ export type TopicDirectoryRowDto = {
 	 *  「最近更新」同一个事实（PRD-16-061）。人工改正文不算：那不是 Lunarca 整理过。
 	 */
 	updated_ms: number | null,
-	/**
-	 *  相关主题的路径（与本页引用了同一篇来源，按共同来源数降序，至多 3 条）——与知识地图
-	 *  同一个函数（`luna_vault::related_topics`）。
-	 */
-	related: string[],
 };
 
 /**  新建主题初稿的准备结果（`prepare_topic_draft`）。无候选、无证据、无新增都是结果，不是失败。 */
@@ -10024,6 +9425,12 @@ export type TopicEvidenceTallyDto = {
 export type TopicIdeaDto = {
 	title: string,
 	angle: string,
+};
+
+/**  一轮选题，以及它参考了库里哪几篇笔记（`None` = 没找）。 */
+export type TopicIdeasDto = {
+	topics: TopicIdeaDto[],
+	library: RetrievalInfoDto | null,
 };
 
 /**
@@ -10147,10 +9554,10 @@ export type TopicStateDto = {
 
 /**  一条主题页建议（PRD-16-016）。仅下行。 */
 export type TopicSuggestionDto = {
-	/**  跨启动概览/图谱稳定的版本化建议身份；度量落盘前还会再经设备密钥 HMAC。 */
-	suggestion_token: string,
 	/**  出身标签（= 建议的主题名）。 */
 	tag: string,
+	/**  在哪个空间建；`None` = 不在任何空间。准备、不采用时原样回传。 */
+	space: string | null,
 	/**  该标签下的知识笔记（合成初稿的输入；「看看是哪几篇」也用它）。 */
 	notes: string[],
 	/**
@@ -10268,6 +9675,15 @@ export type TranscriptSourcesDto = {
 	available: number,
 };
 
+/**  文稿状态 DTO；判断在 [`luna_vault::transcript_state`]。 */
+export type TranscriptStateDto =
+/**  还没有文稿，也没有完整转写过。 */
+"missing" |
+/**  有文稿。 */
+"ready" |
+/**  完整转写过，但没有听到说话声。 */
+"no_speech";
+
 /**  服务端转写此刻用不了的原因（见 [`ComputeStatusDto::transcription_server_blocker`]）。 */
 export type TranscriptionServerBlocker =
 /**  没有服务端可言（未登录 / 严格本地）。 */
@@ -10319,6 +9735,8 @@ export type TranslateEvent =
 } } |
 /**  笔记 AI 面板本轮带上的记忆（ADR-185 ⑥，PRD-16-071 透明行）：只有 Ask 会发，先于 token。 */
 { kind: "memory"; data: MemoryInfoDto } |
+/**  笔记 AI 面板本轮从笔记库找到的参考（ADR-026 ⑤）：只有打开了「参考笔记库」的 Ask 会发，先于 token。 */
+{ kind: "library"; data: RetrievalInfoDto } |
 /**  失败（稳定错误码）。 */
 { kind: "failed"; data: TranslateFailure } |
 /**
@@ -10513,8 +9931,6 @@ export type TtsStatus =
 /**  已暂停。 */
 "paused";
 
-export type TwinAction = "install" | "setup" | "arm" | "start" | "cancel" | "view";
-
 /**  一处未链接提及（PRD-16-013）。 */
 export type UnlinkedMentionDto = {
 	/**  行号（1-based，相对整篇文件）。 */
@@ -10532,6 +9948,13 @@ export type UnlinkedMentionDto = {
 	target_path: string,
 	/**  该行完整文本（面板呈现上下文）。 */
 	line_text: string,
+};
+
+/**  点了却没能打开的原文件。 */
+export type UnopenedDocumentDto = {
+	title: string,
+	/**  真 = 文件不在了；假 = 系统没能打开它。 */
+	missing: boolean,
 };
 
 /**  待入队的一条抓取任务（前端从探测清单里勾选后回传）。 */
@@ -10658,17 +10081,6 @@ export type UsageSummaryDto = {
 	audio_seconds: number | null,
 	/**  其中触顶收尾的记录数——「我这个月有几篇被截断了」的答案。 */
 	truncated: string,
-	/**
-	 *  「本机省下」估算（USD，展示性、**非计费权威**——计费口径在服务端，ADR-039）。
-	 *
-	 *  在 Rust 侧算好再下发，前端只渲染（ADR-003 前端零业务）。
-	 *  `None` = 用户没配参考单价，此时**不展示金额**（PRD-07-051）；单价的唯一事实源是
-	 *  `luna_config` 的价格设置（见 [`setting_price_usd`]）。
-	 *  只统计**在本机跑掉的那些**（ADR-126 第 6 条）。
-	 */
-	estimated_savings_usd: number | null,
-	/**  「服务端跑掉的这些大概值多少」——与上一格同一把尺子、方向相反。 */
-	estimated_server_cost_usd: number | null,
 	/**  笔记 AI 结果落地回执（PRD-06-021）：进了正文的份数 / 丢弃的份数。 */
 	ai_landed: string,
 	ai_discarded: string,
@@ -10735,6 +10147,8 @@ export type VaultDeleteResultDto = {
 	 */
 	deleted: string[],
 	failed: VaultActionFailureDto[],
+	/**  撤销这一次删除所需的全部事实；原样交回 [`vault_undo_delete`]。 */
+	undo: DeletionUndoDto,
 };
 
 /**  一条已知库（前端清单与切换器投影）。 */
@@ -10825,6 +10239,15 @@ export type VaultSectionDto =
 /**  列表账户的库（同步着的、连在另一个账户下又被重新加回来的）。 */
 "account";
 
+/**  空间名单与当前空间。 */
+export type VaultSpacesDto = {
+	spaces: string[],
+	/**  新内容存进哪个空间；`null` = 不分空间（存进库顶层的类型文件夹）。 */
+	current: string | null,
+	/**  空库、没有空间、也没关掉过：空白标签上问一句用来放什么。 */
+	ask_purpose: boolean,
+};
+
 /**  当前 Vault 状态（前端据此决定显示工作区还是“去选择 Vault”入口）。 */
 export type VaultStatusDto = {
 	/**  是否已打开 Vault。 */
@@ -10892,6 +10315,8 @@ export type VaultSyncDto = {
 	cloud_bytes: number | null,
 	/**  连在另一个账户下时是哪个账户（打码名 + 所在服务器）；其余为 `None`。 */
 	bound_account: BoundAccountDto | null,
+	/**  这个库的文件夹还由哪个别的同步盘同步（盘名）；不在任何一个里 = `None`（ADR-148 ⑨）。 */
+	sync_drive: string | null,
 };
 
 /**
@@ -10988,14 +10413,11 @@ export type VoiceInputHudPresetDto =
 /**  「语音速记」入口：本次默认存为速记。 */
 "quick_note";
 
-export type VoiceInputMode = "hold" | "toggle";
-
 export type VoiceInputOutputKind = "raw" | "refined" | "translated";
 
 export type VoiceInputState = {
 	status: VoiceInputStatus,
 	landing_mode: LandingMode,
-	input_mode: VoiceInputMode,
 	auto_refine: boolean,
 	translate_enabled: boolean,
 	translate_target_lang: string,
@@ -11020,20 +10442,6 @@ export type VoiceInputState = {
 export type VoiceInputStatus = "idle" | "recording" | "recognizing" | "landing" | "copied_fallback" | "cancelled" | "error" | "mic_busy";
 
 export type VoiceRefineMode = "general" | "email" | "slack" | "code_comment" | "raw";
-
-/**  「近 7 天」收进来、还没被任何主题页引用的一篇来源。 */
-export type WeekSourceDto = {
-	path: string,
-	title: string,
-};
-
-/**  「近 7 天」里有新结论的一页主题。 */
-export type WeekTopicDto = {
-	path: string,
-	title: string,
-	claims: number,
-	conflicts: number,
-};
 
 /**  一条 `[[` 补全候选（`vault_wikilink_candidates`）。 */
 export type WikiLinkCandidateDto = {
@@ -11064,14 +10472,6 @@ export type WikiLinkHitDto = {
 /**  设目标的结果（不合法的输入不算错误，界面就地说「请填一个数」）。 */
 export type WordGoalDto = { kind: "set"; goal: number } | { kind: "cleared" } | { kind: "invalid" };
 
-/**  一个耗时桶的次数。 */
-export type WorkspaceDurationCountDto = {
-	/**  桶（左闭右开，首桶从 0 起）。 */
-	bucket: WorkspaceMetricDurationBucketDto,
-	/**  次数。 */
-	count: number,
-};
-
 /**  工作区主区布局快照（TDD-07 §4.1；按库身份存在应用配置目录供重启恢复，ADR-140）。 */
 export type WorkspaceLayoutDto = {
 	panes: WorkspacePaneDto[],
@@ -11079,238 +10479,6 @@ export type WorkspaceLayoutDto = {
 	active_pane: number,
 	/**  主侧栏列宽（px；0 = 未定制走 CSS 默认；PRD-07-057 活动栏+主侧栏可拖拽调宽）。 */
 	sidebar_width?: number,
-};
-
-/**  聚合行（封闭变体）。 */
-export type WorkspaceMetricAggregateDto =
-/**  某个界面被访问了几次。 */
-{ kind: "surface_viewed";
-/**  界面。 */
-surface: WorkspaceMetricSurfaceDto;
-/**  次数。 */
-count: number } |
-/**  某个入口 × 某个动作的终态分布。 */
-{ kind: "create_entry";
-/**  动作 id。 */
-action: CreateActionIdDto;
-/**  入口。 */
-entry: WorkspaceMetricEntrySurfaceDto;
-/**  到达次数。 */
-arrived: number;
-/**  取消次数。 */
-cancelled: number;
-/**  被拒次数。 */
-rejected: number;
-/**  失败次数。 */
-failed: number;
-/**  到达率。 */
-ratio: WorkspaceMetricRatioDto;
-/**  耗时分布。 */
-durations: WorkspaceDurationCountDto[] } |
-/**
- *  转为正式笔记的次数（**只给次数**，不除以本期新建数——那个分母跨越了本次授权区间
- *  之外的历史，算出来的"转化率"没有任何一个诚实的解释）。
- */
-{ kind: "quick_note_settled";
-/**  次数。 */
-count: number } |
-/**
- *  资料导入的终态分布。
- *
- *  **`searchable` 不是"保存成功"**：它是内容落盘**且全文索引已提交**——真的搜得到
- *  （§2.1）。这条聚合此前一直在记、也一直在算，只是摘要组装不把它下发——数据被记录却
- *  对用户不可读、不可导出，那是这个功能里最不该出现的一种状态。
- */
-{ kind: "material_import";
-/**  真的搜得到的次数。 */
-searchable: number;
-/**  取消次数。 */
-cancelled: number;
-/**  被拒次数。 */
-rejected: number;
-/**  失败次数。 */
-failed: number;
-/**  可检索终态占比。 */
-ratio: WorkspaceMetricRatioDto;
-/**  耗时分布（跨进程任务缺完整计时的落在 `unknown` 桶）。 */
-durations: WorkspaceDurationCountDto[] } |
-/**  某个状态面的到访分布。 */
-{ kind: "status_visit";
-/**  状态面。 */
-surface: WorkspaceMetricStatusSurfaceDto;
-/**  完成的到访次数。 */
-total: number;
-/**
- *  其中 `interacted == false && duration < 10s` 的那些。
- *
- *  **它是代理指标，不是"用户困惑的原因"**（§2.1 末条）：界面上只能说"多少次
- *  短停留且没有操作"，不能替用户解释他当时在想什么。
- */
-short_without_action: number;
-/**  短停留未操作占比。 */
-ratio: WorkspaceMetricRatioDto;
-/**  停留时长分布。 */
-durations: WorkspaceDurationCountDto[] };
-
-/**
- *  耗时桶（左闭右开，首桶从 0 起）。
- *
- *  **封闭枚举而不是自由 `String`**（TDD-12 §2.1 逐字给定取值）：桶名从库里一路透传成
- *  字符串时，前端只能拿它去拼 i18n key——某天桶边界一改、桶名一换，界面上出现的是一条
- *  裸 key，而没有任何东西会红。收成枚举之后，两边一起编译不过。
- *  **取值逐条手写而不是 `rename_all = "snake_case"`**：serde 的 snake_case 会把
- *  `Under1s` 变成 `under1s`、`From1sTo10s` 变成 `from1s_to10s`（它只在大小写交界处断词，
- *  不认识数字后面的那一刀），而 §2.1 与库里存的都是 `under_1s` / `from_1s_to_10s`。
- */
-export type WorkspaceMetricDurationBucketDto = "under_1s" | "from_1s_to_10s" | "from_10s_to_60s" | "from_1m_to_5m" | "at_least_5m" |
-/**  调用方没有可信耗时（跨进程任务）——诚实留空，不猜一个。 */
-"unknown";
-
-/**  一次尝试的终态。 */
-export type WorkspaceMetricEntryResultDto = "arrived" | "cancelled" | "rejected" | "failed";
-
-/**  一次创建是从哪个入口发起的。 */
-export type WorkspaceMetricEntrySurfaceDto = "add_content" | "quick_start" | "sidebar" | "status_bar" | "deep_link" | "shortcut" | "tray";
-
-/**
- *  前端能上报的工作区事实——**只有这三种**。
- *
- *  **没有自由文本、没有 id、没有路径、没有修复深链**（PRD-09-076 / TDD-12 §2.1）：修复深链
- *  里带着分组名与键名，而对象路径就是内容本身的一半。另外两类事实（转正次数、导入终态）
- *  只由 Rust 在真正落定的那一刻自己记，前端根本没有机会上报——它看不见"索引已经提交了"。
- *
- *  **`deny_unknown_fields` 挂在枚举容器上，一次盖住三个变体**（§2.1「反序列化拒绝未知
- *  字段」）。serde 的内部标签会先把 `kind` 摘掉、再把剩下的交给变体的字段访问器，因此
- *  容器级的这条属性对内部标签枚举是成立的——已用一条行为测试逐个变体钉住，而不是靠
- *  "读了文档觉得应该行"。不加它的表现是：多送来的字段被**静默忽略**，于是一次前端的
- *  手误（把 `note_rel` 塞进来）在开发期一路绿，直到有人去看库里到底存了什么。
- */
-export type WorkspaceMetricEventDto =
-/**  到过某个界面。 */
-{ kind: "surface_viewed";
-/**  哪个界面。 */
-surface: WorkspaceMetricSurfaceDto } |
-/**  一次创建尝试结束了。 */
-{ kind: "create_entry_finished";
-/**  五个稳定 action id 之一。 */
-action: CreateActionIdDto;
-/**  从哪个入口发起。 */
-entry: WorkspaceMetricEntrySurfaceDto;
-/**  终态。 */
-result: WorkspaceMetricEntryResultDto;
-/**
- *  耗时毫秒。
- *
- *  **必填**：前端是在同一个 tick 里拿两个时间点相减，"没有可信耗时"这回事
- *  只属于后端跨进程任务（那边记 `unknown` 桶）。留成 `Option` 等于给 UI 一个
- *  它没有资格表达的说法。
- */
-duration_ms: number } |
-/**
- *  一次状态面到访结束了。
- *
- *  三个状态面各只有**唯一宿主**在报（§2.1）：两个展示面各报一次的话，同一次到访会被
- *  记成两次，而这条指标的全部用途就是"用户到底去不去、去了有没有用起来"。
- */
-{ kind: "status_visit_finished";
-/**  哪个状态面。 */
-surface: WorkspaceMetricStatusSurfaceDto;
-/**  这一次到访里用户**真的操作过**面板内容（不是只打开又关掉）。 */
-interacted: boolean;
-/**  从打开算到关闭的毫秒数。 */
-duration_ms: number };
-
-/**
- *  比率：分子分母恒可见，样本不足时 `value` 为 `null`。
- *
- *  **不下发一个光秃秃的百分数**：3/5 与 300/500 在界面上都是 60%，而它们的可信度差
- *  两个量级。把分子分母一起给出去，界面才有可能诚实地呈现。
- */
-export type WorkspaceMetricRatioDto = {
-	/**  分子。 */
-	numerator: number,
-	/**  分母。 */
-	denominator: number,
-	/**  比值；样本不足门槛时为 `null`。 */
-	value: number | null,
-};
-
-/**
- *  三条状态路径各自的展示面。
- *
- *  **与 [`WorkspaceMetricSurfaceDto`] 是两个维度**：状态面覆盖在当前上下文之上，不是
- *  一级导航的目的地；混进同一个枚举，两种含义不同的分母会并排出现在同一张表里。
- */
-export type WorkspaceMetricStatusSurfaceDto = "notifications" | "queue" | "usage";
-
-/**  用户去过的界面（封闭维度，与 `WORKSPACE_IA` 的位置一一对应）。 */
-export type WorkspaceMetricSurfaceDto = "search" | "notes" | "knowledge_topics" | "knowledge_tags" | "knowledge_network" | "quick_notes" | "recordings" | "transcripts" | "chat" | "creator" | "teleprompter" | "voice_clone" | "apps" | "trash" | "settings";
-
-/**
- *  观测存储的状态变了（`workspace-metrics://availability`，TDD-12 §2.1 末条）。
- *
- *  **只发 `enabled` / `availability`，不带任何聚合值**：事件是"去重查一遍"的信号，不是
- *  第二条数据通路。把行数或计数塞进来，界面上就会出现两个可能不一致的事实源，而它们的
- *  时间窗还不一定相同。
- */
-export type WorkspaceMetricsAvailabilityChanged = {
-	/**  开关此刻的状态。 */
-	enabled: boolean,
-	/**  存储此刻的状态。 */
-	availability: WorkspaceMetricsAvailabilityDto,
-};
-
-/**  观测存储此刻的状态。 */
-export type WorkspaceMetricsAvailabilityDto =
-/**  有数据。 */
-{ kind: "ready" } |
-/**  库是空的（或还没建）。 */
-{ kind: "empty" } |
-/**
- *  读不到——**带上具体原因**：「我们不认识这个库、不会去动它」与「此刻拿不到」
- *  给用户的行动完全不同（前者要他知道数据没被我们迁移或删掉）。
- */
-{ kind: "unavailable";
-/**  原因。 */
-code: WorkspaceMetricsFailureDto };
-
-/**  导出格式。 */
-export type WorkspaceMetricsExportFormatDto =
-/**  结构保真：聚合行原样，判别联合不被压平。 */
-"json" |
-/**  表格工具直接打得开：固定列，不适用的格留空。 */
-"csv";
-
-/**
- *  导出的结局。
- *
- *  **不复用知识度量那个**：那边只有「导出了 / 取消了」两态，而这里必须能说「没有可导
- *  出的内容」——写一个 0 字节的"导出成功"比一句实话更难理解。为了这一个变体去改另一条
- *  通路的 DTO，会让两个功能的 wire 形状从此绑在一起。
- */
-export type WorkspaceMetricsExportOutcomeDto =
-/**  写出去了，并如实说写了多少行。 */
-{ kind: "exported";
-/**  行数。 */
-row_count: number } |
-/**  用户在保存对话框里取消了。 */
-{ kind: "cancelled" } |
-/**  这段窗口里没有任何聚合行——不写文件。 */
-{ kind: "empty" };
-
-/**  读不到观测的原因（封闭）。 */
-export type WorkspaceMetricsFailureDto =
-/**  此刻打不开（IO / 锁）——重试即可。 */
-"storage_unavailable" |
-/**  schema 对不上：我们不认识这个库，也不会去动它（fail closed）。 */
-"schema_invalid";
-
-/**  查询窗口（UTC `YYYY-MM-DD` 闭区间）。 */
-export type WorkspaceMetricsRangeDto = {
-	/**  起始日（含）。 */
-	start_day: string,
-	/**  结束日（含）。 */
-	end_day: string,
 };
 
 /**
@@ -11350,18 +10518,20 @@ export type WorkspacePaneDto = {
 };
 
 /**
- *  一级空间的稳定 id（与 `luna_config::workspace_space::RAIL_SPACE_IDS` 穷尽映射；系统区三格
- *  不参与活动栏配置但同样是合法目的地）。
+ *  工作区里能去的位置的稳定 id（活动栏那几格与 `luna_config::workspace_space::RAIL_SPACE_IDS`
+ *  穷尽映射；系统区两格与住在「笔记」里的速记 / 搜索 / 回收站不参与配置，但同样是合法目的地）。
  */
-export type WorkspaceSpaceDto = "search" | "notes" | "knowledge" | "quick_notes" | "recordings" | "transcripts" | "chat" |
+export type WorkspaceSpaceDto = "notes" |
+/**  录音：自己录的与导入的声音，和它们的文稿。 */
+"recordings" | "knowledge" | "chat" |
 /**  创作空间（ADR-162）：归一方应用「创作」，应用未启用时不在活动栏上（ADR-165 ③）。 */
 "creator" |
 /**  提词器空间（ADR-176 ①）：归一方应用「提词器」，应用未生效时不在活动栏上。 */
 "teleprompter" |
 /**  语音克隆空间（PRD-22-001）：归一方应用「语音克隆」，应用未生效时不在活动栏上。 */
-"voice_clone" |
-/**  「应用」目的地（ADR-165 ⑤）：系统区，贴底在回收站之上。 */
-"apps" | "trash" | "settings";
+"voice_clone" | "quick_notes" | "search" | "trash" |
+/**  「应用」目的地（ADR-165 ⑤）：系统区，贴底在设置之上。 */
+"apps" | "settings";
 
 /**  工作区主区布局快照——单个标签（PRD-07-035）。 */
 export type WorkspaceTabDto = {
@@ -11376,6 +10546,79 @@ export type WorkspaceTabDto = {
 	 */
 	pinned?: boolean,
 };
+
+/**  一个频道最近一次读到的样子。 */
+export type YouTubeChannel = {
+	fetched_ms: number | null,
+	id: string,
+	url: string,
+	title: string,
+	/**  `None` = 频道隐藏了订阅数。 */
+	subscribers: number | null,
+	views: number | null,
+	video_count: number | null,
+	/**  用户给了观看时长的权限；没给就不显示那两列。 */
+	watch_time: boolean,
+	videos: YouTubeVideo[],
+};
+
+export type YouTubeChannelRef = {
+	id: string,
+	title: string,
+};
+
+/**  连接走到了哪一步。 */
+export type YouTubeConnect = { kind: "connected" } | { kind: "choose"; channels: YouTubeChannelRef[] } | { kind: "no_channel" } |
+/**  拒绝、取消、超时：当没连过，什么都没留。 */
+{ kind: "cancelled" } | { kind: "failed"; problem: YouTubeProblem };
+
+export type YouTubeDisconnect = "done" |
+/**  撤销没送到（没网或严格本地）；什么都没删，由用户决定。 */
+"unreachable" |
+/**  本机的没删掉。 */
+"failed";
+
+/**  没读成的原因。 */
+export type YouTubeProblem = { kind: "strict_local" } |
+/**  今天的查询次数用完了，到这个时刻再问。 */
+{ kind: "quota"; resumes_ms: number | null } |
+/**  授权已失效；令牌与数字都已删掉。 */
+{ kind: "revoked" } |
+/**  缓存到期删掉之后，账号下有几个频道、不知道原来是哪一个。 */
+{ kind: "choose"; channels: YouTubeChannelRef[] } |
+/**  途中断开或取消了；没有要说的。 */
+{ kind: "cancelled" } |
+/**  没连上，或 YouTube 回了看不懂的东西。 */
+{ kind: "failed" };
+
+export type YouTubeRefresh = {
+	channel: YouTubeChannel | null,
+	problem: YouTubeProblem | null,
+};
+
+export type YouTubeStatus = {
+	strict_local: boolean,
+	connected: boolean,
+	channel: YouTubeChannel | null,
+	/**  数字超过 6 小时（或还没有），打开页面时该刷新一次。 */
+	due: boolean,
+};
+
+/**  一条视频。`None` = YouTube 没给（刚发布、看的人太少、关掉了评论），界面写「—」，不当 0。 */
+export type YouTubeVideo = {
+	id: string,
+	url: string,
+	title: string,
+	visibility: YouTubeVisibility,
+	published_ms: number | null,
+	views: number | null,
+	likes: number | null,
+	comments: number | null,
+	avg_view_seconds: number | null,
+	avg_view_percent: number | null,
+};
+
+export type YouTubeVisibility = "public" | "unlisted" | "private";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {
@@ -11409,9 +10652,7 @@ function makeEvent<T>(name: string, serialize?: (payload: T) => unknown, deseria
 }
 
 
-export const SETTINGS_PAGES = ["general","appearance","shortcuts","ai_services","local_models","translate","voice_input","recording","notes","glossary","privacy","account"] as const;
+export const SETTINGS_PAGES = ["general","account","ai","voice","notes","shortcuts","privacy"] as const;
 
-export const SETTINGS_PAGE_DESCRIPTION_INLINE = {"account":true,"ai_services":false,"appearance":false,"general":false,"glossary":false,"local_models":false,"notes":false,"privacy":true,"recording":false,"shortcuts":false,"translate":false,"voice_input":false} as const;
-
-export const FIRST_PARTY_APP_IDS = ["calendar","creator","teleprompter","link_import","voice_clone"] as const;
+export const FIRST_PARTY_APP_IDS = ["calendar","creator","teleprompter","link_import","voice_clone","screen_translate"] as const;
 export type AppId = (typeof FIRST_PARTY_APP_IDS)[number];

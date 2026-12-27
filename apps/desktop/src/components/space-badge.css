@@ -1,0 +1,21 @@
+/* 名字旁的空间名（`.luna-space-badge`）：文件夹名可以很长，超出就省略、给标题让位，悬停看全。 */
+.luna-space-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-1);
+  max-inline-size: 6rem;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+}
+
+.luna-space-badge svg {
+  flex-shrink: 0;
+}
+
+.luna-space-badge__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

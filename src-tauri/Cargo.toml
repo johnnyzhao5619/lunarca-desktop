@@ -46,13 +46,15 @@ luna-model-fetch = { path = "../crates/luna-model-fetch" }
 # 纯逻辑的抓取模块被 whisper-rs 的 FFI 构建拖慢测试迭代。
 luna-fetch = { path = "../crates/luna-fetch" }
 luna-audio = { path = "../crates/luna-audio" }
+# 语音克隆录音的判定、增益与 WAV（与网页版 WASM 同一份，TDD-17 §5.8）：只在 voice-clone 下用。
+luna-audio-core = { path = "../crates/luna-audio-core", optional = true }
 # 磁盘剩余空间查询（抓取入队前的落盘预检，PRD-05 §5）：已在 workspace 清单（luna-audio
 # 的录音写盘线程同用），此处只是让 IPC 层也能读同一口径，**不引入新依赖**。
 fs4.workspace = true
 luna-vault = { path = "../crates/luna-vault" }
 luna-export = { path = "../crates/luna-export" }
 luna-docimport = { path = "../crates/luna-docimport" }
-luna-metrics = { path = "../crates/luna-metrics" }
+luna-youtube = { path = "../crates/luna-youtube" }
 luna-cloud = { path = "../crates/luna-cloud" }
 luna-access-schema = { path = "../crates/luna-access-schema", features = ["specta"] }
 # 官方同步核心（ADR-148）：远端与钥匙串的适配在 cloud_sync.rs，S4 接线前不进命令面。
@@ -107,8 +109,7 @@ specta-typescript.workspace = true
 # 故是 S1（双击，需授权）受阻时验 ADR-015 不夺焦（A1）的独立入口；亦为 PRD-01-002 计划内备用键。
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"
-# 系统资源采样（状态栏 CPU/GPU 占用，PRD-04-033）：跨平台 CPU/内存；MIT 许可。
-# GPU 利用率 macOS 侧经 IOKit（见 platform/macos/gpu.rs），sysinfo 不含 GPU。
+# 本机内存与进程采样（模型装不装得下、llama-server 子进程回收）；MIT 许可。
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 
 # macOS 原生系统集成（TDD-05）：CGEventTap 双击观测 + CFRunLoop。仅 macOS 编译。
@@ -139,11 +140,13 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # （`UI_Input_KeyboardAndMouse`）、输入法开关（`UI_Input_Ime`）、剪贴板（`System_DataExchange`、
 # `System_Memory`）、UI Automation 取选区（`UI_Accessibility`、`System_Com`）、
 # 前台窗口所属进程与权限级别（`System_Threading`、`Security`）、钩子模块句柄（`System_LibraryLoader`）、
-# 登录时启动（`System_Registry`，TDD-05 §6）。
+# 登录时启动（`System_Registry`，TDD-05 §6）、系统语言列表（WinRT `System_UserProfile`）。
 # 同样只开 feature、零新增 crate。
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [
+    "Foundation_Collections",
     "Networking_Connectivity",
+    "System_UserProfile",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -177,9 +180,10 @@ objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSRespond
 # S15 桌面翻译镜：窗口枚举、显示器排除过滤器与只计数不读像素的 `SCStreamOutput`。
 # 关闭默认 feature，避免把录制、Picker、AVFoundation 等与本次验证无关的绑定引入依赖图。
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-graphics", "objc2-core-media", "SCShareableContent", "SCStream", "SCScreenshotManager"] }
-# 仅为 S15 调试探针接收 `SCScreenshotManager` 的 `CGImage*` 回调类型；不读取像素，实物
-# 由 ScreenCaptureKit 已引入，显式声明避免透传依赖。
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGImage"] }
+# `CGImage`：S15 调试探针接收 `SCScreenshotManager` 的回调类型。其余 feature：把 PDF 的一页画成图
+# 再交给 Vision（`platform/macos/ocr.rs`，ADR-164 ⑬）。两个 crate 都已由 ScreenCaptureKit 引入，零新增。
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["objc2", "CGAffineTransform", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPDFDocument", "CGPDFPage"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFURL"] }
 # S15 流输出回调仅接收 `CMSampleBuffer` 类型并原子计数，绝不解锁、读取或转存像素缓冲。
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMSampleBuffer"] }
 # NSPasteboard 备份/还原（剪贴板自适应保护锁，TDD-05 §1.4-B/§2.1-B）：用非弃用的 objc2-foundation
@@ -187,8 +191,9 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["C
 # NSDictionary/NSError/NSURL：截屏翻译 Vision OCR（platform/macos/ocr.rs，PRD-01-007）构造
 # VNImageRequestHandler 所需（同 crate 内 feature 扩展，零新增依赖）。
 # NSDistributedNotificationCenter/NSNotification/NSOperation/block2：锁屏通知（`platform/macos/screen_lock.rs`，
-# TDD-05 §6），同 crate feature。
-objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray", "NSDictionary", "NSError", "NSURL", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "block2"] }
+# TDD-05 §6），同 crate feature。NSLocale：系统语言列表（`platform::preferred_languages`）。
+# NSFileManager：问系统一个文件夹是否由 iCloud 同步（`vault_location.rs`，ADR-148 ⑨）。
+objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray", "NSDictionary", "NSError", "NSLocale", "NSURL", "NSFileManager", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "block2"] }
 
 [dev-dependencies]
 # 安装编排测试造 tar.bz2 归档夹具（提取本身在 `luna-model-fetch`）。版本对齐锁文件，零新增。
@@ -208,9 +213,12 @@ tokio-tungstenite.workspace = true
 voice-clone = [
     "dep:aes-gcm",
     "luna-access-schema/voice-clone",
+    "dep:luna-audio-core",
+    "luna-audio-core/voice-clone",
     "luna-audio/voice-clone",
     "luna-cloud/voice-clone",
     "luna-config/voice-clone",
     "luna-content-schema/voice-clone",
+    "luna-core/voice-clone",
     "luna-provider/voice-clone",
 ]

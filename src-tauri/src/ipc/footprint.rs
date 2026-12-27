@@ -213,8 +213,7 @@ pub(crate) async fn data_footprint(
             ));
         }
         if let Some(dir) = data_dir.as_deref() {
-            let records = dir_bytes(&dir.join("metrics"), &[])
-                + top_level_files_bytes(dir, &|name| name.contains(".sqlite"));
+            let records = top_level_files_bytes(dir, &|name| name.contains(".sqlite"));
             entries.push(entry(
                 "device_records",
                 Some(dir),
@@ -250,7 +249,8 @@ pub(crate) fn clear_vault_cache(
 /// 保存不成功时什么都不动，留在当前应用。只有失败才返回。
 ///
 /// # Errors
-/// 重启闸门拦下（`restart_*`，见 `restart_guard`）或备份、写设置失败。
+/// 重启闸门拦下（`restart_*`，见 `restart_guard`）、还连着 YouTube 频道
+/// （`YOUTUBE_STILL_CONNECTED`）或备份、写设置失败。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn reset_app(
@@ -260,7 +260,9 @@ pub(crate) async fn reset_app(
     let clearance = super::restart_guard::clear_for_restart(&app, &state)
         .await
         .map_err(str::to_owned)?;
-    if let Err(error) = reset_device_state(&app, &state) {
+    // 排在闸门之后：重置不了的时候，不能先让界面把频道断开了。
+    let ready = refuse_while_youtube_connected(&app);
+    if let Err(error) = ready.and_then(|()| reset_device_state(&app, &state)) {
         clearance.abandon(&app);
         return Err(error);
     }
@@ -414,17 +416,17 @@ mod tests {
     fn import_requires_the_confirmed_change_list() {
         let actual = vec![
             ("appearance.theme".to_owned(), "device"),
-            ("vault.delete_mode".to_owned(), "vault"),
+            ("vault.trash_retention_days".to_owned(), "vault"),
         ];
         let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
         assert!(same_changes(
             &actual,
-            &ids(&["vault.delete_mode", "appearance.theme"])
+            &ids(&["vault.trash_retention_days", "appearance.theme"])
         ));
         assert!(!same_changes(&actual, &ids(&["appearance.theme"])));
         assert!(!same_changes(
             &actual[..1],
-            &ids(&["appearance.theme", "vault.delete_mode"])
+            &ids(&["appearance.theme", "vault.trash_retention_days"])
         ));
         assert!(same_changes(&[], &[]));
     }

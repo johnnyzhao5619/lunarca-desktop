@@ -21,8 +21,7 @@ import {
   type TemplatePackDto,
   type UserTemplateDto,
 } from "../../ipc/bindings";
-import { useBoolSetting } from "../../hooks/use-bool-setting";
-import { openNote } from "../../lib/navigate";
+import { openNewNote } from "../../lib/navigate";
 import { DistillTemplateManager } from "../distill/DistillTemplateManager";
 import { TemplateMarketSection } from "./TemplateMarketSection";
 import { TemplatePacksSection } from "./TemplatePacksSection";
@@ -33,7 +32,6 @@ type TemplateNotice = "apps.templates.createFailed" | "apps.templates.openFolder
 
 export function TemplatesTab() {
   const { t } = useTranslation("workspace");
-  const advancedMode = useBoolSetting("settings.advanced_mode", false);
   const [notes, setNotes] = useState<NoteTemplateEntryDto[]>([]);
   const [distill, setDistill] = useState<UserTemplateDto[]>([]);
   const [packDistill, setPackDistill] = useState<DistillTemplateChoiceDto[]>([]);
@@ -76,7 +74,7 @@ export function TemplatesTab() {
     setNotice(null);
     const result = await make();
     setBusy(false);
-    if (result.status === "ok") openNote(result.data.path);
+    if (result.status === "ok") openNewNote(result.data.path);
     else setNotice("apps.templates.createFailed");
   };
 
@@ -226,7 +224,6 @@ export function TemplatesTab() {
 
       <TemplatePacksSection
         packs={packs}
-        advancedMode={advancedMode}
         onChanged={() => {
           reload();
           reloadMarket();

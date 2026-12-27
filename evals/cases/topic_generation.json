@@ -20,6 +20,12 @@
       "vars": {},
       "must_contain": ["level of certainty", "never as a plan, decision or settled fact"],
       "why": "真机 2026-09-27 云端模型两次把「客户希望/期望」写成「项目计划/首版将支持」——愿望被升格为决定。证据校验只核出处存在，挡不住语义夸大；规则被删时这条必须变红"
+    },
+    {
+      "name": "用来源的语言写",
+      "vars": {},
+      "must_contain": ["in the language of the evidence it cites", "never translate it"],
+      "why": "真机 2026-12-24 本机 4B 把中文笔记的主题页写成英文；23 个短笔记主题改前写错 5 个，补上这句后中文的全对"
     }
   ]
 }

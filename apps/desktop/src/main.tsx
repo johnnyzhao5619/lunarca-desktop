@@ -6,8 +6,9 @@ import { ConfirmHost } from "./components/ConfirmHost";
 import { ContextMenuHost } from "./components/ContextMenuHost";
 import { PromptHost } from "./components/PromptHost";
 import { GlossaryQuickAdd } from "./features/settings/GlossaryQuickAdd";
+import { UndoReceiptHost } from "./features/undo/UndoReceiptHost";
 import { readBootAppearance } from "./lib/boot";
-import { applyInstalledThemeCss, applyTheme, resolveDensity, type ThemeMode } from "./theme/theme";
+import { applyInstalledThemeCss, applyTheme, type ThemeMode } from "./theme/theme";
 import "./i18n/i18n";
 import "./styles/index.css";
 
@@ -21,8 +22,7 @@ if (boot) {
     family: boot.theme_family,
     reduceMotion: boot.reduce_motion,
     highContrast: boot.high_contrast,
-    fontScale: boot.font_scale / 100,
-    density: resolveDensity(boot.density),
+    uiSize: boot.ui_size,
   });
 }
 
@@ -49,6 +49,8 @@ createRoot(container).render(
           {/* 就地加词弹窗（PRD-07-061）：与右键菜单宿主同层——凡是能右键「添加到个人词典」
               的表面都在这层之内，各表面只派发事件，不必各自挂一个弹窗。事件未发生时不渲染。 */}
           <GlossaryQuickAdd />
+          {/* 撤销提示（PRD-06-009）同层：删除、移动、停用应用从任何一扇窗都发得起。 */}
+          <UndoReceiptHost />
         </PromptHost>
       </ConfirmHost>
     </ContextMenuHost>

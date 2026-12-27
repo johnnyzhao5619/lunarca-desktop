@@ -34,7 +34,7 @@ pub(crate) async fn load_sync_playback(
     state: tauri::State<'_, AppState>,
     note_rel: String,
 ) -> Result<SyncPlaybackDto, String> {
-    let (root, meta, bookmarks, cloud_only) = {
+    let (root, meta, transcript, bookmarks, cloud_only) = {
         let vault_guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = vault_guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         let doc = vault.read(&note_rel).map_err(vault_err)?;
@@ -47,7 +47,14 @@ pub(crate) async fn load_sync_playback(
             .map(|m| m.path.clone())
             .filter(|path| vault.is_sync_cloud_only(path))
             .collect();
-        (vault.root().to_path_buf(), doc.meta, bookmarks, cloud_only)
+        let transcript = luna_vault::transcript_state(&doc.meta, &doc.content).into();
+        (
+            vault.root().to_path_buf(),
+            doc.meta,
+            transcript,
+            bookmarks,
+            cloud_only,
+        )
     };
     // 锁外下（几百 MB 的录音要一会儿，进度经 `sync://download-progress`）。没下成就照常往下走：
     // 播放器对「媒体不在」已有如实的说法。
@@ -107,6 +114,7 @@ pub(crate) async fn load_sync_playback(
 
     Ok(SyncPlaybackDto {
         parts,
+        transcript,
         cues,
         segments,
         bookmarks: bookmarks
@@ -1007,7 +1015,7 @@ pub(crate) fn export_stem(settings: &Settings, name: &str, format: &str, content
     )
 }
 
-/// **导出文件名预览**（PRD-11-007，2026-10-08 C47）：用设置页上**正在编辑的那一份**模板，
+/// **导出文件名预览**（PRD-11-007，2026-10-08 C47）：用导出对话框里**正在编辑的那一份**模板，
 /// 按导出时同一个渲染函数（[`luna_core::filename_template::render`]）、此刻的日期时间，渲染出
 /// 一个示例文件名（示例笔记名由界面给、字幕格式与原文口径固定）。模板不合法时返回 `None`——
 /// 不合法的原因由设置写入那条路径说，这里不另造一份错误。
@@ -1271,6 +1279,8 @@ pub struct BookmarkDto {
 pub struct SyncPlaybackDto {
     /// 分片表（会话时间轴升序）。
     pub parts: Vec<PlaybackPartDto>,
+    /// 文稿状态：没有字幕行时据此说「还没有文稿」还是「没有听到说话声」。
+    pub transcript: TranscriptStateDto,
     /// 给人读的字幕行（绝对时钟升序）：与字幕导出同一份重切分（PRD-04-023）。
     pub cues: Vec<CuePointDto>,
     /// 原始转写段（绝对时钟升序）：改字、拆分、合并、删除都按它来。

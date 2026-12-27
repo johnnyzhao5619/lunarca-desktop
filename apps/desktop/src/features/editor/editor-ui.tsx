@@ -1,5 +1,5 @@
 /**
- * 桌面给共享编辑器界面（`@lunarca/editor-core` 的格式工具条与属性面板）的控件原语（`EditorUi`，TDD-17 §2）：
+ * 桌面给共享编辑器界面（`@lunarca/editor-core` 的格式工具条、属性面板与 AI 面板）的控件原语（`EditorUi`，TDD-17 §2）：
  * 按钮、下拉、输入框用全应用唯一的那几个原语，菜单交给全应用唯一的菜单宿主（`ContextMenuHost`，PRD-07-059）。
  */
 
@@ -63,5 +63,11 @@ export const desktopEditorUi: EditorUi = {
   ),
   MenuButton,
   inputClassName: "luna-input luna-input--sm",
+  fieldClassName: "luna-input",
+  buttonClassName: {
+    primary: "luna-btn luna-btn--primary",
+    secondary: "luna-btn luna-btn--secondary",
+    small: "luna-btn luna-btn--secondary luna-btn--sm",
+  },
   fieldErrorClassName: "luna-field-error",
 };

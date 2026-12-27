@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { ACCOUNTS } from "./global-setup";
-import { mainPane, openVault, treeItem, zh } from "./helpers";
+import { accountMenu, mainPane, openVault, treeItem, zh } from "./helpers";
 
 const en = JSON.parse(readFileSync(new URL("../src/i18n/locales/en-US/web.json", import.meta.url), "utf8"));
 
@@ -33,12 +33,17 @@ for (const [locale, copy] of [["en-US", en], ["zh-CN", zh]] as const) {
     await expect(note.getByTestId("save-status")).toHaveText(copy.note.status.saved);
     const banner = page.getByRole("banner");
     const fileMenu = note.getByRole("button", { name: copy.note.actions.menu, exact: true });
-    const vaultName = banner.getByRole("button", { name: "端到端库", exact: true });
-    // 仅替换显示文本，模拟长库名，覆盖静态种子无法建出的布局。
-    await vaultName.evaluate((button) => { button.textContent = "长期项目 Long research vault ".repeat(10); });
+    const sidebar = page.getByRole("navigation", { name: copy.nav.label });
+    const vaultSwitcher = sidebar.getByRole("button", { name: new RegExp(copy.vaults.switch, "u") });
+    // 仅替换显示文本，模拟长库名，覆盖静态种子无法建出的布局：库名在侧栏顶上省略号截断，不撑宽侧栏。
+    await vaultSwitcher.locator(".luna-web-vault-switcher__name").evaluate((name) => { name.textContent = "长期项目 Long research vault ".repeat(10); });
+    const sidebarBox = (await sidebar.boundingBox())!;
+    await expectWithinViewport(vaultSwitcher, sidebarBox.x + sidebarBox.width);
     await expectWithinViewport(banner.getByRole("button"), 1280);
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 844 });
+      // 文件菜单宽窄屏都有：等窄屏那颗「阅读」出来，页头才是窄屏的样子。
+      await expect(note.getByRole("button", { name: copy.note.mode.read, exact: true })).toBeVisible();
       await expect(fileMenu).toBeVisible();
       await expectWithinViewport(banner.getByRole("button"), width);
       await expectWithinViewport(note.locator("header").getByRole("button"), width);
@@ -65,7 +70,7 @@ for (const [locale, copy] of [["en-US", en], ["zh-CN", zh]] as const) {
     await fileMenu.press("Enter");
     await expect(page.getByRole("menuitem", { name: copy.note.mode.live })).toBeFocused();
     await page.keyboard.press("Escape");
-    await banner.getByRole("button", { name: copy.header.account }).click();
+    await accountMenu(page, "account", copy);
     await page.getByTestId("account-page").getByRole("button", { name: copy.account.signOut, exact: true }).click();
     await expect(page.getByRole("button", { name: copy.signin.submit, exact: true })).toBeVisible();
   });

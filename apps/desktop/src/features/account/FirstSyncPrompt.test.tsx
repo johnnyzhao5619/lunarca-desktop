@@ -13,6 +13,7 @@ vi.mock("../../hooks/use-account", () => ({
 }));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
+import { ConfirmHost } from "../../components/ConfirmHost";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { FirstSyncPrompt } from "./FirstSyncPrompt";
 
@@ -23,7 +24,7 @@ const overview = (remaining: number) => ({
 });
 
 function show() {
-  return render(withI18n(<FirstSyncPrompt />));
+  return render(withI18n(<ConfirmHost><FirstSyncPrompt /></ConfirmHost>));
 }
 
 beforeEach(() => {

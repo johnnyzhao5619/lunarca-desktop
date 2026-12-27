@@ -7,7 +7,7 @@
 //! `luna_core::parse_pack_distill_template`，与库内的同一道校验），配方由 `luna-content-schema`
 //! 解析并推导能力。**配方在本地导入阶段只展示、不执行**（执行随纵切 7b）。
 //!
-//! **从文件导入只在高级模式下开放**（PRD-18-024）：先 [`pick_template_pack`] 选文件并预览（包里有
+//! 从文件导入（PRD-18-024）：先 [`pick_template_pack`] 选文件并预览（包里有
 //! 什么、它会做什么、未经审核），确认后 [`install_template_pack`] 再读一次同一个文件、与预览时的
 //! sha256 比对后才走安装管线——确认框里看到的就是装上的那一份。
 
@@ -24,9 +24,6 @@ use luna_content_schema::{
     PackAssetKind, Recipe, RelPath, TemplatePackError, TemplatePackManifest, HOST_CONTENT_API,
     MAX_PACK_BYTES, TEMPLATE_PACK_MANIFEST,
 };
-
-/// 高级模式的设置键（模板包导入只在这一档出现，PRD-18-024）。
-const ADVANCED_MODE_KEY: &str = "settings.advanced_mode";
 
 // ── 来源层 ──────────────────────────────────────────────────────────────────
 
@@ -600,18 +597,6 @@ pub struct TemplatePackPreviewDto {
     pub installed_version: Option<String>,
 }
 
-fn require_advanced_mode(state: &AppState) -> Result<(), String> {
-    if state
-        .settings_snapshot()
-        .get_bool(ADVANCED_MODE_KEY)
-        .unwrap_or(false)
-    {
-        Ok(())
-    } else {
-        Err("TEMPLATE_PACK_ADVANCED_ONLY".to_owned())
-    }
-}
-
 /// 读用户选的文件，最多读上限加一个字节（按读到的字节裁决，不信文件元数据）。
 fn read_pack_file(path: &Path) -> Result<Vec<u8>, String> {
     let file =
@@ -652,21 +637,19 @@ pub(crate) fn install_error_code(error: &InstallError<PackArchiveError>) -> Stri
     }
 }
 
-/// 选一个模板包文件并预览（高级模式，PRD-18-024）。不写任何东西；用户在选文件时取消返回 `None`。
+/// 选一个模板包文件并预览（PRD-18-024）。不写任何东西；用户在选文件时取消返回 `None`。
 ///
 /// # Errors
-/// `TEMPLATE_PACK_ADVANCED_ONLY`、`TEMPLATE_PACK_REJECTED`（格式、校验、过大）、
+/// `TEMPLATE_PACK_REJECTED`（格式、校验、过大）、
 /// `TEMPLATE_PACK_INCOMPATIBLE`（要更新 Lunarca）、`TEMPLATE_PACK_ALREADY_INSTALLED`（已装同一或更新
 /// 版本）、`TEMPLATE_PACK_READ_FAILED`。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn pick_template_pack(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
 ) -> Result<Option<TemplatePackPreviewDto>, String> {
     use tauri_plugin_dialog::DialogExt as _;
 
-    require_advanced_mode(&state)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -715,11 +698,9 @@ pub(crate) async fn pick_template_pack(
 #[specta::specta]
 pub(crate) fn install_template_pack(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
     path: String,
     sha256: String,
 ) -> Result<TemplatePackDto, String> {
-    require_advanced_mode(&state)?;
     let bytes = read_pack_file(Path::new(&path))?;
     let (_, contents) = luna_content::install(
         &template_pack_store(&app)?,

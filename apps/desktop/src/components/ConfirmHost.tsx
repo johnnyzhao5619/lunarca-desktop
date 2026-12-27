@@ -42,6 +42,8 @@ export interface ConfirmOptions {
    * 更醒目而不是更不醒目。
    */
   destructive?: boolean;
+  /** 要先勾选这一句才能确认（后果重、又不拦的操作：如库在别的同步盘里仍要开启同步）。 */
+  acknowledge?: string;
 }
 
 export type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
@@ -128,6 +130,8 @@ function ConfirmDialog({
     initialFocusRef: cancelRef,
   });
   const destructive = pending.destructive ?? true;
+  // 记的是勾的是**哪一张卡**：前后脚两张卡可能落在同一个组件实例上，勾选不能带过去。
+  const [acknowledged, setAcknowledged] = useState<PendingConfirm | null>(null);
 
   return (
     <div className="luna-overlay" role="presentation" onClick={cancel}>
@@ -145,6 +149,16 @@ function ConfirmDialog({
           {pending.description ? <p id="luna-confirm-desc">{pending.description}</p> : null}
         </header>
         {pending.content}
+        {pending.acknowledge ? (
+          <label className="luna-confirm__acknowledge">
+            <input
+              type="checkbox"
+              checked={acknowledged === pending}
+              onChange={(event) => setAcknowledged(event.target.checked ? pending : null)}
+            />
+            <span>{pending.acknowledge}</span>
+          </label>
+        ) : null}
         <div className="luna-dialog__actions">
           <button
             ref={cancelRef}
@@ -166,6 +180,7 @@ function ConfirmDialog({
           <button
             type="button"
             className={`luna-btn ${destructive ? "luna-btn--danger" : "luna-btn--primary"}`}
+            disabled={pending.acknowledge !== undefined && acknowledged !== pending}
             onClick={() => onSettle("confirm")}
           >
             {pending.confirmLabel ?? t("action.confirm")}

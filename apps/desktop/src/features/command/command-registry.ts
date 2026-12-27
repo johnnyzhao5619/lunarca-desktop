@@ -1,6 +1,7 @@
 import type { DoubleTapDetector } from "../../lib/double-tap";
 import { parseShortcutValue } from "@lunarca/editor-core/shortcut-display";
 import { mainKeyOf } from "../../lib/shortcut-keys";
+import { TOOLS, type ToolId } from "../../lib/tool-routes";
 import { EDITOR_SHORTCUTS, SHORTCUT_MODIFIER_TOKENS, type EditorCommandId } from "@lunarca/editor-core/editor-shortcuts";
 
 /**
@@ -14,7 +15,6 @@ export type CommandSpace =
   | "knowledge"
   | "quick_notes"
   | "recordings"
-  | "transcripts"
   | "chat"
   | "creator"
   | "teleprompter"
@@ -42,7 +42,7 @@ export interface CommandContext {
   /**
    * 文字速记（PRD-07-067 ②）：跳到「速记」并把光标放进那里的捕获框。
    *
-   * 与「添加内容」浮层里那一项共用宿主的同一条实现，不在这里另写一遍：两个
+   * 与「新建」菜单里那一项共用宿主的同一条实现，不在这里另写一遍：两个
    * 呈现面对同一个动作给出两种行为，是这张注册表存在的理由所要杜绝的第一件事。
    */
   captureTextQuickNote: () => void;
@@ -53,15 +53,10 @@ export interface CommandContext {
   reopenClosedTab: () => void;
   /** 前往某个一级空间（TDD-07 §4.2c：命令面板可执行「前往」，但它不是隐藏导航的唯一路径）。 */
   goToSpace: (space: CommandSpace) => void;
-  /**
-   * 打开启动概览（PRD-07-050）。
-   *
-   * 概览刻意不是导航目的地、也不回活动栏，但它必须**有一个入口**：它此前只在启动时
-   * 「有事」才弹一次，关掉之后本次运行再也打不开——而一个用来回答「现在什么在跑 /
-   * 我这周做了什么」的表面，如果只在被打扰时可见，那份数据等于不存在。
-   * 命令面板是既有的非导航入口，用它（对标 VS Code 的 Help → Welcome）。
-   */
-  openOverview: () => void;
+  /** 语义索引、没用到的附件、设置备份（`lib/tool-routes`）。 */
+  openTool: (tool: ToolId) => void;
+  /** 重建笔记索引（只重建派生缓存，不改笔记）；进度与取消在状态栏。 */
+  rebuildNoteIndex: () => void;
   openCalendar?: () => void;
   /** 创作：新建视频项目 / 新建灵感 / 打开灵感库（与侧栏、看板同一条实现）。 */
   createCreatorProject: () => void;
@@ -86,8 +81,9 @@ export type WorkspaceCommandId =
   | "split_right"
   | "new_tab"
   | "reopen_closed_tab"
-  | "open_overview"
   | "open_calendar"
+  | "rebuild_note_index"
+  | `tool_${ToolId}`
   | "creator_new_project"
   | "creator_new_swipe"
   | "creator_swipe_library"
@@ -134,18 +130,17 @@ export function commandShortcut(
 
 /** 一级空间（顺序即活动栏默认顺序，`workspace-ia.ts`）：命令面板的「前往 …」逐个生成。 */
 export const COMMAND_SPACES: readonly CommandSpace[] = [
-  "search",
   "notes",
-  "knowledge",
-  "quick_notes",
   "recordings",
-  "transcripts",
+  "knowledge",
   "chat",
   "creator",
   "teleprompter",
   "voice_clone",
-  "apps",
+  "quick_notes",
+  "search",
   "trash",
+  "apps",
   "settings",
 ];
 
@@ -239,16 +234,25 @@ export const COMMANDS: readonly CommandDefinition[] = [
       context.reopenClosedTab();
     },
   },
-  // 启动概览的唯一手动入口（PRD-07-050）。刻意不给固定键：它不是高频动作，而应用里
-  // 没被占用的组合已经不多，为一个一天开一次的表面占掉一个键不划算。
+  // 不是设置、也不常用的几件事：没有键，也不占设置页。
   {
-    id: "open_overview",
-    titleKey: "command:open_overview.title",
+    id: "rebuild_note_index",
+    titleKey: "command:rebuild_note_index.title",
     scope: "workspace",
     run: (context) => {
-      context.openOverview();
+      context.rebuildNoteIndex();
     },
   },
+  ...TOOLS.map(
+    (tool): CommandDefinition => ({
+      id: `tool_${tool}`,
+      titleKey: `command:tool.${tool}`,
+      scope: "workspace",
+      run: (context) => {
+        context.openTool(tool);
+      },
+    }),
+  ),
   // 「创作：」命令组（ADR-165 ⑤ 贡献点：命令）。归创作这个空间——应用未启用时与「前往：创作」
   // 一起不列（ADR-165 ④）。
   {
@@ -460,10 +464,9 @@ function pressedKeyName(event: { key: string; code?: string }): string {
   return (event.code ? mainKeyOf({ code: event.code, key: event.key }) : null) ?? event.key.toLowerCase();
 }
 
-/** 应用内双击判定所需的运行态：检测器 + 时间窗（`null` = 尚未从设置读到，暂不判双击）。 */
+/** 应用内双击判定所需的运行态。 */
 export interface DoubleTapContext {
   detector: DoubleTapDetector;
-  windowMs: number | null;
   nowMs: number;
 }
 
@@ -535,10 +538,10 @@ function firedBinding<T>(
     if (!parseShortcutValue(entry.value).doubleTap) {
       return entry.item;
     }
-    if (!doubleTap || doubleTap.windowMs === null) {
+    if (!doubleTap) {
       return null;
     }
-    return doubleTap.detector.record(entry.id, doubleTap.nowMs, doubleTap.windowMs) ? entry.item : null;
+    return doubleTap.detector.record(entry.id, doubleTap.nowMs) ? entry.item : null;
   }
   if (doubleTap && !isModifierKeyName(event.key)) {
     doubleTap.detector.reset();

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 
@@ -11,6 +10,7 @@ import { LUNA_MARKDOWN_EXTENSIONS } from "@lunarca/editor-core/markdown-dialect"
 import { richPreviewExtension } from "@lunarca/editor-core/rich-preview";
 import { wikiLinkExtension } from "@lunarca/editor-core/wiki-link";
 import { livePreviewExtension } from "@lunarca/editor-core/live-preview";
+import { fullyParsed, starvedState } from "@lunarca/editor-core/syntax-tree-test-fixture";
 import { desktopEditorHost } from "./editor-host";
 
 const views: EditorView[] = [];
@@ -28,7 +28,7 @@ function mount(doc: string, cursor: number) {
   document.body.appendChild(parent);
   const view = new EditorView({
     parent,
-    state: EditorState.create({
+    state: fullyParsed(starvedState({
       doc,
       selection: { anchor: cursor },
       extensions: [
@@ -39,7 +39,7 @@ function mount(doc: string, cursor: number) {
         wikiLinkExtension(desktopEditorHost, { notePath: () => "日记.md", onActivate: vi.fn() }),
         livePreviewExtension(desktopEditorHost, () => "日记.md"),
       ],
-    }),
+    })),
   });
   views.push(view);
   return view;

@@ -5,7 +5,7 @@
  *   看板、项目工作区、灵感库、灵感条目都用它，不再各写一份。
  * - **即时操作的结果就近说**：页头下面一条提示（`PageNotice`），不进全局状态栏——状态栏只放
  *   全局状态。后台任务照旧进处理队列与通知中心。
- * - **加载中**一种样子（`PageLoading`）；「没有」才用 `EmptyState`。
+ * - **加载中**一种样子（`Loading`）；「没有」才用 `EmptyState`。
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -17,7 +17,7 @@ import { IconButton } from "../../components/ui/IconButton";
 export interface CreatorPageHeaderProps {
   /** 上一级（面包屑）；顶层页没有。 */
   crumb?: { label: string; onClick: () => void };
-  title: string;
+  title: ReactNode;
   titleId?: string;
   /** 标题旁的一句状态（如「共 12 条」）。 */
   status?: ReactNode;
@@ -108,14 +108,4 @@ export function usePageNotice() {
   const tell = useCallback((text: string) => setNotice({ text, tone: "info" }), []);
   const clear = useCallback(() => setNotice(null), []);
   return { notice, fail, tell, clear };
-}
-
-/** 加载中。 */
-export function PageLoading() {
-  const { t } = useTranslation("workspace");
-  return (
-    <p className="luna-creator-page__loading" role="status">
-      {t("common:status.loading")}
-    </p>
-  );
 }

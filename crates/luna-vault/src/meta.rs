@@ -24,6 +24,8 @@ const ALLOWED_NAMES: &[&str] = &[
     "interop_decisions",
     // 书签（V5b，`crate::bookmarks`；ADR-140 ①：内容怎么组织，随库走）。
     "bookmarks",
+    // 用户指定为空间的顶层文件夹（`crate::spaces`，ADR-195 ②）：同书签，随库走。
+    "spaces",
     "distill_templates",
     // 用户对主题页建议按下的「不用了」（PRD-16-016）。**权威数据**，故归 meta store 而非
     // 可重建的 index.sqlite——若随索引重建而复活，就是「我明明关掉了它又回来了」这个真 bug。
@@ -43,9 +45,6 @@ const ALLOWED_NAMES: &[&str] = &[
     // 不是可从笔记重算的派生值——落派生索引会在一次重建后凭空"从没体检过"。
     "checkup_state",
     "ai_presets",
-    // 最近打开的一页知识产物（工作台「继续阅读」）。与 `workspace` 布局快照同类的界面现场，
-    // 只存库内相对路径，不存正文或阅读位置。
-    "knowledge_reading",
     // 用户本人的口播语速（PRD-19-012，`crate::speaking_rate`）：只有聚合出的两个数与样本规模，
     // 不含任何转写文字；随库走——同一个人在别的设备上念得一样快。
     "speaking_rate",

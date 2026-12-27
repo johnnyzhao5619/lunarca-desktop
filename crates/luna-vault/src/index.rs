@@ -11,6 +11,7 @@
 
 use crate::error::{Result, VaultError};
 use crate::frontmatter::{read_luna, NoteStage, NoteType};
+use crate::knowledge_generation::{transcript_state, TranscriptState};
 use crate::parse::{clean_for_fts, extract_links};
 use luna_sync_core::hashing::ContentHash;
 use luna_sync_core::links::title_of;
@@ -52,8 +53,7 @@ use serde::Serialize;
 //     标签树、图谱边、主题候选、检索过滤都只读 `tags`，一处生效、各视角自动一致。
 // v16：`notes.fts_rowid` 把每篇笔记挂到它的全文行（笔记库对标轮 V1）。`fts.note_path` 是
 //     UNINDEXED 列，此前按它删除是全表扫描——重索引一篇就扫一遍整个全文索引，首次接入、
-//     改名改写引用方、重建索引都随篇数平方增长（5 万篇改名 27.7 s）。改按行号删。升版本会
-//     整库重建并清掉语义向量（万片约 40 分钟后台重算），用户 2026-10-05 裁决接受。
+//     改名改写引用方、重建索引都随篇数平方增长（5 万篇改名 27.7 s）。改按行号删。
 // v17：记忆页（ADR-185）。`notes.is_memory` 标出记忆页，`memory_items` 是它的条目投影；
 //     页面文件是唯一事实源，删表重建结果相同。
 // v18：记忆用量信号（ADR-185 ⑬）`memory_usage` + 计数起点 `memory_usage_since`。不从文件算得出，
@@ -63,7 +63,50 @@ use serde::Serialize;
 // v20：实体页（ADR-185 ⑩ D6）`notes.is_entity`：从记忆页拆出的人物 / 项目页不作主题来源、不打标。
 // v21：`notes.local_only`（ADR-042 ①）：标了「只在本机处理」的笔记；派生出来的纪要与主题页按指针现算。
 // v22：`memory_items.local_only`：条目自己带的「只在本机处理」标记。
-const SCHEMA_VERSION: i64 = 22;
+// v23：语义向量搬到自己的两张表（`VECTOR_TABLES_SQL`），从此不随本版本号重建。
+const SCHEMA_VERSION: i64 = 23;
+
+/// 语义检索的向量（PRD-16-028 / ADR-027 / ADR-198）。**不随 [`SCHEMA_VERSION`] 重建**：别的表都能从
+/// 文件重算，向量要跑几十分钟模型。改这两张表的形状时，由那一次改动自己把旧行带过去。
+///
+/// **不建向量索引、不引 sqlite-vec**：查询走内存暴力精确余弦（S16 实测 1 万片 39 MB、毫秒级），
+/// 这里只是持久层。
+const VECTOR_TABLES_SQL: &str = "
+-- 一行 = 一套索引。最多两套：正在用的，和另一套（上一套，或正在建的新一套）。
+CREATE TABLE IF NOT EXISTS embedding_sets (
+    id              INTEGER PRIMARY KEY,
+    -- 向量空间的完整身份（TDD-06 §3.5.1）。这里只存事实字段，不存可漂移的拼接字符串。
+    target_id       TEXT NOT NULL,
+    runtime_digest  TEXT NOT NULL,
+    dimension       INTEGER NOT NULL,
+    profile_version INTEGER NOT NULL,
+    normalization   TEXT NOT NULL,
+    chunk_policy_id TEXT NOT NULL,
+    -- 检索用的就是它；至多一行为 1。一行都没有 = 第一套还没建完整。
+    is_current      INTEGER NOT NULL DEFAULT 0,
+    -- 用户点过「改用本机并重建」：建完整之前落点就跟着它走，重开应用也不变。
+    is_chosen       INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (target_id, runtime_digest, dimension, profile_version, normalization, chunk_policy_id)
+);
+-- 分片粒度：一篇笔记在一套里有若干行。
+CREATE TABLE IF NOT EXISTS embedding_vectors (
+    set_id     INTEGER NOT NULL,
+    note_path  TEXT NOT NULL,
+    chunk_seq  INTEGER NOT NULL,
+    -- 该分片在**原文**里的起始行（1-based，含 frontmatter）：命中后直接用它跳转。
+    line_start INTEGER NOT NULL,
+    -- 向量：f32 小端字节序。写入与读取都校验字节维度等于这一套的维度。
+    vec        BLOB NOT NULL,
+    -- 生成时**笔记正文**的指纹：正文一变，这篇在这一套里的向量即过期（增量建库的幂等门控）。
+    src_hash   TEXT NOT NULL,
+    -- 该**分片文本自己**的指纹。有了它，改一行只需重嵌被改的那一两片：
+    -- 编辑器每 ~800ms 自动保存一次、每次正文指纹都变，只按 `src_hash` 判定会让一篇 40 片的
+    -- 长笔记在每个停顿处整篇重嵌（约 10 秒 GPU）。分片级复用把它降到一两片。
+    chunk_hash TEXT NOT NULL,
+    PRIMARY KEY (set_id, note_path, chunk_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_embedding_vectors_note ON embedding_vectors(note_path);
+";
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE notes (
@@ -112,6 +155,7 @@ CREATE TABLE media (
     path           TEXT PRIMARY KEY,
     note_path      TEXT NOT NULL,
     duration       REAL,
+    -- 整篇的文稿状态：0 还没有 / 1 有文稿 / 2 转写过但没有说话声（`transcript_state_column`）。
     has_transcript INTEGER NOT NULL DEFAULT 0,
     has_translation INTEGER NOT NULL DEFAULT 0,
     model          TEXT
@@ -191,34 +235,6 @@ CREATE TABLE ai_tags_suppressed (
 CREATE INDEX idx_ai_suppressed_tag ON ai_tags_suppressed(tag);
 CREATE INDEX idx_ai_suppressed_note ON ai_tags_suppressed(note_path);
 CREATE VIRTUAL TABLE fts USING fts5(note_path UNINDEXED, content, tokenize='trigram');
--- 语义检索的向量（PRD-16-028 / ADR-027）。分片粒度：一篇笔记有若干行。
---
--- **不建向量索引、不引 sqlite-vec**：查询走内存暴力精确余弦（S16 实测 1 万片 39 MB、
--- 毫秒级）。这张表只是**持久层**——它要回答的问题只有两个：「这篇的向量还新不新」
--- （`src_hash`）与「启动时把全部向量读进内存」（全表扫）。两者都不需要索引结构。
-CREATE TABLE embeddings (
-    note_path  TEXT NOT NULL,
-    chunk_seq  INTEGER NOT NULL,
-    -- 该分片在**原文**里的起始行（1-based，含 frontmatter）：命中后直接用它跳转。
-    line_start INTEGER NOT NULL,
-    -- 向量：f32 小端字节序。写入与读取都校验字节维度等于下方的空间维度。
-    vec        BLOB NOT NULL,
-    -- 生成时**笔记正文**的指纹：正文一变，这篇的全部向量即过期（增量建库的幂等门控）。
-    src_hash   TEXT NOT NULL,
-    -- 该**分片文本自己**的指纹。有了它，改一行只需重嵌被改的那一两片：
-    -- 编辑器每 ~800ms 自动保存一次、每次正文指纹都变，只按 `src_hash` 判定会让一篇 40 片的
-    -- 长笔记在每个停顿处整篇重嵌（约 10 秒 GPU）。分片级复用把它降到一两片。
-    chunk_hash TEXT NOT NULL,
-    -- 向量空间的完整身份（TDD-06 §3.5.1）。这里只存事实字段，不存可漂移的拼接字符串。
-    target_id       TEXT NOT NULL,
-    runtime_digest  TEXT NOT NULL,
-    dimension       INTEGER NOT NULL,
-    profile_version INTEGER NOT NULL,
-    normalization   TEXT NOT NULL,
-    chunk_policy_id TEXT NOT NULL,
-    PRIMARY KEY (note_path, chunk_seq)
-);
-CREATE INDEX idx_embeddings_note ON embeddings(note_path);
 -- 深度体检的发现（PRD-16-031 / ADR-026 ⑦）。
 --
 -- **只存 T1 的发现，绝不存 T0 的**：T0 五类判定是索引上的几条 SQL（毫秒级），存下来
@@ -257,15 +273,6 @@ fn note_type_str(t: NoteType) -> &'static str {
 /// 在全仓只有一处写法（五个 `NoteListEntry` 查询共用它）。
 fn row_draft(stage_column: Option<String>) -> bool {
     stage_column.is_some()
-}
-
-/// 一段时间内收进来的一篇来源（[`Index::sources_created_since`]）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecentSource {
-    pub path: String,
-    pub note_type: NoteType,
-    /// 已被至少一页主题页引用。
-    pub cited: bool,
 }
 
 /// 列表查询的页大小（TDD-07 §4.1a）。
@@ -429,9 +436,29 @@ const DURATION_MS_SQL: &str = "CAST(COALESCE((SELECT SUM(m.duration) FROM media 
      WHERE m.note_path = n.path), 0) * 1000 AS INTEGER)";
 
 /// 命中行的两列附加事实（作用域内 `notes` 别名固定为 `n`，三条列表查询共用）：
-/// 创建时间原样、以及「至少一条媒体已转写」。
-const HIT_EXTRA_SQL: &str = "n.created, EXISTS(SELECT 1 FROM media m \
-     WHERE m.note_path = n.path AND m.has_transcript = 1), n.created_ms";
+/// 创建时间原样、以及文稿状态（同一篇的各条媒体写的是同一个值）。
+const HIT_EXTRA_SQL: &str = "n.created, (SELECT MAX(m.has_transcript) FROM media m \
+     WHERE m.note_path = n.path), n.created_ms";
+
+/// 文稿状态在 `media.has_transcript` 里的写法；读回见 [`transcript_state_of_column`]。
+///
+/// shortcut: 2 是后加的值，没有为它升索引版本（升了会清掉语义向量）；更早索引的空文稿仍读成 0、
+/// 列表写「未转写」，那一篇再次转写或重建索引后就对，下次因别的事升版本时一并刷新。
+fn transcript_state_column(state: TranscriptState) -> i64 {
+    match state {
+        TranscriptState::Missing => 0,
+        TranscriptState::Ready => 1,
+        TranscriptState::NoSpeech => 2,
+    }
+}
+
+fn transcript_state_of_column(value: Option<i64>) -> TranscriptState {
+    match value {
+        Some(1) => TranscriptState::Ready,
+        Some(2) => TranscriptState::NoSpeech,
+        _ => TranscriptState::Missing,
+    }
+}
 
 /// 「录于何时」的排序值：有创建时间用创建时间，没记的老笔记退到修改时间——退路在 SQL 里，
 /// 于是排序值、游标与下发值仍是同一个数（`hit_sort_value` 与此同口径）。
@@ -527,17 +554,24 @@ fn hit_sort_value(hit: &SearchHit, sort: ListSort) -> String {
     }
 }
 
+/// 路径在第 `at` 个参数（`空间/`）底下。不用 LIKE：它不分大小写，文件夹名里的 `_`、`%` 还会当通配符。
+fn in_space_sql(at: usize) -> String {
+    format!("substr(n.path, 1, length(?{at})) = ?{at}")
+}
+
 /// 搜索查询（结构化过滤 + 全文，§3）。各字段可布尔组合（AND）。
 #[derive(Clone, Debug, Default)]
 pub struct Query {
     /// 全文检索词（None = 无全文约束，仅按过滤列出）。
     pub text: Option<String>,
-    /// 按功能视图类型过滤（§5）。
-    pub note_type: Option<NoteType>,
+    /// 按功能视图类型过滤（§5），命中任一即可；空 = 不限类型。
+    pub note_types: Vec<NoteType>,
     /// 按标签过滤（§2.3）。
     pub tag: Option<String>,
     /// 按路径前缀过滤。
     pub path_prefix: Option<String>,
+    /// 只要这个空间（顶层文件夹）里的；`None` = 不限（PRD-06-066）。
+    pub space: Option<String>,
     /// 标题 / 路径的**子串**筛选（列表控件那只搜索框；空白 = 不筛）。
     ///
     /// 与 [`Query::text`] 是两件事：那个查正文（FTS），这个只看列表里**看得见**的两样。
@@ -556,7 +590,7 @@ pub struct Query {
     /// **它是一格开关，而不是让调用方自己拼四个条件**——这正是它存在的理由：
     /// 判据有四条轴，而真机上出事的那一份恰恰只设了三条（漏了产物轴，主题页于是被当成
     /// 源笔记喂进了合成）。给一格原子的开关，「设了 3/4」这种形状就不再表达得出来。
-    /// 与 [`Self::note_type`] / [`Self::knowledge_only`] **不叠加使用**：它已经蕴含两者。
+    /// 与 [`Self::note_types`] / [`Self::knowledge_only`] **不叠加使用**：它已经蕴含两者。
     pub ingest_candidates_only: bool,
     /// 结果上限 = **页大小 / top-N 条数**（TDD-07 §4.1a：`limit` 的语义不变）。
     /// `0` = 由本层给默认：列表语义取 [`LIST_PAGE_SIZE`]，top-N 取 50。
@@ -595,9 +629,8 @@ pub struct SearchHit {
     /// 创建时间（frontmatter `created`，RFC3339 原样；无该键 = `None`）。录音行显示的是
     /// 「它录于何时」而不是最近修改（PRD-07-007）——改一次标题就会把修改时间顶到今天。
     pub created: Option<String>,
-    /// 关联媒体里有没有至少一条已转写（`media.has_transcript`）。录音行据此答
-    /// 「这条还要不要处理」（PRD-07-007）；无媒体 = `false`。
-    pub transcribed: bool,
+    /// 文稿状态：录音行据此答「这条还要不要处理」（PRD-07-007）；无媒体 = `Missing`。
+    pub transcript: TranscriptState,
     /// `created` 解析成的 Unix 毫秒；无键或解析不了 = `None`。行显示与「录制时间」排序同一个数。
     pub created_ms: Option<i64>,
     /// 下一页的键集游标，**只挂在本页末行**；`None` = 没有下一页（TDD-07 §4.1a）。
@@ -790,17 +823,6 @@ pub struct TagNeighbor {
     pub shared: u32,
 }
 
-/// Phase 11 度量所需的同一索引快照。路径与标签只在调用栈内存在，装配层会先 HMAC 再落盘。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct KnowledgeMetricsFacts {
-    /// 全部叶子知识笔记（明确排除主题页与知识地图）。
-    pub leaf_paths: Vec<String>,
-    /// 已被任一真实主题页链接的叶子知识笔记；链接解析与图谱共用同一实现。
-    pub linked_leaf_paths: Vec<String>,
-    /// 叶子知识笔记的标签簇大小（展示原形 + 大小写不敏感计数）。
-    pub topic_clusters: Vec<(String, u32)>,
-}
-
 /// 一个可比较向量空间的完整身份。任何字段不同都意味着必须重建派生索引。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbeddingIndexIdentity {
@@ -823,7 +845,17 @@ impl EmbeddingIndexIdentity {
     }
 }
 
-/// `embeddings` 表的一行（一个分片的向量与它的有效期凭据）。
+/// 库里的一套语义索引（[`Index::embedding_sets`]）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddingSet {
+    pub identity: EmbeddingIndexIdentity,
+    /// 检索此刻用的就是它。
+    pub is_current: bool,
+    /// 用户选了改用它，还没建完整。
+    pub is_chosen: bool,
+}
+
+/// 一套索引里的一行（一个分片的向量与它的有效期凭据）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmbeddingRow {
     /// 篇内分片序号。
@@ -836,8 +868,6 @@ pub struct EmbeddingRow {
     pub src_hash: String,
     /// 该分片文本自己的指纹（分片级复用的凭据）。
     pub chunk_hash: String,
-    /// 生成该向量的完整空间身份。
-    pub identity: EmbeddingIndexIdentity,
 }
 
 /// f32 序列 → 小端字节。
@@ -980,13 +1010,14 @@ impl Index {
     /// `ai_tags_suppressed` 却没进清单，之后任何一次升版本都在 `CREATE TABLE ai_tag_ignores`
     /// 上报「已存在」——表结构停在半截、版本号不变，每次启动重试、每次失败，库打不开
     /// （笔记库对标轮 V1 真机发现）。这个文件里全是派生数据（`ai_tag_ignores` 每次开库从随库
-    /// 清单重同步），没有哪张表该活过一次升版本。先删虚表（连带其影子表），再删其余；整个
-    /// 过程一个事务，中途失败原样回滚，不留半截。
+    /// 清单重同步），除了两张向量表（[`VECTOR_TABLES_SQL`]）没有哪张表该活过一次升版本。先删虚表
+    /// （连带其影子表），再删其余；整个过程一个事务，中途失败原样回滚，不留半截。
     fn rebuild_schema(conn: &Connection) -> Result<()> {
         let tables = |virtual_only: bool| -> Result<Vec<String>> {
             let mut stmt = conn
                 .prepare(
                     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+                     AND name NOT IN ('embedding_sets', 'embedding_vectors') \
                      AND (sql LIKE 'CREATE VIRTUAL TABLE%') = ?1",
                 )
                 .map_err(map_sqlite)?;
@@ -1005,6 +1036,8 @@ impl Index {
         };
         conn.execute_batch("BEGIN IMMEDIATE").map_err(map_sqlite)?;
         let out = (|| -> Result<()> {
+            conn.execute_batch(VECTOR_TABLES_SQL).map_err(map_sqlite)?;
+            Self::carry_over_embeddings(conn)?;
             for name in tables(true)? {
                 drop(&name)?;
             }
@@ -1021,9 +1054,40 @@ impl Index {
         out
     }
 
+    /// v22 及以前的向量都在 `embeddings` 一张表里、每篇只有一套：按向量空间归成套带过来，不让用户
+    /// 重算。那时没记过哪一套在用，取篇数最多的；次多的留作另一套。
+    fn carry_over_embeddings(conn: &Connection) -> Result<()> {
+        let readable: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('embeddings')
+                               WHERE name = 'chunk_policy_id')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)?;
+        if !readable {
+            return Ok(());
+        }
+        conn.execute_batch(
+            "INSERT INTO embedding_sets (target_id, runtime_digest, dimension, profile_version,
+                                         normalization, chunk_policy_id)
+                 SELECT target_id, runtime_digest, dimension, profile_version, normalization,
+                        chunk_policy_id
+                 FROM embeddings GROUP BY 1, 2, 3, 4, 5, 6
+                 ORDER BY COUNT(DISTINCT note_path) DESC LIMIT 2;
+             UPDATE embedding_sets SET is_current = (id = (SELECT MIN(id) FROM embedding_sets));
+             INSERT INTO embedding_vectors
+                 SELECT s.id, e.note_path, e.chunk_seq, e.line_start, e.vec, e.src_hash, e.chunk_hash
+                 FROM embeddings e JOIN embedding_sets s
+                   USING (target_id, runtime_digest, dimension, profile_version, normalization,
+                          chunk_policy_id);",
+        )
+        .map_err(map_sqlite)
+    }
+
     /// 清空**从 Vault 文件投影出来的**派生行（保留 schema），供一键重建前清场。
     ///
-    /// **刻意不清 `embeddings` / `checkup_findings`**：重扫的语义是「从文件重新算一遍投影」，
+    /// **刻意不清语义向量与 `checkup_findings`**：重扫的语义是「从文件重新算一遍投影」，
     /// 而这两张表都**不是从文件算得出来的**——嵌入向量（S16 实测万片约 40 分钟）与深度体检的
     /// 判定各自烧过一轮模型。而 `scan()` 在每次打开库时
     /// 都会跑，一并清掉等于它们永远活不过一次启动，那样存不存都一样。两者的失效都由
@@ -1042,10 +1106,18 @@ impl Index {
     }
 
     /// 已入索引的每篇笔记：路径 → （修改时间毫秒, 内容指纹）。增量扫描据此判「变没变」。
+    ///
+    /// 只剩向量的那些（刚升过版本、清过缓存）也算在内，指纹为空：磁盘上还有就重读，没有了就连向量
+    /// 一起忘掉——否则它们一直占着检索名额，点开却找不到。
     pub fn fingerprints(&self) -> Result<std::collections::HashMap<String, (i64, String)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, modified, hash FROM notes")
+            .prepare(
+                "SELECT path, modified, hash FROM notes
+                 UNION ALL
+                 SELECT DISTINCT note_path, -1, '' FROM embedding_vectors
+                 WHERE note_path NOT IN (SELECT path FROM notes)",
+            )
             .map_err(map_sqlite)?;
         let rows = stmt
             .query_map([], |r| {
@@ -1295,7 +1367,7 @@ impl Index {
             }
         }
 
-        for alias in crate::parse::frontmatter_aliases(content) {
+        for alias in luna_sync_core::tags::frontmatter_aliases(content) {
             self.conn
                 .execute(
                     "INSERT INTO aliases(note_path, alias) VALUES (?1, ?2)",
@@ -1360,6 +1432,7 @@ impl Index {
             }
         }
 
+        let transcript = transcript_state_column(transcript_state(&meta, content));
         for m in &meta.media {
             self.conn
                 .execute(
@@ -1369,7 +1442,7 @@ impl Index {
                         m.path,
                         rel_path,
                         m.duration,
-                        m.transcript as i64,
+                        transcript,
                         m.translation as i64,
                         m.model,
                     ],
@@ -1404,9 +1477,9 @@ impl Index {
             )
             .map_err(map_sqlite)?;
         tx("DELETE FROM media WHERE note_path = ?1")?;
-        // **刻意不清 `embeddings`**：本方法同时服务「笔记没了」与 [`Index::index_note`] 的
+        // **刻意不清语义向量**：本方法同时服务「笔记没了」与 [`Index::index_note`] 的
         // 「重索引前清旧行」两种语境，而后者每次写盘都会走一遍。真删除由
-        // [`Index::forget_note`] 显式承担（删除/移动两处调用点）。
+        // [`Index::forget_note`] 显式承担。
         Ok(())
     }
 
@@ -1476,102 +1549,216 @@ impl Index {
 
     // ── 语义检索的向量（PRD-16-028 / ADR-027）────────────────────────────────
 
-    /// 顶替一篇笔记的全部向量（先删后插，同一事务）。
+    /// 库里的各套索引，按登记先后（最多两套）。
+    pub fn embedding_sets(&self) -> Result<Vec<EmbeddingSet>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT target_id, runtime_digest, dimension, profile_version, normalization,
+                        chunk_policy_id, is_current, is_chosen
+                 FROM embedding_sets ORDER BY id",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(EmbeddingSet {
+                    identity: EmbeddingIndexIdentity {
+                        target_id: r.get(0)?,
+                        runtime_digest: r.get(1)?,
+                        dimension: r.get(2)?,
+                        profile_version: r.get(3)?,
+                        normalization: r.get(4)?,
+                        chunk_policy_id: r.get(5)?,
+                    },
+                    is_current: r.get(6)?,
+                    is_chosen: r.get(7)?,
+                })
+            })
+            .map_err(map_sqlite)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_sqlite)
+    }
+
+    /// 这个向量空间是哪一套（六个身份字段必须全部相等：只看模型名认不出权重、维度或分块策略变了）。
+    /// 没登记过为 `None`——直接拿去当 SQL 参数就是 NULL，与哪一行都不相等。
+    fn set_id(&self, identity: &EmbeddingIndexIdentity) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM embedding_sets
+                 WHERE target_id = ?1 AND runtime_digest = ?2 AND dimension = ?3
+                   AND profile_version = ?4 AND normalization = ?5 AND chunk_policy_id = ?6",
+                params![
+                    identity.target_id,
+                    identity.runtime_digest,
+                    identity.dimension,
+                    identity.profile_version,
+                    identity.normalization,
+                    identity.chunk_policy_id,
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite)
+    }
+
+    /// 没登记过就登记一套空的；因此出现第三套时，清掉最旧的那套没在用的。
+    fn ensure_set(&self, identity: &EmbeddingIndexIdentity) -> Result<i64> {
+        if let Some(id) = self.set_id(identity)? {
+            return Ok(id);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO embedding_sets (target_id, runtime_digest, dimension, profile_version,
+                                             normalization, chunk_policy_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    identity.target_id,
+                    identity.runtime_digest,
+                    identity.dimension,
+                    identity.profile_version,
+                    identity.normalization,
+                    identity.chunk_policy_id,
+                ],
+            )
+            .map_err(map_sqlite)?;
+        let id = self.conn.last_insert_rowid();
+        self.conn
+            .execute(
+                "DELETE FROM embedding_sets
+                 WHERE (SELECT COUNT(*) FROM embedding_sets) > 2
+                   AND id = (SELECT MIN(id) FROM embedding_sets WHERE id <> ?1 AND NOT is_current)",
+                params![id],
+            )
+            .map_err(map_sqlite)?;
+        self.conn
+            .execute(
+                "DELETE FROM embedding_vectors WHERE set_id NOT IN (SELECT id FROM embedding_sets)",
+                [],
+            )
+            .map_err(map_sqlite)?;
+        Ok(id)
+    }
+
+    /// 用户选了改用这一套：建完整之前记着它。
+    pub fn choose_embeddings(&self, identity: &EmbeddingIndexIdentity) -> Result<()> {
+        self.in_transaction(|| {
+            let id = self.ensure_set(identity)?;
+            self.conn
+                .execute(
+                    "UPDATE embedding_sets SET is_chosen = (id = ?1)",
+                    params![id],
+                )
+                .map(|_| ())
+                .map_err(map_sqlite)
+        })
+    }
+
+    /// 这一套建完整了，检索从此用它；原来那套留作上一套。
+    pub fn promote_embeddings(&self, identity: &EmbeddingIndexIdentity) -> Result<()> {
+        self.in_transaction(|| {
+            let id = self.ensure_set(identity)?;
+            self.conn
+                .execute(
+                    "UPDATE embedding_sets SET is_current = (id = ?1), is_chosen = 0",
+                    params![id],
+                )
+                .map(|_| ())
+                .map_err(map_sqlite)
+        })
+    }
+
+    /// 顶替一篇笔记在这一套里的全部向量（先删后插，同一事务）；别的套不动。
     ///
     /// **先删后插而不是 upsert**：重新分片后片数可能变少（用户删了一段），残留的旧片
     /// 会以一个**指向已不存在内容**的向量继续参与检索——而它的 `src_hash` 是新的，
     /// 于是没有任何机制会发现它过期。这与批次 3 `slot.sources` 那条教训同源。
-    pub fn put_embeddings(&self, note_path: &str, rows: &[EmbeddingRow]) -> Result<()> {
-        for row in rows {
-            if row.identity.dimension == 0
-                || row.vector.len() != row.identity.dimension as usize
-                || row.identity.target_id.is_empty()
-                || row.identity.runtime_digest.is_empty()
-                || row.identity.normalization.is_empty()
-                || row.identity.chunk_policy_id.is_empty()
-            {
-                return Err(VaultError::InvalidReplace(format!(
-                    "嵌入向量身份无效：目标={}，声明维度={}，实际维度={}",
-                    row.identity.target_id,
-                    row.identity.dimension,
-                    row.vector.len()
-                )));
+    pub fn put_embeddings(
+        &self,
+        note_path: &str,
+        identity: &EmbeddingIndexIdentity,
+        rows: &[EmbeddingRow],
+    ) -> Result<()> {
+        let incomplete = identity.dimension == 0
+            || identity.target_id.is_empty()
+            || identity.runtime_digest.is_empty()
+            || identity.normalization.is_empty()
+            || identity.chunk_policy_id.is_empty();
+        let wrong = rows
+            .iter()
+            .find(|row| incomplete || row.vector.len() != identity.dimension as usize);
+        if let Some(row) = wrong {
+            return Err(VaultError::InvalidReplace(format!(
+                "嵌入向量身份无效：目标={}，声明维度={}，实际维度={}",
+                identity.target_id,
+                identity.dimension,
+                row.vector.len()
+            )));
+        }
+        self.in_transaction(|| {
+            let set = self.ensure_set(identity)?;
+            self.conn
+                .execute(
+                    "DELETE FROM embedding_vectors WHERE set_id = ?1 AND note_path = ?2",
+                    params![set, note_path],
+                )
+                .map_err(map_sqlite)?;
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "INSERT INTO embedding_vectors
+                         (set_id, note_path, chunk_seq, line_start, vec, src_hash, chunk_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(map_sqlite)?;
+            for row in rows {
+                stmt.execute(params![
+                    set,
+                    note_path,
+                    row.chunk_seq,
+                    row.line_start,
+                    vec_to_blob(&row.vector),
+                    row.src_hash,
+                    row.chunk_hash,
+                ])
+                .map_err(map_sqlite)?;
             }
-        }
-        self.conn
-            .execute(
-                "DELETE FROM embeddings WHERE note_path = ?1",
-                params![note_path],
-            )
-            .map_err(map_sqlite)?;
-        let mut stmt = self
-            .conn
-            .prepare(
-                "INSERT INTO embeddings
-                     (note_path, chunk_seq, line_start, vec, src_hash, chunk_hash,
-                      target_id, runtime_digest, dimension, profile_version, normalization,
-                      chunk_policy_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )
-            .map_err(map_sqlite)?;
-        for row in rows {
-            stmt.execute(params![
-                note_path,
-                i64::from(row.chunk_seq),
-                i64::from(row.line_start),
-                vec_to_blob(&row.vector),
-                row.src_hash,
-                row.chunk_hash,
-                row.identity.target_id,
-                row.identity.runtime_digest,
-                i64::from(row.identity.dimension),
-                i64::from(row.identity.profile_version),
-                row.identity.normalization,
-                row.identity.chunk_policy_id,
-            ])
-            .map_err(map_sqlite)?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
-    /// 一篇笔记的向量此刻记的是哪个指纹 / 哪个向量空间（`None` = 从未嵌入过）。
+    /// 一篇笔记在这一套里的向量是由哪个正文指纹算出来的（`None` = 这一套里还没有它）。
     ///
     /// 增量建库的幂等门控只需要这一个问题的答案，故**不读向量本身**——那是几十 KB 的
     /// BLOB，为了判断"要不要重算"去读它是纯浪费。
     pub fn embedding_state(
         &self,
         note_path: &str,
-    ) -> Result<Option<(String, EmbeddingIndexIdentity)>> {
+        identity: &EmbeddingIndexIdentity,
+    ) -> Result<Option<String>> {
         self.conn
             .query_row(
-                "SELECT src_hash, target_id, runtime_digest, dimension, profile_version,
-                        normalization, chunk_policy_id
-                 FROM embeddings WHERE note_path = ?1 LIMIT 1",
-                params![note_path],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        EmbeddingIndexIdentity {
-                            target_id: r.get(1)?,
-                            runtime_digest: r.get(2)?,
-                            dimension: r.get::<_, i64>(3)? as u32,
-                            profile_version: r.get::<_, i64>(4)? as u32,
-                            normalization: r.get(5)?,
-                            chunk_policy_id: r.get(6)?,
-                        },
-                    ))
-                },
+                "SELECT src_hash FROM embedding_vectors
+                 WHERE set_id = ?1 AND note_path = ?2 LIMIT 1",
+                params![self.set_id(identity)?, note_path],
+                |r| r.get(0),
             )
-            .map(Some)
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(map_sqlite(other)),
-            })
+            .optional()
+            .map_err(map_sqlite)
     }
 
-    /// 读出**指定向量空间**的全部向量（启动时建内存矩阵用）。
-    ///
-    /// 六个身份字段必须全部相等；只看模型名无法识别模型内容、维度或分块策略变化。
+    /// 正在用的那一套算这篇时，第一片在文件里第几行（`None` = 那一套里没有它）。
+    pub fn first_embedded_line(&self, note_path: &str) -> Result<Option<u32>> {
+        self.conn
+            .query_row(
+                "SELECT MIN(line_start) FROM embedding_vectors
+                 WHERE note_path = ?1
+                   AND set_id = (SELECT id FROM embedding_sets WHERE is_current)",
+                params![note_path],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)
+    }
+
+    /// 读出这一套的全部向量（建内存矩阵用），各带笔记路径。
     pub fn all_embeddings(
         &self,
         identity: &EmbeddingIndexIdentity,
@@ -1580,37 +1767,23 @@ impl Index {
             .conn
             .prepare(
                 "SELECT note_path, chunk_seq, line_start, vec, src_hash, chunk_hash
-                 FROM embeddings
-                 WHERE target_id = ?1 AND runtime_digest = ?2 AND dimension = ?3
-                   AND profile_version = ?4 AND normalization = ?5 AND chunk_policy_id = ?6
-                 ORDER BY note_path, chunk_seq",
+                 FROM embedding_vectors WHERE set_id = ?1 ORDER BY note_path, chunk_seq",
             )
             .map_err(map_sqlite)?;
         let rows = stmt
-            .query_map(
-                params![
-                    identity.target_id,
-                    identity.runtime_digest,
-                    i64::from(identity.dimension),
-                    i64::from(identity.profile_version),
-                    identity.normalization,
-                    identity.chunk_policy_id,
-                ],
-                |r| {
-                    let blob: Vec<u8> = r.get(3)?;
-                    Ok((
-                        EmbeddingRow {
-                            chunk_seq: r.get::<_, i64>(1)? as u32,
-                            line_start: r.get::<_, i64>(2)? as u32,
-                            vector: blob_to_vec(&blob),
-                            src_hash: r.get(4)?,
-                            chunk_hash: r.get(5)?,
-                            identity: identity.clone(),
-                        },
-                        r.get::<_, String>(0)?,
-                    ))
-                },
-            )
+            .query_map(params![self.set_id(identity)?], |r| {
+                let blob: Vec<u8> = r.get(3)?;
+                Ok((
+                    EmbeddingRow {
+                        chunk_seq: r.get(1)?,
+                        line_start: r.get(2)?,
+                        vector: blob_to_vec(&blob),
+                        src_hash: r.get(4)?,
+                        chunk_hash: r.get(5)?,
+                    },
+                    r.get::<_, String>(0)?,
+                ))
+            })
             .map_err(map_sqlite)?;
         let rows = rows
             .collect::<std::result::Result<Vec<_>, _>>()
@@ -1627,27 +1800,19 @@ impl Index {
         Ok(rows)
     }
 
-    /// 已嵌入的笔记数与分片数（设置页与建库预检如实报数用）。
+    /// 这一套里的笔记数与分片数。
     pub fn embedding_counts(&self, identity: &EmbeddingIndexIdentity) -> Result<(u32, u32)> {
         self.conn
             .query_row(
-                "SELECT COUNT(DISTINCT note_path), COUNT(*) FROM embeddings
-                 WHERE target_id = ?1 AND runtime_digest = ?2 AND dimension = ?3
-                   AND profile_version = ?4 AND normalization = ?5 AND chunk_policy_id = ?6",
-                params![
-                    identity.target_id,
-                    identity.runtime_digest,
-                    i64::from(identity.dimension),
-                    i64::from(identity.profile_version),
-                    identity.normalization,
-                    identity.chunk_policy_id,
-                ],
-                |r| Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32)),
+                "SELECT COUNT(DISTINCT note_path), COUNT(*) FROM embedding_vectors
+                 WHERE set_id = ?1",
+                params![self.set_id(identity)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(map_sqlite)
     }
 
-    /// 一篇笔记**此刻在库里**的「分片指纹 → 向量」映射（分片级复用的取数口）。
+    /// 一篇笔记在这一套里的「分片指纹 → 向量」映射（分片级复用的取数口）。
     ///
     /// 改一行只有那一两片的文本变了，其余分片的向量原样可用——重嵌它们纯属浪费
     /// （S16 实测 ~0.25 秒/片，一篇 40 片的长笔记就是 10 秒 GPU）。
@@ -1659,28 +1824,15 @@ impl Index {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT chunk_hash, vec FROM embeddings
-                 WHERE note_path = ?1 AND target_id = ?2 AND runtime_digest = ?3
-                   AND dimension = ?4 AND profile_version = ?5 AND normalization = ?6
-                   AND chunk_policy_id = ?7",
+                "SELECT chunk_hash, vec FROM embedding_vectors
+                 WHERE set_id = ?1 AND note_path = ?2",
             )
             .map_err(map_sqlite)?;
         let rows = stmt
-            .query_map(
-                params![
-                    note_path,
-                    identity.target_id,
-                    identity.runtime_digest,
-                    i64::from(identity.dimension),
-                    i64::from(identity.profile_version),
-                    identity.normalization,
-                    identity.chunk_policy_id,
-                ],
-                |r| {
-                    let blob: Vec<u8> = r.get(1)?;
-                    Ok((r.get::<_, String>(0)?, blob_to_vec(&blob)))
-                },
-            )
+            .query_map(params![self.set_id(identity)?, note_path], |r| {
+                let blob: Vec<u8> = r.get(1)?;
+                Ok((r.get::<_, String>(0)?, blob_to_vec(&blob)))
+            })
             .map_err(map_sqlite)?;
         let mut out = std::collections::HashMap::new();
         for row in rows {
@@ -1697,57 +1849,40 @@ impl Index {
         Ok(out)
     }
 
-    /// 删掉一篇笔记的全部向量。
-    pub fn delete_embeddings(&self, note_path: &str) -> Result<()> {
+    /// 删掉一篇笔记在这一套里的向量。
+    pub fn delete_embeddings(
+        &self,
+        note_path: &str,
+        identity: &EmbeddingIndexIdentity,
+    ) -> Result<()> {
         self.conn
             .execute(
-                "DELETE FROM embeddings WHERE note_path = ?1",
-                params![note_path],
+                "DELETE FROM embedding_vectors WHERE set_id = ?1 AND note_path = ?2",
+                params![self.set_id(identity)?, note_path],
             )
             .map_err(map_sqlite)
             .map(|_| ())
     }
 
-    /// 删掉**非指定向量空间**的全部向量（身份变化后的清场：旧向量不可用也白占磁盘）。
-    /// 返回删掉的行数。
-    pub fn prune_embeddings_except(&self, keep: &EmbeddingIndexIdentity) -> Result<usize> {
+    /// 一篇笔记或一个文件夹换了路径：各套里的向量都跟着走，正文没变就不必重算。要赶在旧路径从索引里
+    /// 清掉（[`Index::forget_note`] / [`Index::remove_directory`]）之前调用。
+    pub fn relocate_embeddings(&self, from: &str, to: &str) -> Result<()> {
+        // 按字面前缀比，理由同 `remove_directory`；单篇的路径后面不会再跟 `/`，同一条语句两用。
         self.conn
             .execute(
-                "DELETE FROM embeddings
-                 WHERE target_id <> ?1 OR runtime_digest <> ?2 OR dimension <> ?3
-                    OR profile_version <> ?4 OR normalization <> ?5 OR chunk_policy_id <> ?6",
-                params![
-                    keep.target_id,
-                    keep.runtime_digest,
-                    i64::from(keep.dimension),
-                    i64::from(keep.profile_version),
-                    keep.normalization,
-                    keep.chunk_policy_id,
-                ],
+                "DELETE FROM embedding_vectors
+                 WHERE note_path = ?1 OR substr(note_path, 1, length(?1) + 1) = ?1 || '/'",
+                params![to],
             )
-            .map_err(map_sqlite)
-    }
-
-    /// 库里有没有运行时身份以 `prefix` 开头的向量（按产出方分辨向量空间，如服务端建的那一批）。
-    pub fn has_embeddings_with_digest_prefix(&self, prefix: &str) -> Result<bool> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM embeddings
-                               WHERE substr(runtime_digest, 1, length(?1)) = ?1)",
-                params![prefix],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(map_sqlite)
-    }
-
-    /// 删掉运行时身份以 `prefix` 开头的全部向量。返回删掉的行数。
-    pub fn delete_embeddings_with_digest_prefix(&self, prefix: &str) -> Result<usize> {
+            .map_err(map_sqlite)?;
         self.conn
             .execute(
-                "DELETE FROM embeddings WHERE substr(runtime_digest, 1, length(?1)) = ?1",
-                params![prefix],
+                "UPDATE embedding_vectors SET note_path = ?2 || substr(note_path, length(?1) + 1)
+                 WHERE note_path = ?1 OR substr(note_path, 1, length(?1) + 1) = ?1 || '/'",
+                params![from, to],
             )
             .map_err(map_sqlite)
+            .map(|_| ())
     }
 
     /// 一篇笔记**真的不在了**（删除或移动走）：连同不属于投影的派生物一起忘掉。
@@ -1756,7 +1891,13 @@ impl Index {
     /// 两者若合一，每次保存都会把这篇的向量一并抹掉。
     pub fn forget_note(&self, rel_path: &str) -> Result<()> {
         self.remove_note(rel_path)?;
-        self.delete_embeddings(rel_path)
+        self.conn
+            .execute(
+                "DELETE FROM embedding_vectors WHERE note_path = ?1",
+                params![rel_path],
+            )
+            .map(|_| ())
+            .map_err(map_sqlite)
     }
 
     /// 从索引批量移除文件夹及其下所有子笔记的派生行（表清单与 [`Index::remove_note`] 一致，另加向量）。
@@ -1795,7 +1936,7 @@ impl Index {
         ))?;
         tx(format!("DELETE FROM media WHERE {}", under("note_path")))?;
         tx(format!(
-            "DELETE FROM embeddings WHERE {}",
+            "DELETE FROM embedding_vectors WHERE {}",
             under("note_path")
         ))?;
         Ok(())
@@ -1904,6 +2045,8 @@ impl Index {
             memory_items: Vec::new(),
             memory_usage: self.memory_usage()?,
             memory_pairs: self.memory_pairs()?,
+            // 空间名单在库目录里，由 `Vault::checkup_t0` 补上。
+            spaces: Vec::new(),
             // 设备档位在应用层探测，由 `Vault::checkup_t0` 的调用方给。
             memory_resident_cap: 0,
         })
@@ -2105,15 +2248,47 @@ impl Index {
         Ok(hits)
     }
 
+    /// 其余条件都符合、只是不在 `q.space` 里的笔记路径；没限定空间就没有。
+    pub fn paths_outside_space(&self, q: &Query) -> Result<Vec<String>> {
+        let Some(space) = &q.space else {
+            return Ok(Vec::new());
+        };
+        let mut binds = vec![Bind::Text(format!("{space}/"))];
+        let mut sql = format!("SELECT n.path FROM notes n WHERE NOT ({})", in_space_sql(1));
+        let anywhere = Query {
+            space: None,
+            ..q.clone()
+        };
+        self.append_filters(&mut sql, &mut binds, &anywhere);
+        let mut stmt = self.conn.prepare(&sql).map_err(map_sqlite)?;
+        let paths = stmt
+            .query_map(params_from_iter(binds.iter()), |row| row.get(0))
+            .map_err(map_sqlite)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(map_sqlite)?;
+        Ok(paths)
+    }
+
     /// 追加结构化过滤子句（type/tag/path/名称子串），绑定参数按 1-based 顺序续接。
     fn append_filters(&self, sql: &mut String, binds: &mut Vec<Bind>, q: &Query) {
-        if let Some(t) = q.note_type {
-            binds.push(Bind::Text(note_type_str(t).to_owned()));
-            sql.push_str(&format!(" AND n.type = ?{}", binds.len()));
+        if !q.note_types.is_empty() {
+            let placeholders: Vec<String> = q
+                .note_types
+                .iter()
+                .map(|t| {
+                    binds.push(Bind::Text(note_type_str(*t).to_owned()));
+                    format!("?{}", binds.len())
+                })
+                .collect();
+            sql.push_str(&format!(" AND n.type IN ({})", placeholders.join(", ")));
         }
         if let Some(p) = &q.path_prefix {
             binds.push(Bind::Text(format!("{p}%")));
             sql.push_str(&format!(" AND n.path LIKE ?{}", binds.len()));
+        }
+        if let Some(space) = &q.space {
+            binds.push(Bind::Text(format!("{space}/")));
+            sql.push_str(&format!(" AND {}", in_space_sql(binds.len())));
         }
         if let Some(needle) = q
             .name_like
@@ -2170,7 +2345,7 @@ impl Index {
                     // 排序、游标与下发值因此是同一个整数。
                     duration_ms: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
                     created: row.get::<_, Option<String>>(6)?,
-                    transcribed: row.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                    transcript: transcript_state_of_column(row.get(7)?),
                     created_ms: row.get::<_, Option<i64>>(8)?,
                     cursor: None,
                 })
@@ -2194,19 +2369,22 @@ impl Index {
         query: &luna_sync_core::search::SearchQuery,
         limit: usize,
     ) -> Result<Vec<NoteListEntry>> {
-        self.candidates(query, limit, false)
+        self.candidates(query, limit, false, None)
     }
 
     /// 问答 / 对话取材的候选：同一粗筛，但 trigram 命中按 bm25 相关度排。每个探测词封顶
     /// [`crate::retrieve::CANDIDATES_PER_TERM`] 篇，按修改时间排会让「词出现得最多、但不是
     /// 最近改过」的那篇排不进来（评审 2026-12-08）。搜索视图要的是时间序，仍走
     /// [`Self::search_candidates`]。两字词的 LIKE 兜底没有 bm25，照旧按修改时间。
+    ///
+    /// `space` = 只取这个顶层文件夹里的（ADR-195 ⑦）：在封顶之前就限定，别处的不占名额。
     pub fn relevance_candidates(
         &self,
         query: &luna_sync_core::search::SearchQuery,
         limit: usize,
+        space: Option<&str>,
     ) -> Result<Vec<NoteListEntry>> {
-        self.candidates(query, limit, true)
+        self.candidates(query, limit, true, space)
     }
 
     fn candidates(
@@ -2214,6 +2392,7 @@ impl Index {
         query: &luna_sync_core::search::SearchQuery,
         limit: usize,
         by_relevance: bool,
+        space: Option<&str>,
     ) -> Result<Vec<NoteListEntry>> {
         let mut binds: Vec<String> = Vec::new();
         let mut ranked = false;
@@ -2242,6 +2421,10 @@ impl Index {
 
         for filter in &query.filters {
             append_search_filter(&mut sql, &mut binds, filter);
+        }
+        if let Some(space) = space {
+            binds.push(format!("{space}/"));
+            sql.push_str(&format!(" AND {}", in_space_sql(binds.len())));
         }
         sql.push_str(if ranked {
             " ORDER BY bm25(fts), n.modified DESC LIMIT ?"
@@ -2404,90 +2587,6 @@ impl Index {
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
-    /// 按 `luna.type` 分组的笔记计数（PRD-07-024a ①「规模」）。
-    ///
-    /// 只回**原始分组**，不在这里合成「知识 vs 资料」两个数——那条线的判据是
-    /// [`crate::NoteType::is_source_material`]，它已经存在且被四五个面共用；在 SQL 里
-    /// 再写一次 `type IN (…)` 就是把同一条线画到第二个地方，而它必然会漏掉将来新增的
-    /// 类型。分组交给调用方按那个判据折叠。记忆页（ADR-185）是个人资料，不计入任何一组。
-    pub fn note_counts_by_type(&self) -> Result<Vec<(String, u32)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT type, COUNT(*) FROM notes WHERE is_memory = 0 GROUP BY type")
-            .map_err(map_sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX),
-                ))
-            })
-            .map_err(map_sqlite)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(map_sqlite)?;
-        Ok(rows)
-    }
-
-    /// 近期活跃标签（PRD-07-024a ①「最近在写什么」）：`since_ms` 之后被改过的笔记里，
-    /// 哪些标签出现得最多。
-    ///
-    /// **口径与标签浏览器一致**：只统计**知识笔记**（`type='note'` 且非主题页非知识
-    /// 地图）——资料区本就不自动打标（ADR-024），聚合页则会把自己算进去。这与
-    /// `knowledge_metrics_facts` 里那条标签簇 join 是同一个 WHERE，刻意保持逐字一致。
-    ///
-    /// **大小写不敏感聚合**：`Data_Security` 与 `data_security` 是同一个概念
-    /// （PRD-06-035 修订），裂开会让「最近在写什么」把同一件事说两遍。
-    pub fn active_tags(&self, since_ms: i64, limit: u32) -> Result<Vec<(String, u32)>> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT MAX(t.tag),COUNT(DISTINCT t.note_path) AS n
-                 FROM tags t JOIN notes n ON n.path=t.note_path
-                 WHERE n.type='note' AND n.is_topic=0 AND n.is_knowledge_map=0
-                   AND n.modified >= ?1
-                 GROUP BY t.tag COLLATE NOCASE
-                 ORDER BY n DESC, MAX(t.tag) ASC
-                 LIMIT ?2",
-            )
-            .map_err(map_sqlite)?;
-        let rows = stmt
-            .query_map(rusqlite::params![since_ms, limit], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX),
-                ))
-            })
-            .map_err(map_sqlite)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(map_sqlite)?;
-        Ok(rows)
-    }
-
-    /// 一条**值得回看的旧笔记**（PRD-07-024a ①）：最久没被动过的那一篇知识笔记。
-    ///
-    /// **必须真的旧**（`older_than_ms` 由调用方给门槛）：库里最久没动的那一篇在一个
-    /// 刚建的库里可能是昨天写的——把它端出来说「值得回看」是无中生有。现状块的纪律是
-    /// 没东西说就安静，而不是凑一条。
-    ///
-    /// 排除三类：**空页**（没内容可回看）、**主题页与知识地图**（Lunarca 维护的聚合页，
-    /// 不是你当初的思考）、**记录态**（那是待整理积压，已经有别的地方在说它，
-    /// 见 PRD-06-055）。资料区本就不在 `type='note'` 里。
-    pub fn revisit_candidate(&self, older_than_ms: i64) -> Result<Option<(String, String)>> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT n.path, n.title FROM notes n
-                     WHERE {INGEST_CANDIDATE_SQL}
-                       AND n.modified > 0 AND n.modified <= ?1
-                     ORDER BY n.modified ASC LIMIT 1"
-                ),
-                rusqlite::params![older_than_ms],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(map_sqlite)
-    }
-
     /// 全部**知识产物**的路径（主题页 + 知识地图，ADR-096）。
     ///
     /// 供前端做路由闸口：产物在应用内归知识库空间，编辑桌与「笔记」投影据此让路。
@@ -2551,37 +2650,18 @@ impl Index {
         Ok((out, next))
     }
 
-    /// 某一类型的笔记**总数**（对话历史侧栏的计数徽标，PRD-03-013）。
-    ///
-    /// 与 [`Self::draft_count`] 同一条理由：列表带上限，而徽标上的数字是承诺给用户的
-    /// 「一共有几场」——被上限截断的徽标就是在谎报。
-    ///
-    /// 刻意不去调 [`Self::note_counts_by_type`]：那一条答的是"每一类各有多少"（知识库
-    /// 规模面一次要全部），为拿一个数把全库分组一遍是把它的代价借过来用。
-    pub fn count_by_type(&self, note_type: NoteType) -> Result<u32> {
-        let count: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM notes WHERE type = ?1",
-                [note_type_str(note_type)],
-                |row| row.get(0),
-            )
-            .map_err(map_sqlite)?;
-        Ok(u32::try_from(count).unwrap_or(u32::MAX))
-    }
-
-    /// 已有主题页的**出身标签**清单（`luna.topic_src`，PRD-16-016）。
+    /// 已有主题页的路径与**出身标签**（`luna.topic_src`，PRD-16-016）。
     ///
     /// 只回答「这个标签已经有主题页了吗」这一个问题，故不建索引列——主题页数量级远小于
     /// 笔记总数，扫一遍 frontmatter 不值得为它加一列。走 `notes` 表的 path 再读文件会更慢，
     /// 故复用既有 `fts` 之外的最省路径：直接查 `notes` 里被标记的那些。
-    pub fn topic_sources(&self) -> Result<Vec<String>> {
+    pub fn topic_sources(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT topic_src FROM notes WHERE topic_src IS NOT NULL")
+            .prepare("SELECT path, topic_src FROM notes WHERE topic_src IS NOT NULL")
             .map_err(map_sqlite)?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(map_sqlite)?;
         let mut out = Vec::new();
         for row in rows {
@@ -2606,46 +2686,6 @@ impl Index {
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(map_sqlite)?);
-        }
-        Ok(out)
-    }
-
-    /// 某时刻以来收进来的来源（PRD-16-067「近 7 天」）：笔记、速记、录音与转写，按「录于何时」
-    /// （`luna.created`）计，没记录时间的不算——修改时间会把改个标签的老笔记也算成新来的。
-    /// 主题页、知识地图与对话不是来源。`cited` = 已被至少一页主题页链接（证据格式页的出处
-    /// 就是声明行里的链接，旧格式页同理），按录于时间新→旧。
-    pub fn sources_created_since(&self, since_ms: i64) -> Result<Vec<RecentSource>> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT n.path, n.type,
-                        EXISTS (SELECT 1 FROM links l JOIN notes t ON t.path = l.src_path
-                                 WHERE t.is_topic = 1 AND l.dst_path = n.path)
-                   FROM notes n
-                  WHERE n.created_ms >= ?1 AND n.is_topic = 0 AND n.is_knowledge_map = 0
-                    AND n.type IN ('note', 'quick-note', 'recording', 'transcript')
-                  ORDER BY n.created_ms DESC, n.path ASC",
-            )
-            .map_err(map_sqlite)?;
-        let rows = stmt
-            .query_map(params![since_ms], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
-            })
-            .map_err(map_sqlite)?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (path, kind, cited) = row.map_err(map_sqlite)?;
-            if let Some(note_type) = NoteType::from_key(&kind) {
-                out.push(RecentSource {
-                    path,
-                    note_type,
-                    cited,
-                });
-            }
         }
         Ok(out)
     }
@@ -2884,23 +2924,25 @@ impl Index {
         Ok(out)
     }
 
-    /// 以某条标签为出身的主题页（`ORDER BY path` 取第一页，稳定）；`None` = 还没有。
+    /// 以某条标签为出身的主题页，按路径排序。
     ///
     /// 大小写不敏感：与 [`Self::topic_sources`] 的消费方（主题页建议的「已有页」集合）
     /// 同一口径——那里比的是 `to_lowercase()`，这里若大小写敏感，同一条标签会一边说
     /// "已经有页了"、一边找不到那一页。
-    pub fn topic_page_for_tag(&self, tag: &str) -> Result<Option<String>> {
-        self.conn
-            .query_row(
+    pub fn topic_pages_for_tag(&self, tag: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare(
                 "SELECT path FROM notes \
                   WHERE is_topic = 1 AND topic_src IS NOT NULL \
                     AND lower(topic_src) = lower(?1) \
-                  ORDER BY path LIMIT 1",
-                params![tag],
-                |row| row.get::<_, String>(0),
+                  ORDER BY path",
             )
-            .optional()
-            .map_err(map_sqlite)
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(params![tag], |row| row.get(0))
+            .map_err(map_sqlite)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_sqlite)
     }
 
     /// 与某页主题页共享标签的**知识笔记**（`ORDER BY path`，稳定序）。
@@ -3465,69 +3507,6 @@ impl Index {
         });
         Ok(summaries)
     }
-
-    /// 本地闭环度量的一次事实快照。三个结果必须来自同一索引句柄，避免「链接已经更新、
-    /// 叶子清单还是上一拍」导致 24 小时样本被误判。
-    pub fn knowledge_metrics_facts(&self) -> Result<KnowledgeMetricsFacts> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT path FROM notes WHERE type='note' AND is_topic=0 AND is_knowledge_map=0
-                 ORDER BY path",
-            )
-            .map_err(map_sqlite)?;
-        let leaf_paths = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(map_sqlite)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(map_sqlite)?;
-        let leaf_set = leaf_paths
-            .iter()
-            .cloned()
-            .collect::<std::collections::HashSet<_>>();
-        let topic_set = self
-            .topic_pages()?
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        let graph = crate::graph::build_graph(&self.graph_rows()?);
-        let mut linked = std::collections::BTreeSet::new();
-        for edge in graph
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == crate::graph::GraphEdgeKind::Link)
-        {
-            if topic_set.contains(&edge.source) && leaf_set.contains(&edge.target) {
-                linked.insert(edge.target.clone());
-            }
-            if topic_set.contains(&edge.target) && leaf_set.contains(&edge.source) {
-                linked.insert(edge.source.clone());
-            }
-        }
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT MAX(t.tag),COUNT(DISTINCT t.note_path)
-                 FROM tags t JOIN notes n ON n.path=t.note_path
-                 WHERE n.type='note' AND n.is_topic=0 AND n.is_knowledge_map=0
-                 GROUP BY t.tag COLLATE NOCASE ORDER BY MAX(t.tag)",
-            )
-            .map_err(map_sqlite)?;
-        let topic_clusters = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX),
-                ))
-            })
-            .map_err(map_sqlite)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(map_sqlite)?;
-        Ok(KnowledgeMetricsFacts {
-            leaf_paths,
-            linked_leaf_paths: linked.into_iter().collect(),
-            topic_clusters,
-        })
-    }
 }
 
 /// 把一条搜索过滤器（[`luna_sync_core::search::Filter`]）落成 SQL 子句。
@@ -3728,7 +3707,7 @@ mod tests {
         // 缺省 type=note。
         let notes = i
             .search(&Query {
-                note_type: Some(NoteType::Note),
+                note_types: vec![NoteType::Note],
                 limit: 10,
                 ..Default::default()
             })
@@ -3738,13 +3717,24 @@ mod tests {
         // recording 视图只含 rec.md。
         let recs = i
             .search(&Query {
-                note_type: Some(NoteType::Recording),
+                note_types: vec![NoteType::Recording],
                 limit: 10,
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].path, "rec.md");
+        // 「录音」清单一次要两种：自己录的与导入的。
+        i.index_note("import.md", "---\nluna:\n  type: transcript\n---\n导入", 0)
+            .unwrap();
+        let both = i
+            .search(&Query {
+                note_types: vec![NoteType::Recording, NoteType::Transcript],
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(both.len(), 2);
     }
 
     /// `notes.stage` 派生列（ADR-086 / TDD-06 §3）：写入口径 = `NoteStage::resolve` 的
@@ -4079,6 +4069,127 @@ mod tests {
         assert_eq!(i.search(&Query::text("正文")).unwrap().len(), 1);
     }
 
+    fn space(digest: &str) -> EmbeddingIndexIdentity {
+        EmbeddingIndexIdentity {
+            target_id: "bge-m3".to_owned(),
+            runtime_digest: digest.to_owned(),
+            dimension: 2,
+            profile_version: 1,
+            normalization: "l2".to_owned(),
+            chunk_policy_id: "p".to_owned(),
+        }
+    }
+
+    fn one_chunk() -> [EmbeddingRow; 1] {
+        [EmbeddingRow {
+            chunk_seq: 0,
+            line_start: 3,
+            vector: vec![0.5, -0.25],
+            src_hash: "body".to_owned(),
+            chunk_hash: "chunk".to_owned(),
+        }]
+    }
+
+    /// 向量不随其他表的版本号走：升版本清掉能从文件重算的表，两套向量与「正在用的是哪一套」原样留着。
+    #[test]
+    fn vectors_and_their_sets_survive_a_schema_bump() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let i = Index::open(&path).unwrap();
+            i.index_note("a.md", "正文", 0).unwrap();
+            i.put_embeddings("a.md", &space("sha256:one"), &one_chunk())
+                .unwrap();
+            i.put_embeddings("a.md", &space("sha256:two"), &one_chunk())
+                .unwrap();
+            i.promote_embeddings(&space("sha256:one")).unwrap();
+            i.conn
+                .pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+        let i = Index::open(&path).unwrap();
+        let sets = i.embedding_sets().unwrap();
+        assert_eq!(
+            sets.iter().map(|set| set.is_current).collect::<Vec<_>>(),
+            [true, false]
+        );
+        for set in &sets {
+            let rows = i.all_embeddings(&set.identity).unwrap();
+            assert_eq!(rows, [(one_chunk()[0].clone(), "a.md".to_owned())]);
+        }
+    }
+
+    /// 上一版的向量全在 `embeddings` 一张表里：升级时按空间归成套带过来，篇数最多的那套接着用，
+    /// 不让用户重算一次；更零碎的不留。
+    #[test]
+    fn vectors_from_the_previous_version_are_carried_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let i = Index::open(&path).unwrap();
+            i.conn
+                .execute_batch(
+                    "DROP TABLE embedding_sets; DROP TABLE embedding_vectors;
+                     CREATE TABLE embeddings (
+                         note_path TEXT NOT NULL, chunk_seq INTEGER NOT NULL,
+                         line_start INTEGER NOT NULL, vec BLOB NOT NULL, src_hash TEXT NOT NULL,
+                         chunk_hash TEXT NOT NULL, target_id TEXT NOT NULL,
+                         runtime_digest TEXT NOT NULL, dimension INTEGER NOT NULL,
+                         profile_version INTEGER NOT NULL, normalization TEXT NOT NULL,
+                         chunk_policy_id TEXT NOT NULL, PRIMARY KEY (note_path, chunk_seq)
+                     );
+                     PRAGMA user_version = 22;",
+                )
+                .unwrap();
+            let mut old = i
+                .conn
+                .prepare(
+                    "INSERT INTO embeddings VALUES
+                         (?1, 0, 3, ?2, 'body', 'chunk', 'bge-m3', ?3, 2, 1, 'l2', 'p')",
+                )
+                .unwrap();
+            for (note, digest) in [
+                ("a.md", "server:host:bge-m3"),
+                ("b.md", "sha256:one"),
+                ("c.md", "sha256:one"),
+                ("d.md", "sha256:one"),
+                ("e.md", "sha256:old"),
+                ("f.md", "sha256:old"),
+            ] {
+                old.execute(params![note, vec_to_blob(&[0.5, -0.25]), digest])
+                    .unwrap();
+            }
+        }
+        let i = Index::open(&path).unwrap();
+        let sets: Vec<_> = i
+            .embedding_sets()
+            .unwrap()
+            .into_iter()
+            .map(|set| (set.identity, set.is_current, set.is_chosen))
+            .collect();
+        assert_eq!(
+            sets,
+            [
+                (space("sha256:one"), true, false),
+                (space("sha256:old"), false, false)
+            ]
+        );
+        assert_eq!(i.embedding_counts(&space("sha256:one")).unwrap(), (3, 3));
+        assert_eq!(
+            i.all_embeddings(&space("sha256:old")).unwrap()[0],
+            (one_chunk()[0].clone(), "e.md".to_owned())
+        );
+        let left: i64 = i
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'embeddings'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
     #[test]
     fn remove_note_clears_all() {
         let i = idx();
@@ -4107,37 +4218,6 @@ mod tests {
         assert!(tags.iter().all(|t| !t.tag.is_empty()));
         // Should be ordered by count DESC, tag ASC
         assert!(tags.windows(2).all(|w| w[0].count >= w[1].count));
-    }
-
-    #[test]
-    fn knowledge_metrics_facts_use_leaf_and_resolved_link_identity() {
-        let i = idx();
-        i.index_note("Notes/a.md", "---\ntags: [Topic]\n---\nA", 0)
-            .unwrap();
-        i.index_note("Notes/b.md", "---\ntags: [topic]\n---\nB", 0)
-            .unwrap();
-        i.index_note(
-            "Topics/topic.md",
-            "---\nluna:\n  topic: true\n  topic_src: Topic\n---\n- [A](../Notes/a.md)",
-            0,
-        )
-        .unwrap();
-        i.index_note(
-            "Maps/map.md",
-            "---\ntags: [Topic]\nluna:\n  knowledge_map: true\n---\nmap",
-            0,
-        )
-        .unwrap();
-        i.index_note(
-            "Sources/raw.md",
-            "---\ntags: [Topic]\nluna:\n  type: transcript\n---\nraw",
-            0,
-        )
-        .unwrap();
-        let facts = i.knowledge_metrics_facts().unwrap();
-        assert_eq!(facts.leaf_paths, vec!["Notes/a.md", "Notes/b.md"]);
-        assert_eq!(facts.linked_leaf_paths, vec!["Notes/a.md"]);
-        assert_eq!(facts.topic_clusters, vec![("topic".into(), 2)]);
     }
 
     #[test]

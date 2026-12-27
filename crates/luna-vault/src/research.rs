@@ -246,12 +246,22 @@ pub fn parse_topics(raw: &str) -> Option<Vec<TopicIdea>> {
         .iter()
         .map(|topic| TopicIdea {
             title: clean_line(&topic.title),
-            angle: clean_line(&topic.angle),
+            angle: name_the_notes(&clean_line(&topic.angle)),
         })
         .filter(|topic| !topic.title.is_empty())
         .take(5)
         .collect();
     (!topics.is_empty()).then_some(topics)
+}
+
+/// 中文选题里，本机小模型常照抄材料的标记名（「结合 excerpts 中…」），提示词拦不住：换成「笔记」。
+fn name_the_notes(text: &str) -> String {
+    if luna_core::cue::is_cjk_dominant(text) {
+        text.replace(" excerpts ", "笔记")
+            .replace("excerpts", "笔记")
+    } else {
+        text.to_owned()
+    }
 }
 
 /// 模型起草的脚本：去掉包住整稿的代码围栏与围栏外的说明，至少要有一个 `## ` 段落标题才算（脚本按
@@ -480,6 +490,18 @@ mod tests {
             }]
         );
         assert_eq!(parse_topics(r#"{"topics": []}"#), None);
+        let angle = |text: &str| {
+            let raw = format!(r#"{{"topics": [{{"title": "改版", "angle": "{text}"}}]}}"#);
+            parse_topics(&raw).unwrap().remove(0).angle
+        };
+        assert_eq!(
+            angle("结合 excerpts 中周会定的三页"),
+            "结合笔记中周会定的三页"
+        );
+        assert_eq!(
+            angle("Builds on the excerpts about layout"),
+            "Builds on the excerpts about layout"
+        );
         let draft = clean_script_draft(
             "好的，这是初稿：\n```markdown\n## 开头\n大家好。\n\n## 结尾\n再见。\n```",
         )

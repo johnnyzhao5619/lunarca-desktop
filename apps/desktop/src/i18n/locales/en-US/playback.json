@@ -1,9 +1,7 @@
 {
   "title": "Playback",
-  "openFromEditorHint": "Open this one in synced playback: follow along as it plays, and click any line to jump to that moment.",
-  "queued": "Queued",
-  "queuedHint": "Added to the processing queue — waiting…",
-  "processFailed": "Processing failed",
+  "openFromEditorHint": "Listen while you read; click any line to jump there",
+  "queuedHint": "Queued…",
   "action": {
     "play": "Play",
     "pause": "Pause",
@@ -15,7 +13,6 @@
     "forward10Short": "+10s"
   },
   "speed": {
-    "label": "Playback speed",
     "option": "{{rate}}×",
     "cycle": "Speed {{rate}}×, click for the next step"
   },
@@ -28,29 +25,21 @@
     "label": "Display mode",
     "source": "Source",
     "translation": "Translation",
-    "both": "Both",
-    "needTranslation": "Run “Translate” first to generate a translation"
+    "both": "Both"
   },
   "translate": {
-    "label": "Translate",
-    "targetLabel": "Target language",
-    "smart": "Smart bidirectional",
-    "run": "Translate",
-    "rerun": "Re-translate",
-    "running": "Translating…",
-    "targetPrefix": "Translate to"
+    "smart": "Choose automatically",
+    "run": "Translate to",
+    "rerun": "Retranslate to"
   },
   "fullEdit": {
-    "title": "Full-transcript editing",
     "dirty": "{{count}} unsaved",
-    "clean": "No unsaved changes",
     "saving": "Saving…",
     "done": "Done",
     "discard": "Discard changes",
     "saved": "Transcript saved",
     "failed": "Save failed: {{error}}",
-    "empty": "Cue text cannot be empty (use the row Delete action to drop it)",
-    "hint": "Proofread the whole transcript line by line; double-click a single cue to edit after exiting"
+    "empty": "Cue text cannot be empty (use the row Delete action to drop it)"
   },
   "aria": {
     "position": "Current position",
@@ -69,13 +58,12 @@
     "save": "Save",
     "saving": "Saving…",
     "cancel": "Cancel",
-    "empty": "Cue text cannot be empty (use Delete to drop the whole cue)",
     "failed": "Save failed",
     "saved": "Cue saved",
     "modeToggle": "Proofread",
     "doubleClickHint": "Click to seek, double-click to edit",
     "delete": "Delete",
-    "deleteHint": "Delete this cue entirely (sponsor reads, filler, hallucinated silence)",
+    "deleteHint": "Delete this subtitle",
     "deleteTitle": "Delete this cue?",
     "deleteDesc": "This cue's text is removed from the transcript; the audio is untouched.",
     "deleteConfirm": "Confirm delete",
@@ -84,7 +72,12 @@
   },
   "diarize": {
     "run": "Identify speakers",
-    "running": "Identifying speakers…"
+    "again": "Identify again",
+    "fewer_speakers": "Too many: use fewer speakers",
+    "more_speakers": "Too few: use more speakers",
+    "downloadTitle": "Download the models for telling speakers apart?",
+    "downloadBody": "{{size}} in total. Identification continues when the download finishes.",
+    "download": "Download and identify"
   },
   "speaker": {
     "renameHint": "Click to rename this speaker",
@@ -108,8 +101,8 @@
     },
     "scopeHint": {
       "single": "Reassign only the current line",
-      "following": "Reassign this line and the following lines by the same speaker (one turn)",
-      "all": "Reassign every line of this speaker (i.e. merge two speakers)"
+      "following": "This line and the ones after it by the same speaker",
+      "all": "Every line by this speaker (merges the two speakers)"
     },
     "assigned": {
       "single": "Line reassigned",
@@ -117,7 +110,7 @@
       "all": "All lines of that speaker reassigned"
     },
     "split": "Split — now assign a speaker to the second line",
-    "splitTip": "Two speakers in one line? Switch to “Edit text”, put the cursor at the boundary and choose “Split at cursor”.",
+    "splitTip": "Two speakers in one line? Choose “Proofread”, put the cursor at the boundary, then “Split at cursor”.",
     "splitHint": "Split into two lines at the cursor and assign the second half to a new speaker (its translation must be redone)",
     "merge": "Merge into previous",
     "mergeHint": "Merge this line back into the previous one (inverse of split)",
@@ -127,16 +120,15 @@
   },
   "export": {
     "label": "Export",
-    "running": "Exporting…",
     "done": "Exported to {{path}}",
     "failed": "Export failed: {{error}}"
   },
   "status": {
     "loading": "Loading cues…",
     "error": "Error",
-    "noCues": "No transcript available",
-    "cueCount": "{{count}} cues",
-    "downloading": "Downloading the recording from the cloud {{pct}}%…"
+    "noCues": "No transcript yet",
+    "downloading": "Downloading the recording from the cloud {{pct}}%…",
+    "transcribe": "Transcribe"
   },
   "video": {
     "title": "Video playback",
@@ -169,14 +161,9 @@
   "quality": {
     "badge": "Check",
     "cpsBadge": "{{cps}} cps",
-    "cps": "Too fast to read — trim this line, or merge it with a neighbour so it stays longer",
+    "cps": "Too fast to read: shorten this line, or merge it with a neighbor",
     "too-long": "On screen too long — split it at a sentence boundary",
-    "summary": "{{flagged}} of {{total}} cues are unreadable or linger too long (line length and wrapping are handled on export)",
-    "show": "Show subtitle checks ({{count}})",
-    "hide": "Hide subtitle checks"
-  },
-  "meta": {
-    "speakers": "{{count}} speakers"
+    "show": "Subtitle checks ({{count}})"
   },
   "find": {
     "label": "Find in transcript",
@@ -194,15 +181,15 @@
     "followHint": "Scroll the editor to the line being played",
     "pictureShow": "Show video",
     "pictureHide": "Audio only",
-    "pictureHint": "Whether video follows you as a floating window, or only audio keeps playing"
+    "pictureHint": "Keep watching in a small window after you leave, or audio only"
   },
   "playHere": "Play here",
   "playHereHint": "Listen inside the note; click a timestamped line to jump",
   "openView": "Open playback",
   "knowledge": {
-    "previewOnly": "This recording only has the live text captured while recording, so it can't back a topic page yet. Transcribe it again to fix that.",
-    "askTitle": "Can future recordings and transcripts be used for your topics?",
-    "askBody": "If you allow it, finished recordings and transcripts that match a topic's scope are processed by {{where}} to prepare cited suggestions for topic pages; nothing is written until you confirm. This applies to this device and this vault only, and you can turn it off on a topic page.",
+    "previewOnly": "This recording only has live text, so it can't back a topic page yet. Transcribe it again.",
+    "askTitle": "Use recordings and transcripts for topic pages?",
+    "askBody": "If you allow it, {{where}} uses finished transcripts to prepare cited suggestions, and nothing is written until you confirm. This applies only to this vault on this computer; you can turn it off on a topic page.",
     "allow": "Allow",
     "notNow": "Not now",
     "where": {

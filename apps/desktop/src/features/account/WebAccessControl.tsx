@@ -5,6 +5,7 @@ import { useConfirm } from "../../components/ConfirmHost";
 import { commands, type CloudError } from "../../ipc/cloud-bindings";
 import { errorText } from "../../lib/cloud-error";
 import { WebSessions } from "./WebSessions";
+import { Loading } from "../../components/ui/Loading";
 
 /** 账户级网页访问开关（PRD-21-006）。 */
 export function WebAccessControl() {
@@ -73,7 +74,7 @@ export function WebAccessControl() {
           <button type="button" className="luna-btn luna-btn--secondary" onClick={() => void load()}>
             {t("web_access.retry")}
           </button>
-        ) : <span role="status">{t("web_access.loading")}</span>}
+        ) : <Loading />}
       </div>
       {error ? <p className="luna-field-error" role="alert">{errorText(error, t)}</p> : null}
       {enabled ? <WebSessions /> : null}

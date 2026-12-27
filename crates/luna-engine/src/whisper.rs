@@ -209,17 +209,9 @@ impl LocalAgreement2 {
         true
     }
 
-    /// 喂入一窗解码段，返回 `(new_committed, hypothesis_text, stability)`。
-    ///
-    /// `window_abs_start` = 本窗会话绝对采样起点：与上次不同即视为**新窗**，
-    /// 先定稿上一窗全部剩余段；相同则按前缀一致提交（同窗重解码）。
-    fn feed(
-        &mut self,
-        window_abs_start: u64,
-        curr_segs: Vec<Segment>,
-    ) -> (Vec<Segment>, String, f32) {
+    /// 进入一窗：窗换了就定稿上一窗的剩余段。
+    fn enter(&mut self, window_abs_start: u64) -> Vec<Segment> {
         let mut new_committed: Vec<Segment> = Vec::new();
-
         // 窗界：新窗到来 → 上一窗剩余段即定稿（该音频绝不重解码，结果不可能再被修订）。
         if self.last_window_abs != Some(window_abs_start) {
             if self.committed_count < self.prev_segs.len() {
@@ -230,6 +222,29 @@ impl LocalAgreement2 {
             self.committed_count = 0;
             self.last_window_abs = Some(window_abs_start);
         }
+        new_committed
+    }
+
+    /// 试听一窗（[`WindowInput::peek`]），返回同 [`Self::feed`]。
+    ///
+    /// 只给看、不记进 `prev_segs`：停顿时的半句若与前一个快照一致就会被定稿，说话人接着说，同一段
+    /// 长出来的后半句便再也提交不了。
+    fn peek(&mut self, window_abs_start: u64, segs: &[Segment]) -> (Vec<Segment>, String, f32) {
+        let new_committed = self.enter(window_abs_start);
+        let hypothesis = join_text(segs.get(self.committed_count..).unwrap_or_default());
+        (new_committed, hypothesis, 0.5)
+    }
+
+    /// 喂入一窗解码段，返回 `(new_committed, hypothesis_text, stability)`。
+    ///
+    /// `window_abs_start` = 本窗会话绝对采样起点：与上次不同即视为**新窗**，
+    /// 先定稿上一窗全部剩余段；相同则按前缀一致提交（同窗重解码）。
+    fn feed(
+        &mut self,
+        window_abs_start: u64,
+        curr_segs: Vec<Segment>,
+    ) -> (Vec<Segment>, String, f32) {
+        let mut new_committed = self.enter(window_abs_start);
 
         // 同窗前缀一致提交（新窗时 prev 已清空 → agree=0，curr 全部为 hypothesis）。
         let agree = segs_agree_prefix_count(&self.prev_segs, &curr_segs);
@@ -245,11 +260,7 @@ impl LocalAgreement2 {
         self.committed_count = self.committed_count.max(agree).min(curr_segs.len());
 
         // hypothesis = curr 中已提交前缀之后的文本（暂定、可改写；不复读已提交内容）。
-        let hypothesis = curr_segs[self.committed_count..]
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hypothesis = join_text(&curr_segs[self.committed_count..]);
 
         self.prev_segs = curr_segs;
 
@@ -265,6 +276,11 @@ impl LocalAgreement2 {
             Vec::new()
         }
     }
+}
+
+fn join_text(segs: &[Segment]) -> String {
+    let texts: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
+    texts.join(" ")
 }
 
 /// 进程级幻觉过滤器（不可变内置词表；流式/批量共用，避免每窗重复解析词表）。
@@ -497,7 +513,11 @@ fn run_streaming_transcribe(
             let _ = tx.try_send(infer_ms);
         }
 
-        let (committed_delta, hypothesis, stability) = la2.feed(window.abs_start, curr_segs);
+        let (committed_delta, hypothesis, stability) = if window.peek {
+            la2.peek(window.abs_start, &curr_segs)
+        } else {
+            la2.feed(window.abs_start, curr_segs)
+        };
         all_committed.extend_from_slice(&committed_delta);
 
         // 只在有新内容时发 Partial（避免无意义空事件；padding 静音窗不产幻觉则 committed/hypothesis 均空）
@@ -1185,6 +1205,7 @@ impl AIProvider for WhisperProvider {
     async fn execute(&self, job: Job, cancel: CancelToken) -> JobEventStream {
         let ctx = Arc::clone(&self.ctx);
         let cfg = self.cfg.clone();
+        let hold = crate::ModelHold::new(&cfg.model_path);
         let stream_registry = self.stream_registry.clone();
 
         Box::pin(async_stream::stream! {
@@ -1228,6 +1249,7 @@ impl AIProvider for WhisperProvider {
                 let spawn_result = std::thread::Builder::new()
                     .name("luna-whisper-stream".into())
                     .spawn(move || {
+                        let _hold = hold;
                         run_streaming_transcribe(
                             job_id,
                             provider_id,
@@ -1288,6 +1310,7 @@ impl AIProvider for WhisperProvider {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let builder = std::thread::Builder::new().name("luna-whisper-asr".into());
                 let spawn = builder.spawn(move || {
+                    let _hold = hold;
                     let ev = run_blocking_transcribe(ctx, cfg, job, samples, cancel);
                     let _ = tx.send(ev);
                 });
@@ -1605,6 +1628,32 @@ mod tests {
         }
     }
 
+    /// 停顿时试听到的半句与前一个快照一致，也不能定稿：说话人接着说，后半句会长在同一段里。
+    #[test]
+    fn la2_peek_never_settles_a_half_sentence() {
+        let mut la2 = LocalAgreement2::new();
+        la2.feed(0, vec![seg(0, 1000, "how much is it")]);
+        let (committed, hypothesis, _) = la2.peek(0, &[seg(0, 1000, "how much is it")]);
+        assert!(committed.is_empty());
+        assert_eq!(hypothesis, "how much is it");
+        let whole = "how much is it with ten units";
+        let (_, hypothesis, _) = la2.feed(0, vec![seg(0, 2500, whole)]);
+        assert_eq!(hypothesis, whole);
+        assert_eq!(la2.flush()[0].text, whole);
+    }
+
+    /// 换了窗的试听照样先定稿上一窗，上一句不会被它盖掉。
+    #[test]
+    fn la2_peek_into_a_new_window_settles_the_last_one() {
+        let mut la2 = LocalAgreement2::new();
+        la2.feed(0, vec![seg(0, 1000, "first")]);
+        let (committed, hypothesis, _) = la2.peek(32_000, &[seg(2000, 3000, "second")]);
+        assert_eq!(committed[0].text, "first");
+        assert_eq!(hypothesis, "second");
+        let (committed, _, _) = la2.feed(32_000, vec![seg(2000, 3000, "second")]);
+        assert!(committed.is_empty(), "上一句只定稿一次，试听不算一次一致");
+    }
+
     #[test]
     fn la2_flush_commits_remaining_tail() {
         let mut la2 = LocalAgreement2::new();
@@ -1893,6 +1942,7 @@ mod tests {
                 samples: vec![0.0; 160],
                 abs_start: 0,
                 speech_len: 160,
+                peek: false,
             }))
             .unwrap();
         win_tx
@@ -1900,6 +1950,7 @@ mod tests {
                 samples: vec![0.0; 160],
                 abs_start: 2560,
                 speech_len: 160,
+                peek: false,
             }))
             .unwrap();
         win_tx.send(None).unwrap(); // 关闭流
@@ -1968,6 +2019,7 @@ mod tests {
                     samples: vec![0.0; 160],
                     abs_start: 0,
                     speech_len: 160,
+                    peek: false,
                 }))
                 .unwrap();
         }
@@ -2025,6 +2077,7 @@ mod tests {
                 samples: vec![0.0; 160],
                 abs_start: 0,
                 speech_len: 160,
+                peek: false,
             }))
             .unwrap();
         win_tx.send(None).unwrap();
@@ -2086,6 +2139,7 @@ mod tests {
                 samples: vec![0.0; 160],
                 abs_start: 0,
                 speech_len: 160,
+                peek: false,
             }))
             .unwrap();
 
@@ -2130,6 +2184,7 @@ mod tests {
                 samples: vec![0.0; 16_000],
                 abs_start: 0,
                 speech_len: 16_000,
+                peek: false,
             }))
             .unwrap();
         win_tx.send(None).unwrap();
@@ -2171,6 +2226,7 @@ mod tests {
                     samples: vec![0.0; len],
                     abs_start: 0,
                     speech_len: len,
+                    peek: false,
                 }))
                 .unwrap();
         }
@@ -2179,6 +2235,7 @@ mod tests {
                 samples: vec![0.0; 640],
                 abs_start: 48_000,
                 speech_len: 640,
+                peek: false,
             }))
             .unwrap();
         win_tx.send(None).unwrap();
@@ -2238,6 +2295,7 @@ mod tests {
                 samples: vec![0.0; 160],
                 abs_start: 0,
                 speech_len: 160,
+                peek: false,
             }))
             .unwrap();
         win_tx.send(None).unwrap();
@@ -2477,6 +2535,36 @@ mod tests {
         );
     }
 
+    /// 任务从交出去到收尾，权重都算在用（删除模型据此拒绝，PRD-10-013）。
+    #[test]
+    #[ignore = "需真实模型（真机）"]
+    fn a_job_keeps_its_weight_in_use_until_it_ends() {
+        use futures::StreamExt as _;
+        let model = std::env::var("LUNA_WHISPER_MODEL").expect("set LUNA_WHISPER_MODEL");
+        let weight = std::path::PathBuf::from(&model);
+        let provider = WhisperProvider::load(WhisperConfig::new(model)).unwrap();
+        assert!(!crate::model_in_use(&weight), "只加载、没任务，不算在用");
+        let job = pcm_job(PcmBuffer {
+            sample_rate: 16_000,
+            channels: 1,
+            samples: vec![0.0; WHISPER_SAMPLE_RATE as usize],
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let stream = provider.execute(job, CancelToken::new()).await;
+            assert!(crate::model_in_use(&weight));
+            let _: Vec<_> = stream.collect().await;
+        });
+        // 推理线程先报终态、再退出：给它一点时间放手。
+        for _ in 0..100 {
+            if !crate::model_in_use(&weight) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("任务结束后权重仍算在用");
+    }
+
     /// 流式路径真模型端到端：两窗 → committed 单调 + Finished（真机）。
     #[test]
     #[ignore = "需真实模型（真机）"]
@@ -2504,6 +2592,7 @@ mod tests {
                 speech_len: w1.len(),
                 samples: w1,
                 abs_start: 0,
+                peek: false,
             }))
             .unwrap();
         reg.window_tx
@@ -2511,6 +2600,7 @@ mod tests {
                 speech_len: w2.len(),
                 samples: w2,
                 abs_start: 48_000,
+                peek: false,
             }))
             .unwrap();
         reg.window_tx.send(None).unwrap();

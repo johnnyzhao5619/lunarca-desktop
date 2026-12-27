@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, events } from "../../ipc/bindings";
-import { useSettings } from "../settings/use-settings";
+import { useAppEnabled } from "../../hooks/use-apps";
 import { vaultErrorText } from "../../lib/vault-error";
 
 /**
  * 译境会话开关的**单一取数口径**：运行态来自 Rust 的 `DesktopLensSession`，经
- * `desktop-lens://changed` 广播回流，故仪表盘卡片、顶栏常驻入口与全局快捷键三处永远一致
+ * `desktop-lens://changed` 广播回流，故「新建」菜单里的那一项与全局快捷键永远一致
  * ——任一入口开关，另两处立刻同步，不各自维护一份 boolean（同 `useNotificationUnread` 先例）。
  */
 export function useDesktopLens() {
-  const { specs } = useSettings();
+  const enabled = useAppEnabled("screen_translate");
   const [active, setActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,6 +38,5 @@ export function useDesktopLens() {
     setActive(result.data);
   }, []);
 
-  const enabled = specs.find((spec) => spec.key === "labs.translate_space_enabled")?.current_value;
-  return { active, enabled: enabled?.kind === "bool" && enabled.value, error, toggle };
+  return { active, enabled, error, toggle };
 }

@@ -11,12 +11,12 @@ use super::*;
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct DefaultVaultPathDto {
     pub path: String,
-    /// 「文档」在 OneDrive 里，所以建议放到了用户目录下（首启与新建库据此说明原因）。
-    pub avoided_onedrive: bool,
+    /// 「文档」由这个盘同步，所以建议放到了用户目录下（首启与新建库据此说明原因）。
+    pub avoided_drive: Option<String>,
 }
 
-/// 默认建议的 Vault 位置：文档目录下 `LunaVault`；文档目录在 OneDrive 里时改到用户目录下
-/// `Lunarca`；文档目录不可得时退家目录（判定见 [`crate::vault_location`]）。仅是建议值，不创建目录。
+/// 默认建议的 Vault 位置：文档目录下 `LunaVault`；文档目录由别的同步盘同步时改到用户目录
+/// 下 `Lunarca`；文档目录不可得时退家目录（判定见 [`crate::vault_location`]）。仅是建议值，不创建目录。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn default_vault_path(app: tauri::AppHandle) -> Result<DefaultVaultPathDto, String> {
@@ -25,7 +25,7 @@ pub(crate) fn default_vault_path(app: tauri::AppHandle) -> Result<DefaultVaultPa
     let location = crate::vault_location::default_vault_location(
         documents.as_deref(),
         home.as_deref().ok(),
-        &crate::vault_location::onedrive_roots(),
+        crate::vault_location::sync_drive_of,
     );
     // 两个目录都取不到时才没有默认位置，此时如实报用户目录的错。
     let location = location.ok_or_else(|| {
@@ -36,21 +36,19 @@ pub(crate) fn default_vault_path(app: tauri::AppHandle) -> Result<DefaultVaultPa
     })?;
     Ok(DefaultVaultPathDto {
         path: location.path.to_string_lossy().into_owned(),
-        avoided_onedrive: location.avoided_onedrive,
+        avoided_drive: location.avoided_drive,
     })
 }
 
-/// 这个位置在 OneDrive 的同步文件夹里：用户自己选的库位置据此提示「可能与 OneDrive 双重同步
-/// 冲突」，不拦。
+/// 这个文件夹由哪个别的同步盘同步（盘名）；`None` = 不在任何一个里。选库位置时据此提示、不拦；
+/// 开启 Lunarca 同步与下载云端库据此先出风险说明（ADR-148 ⑨）。
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn vault_path_in_onedrive(path: String) -> bool {
+pub(crate) fn sync_drive_of(path: String) -> Option<String> {
     let path = path.trim();
-    !path.is_empty()
-        && crate::vault_location::inside_onedrive(
-            Path::new(path),
-            &crate::vault_location::onedrive_roots(),
-        )
+    (!path.is_empty())
+        .then(|| crate::vault_location::sync_drive_of(Path::new(path)))
+        .flatten()
 }
 
 /// 当前 Vault 状态（前端据此决定显示工作区还是“去选择 Vault”入口）。
@@ -278,7 +276,6 @@ fn handover_and_bind(
     }
     match bind_vault(app, state, root, create) {
         Ok(()) => {
-            schedule_local_knowledge_metrics_reconcile(app);
             // 有没有一个能写的库，是三个写作入口能不能用的前提（TDD-07 §2.2）——装载
             // 成功即刷新快照，否则「添加内容」会一直灰着直到用户手动重开一次。
             super::create_actions::publish_create_action_states(app);
@@ -1019,7 +1016,31 @@ pub(crate) fn bind_vault(
     // 后台增量扫描 + 上报进度（不阻塞 UI 线程）。启动装载那条路在 `lib.rs` setup 里挂同一个
     // 入口（`start_index_scan`），守护见 `both_paths_that_open_a_vault_start_the_index_scan`。
     spawn_background_scan(app.clone(), false);
+    announce_deletion_is_undoable(app);
     Ok(())
+}
+
+/// 当前库以前选过「删除即永久删除」：说一次——现在删掉的先留在回收站（PRD-06-009）。
+///
+/// 两条开库路径都要挂：换库在 [`bind_vault`]，启动装载在 `startup_mark`（工作区就绪）。
+pub(crate) fn announce_deletion_is_undoable(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(root) = state.vault_root() else {
+        return;
+    };
+    if !luna_config::take_permanent_delete(&vault_settings_path(&root)) {
+        return;
+    }
+    let days = state
+        .settings_snapshot()
+        .get_str("vault.trash_retention_days")
+        .unwrap_or_default();
+    if let Some(center) = app.try_state::<crate::notifications::NotificationCenter>() {
+        center.publish(
+            crate::notifications::NotificationEvent::deletion_is_undoable(&days),
+            app,
+        );
+    }
 }
 
 /// 开库后登记进库清单并认领身份（PRD-06-049、ADR-140 ②）。
@@ -1114,15 +1135,43 @@ pub(crate) fn start_index_scan(app: &tauri::AppHandle) {
 /// 批与批之间查取消、查是否切了库（代际号变了）、查有没有新一轮扫描接手。`force` = 「重建
 /// 索引」：全部重读，但同样不先清空。终态帧之后才排依赖完整索引的维护（知识地图比对）。
 fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
+    // 向量的落点跟随库的索引身份（ADR-187 ⑦）：启动装载与切库都经过这里，换了库就重判一次。
+    super::embed::refresh_embed_provider_for_vault(&app);
+    let state = app.state::<AppState>();
+    state
+        .scan
+        .cancel
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // 遍历磁盘之前就标上：日常核对看见它就不会插进来。
+    state.scan.set(IndexStatusDto {
+        scanning: true,
+        indexed: 0,
+        total: 0,
+    });
+    run_scan(app, force, false);
+}
+
+/// 日常核对（TDD-06 §3.9.3）：同一条增量扫描，静默执行。没开库、已有一轮在跑、或用户取消过这次
+/// 开库的扫描（那是「下次打开再比对」的意思）时不做，返回 false。
+pub(crate) fn sweep_vault(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let open = state.vault.lock().is_ok_and(|vault| vault.is_some());
+    let cancelled = state.scan.cancel.load(std::sync::atomic::Ordering::SeqCst);
+    if !open || cancelled || state.scan.snapshot().scanning {
+        return false;
+    }
+    run_scan(app.clone(), false, true);
+    true
+}
+
+/// `silent` = 日常核对：不报「正在扫描」，有篇目变化才发终态让文件树刷新。
+fn run_scan(app: tauri::AppHandle, force: bool, silent: bool) {
     use std::sync::atomic::Ordering;
     let state = app.state::<AppState>();
     let control = state.scan.clone();
     let vault = state.vault_arc();
     let generation = state.vault_generation.clone();
     let seq = control.seq.fetch_add(1, Ordering::SeqCst) + 1;
-    control.cancel.store(false, Ordering::SeqCst);
-    // 向量的落点跟随库的索引身份（ADR-187 ⑦）：启动装载与切库都经过这里，换了库就重判一次。
-    super::embed::refresh_embed_provider_for_vault(&app);
     std::thread::spawn(move || {
         let gen0 = generation.load(Ordering::SeqCst);
         let stopped = || {
@@ -1134,6 +1183,14 @@ fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
             // 被新一轮接替的旧轮静默退出：新一轮已经在报自己的进度，旧轮的终态帧会把
             // 「扫描中」覆写成「已结束」，搜索与状态栏就会在扫描进行中撤掉「结果可能不全」。
             if control.seq.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            if force {
+                // 中途取消的只是「重建」，日常核对照旧。
+                control.cancel.store(false, Ordering::SeqCst);
+            }
+            // 核对没发现变化就不出声；除非顶掉了一轮刚标上「扫描中」的，要替它收尾。
+            if silent && indexed == 0 && !control.snapshot().scanning {
                 return;
             }
             control.set(IndexStatusDto {
@@ -1194,14 +1251,16 @@ fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
         } else {
             indexed
         };
-        control.set(IndexStatusDto {
-            scanning: true,
-            indexed: 0,
-            total,
-        });
+        if !silent {
+            control.set(IndexStatusDto {
+                scanning: true,
+                indexed: 0,
+                total,
+            });
+        }
         let mut done: u32 = 0;
         let emit = |done: u32, current: Option<&str>| {
-            if control.seq.load(Ordering::SeqCst) != seq {
+            if silent || control.seq.load(Ordering::SeqCst) != seq {
                 return;
             }
             control.set(IndexStatusDto {
@@ -1253,11 +1312,8 @@ fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
         }
         // ④ 删掉磁盘上已经没有的。
         if !plan.to_remove.is_empty() && !stopped() {
-            let removals: Vec<luna_vault::scan::Item> = plan
-                .to_remove
-                .iter()
-                .map(|path| luna_vault::scan::Item::Remove { path: path.clone() })
-                .collect();
+            let renamed = luna_vault::pair_external_renames(&vanished, &appeared);
+            let removals = luna_vault::scan::removals(&plan.to_remove, &renamed);
             let applied = vault.lock().ok().and_then(|guard| {
                 let vault = guard.as_ref()?;
                 (vault.root() == root).then(|| vault.apply_scan_batch(&removals).is_ok())
@@ -1266,19 +1322,27 @@ fn spawn_background_scan(app: tauri::AppHandle, force: bool) {
                 finish(done, total, true);
                 return;
             }
+            let state = app.state::<AppState>();
+            embed::invalidate_matrix(&state);
+            let moved: Vec<MovedPathDto> = renamed
+                .into_iter()
+                .map(|(from, to)| MovedPathDto { from, to })
+                .collect();
+            graph::follow_untagged(&state, &moved);
             done = total;
         }
         finish(done, total, false);
+        if stopped() {
+            return; // 期间换了库或有新一轮接手：余下的归那一轮。
+        }
         report_scan_renames(&app, &vanished, &appeared, done as usize);
         // 全量索引终态重新比对既有 AI 地图的期望正文：覆盖外部编辑、崩溃发生在去抖入队
         // 之前，以及启动直开（不经 bind_vault）三条路径。缺地图仍绝不创建。
         knowledge::schedule_knowledge_map_refresh(&app);
-        // 知识体检的周期提醒（PRD-16-032）：**默认关**，开着时也只在打开库这个自然时机看一眼
-        // 距上次体检多久，且**只发通知、绝不代跑**。挂在扫描做完之后（V1b）：此前在扫描开始前
-        // 就看，数的是上一次（或半截）的索引。启动与切库两条开库路径都经过这里。
-        checkup::maybe_remind(&app);
-        // 向量自动补建（B1）：同样等索引就绪，且两条开库路径都经过这里。
+        // 向量自动补建（B1）：同样等索引就绪，两条开库路径与日常核对都经过这里。
         embed::spawn_auto_backfill(&app);
+        // 没打成标签的、上次没等到安静期结束就退出的，接着打。
+        graph::resume_untagged(&app);
     });
 }
 
@@ -1341,31 +1405,72 @@ mod tests {
         );
     }
 
-    /// 读索引的后续动作等这一轮扫描做完（V1b）：体检提醒挂在扫描终态之后（不在开库那一刻、
-    /// 不在扫描开始之前），持续整理的两个执行体动手前先等就绪。任一处被挪回去即红。
+    /// 读索引的后续动作等这一轮扫描做完（V1b）：向量补建挂在扫描终态之后（不在
+    /// 扫描开始之前），持续整理的两个执行体动手前先等就绪。任一处被挪回去即红。
     #[test]
     fn index_readers_wait_for_the_scan_to_finish() {
         let source = crate::ipc::source_without_tests(include_str!("vaults.rs"));
         let scan = source
-            .split("fn spawn_background_scan")
+            .split("fn run_scan(")
             .nth(1)
-            .expect("找得到 spawn_background_scan");
+            .expect("找得到 run_scan");
         let terminal = scan.find("finish(done, total, false);").expect("终态帧");
-        let remind = scan
-            .find("checkup::maybe_remind(&app)")
-            .expect("体检提醒挂在扫描里");
-        assert!(terminal < remind, "体检提醒跑到扫描做完之前去了");
-        let embed_placement = scan
+        let opening = source
+            .split("fn spawn_background_scan(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("找得到 spawn_background_scan");
+        let embed_placement = opening
             .find("embed::refresh_embed_provider_for_vault(&app)")
             .expect("嵌入落点按当前库重判挂在扫描入口（两条开库路径都经过）");
         assert!(
-            embed_placement < terminal,
+            embed_placement < opening.find("run_scan(").expect("起扫描"),
             "嵌入落点要在扫描与补建之前按库重判"
+        );
+        assert!(
+            opening.find("scanning: true").expect("先标扫描中")
+                < opening.find("run_scan(").expect("起扫描"),
+            "遍历磁盘之前就要标上：否则日常核对会插进来顶掉开库扫描，「扫描中」从此不撤"
+        );
+        assert!(
+            scan.find("scan::removals(").expect("删掉不在的")
+                < scan
+                    .find("embed::invalidate_matrix(")
+                    .expect("删了篇目，内存里的向量也要作废"),
         );
         let backfill = scan
             .find("embed::spawn_auto_backfill(&app)")
             .expect("向量自动补建挂在扫描里（两条开库路径都经过）");
         assert!(terminal < backfill, "向量补建跑到扫描做完之前去了");
+        assert!(
+            terminal
+                < scan
+                    .find("graph::resume_untagged(&app)")
+                    .expect("没打成的标签接着打"),
+            "补打要等索引就绪"
+        );
+        let tail = &scan[terminal..backfill];
+        assert!(
+            tail.contains("if stopped() {"),
+            "扫描期间换了库的，补建与补打归新库自己那一轮"
+        );
+        assert!(
+            scan[..terminal].contains("graph::follow_untagged("),
+            "在应用外面改了名的，欠着的标签也要跟过去"
+        );
+        let moves = crate::ipc::source_without_tests(include_str!("vault_files.rs"));
+        let follow = moves
+            .split("fn follow_moved_dirs(")
+            .nth(1)
+            .expect("找得到改名收尾");
+        assert!(
+            follow
+                .find("graph::follow_untagged(")
+                .expect("应用里改名同理")
+                < follow
+                    .find("if changed.is_empty()")
+                    .expect("没牵动归档位置就返回"),
+        );
         let cloud = crate::ipc::source_without_tests(include_str!("../cloud.rs"));
         let embed_refresh = cloud
             .find("refresh_embed_provider(state")
@@ -1376,17 +1481,6 @@ mod tests {
         assert!(
             embed_refresh < cloud_backfill,
             "补建检查跑到嵌入装配之前去了"
-        );
-        let startup = crate::ipc::source_without_tests(include_str!("../lib.rs"));
-        assert!(
-            !startup.contains("maybe_remind"),
-            "启动又在扫描前提醒体检了"
-        );
-        let bind = source.split("fn bind_vault").nth(1).expect("bind_vault");
-        let bind_body = bind.split("\n}\n").next().unwrap_or(bind);
-        assert!(
-            !bind_body.contains("maybe_remind"),
-            "切库又在扫描前提醒体检了"
         );
         let ingest = crate::ipc::source_without_tests(include_str!("ingest.rs"));
         for executor in [

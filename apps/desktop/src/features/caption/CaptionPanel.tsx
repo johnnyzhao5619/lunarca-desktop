@@ -12,6 +12,7 @@ import { useMemo, useState } from "react";
 import { IconButton } from "../../components/ui/IconButton";
 import { HudSurface } from "../../components/ui/HudSurface";
 import { HudHeader } from "../../components/ui/HudHeader";
+import { PermissionRecovery } from "../../components/ui/PermissionRecovery";
 import { cssVariables } from "../../lib/css-variables";
 import { useTranslation } from "react-i18next";
 import { useRecording, isRecordingSessionOpen } from "../recording/use-recording";
@@ -28,12 +29,12 @@ import {
 import { HudReceipt, type HudReceiptValue } from "../../components/ui/HudReceipt";
 import { CaptionAppearancePanel, type CaptionLayout } from "./CaptionAppearancePanel";
 import { useCaptionWindowHidden } from "./use-caption-window-hidden";
-import { pickRecordingBanner } from "../recording/recording-banner";
+import { RecordingBannerBar } from "../recording/RecordingBannerBar";
 import { useCaptionAppearance } from "../recording/use-caption-appearance";
 import { useTranslationMirror } from "../recording/use-translation-mirror";
 import { focusSubtitleView, focusTranslatedView } from "../recording/live-subtitle";
 import { goTo } from "../../lib/navigate";
-import { vaultErrorText } from "../../lib/vault-error";
+import { vaultErrorCode, vaultErrorText } from "../../lib/vault-error";
 
 interface CaptionLanguageControlsProps {
   translateEnabled: boolean;
@@ -118,7 +119,6 @@ function CaptionDisplaySwitch({
 export function CaptionPanel() {
   const { t } = useTranslation("caption");
   const { t: tCommon } = useTranslation("common");
-  const { t: tRecording } = useTranslation("recording");
   const {
     state,
     transcript,
@@ -133,6 +133,7 @@ export function CaptionPanel() {
     transcribeStopped,
     translateStopped,
     transcribeReconnecting,
+    askingMicrophone,
     actions,
   } = useRecording({ mode: "caption" });
 
@@ -161,6 +162,20 @@ export function CaptionPanel() {
   }
 
   const sessionOpen = isRecordingSessionOpen(state.status);
+  // 没开成或中途断了：麦克风权限给恢复卡，其余说原因；「开始」一直在，点它就是再试。
+  const failed = state.status === "error" || state.status === "mic_busy";
+  const needsMicrophone = state.message_key === "recording:error.microphone_permission";
+  const failureReceipt: HudReceiptValue | null = failed && !needsMicrophone
+    ? {
+        kind: "error",
+        message: state.status === "mic_busy"
+          ? t("voice-input:status.mic_busy")
+          : state.message_detail
+            ? vaultErrorText(state.message_detail)
+            : t(state.message_key ?? "status.error", { defaultValue: t("status.error") }),
+        code: state.message_detail ? vaultErrorCode(state.message_detail) : null,
+      }
+    : null;
 
   const mirror = useTranslationMirror(
     "caption",
@@ -220,22 +235,9 @@ export function CaptionPanel() {
         ? t("status.stopping")
         : state.status === "paused"
           ? t("status.paused")
-          : state.status === "error"
+          : failed
             ? t("status.error")
             : t("status.idle");
-
-  // 同一时刻至多一条非阻断横幅（与录音 HUD 同一判据 `pickRecordingBanner`）：此前字幕窗把
-  // 转写掉线 / 转译掉线 / 重连中各画一条，最多叠三条。
-  const { shown: banner, folded: foldedBanners } = pickRecordingBanner({
-    transcribeStopped,
-    transcribeReconnecting,
-    translateStopped,
-    translateEnabled,
-    degradedTier: null,
-    degradedReason: null,
-  });
-  const bannerText = (key: string, fallbackKey: string) =>
-    tRecording(key, { defaultValue: tRecording(fallbackKey) });
 
   // 唯一主动作：空闲 =「开始」（主色），会话中 =「停止」（中性强调，ADR-137 V3）。
   const lead = sessionOpen ? (
@@ -252,9 +254,10 @@ export function CaptionPanel() {
     <button
       type="button"
       className="luna-btn luna-btn--primary luna-caption__primary"
+      disabled={askingMicrophone}
       onClick={() => void actions.start()}
     >
-      <PlayIcon size={13} />
+      {askingMicrophone ? <span className="luna-spinner" aria-hidden="true" /> : <PlayIcon size={13} />}
       {t("action.start")}
     </button>
   );
@@ -287,22 +290,16 @@ export function CaptionPanel() {
         {statusLabel}
       </span>
 
-      {/* 非阻断横幅：字幕或译文停了 / 重连中——会话与音频不受影响。一次只出一条，其余进悬停说明。 */}
-      {banner && (
-        <aside
-          className="luna-rec-hud__banner"
-          role="status"
-          data-tier={banner.tier}
-          title={
-            foldedBanners.length > 0
-              ? foldedBanners.map((b) => bannerText(b.key, b.fallbackKey)).join("\n")
-              : undefined
-          }
-        >
-          <span className="luna-rec-hud__flat-marker" aria-hidden="true" />
-          <span>{bannerText(banner.key, banner.fallbackKey)}</span>
-        </aside>
-      )}
+      {/* 非阻断横幅：字幕或译文停了 / 重连中——会话与音频不受影响。一次只出一条，与录音窗共用。 */}
+      <RecordingBannerBar
+        transcribeStopped={transcribeStopped}
+        transcribeReconnecting={transcribeReconnecting}
+        translateStopped={translateStopped}
+        translateEnabled={translateEnabled}
+        onRetryTranslate={() => void actions.retryTranslate()}
+        degradedTier={null}
+        degradedReason={null}
+      />
 
       {/* 字幕主体（独立窗模式下原文窗仅显示原文，译文交由独立译文窗） */}
       <LiveSubtitleView
@@ -311,7 +308,7 @@ export function CaptionPanel() {
         showTranslation={showTranslationHere}
         translationFirst={translationFirst}
         variant="caption"
-        emptyLabel={sessionOpen ? t("panel.waiting") : t("panel.idle")}
+        emptyLabel={failed ? null : sessionOpen ? t("panel.waiting") : t("panel.idle")}
         sourceAriaLabel={t("aria.subtitle")}
         trackLabels={{ self: tCommon("track.self"), remote: tCommon("track.remote") }}
       />
@@ -390,7 +387,8 @@ export function CaptionPanel() {
         />
       ) : null}
 
-      <HudReceipt receipt={saveReceipt} onExpire={() => setSaveReceipt(null)} />
+      {failed && needsMicrophone ? <PermissionRecovery kind="microphone" /> : null}
+      <HudReceipt receipt={saveReceipt ?? failureReceipt} onExpire={() => setSaveReceipt(null)} />
     </HudSurface>
   );
 }

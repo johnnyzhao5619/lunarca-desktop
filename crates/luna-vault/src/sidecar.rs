@@ -13,7 +13,7 @@
 use crate::atomic::write_atomic;
 use crate::error::Result;
 use luna_core::Segment;
-use luna_sync_core::hashing::ContentHash;
+pub use luna_sync_core::luna_fields::sidecar_path_for;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -110,9 +110,6 @@ pub fn read_sidecar(path: &Path) -> SidecarLoad {
     }
 }
 
-/// 边车存储目录前缀（TDD-06 §2.1：`.luna/sidecars/`，durable·设备本地）。
-const SIDECARS_DIR: &str = ".luna/sidecars";
-
 /// 删除一个边车文件（不存在即空操作——目标状态已达成）。
 ///
 /// 维护「**边车文件与段落一一对应**」这条不变量的另一半：读取端只认文件在不在
@@ -127,20 +124,6 @@ pub fn remove_sidecar_file(path: &Path) -> crate::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
-}
-
-/// 从媒体相对路径派生边车存储路径（`.luna/sidecars/<hash8>.segments.json`）。
-///
-/// hash8 = `ContentHash::of(media_rel.as_bytes())` 前 8 字符，避免同 stem 不同目录碰撞。
-/// 读写都只认这一条 Lunarca 路径；不存在即按正常降级链返回 [`SidecarLoad::Missing`]。
-#[must_use]
-pub fn sidecar_path_for(media_rel: &str) -> String {
-    let hash8: String = ContentHash::of(media_rel.as_bytes())
-        .as_str()
-        .chars()
-        .take(8)
-        .collect();
-    format!("{SIDECARS_DIR}/{hash8}.segments.json")
 }
 
 /// 按媒体相对路径读取 Lunarca 边车。调用方须先用 frontmatter `media[].segments` 判断
@@ -272,7 +255,7 @@ mod tests {
             sidecar_path_for(url),
             sidecar_path_for("https://a.com/v?id=2")
         );
-        assert!(sidecar_path_for(url).starts_with(SIDECARS_DIR));
+        assert!(sidecar_path_for(url).starts_with(luna_sync_core::path::LUNA_SYNCED_DIR));
     }
 
     fn seg(start_ms: u64, end_ms: u64, text: &str) -> Segment {
@@ -393,7 +376,7 @@ mod tests {
         let root = dir.path();
         let media_rel = "Recordings/silent.wav";
 
-        std::fs::create_dir_all(root.join(SIDECARS_DIR)).unwrap();
+        std::fs::create_dir_all(root.join(luna_sync_core::path::LUNA_SYNCED_DIR)).unwrap();
 
         assert_eq!(
             read_sidecar_for_media(root, media_rel),

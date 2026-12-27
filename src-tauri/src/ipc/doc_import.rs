@@ -2,10 +2,13 @@
 //!
 //! 转换本身是 `luna_docimport` 的纯函数；这里管 IO、命名、去重、回滚与界面语言的提示。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use luna_core::cancel::TaskCancel;
-use luna_docimport::{DocFormat, DocWarning};
+use luna_core::{ImageRef, Job, JobEvent, JobKind, JobOrigin, ResultPayload};
+use luna_docimport::{DocFormat, DocImportError, DocWarning, PdfPages};
+use luna_jobqueue::JobSink as _;
 use luna_vault::{NoteType, OriginalFile};
 use tauri::Manager as _;
 
@@ -71,23 +74,67 @@ pub(crate) async fn pick_material_files(app: tauri::AppHandle) -> Result<Vec<Str
         .map_err(|_| coded_error(&app, "DIALOG_CANCELLED", "dialog-cancelled"))
 }
 
-/// 「添加内容 ▸ 导入资料」（ADR-164 ⑩）：选好的文件按格式分流——文档建在文档文件夹，音视频照旧
-/// 进转写文件夹。返回入队件数（文档 + 音视频）。
+/// 选好的一批文件各是什么、默认各放进哪里：导入之前给用户看的卡（PRD-06-065）。
+#[derive(Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub(crate) struct MaterialPlanDto {
+    /// 文档与音视频的绝对路径；认不出的两边都没有。
+    pub documents: Vec<String>,
+    pub media: Vec<String>,
+    /// 不指定落点时各自放进的文件夹（库相对路径）。
+    pub documents_dir: String,
+    pub media_dir: String,
+}
+
+fn plan_materials(state: &AppState, paths: Vec<String>) -> MaterialPlanDto {
+    let (documents, rest) = split_documents(paths);
+    let landing = state.landing_settings("main");
+    MaterialPlanDto {
+        documents: documents
+            .into_iter()
+            .filter(|path| path.is_file())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        media: rest
+            .into_iter()
+            .filter(|path| super::transcribe::is_media_file(Path::new(path)))
+            .collect(),
+        documents_dir: note_type_dir(&landing, NoteType::Document),
+        media_dir: note_type_dir(&landing, NoteType::Transcript),
+    }
+}
+
+/// 看一批文件会怎么导入；只看，不导入。
 ///
 /// # Errors
-/// 选了音视频而批量转写不可用时返回错误（文档已照常入队）。
+/// 后台线程异常时返回错误。
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn material_import_plan(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Result<MaterialPlanDto, String> {
+    super::transcribe::on_blocking_pool(app, move |_, state| Ok(plan_materials(state, paths))).await
+}
+
+/// 「添加内容 ▸ 导入资料」（ADR-164 ⑩）：选好的文件按格式分流——文档建在文档文件夹，音视频照旧
+/// 进转写文件夹；指定了 `into`（库里的文件夹，可以还没建）就都放进那里。返回入队件数（文档 + 音视频）。
+///
+/// # Errors
+/// `into` 的名字不能用；选了音视频而批量转写不可用时返回错误（文档已照常入队）。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn import_material_paths(
     app: tauri::AppHandle,
     paths: Vec<String>,
+    into: Option<String>,
     options: Vec<super::transcribe::MediaImportOptionDto>,
 ) -> Result<u32, String> {
     super::transcribe::on_blocking_pool(app, move |app, state| {
+        let into = super::folder_import::checked_destination(state, into)?;
         let (documents, media) = split_documents(paths);
-        let documents = enqueue_document_imports(app, state, documents, None, None);
+        let documents = enqueue_document_imports(app, state, documents, into.clone(), None);
         let media =
-            super::transcribe::enqueue_media_imports(app, state, media, None, None, &options)?;
+            super::transcribe::enqueue_media_imports(app, state, media, into, None, &options)?;
         Ok(documents + media)
     })
     .await
@@ -102,6 +149,7 @@ pub(crate) fn enqueue_document_imports(
     folder: Option<String>,
     link_from: Option<String>,
 ) -> u32 {
+    let folder = folder.or_else(|| state.current_space_dir(NoteType::Document));
     let mut count = 0;
     for path in documents.into_iter().filter(|p| p.is_file()) {
         let label = path
@@ -144,11 +192,14 @@ pub(crate) struct Written {
     pub(crate) files: Vec<PathBuf>,
 }
 
+/// 解析过的 PDF，和其中识别过的页 → 认出的文字。
+type ParsedPdf = (PdfPages, BTreeMap<usize, String>);
+
 /// 处理一件文档导入：返回新笔记（或同一文件夹里已导入过的那一篇）的库相对路径。
 pub(crate) async fn process_document_import(
     app: &tauri::AppHandle,
     path: PathBuf,
-    folder: Option<String>,
+    task_id: u64,
     progress: &(dyn Fn(ProcPhase, u32, u32) + Sync),
     cancel: &TaskCancel,
 ) -> Result<Option<String>, String> {
@@ -162,16 +213,57 @@ pub(crate) async fn process_document_import(
         return Err(coded_error(app, "DOC_TOO_LARGE", "doc-import-too-large"));
     }
     let read_path = path.clone();
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(read_path))
-        .await
-        .map_err(|e| format!("DOC_TASK_PANIC: {e}"))?
-        .map_err(|e| read_error(app, &e))?;
+    let (bytes, pdf) = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(read_path)?;
+        let pdf = (format == DocFormat::Pdf).then(|| PdfPages::read(&bytes));
+        Ok((bytes, pdf))
+    })
+    .await
+    .map_err(|e| format!("DOC_TASK_PANIC: {e}"))?
+    .map_err(|e| read_error(app, &e))?;
     cancel.bail_if_cancelled()?;
+    let pdf = pdf
+        .transpose()
+        .map_err(|e| convert_error(app, doc_error_code(&e)))?;
     let sha256 = luna_content_schema::sha256_hex(&bytes);
 
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
-    let folder = folder.unwrap_or_else(|| note_type_dir(&settings, NoteType::Document));
+    // 识别可能要几分钟，期间空间改了名也要跟上：用到文件夹时现取（ADR-195 ④）。
+    let folder = || {
+        state
+            .processing
+            .folder_of(task_id)
+            .unwrap_or_else(|| note_type_dir(&settings, NoteType::Document))
+    };
+
+    // 扫描页先认完再建笔记：认到一半取消或退出，库里不留半成品（ADR-164 ⑬）。
+    let mut recognized = BTreeMap::new();
+    let mut cache = None;
+    let scanned = match &pdf {
+        Some(pdf) if cfg!(target_os = "macos") => pdf.to_recognize(),
+        _ => Vec::new(),
+    };
+    if !scanned.is_empty() {
+        let dir = {
+            let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_owned())?;
+            let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+            if let Some(existing) = vault.find_document(&folder(), &sha256).map_err(vault_err)? {
+                state.processing.mark_already_imported(task_id);
+                return Ok(Some(existing));
+            }
+            vault.root().join(".luna/cache/ocr").join(&sha256)
+        };
+        recognized = recognize_pages(&dir, &scanned, progress, cancel, |page| {
+            recognize_page(app, &path, page, cancel)
+        })
+        .await?;
+        cache = Some(dir);
+        progress(ProcPhase::Converting, 0, 0);
+    }
+    let pdf = pdf.map(|pages| (pages, recognized));
+
+    let folder = folder();
     let stem = safe_media_stem(
         path.file_stem()
             .and_then(|s| s.to_str())
@@ -182,6 +274,7 @@ pub(crate) async fn process_document_import(
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_owned())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         if let Some(existing) = vault.find_document(&folder, &sha256).map_err(vault_err)? {
+            state.processing.mark_already_imported(task_id);
             return Ok(Some(existing));
         }
         create_unique_note(
@@ -204,12 +297,19 @@ pub(crate) async fn process_document_import(
         &path,
         format,
         bytes,
+        pdf,
         sha256,
         &settings,
         cancel.flag(),
         &mut written,
     )
     .await;
+    // 用过的识别结果不再留着；还能重试的失败除外，重试时接着用。
+    if let Some(dir) = cache {
+        if !matches!(&outcome, Err(code) if super::processing::failure_is_retryable(code)) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
     match outcome {
         Ok(()) => {
             emit_vault_changed(app, &note_rel, false);
@@ -224,6 +324,35 @@ pub(crate) async fn process_document_import(
     }
 }
 
+fn doc_error_code(error: &DocImportError) -> &'static str {
+    match error {
+        DocImportError::Empty => "DOC_EMPTY",
+        DocImportError::Encrypted => "DOC_ENCRYPTED",
+        DocImportError::NoTextLayer => "DOC_NO_TEXT_LAYER",
+        DocImportError::NothingRecognized => "DOC_NOTHING_RECOGNIZED",
+        DocImportError::TooLarge => "DOC_TOO_LARGE",
+        DocImportError::LegacyPowerPoint => "DOC_LEGACY_PPT",
+        DocImportError::Corrupt(_) | DocImportError::NeedsSystemHtml => "DOC_CORRUPT",
+    }
+}
+
+/// 转换失败的稳定码 → 带人话的错误；取消原样交回。
+fn convert_error(app: &tauri::AppHandle, code: &str) -> String {
+    let key = match code {
+        "DOC_EMPTY" => "doc-import-empty",
+        "DOC_NEEDS_MACOS" => "doc-import-needs-macos",
+        "DOC_CONVERT_TIMEOUT" => "doc-import-timeout",
+        "DOC_ENCRYPTED" => "doc-import-encrypted",
+        "DOC_NO_TEXT_LAYER" => "doc-import-no-text-layer",
+        "DOC_NOTHING_RECOGNIZED" => "doc-import-nothing-recognized",
+        "DOC_TOO_LARGE" => "doc-import-too-large",
+        "DOC_LEGACY_PPT" => "doc-import-legacy-ppt",
+        luna_core::CANCELLED_CODE => return code.to_owned(),
+        _ => "doc-import-corrupt",
+    };
+    coded_error(app, code, key)
+}
+
 /// 转换、落原文件与图片、写正文与 `luna.original`。
 #[allow(clippy::too_many_arguments)]
 async fn fill_document_note(
@@ -232,6 +361,7 @@ async fn fill_document_note(
     source: &Path,
     format: DocFormat,
     bytes: Vec<u8>,
+    pdf: Option<ParsedPdf>,
     sha256: String,
     settings: &luna_config::Settings,
     cancel: luna_core::CancelToken,
@@ -288,15 +418,11 @@ async fn fill_document_note(
             } else {
                 (format, std::borrow::Cow::Borrowed(bytes.as_slice()))
             };
-            let converted =
-                luna_docimport::convert(format, &input, &mut host).map_err(|e| match e {
-                    luna_docimport::DocImportError::Empty => "DOC_EMPTY",
-                    luna_docimport::DocImportError::Encrypted => "DOC_ENCRYPTED",
-                    luna_docimport::DocImportError::NoTextLayer => "DOC_NO_TEXT_LAYER",
-                    luna_docimport::DocImportError::TooLarge => "DOC_TOO_LARGE",
-                    luna_docimport::DocImportError::Corrupt(_)
-                    | luna_docimport::DocImportError::NeedsSystemHtml => "DOC_CORRUPT",
-                });
+            let converted = match pdf {
+                Some((pages, recognized)) => pages.convert(&recognized, &mut host),
+                None => luna_docimport::convert(format, &input, &mut host),
+            }
+            .map_err(|e| doc_error_code(&e));
             drop(input);
             let image_rels = host.image_rels;
             (converted, image_rels, bytes)
@@ -304,19 +430,7 @@ async fn fill_document_note(
         .await
         .map_err(|e| format!("DOC_TASK_PANIC: {e}"))?
     };
-    let converted = converted.map_err(|code| {
-        let key = match code {
-            "DOC_EMPTY" => "doc-import-empty",
-            "DOC_NEEDS_MACOS" => "doc-import-needs-macos",
-            "DOC_CONVERT_TIMEOUT" => "doc-import-timeout",
-            "DOC_ENCRYPTED" => "doc-import-encrypted",
-            "DOC_NO_TEXT_LAYER" => "doc-import-no-text-layer",
-            "DOC_TOO_LARGE" => "doc-import-too-large",
-            luna_core::CANCELLED_CODE => return code.to_owned(),
-            _ => "doc-import-corrupt",
-        };
-        coded_error(app, code, key)
-    })?;
+    let converted = converted.map_err(|code| convert_error(app, code))?;
 
     // 原文件与图片落附件目录。
     let mut files: Vec<(String, Vec<u8>)> = vec![(original_rel.clone(), original_bytes)];
@@ -429,7 +543,7 @@ pub(crate) fn system_html(
     Err("DOC_NEEDS_MACOS")
 }
 
-/// 转换时向这篇笔记要图片落点与页标（[`luna_docimport::ConvertHost`]）。
+/// 转换时向这篇笔记要图片落点，以及页标、张数这些按界面语言写的字（[`luna_docimport::ConvertHost`]）。
 struct NoteHost<'a> {
     root: &'a Path,
     asset_dir: &'a str,
@@ -464,6 +578,23 @@ impl luna_docimport::ConvertHost for NoteHost<'_> {
             .and_then(|i18n| i18n.translate_args("doc-import-page", &[("page", page.to_string())]))
             .unwrap_or_else(|| format!("第 {page} 页"));
         format!("[{label}]({}#page={page})", self.original_link)
+    }
+
+    fn slide_label(&mut self, slide: usize) -> String {
+        self.copy
+            .and_then(|i18n| {
+                i18n.translate_args("doc-import-slide", &[("slide", slide.to_string())])
+            })
+            .unwrap_or_else(|| format!("第 {slide} 张"))
+    }
+
+    fn notes_label(&mut self) -> String {
+        backend_text_with(self.copy, "doc-import-slide-notes", "备注")
+    }
+
+    fn reads_chinese(&self) -> bool {
+        self.copy
+            .is_some_and(|i18n| i18n.language().starts_with("zh"))
     }
 }
 
@@ -509,18 +640,37 @@ pub(crate) fn warning_text(
             "doc-import-mostly-images",
             "这份 PDF 文字很少，内容可能主要是图片（比如从浏览器打印的网页）；图片里的文字没有带进来。",
         ),
+        DocWarning::RecognizedText { pages } => {
+            return numbered_warning(
+                copy,
+                "doc-import-recognized",
+                pages,
+                "有几页的文字是从图上识别出来的，可能有错，请以原文件为准。",
+            );
+        }
         DocWarning::PagesWithoutText { pages } => {
-            let separator = backend_text_with(copy, "doc-import-page-separator", "、");
-            let pages = pages
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(&separator);
-            return copy
-                .and_then(|i18n| {
-                    i18n.translate_args("doc-import-pages-without-text", &[("pages", pages)])
-                })
-                .unwrap_or_else(|| "有几页没有可提取的文字（可能是图片）。".to_owned());
+            return numbered_warning(
+                copy,
+                "doc-import-pages-without-text",
+                pages,
+                "有几页没有取到文字（可能是空白页或图片）。",
+            );
+        }
+        DocWarning::HiddenSlides { slides } => {
+            return numbered_warning(
+                copy,
+                "doc-import-hidden-slides",
+                slides,
+                "隐藏的幻灯片也带进来了。",
+            );
+        }
+        DocWarning::SlideObjectsDropped { slides } => {
+            return numbered_warning(
+                copy,
+                "doc-import-slide-objects",
+                slides,
+                "图表、SmartArt、音视频、公式或嵌入的对象没有带进来。",
+            );
         }
         DocWarning::PagesUnreadable { from, total } => {
             let args = [("from", from.to_string()), ("total", total.to_string())];
@@ -556,6 +706,115 @@ pub(crate) fn warning_text(
     backend_text_with(copy, key, fallback)
 }
 
+/// 点名是哪几页 / 哪几张的提示（文案里的参数叫 `pages`）；连着三个以上写成「1–60」，
+/// 整本扫描件不至于列出一长串。
+fn numbered_warning(
+    copy: super::backend_copy::BackendCopy<'_>,
+    key: &str,
+    numbers: &[usize],
+    fallback: &str,
+) -> String {
+    let separator = backend_text_with(copy, "doc-import-page-separator", "、");
+    let pages = numbers
+        .chunk_by(|a, b| a + 1 == *b)
+        .flat_map(|run| match run {
+            [first, _, .., last] => vec![format!("{first}–{last}")],
+            _ => run.iter().map(ToString::to_string).collect(),
+        })
+        .collect::<Vec<_>>()
+        .join(&separator);
+    copy.and_then(|i18n| i18n.translate_args(key, &[("pages", pages)]))
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// 逐页识别扫描页，返回 页 → 认出的文字（没认出是空串）。认完一页就在 `cache` 里存一份，取消、
+/// 退出或出错之后重来时跳过已认的页（ADR-164 ⑬）。
+async fn recognize_pages<F>(
+    cache: &Path,
+    pages: &[usize],
+    progress: &(dyn Fn(ProcPhase, u32, u32) + Sync),
+    cancel: &TaskCancel,
+    recognize: impl Fn(usize) -> F,
+) -> Result<BTreeMap<usize, String>, String>
+where
+    F: std::future::Future<Output = Result<String, String>>,
+{
+    let mut recognized = BTreeMap::new();
+    for &page in pages {
+        cancel.bail_if_cancelled()?;
+        progress(
+            ProcPhase::Recognizing,
+            recognized.len() as u32,
+            pages.len() as u32,
+        );
+        let saved = cache.join(format!("{page}.txt"));
+        let text = match std::fs::read_to_string(&saved) {
+            Ok(text) => text,
+            Err(_) => {
+                let text = recognize(page).await?;
+                // 存不下来只是重来时要多认一遍，不值得让这次导入失败。
+                let _ = std::fs::create_dir_all(cache);
+                if let Err(e) = luna_vault::atomic::write_atomic(&saved, text.as_bytes()) {
+                    eprintln!("[doc-import] 识别进度没存下来：{e}");
+                }
+                text
+            }
+        };
+        recognized.insert(page, text);
+    }
+    Ok(recognized)
+}
+
+fn page_job(path: &Path, page: usize) -> Job {
+    let mut job = Job::new(
+        JobKind::Ocr {
+            image: ImageRef::PdfPage {
+                path: path.to_path_buf(),
+                page,
+            },
+        },
+        JobOrigin::Batch,
+    );
+    job.routing.local_only = true;
+    job
+}
+
+/// 认一页：走唯一的任务队列（ADR-001），用系统自带的识别。
+async fn recognize_page(
+    app: &tauri::AppHandle,
+    path: &Path,
+    page: usize,
+    cancel: &TaskCancel,
+) -> Result<String, String> {
+    let mut handle = app
+        .state::<AppState>()
+        .queue_handle()
+        .submit(page_job(path, page));
+    cancel.arm(handle.cancel_token());
+    loop {
+        match handle.recv().await {
+            Some(JobEvent::Finished(result)) => {
+                if let ResultPayload::Text(text) = result.payload {
+                    return Ok(text);
+                }
+                break;
+            }
+            Some(JobEvent::Cancelled) => return Err(luna_core::CANCELLED_CODE.to_owned()),
+            Some(JobEvent::Failed(e)) => {
+                eprintln!("[doc-import] 识别第 {page} 页失败：{e}");
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    Err(coded_error(
+        app,
+        "DOC_RECOGNIZE_FAILED",
+        "doc-import-recognize-failed",
+    ))
+}
+
 /// 失败即回滚：删掉占位笔记与已写下的附件，重试从干净状态开始（与媒体导入同一承诺）。
 pub(crate) fn rollback(app: &tauri::AppHandle, written: Written) {
     for file in written.files {
@@ -573,7 +832,7 @@ pub(crate) fn rollback(app: &tauri::AppHandle, written: Written) {
             .map(|vault| vault.delete(&note_rel, luna_vault::DeleteMode::Permanent))
     });
     match deleted {
-        Some(Ok(())) => emit_vault_changed(app, &note_rel, true),
+        Some(Ok(_)) => emit_vault_changed(app, &note_rel, true),
         Some(Err(e)) => eprintln!("[doc-import] 回滚删除笔记失败：{e}"),
         None => {}
     }
@@ -590,6 +849,8 @@ mod tests {
             "/a/访谈.m4a".into(),
             "/a/数据.CSV".into(),
             "/a/x.pdf".into(),
+            "/a/汇报.pptx".into(),
+            "/a/旧稿.ppt".into(),
             "/a/x.key".into(),
         ]);
         assert_eq!(
@@ -597,10 +858,185 @@ mod tests {
             vec![
                 PathBuf::from("/a/提纲.docx"),
                 PathBuf::from("/a/数据.CSV"),
-                PathBuf::from("/a/x.pdf")
+                PathBuf::from("/a/x.pdf"),
+                PathBuf::from("/a/汇报.pptx"),
+                PathBuf::from("/a/旧稿.ppt")
             ]
         );
         assert_eq!(rest, vec!["/a/访谈.m4a".to_owned(), "/a/x.key".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn the_plan_says_what_each_file_is_and_where_it_goes() {
+        let (dir, state) = super::super::spaces::tests::state_with_spaces();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "x").unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let (doc, media) = (file("提纲.docx"), file("电话.m4a"));
+        let paths = vec![
+            doc.clone(),
+            media.clone(),
+            file("稿.key"),
+            "/没有/这份.pdf".to_owned(),
+        ];
+        let plan = plan_materials(&state, paths.clone());
+        assert_eq!((plan.documents, plan.media), (vec![doc], vec![media]));
+        assert_eq!(
+            (plan.documents_dir.as_str(), plan.media_dir.as_str()),
+            ("Documents", "Transcripts")
+        );
+        state.switch_space(Some("工作".into())).unwrap();
+        let plan = plan_materials(&state, paths);
+        assert_eq!(
+            (plan.documents_dir.as_str(), plan.media_dir.as_str()),
+            ("工作/Documents", "工作/Transcripts")
+        );
+    }
+
+    /// 每张的标题、备注与顶部提示都跟界面语言走，并点名是第几张。
+    #[test]
+    fn slide_labels_and_warnings_follow_the_interface_language() {
+        use luna_docimport::ConvertHost as _;
+        let texts = |language: &str| {
+            let i18n = crate::i18n::BackendI18n::new(language);
+            let mut host = NoteHost {
+                root: Path::new("/"),
+                asset_dir: "",
+                note_rel: "a.md",
+                note_stem: "a",
+                original_link: "a.pptx",
+                copy: Some(&i18n),
+                image_rels: Vec::new(),
+            };
+            assert_eq!(host.reads_chinese(), language == "zh-CN");
+            [
+                host.slide_label(3),
+                host.notes_label(),
+                warning_text(Some(&i18n), &DocWarning::HiddenSlides { slides: vec![2] }),
+                warning_text(
+                    Some(&i18n),
+                    &DocWarning::SlideObjectsDropped { slides: vec![3, 7] },
+                ),
+            ]
+        };
+        assert_eq!(
+            texts("zh-CN"),
+            [
+                "第 3 张",
+                "备注",
+                "隐藏的幻灯片也带进来了（第 2 张）。",
+                "图表、SmartArt、音视频、公式或嵌入的对象没有带进来（第 3、7 张）。"
+            ]
+        );
+        assert_eq!(
+            texts("en-US"),
+            [
+                "Slide 3",
+                "Speaker notes",
+                "Hidden slides were brought in too (slide 2).",
+                "Charts, SmartArt, media, equations or embedded objects were not brought in (slide 3, 7)."
+            ]
+        );
+    }
+
+    /// 扫描件的提示点名是哪几页，连着的页合成一段。
+    #[test]
+    fn recognized_page_warnings_name_the_pages_as_ranges() {
+        let i18n = crate::i18n::BackendI18n::new("zh-CN");
+        let text = |warning| warning_text(Some(&i18n), &warning);
+        assert_eq!(
+            text(DocWarning::RecognizedText {
+                pages: vec![1, 2, 3, 4, 7, 9, 10]
+            }),
+            "第 1–4、7、9、10 页的文字是从图上识别出来的，可能有错，请以原文件为准。"
+        );
+        assert_eq!(
+            text(DocWarning::PagesWithoutText { pages: vec![5] }),
+            "第 5 页没有取到文字（可能是空白页或图片）。"
+        );
+    }
+
+    /// 取消之后重来：认过的页不再认一遍，从没认的那页接着做。
+    #[tokio::test]
+    async fn recognition_resumes_after_a_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("ocr/指纹");
+        let asked = std::sync::Mutex::new(Vec::new());
+        let seen = std::sync::Mutex::new(Vec::new());
+        let progress =
+            |_: ProcPhase, done: u32, total: u32| seen.lock().unwrap().push((done, total));
+
+        let cancel = TaskCancel::default();
+        let stopped = recognize_pages(&cache, &[2, 5, 9], &progress, &cancel, |page| {
+            asked.lock().unwrap().push(page);
+            std::future::ready(if page == 5 {
+                cancel.cancel();
+                Err(luna_core::CANCELLED_CODE.to_owned())
+            } else {
+                Ok(format!("第 {page} 页"))
+            })
+        })
+        .await;
+        assert_eq!(stopped, Err(luna_core::CANCELLED_CODE.to_owned()));
+
+        let found = recognize_pages(
+            &cache,
+            &[2, 5, 9],
+            &progress,
+            &TaskCancel::default(),
+            |page| {
+                asked.lock().unwrap().push(page);
+                std::future::ready(Ok(match page {
+                    9 => String::new(),
+                    _ => format!("第 {page} 页"),
+                }))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*asked.lock().unwrap(), [2, 5, 5, 9]);
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            [
+                (2, "第 2 页".into()),
+                (5, "第 5 页".into()),
+                (9, String::new())
+            ]
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(0, 3), (1, 3), (0, 3), (1, 3), (2, 3)]
+        );
+    }
+
+    /// 界面与规格都说全程在本机：不管「在哪里运行」怎么选，这件活不许外发。
+    #[test]
+    fn page_recognition_never_leaves_this_computer() {
+        assert!(page_job(Path::new("a.pdf"), 1).routing.local_only);
+    }
+
+    /// 已经点了取消就一页都不再认；进度存不下来也不耽误这一次。
+    #[tokio::test]
+    async fn recognition_checks_cancel_first_and_survives_an_unwritable_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("占着位置的文件");
+        std::fs::write(&blocked, "x").unwrap();
+        let cancel = TaskCancel::default();
+        let progress = |_: ProcPhase, _: u32, _: u32| {};
+        let found = recognize_pages(&blocked, &[1], &progress, &cancel, |_| async {
+            Ok("字".to_owned())
+        })
+        .await
+        .unwrap();
+        assert_eq!(found[&1], "字");
+        cancel.cancel();
+        let stopped = recognize_pages(&blocked, &[1], &progress, &cancel, |_| async {
+            panic!("取消之后不该再认")
+        })
+        .await;
+        assert_eq!(stopped, Err(luna_core::CANCELLED_CODE.to_owned()));
     }
 
     /// 真跑一次系统转换：RTF → HTML（只在 macOS 上）。

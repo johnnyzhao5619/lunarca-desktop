@@ -9,6 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 网关下行的 Speak 音频采样率（TDD-18 §3.1：PCM s16le、24 kHz、单声道）：桌面播放、网页播放与存文件同用这一个数。
+pub const SPEAK_PCM_SAMPLE_RATE: u32 = 24_000;
+
 /// 握手的 `purpose`：发声来自哪个模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

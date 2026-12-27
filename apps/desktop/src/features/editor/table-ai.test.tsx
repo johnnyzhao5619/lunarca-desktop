@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import type { TranslateEvent } from "../../ipc/bindings";
@@ -18,7 +19,7 @@ import type { FloatingMenuResult } from "./use-floating-menu";
 
 beforeEach(() => {
   resetBindingsDouble();
-  setCommandReply("computeStatus", { status: "ok", data: { routes: [] } });
+  setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture() });
   setCommandReply("floatingPresetsList", { status: "ok", data: [] });
   // 选区菜单按已启用的应用摆放专属动作组（提词器 / 创作）：表格用例里一个都不开。
   setCommandReply("appsList", []);
@@ -97,7 +98,7 @@ describe("表格菜单打开的 AI 面板（对标方案 T6）", () => {
     };
     act(() => channel.onmessage({ kind: "done", data: "我们去。" }));
     fireEvent.focus(container.querySelector(".luna-floating-menu__diff-change")!);
-    fireEvent.click(getByText(t("editor:floating.diff.explain")));
+    fireEvent.click(getByText(t("editor-core:floating.diff.explain")));
     await waitFor(() => expect(commandMock("floatingMenuExplain")).toHaveBeenCalled());
     expect(commandMock("floatingMenuExplain").mock.calls[0][0]).toBe("Notes/甲.md");
   });
@@ -105,7 +106,7 @@ describe("表格菜单打开的 AI 面板（对标方案 T6）", () => {
   it("逐行填写的进度说「第几行」，不借用分段摘要的「第几段」", () => {
     const running = (action: FloatingMenuResult["action"]): FloatingMenuResult => ({
       status: "running", output: "", message: null, action, truncatedChars: null, meta: null,
-      chunkProgress: { done: 0, total: 3 }, memory: null,
+      chunkProgress: { done: 0, total: 3 }, memory: null, library: null,
     });
     const panel = (result: FloatingMenuResult) => render(withI18n(
       <AiResultPanel scope="selection" result={result} originalText={TABLE} candidateIndex={0} candidateCount={1}

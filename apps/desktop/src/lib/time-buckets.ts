@@ -5,6 +5,8 @@
  * 纯函数、零 IPC：分桶只是把 Rust 已排好序的列表切成几段，不改顺序、不算业务（ADR-003）。
  */
 
+import { startOfLocalDay } from "@lunarca/editor-core/format-relative-time";
+
 export type TimeBucketId = "today" | "yesterday" | "thisWeek" | "earlier";
 
 export interface TimeBucket<T> {
@@ -15,18 +17,6 @@ export interface TimeBucket<T> {
 const BUCKET_ORDER: readonly TimeBucketId[] = ["today", "yesterday", "thisWeek", "earlier"];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * 该时刻所在**本地自然日**的零点。
- *
- * 导出而不是私有：通知历史的同类折叠要按"同一天"归组（跨天的重复上报不该并成一行，
- * 那会让"这件事什么时候发生的"无从回答），问的是与分桶同一个"本地日"，判据只能有一处。
- */
-export function startOfLocalDay(ms: number): number {
-  const date = new Date(ms);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
 
 function startOfLocalWeek(ms: number): number {
   const day = new Date(ms).getDay(); // 0 = 周日

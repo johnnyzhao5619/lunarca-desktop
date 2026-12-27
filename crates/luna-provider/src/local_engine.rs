@@ -119,7 +119,7 @@ pub(crate) fn classify_engine_failure(
     if status == 400 && message.starts_with("model '") && message.ends_with("' not found") {
         return Some(JobError::ModelMissing {
             model: ModelId::from(model),
-            hint: format!("模型 {model} 未装进本机推理引擎：请在 设置 → 本地模型 中安装"),
+            hint: format!("模型 {model} 未装进本机推理引擎：请到「设置 › AI」下载"),
         });
     }
     None

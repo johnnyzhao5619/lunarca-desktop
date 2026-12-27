@@ -78,7 +78,7 @@ describe("样式表守护 · !important 仅限不可替代的全局无障碍与�
       "packages/styles/src/codemirror.css:padding",
       "packages/styles/src/codemirror.css:background",
       "packages/styles/src/codemirror.css:color",
-      // 编辑器聚焦轮廓：CM baseTheme 的无层 `&.cm-focused { outline: 1px dotted }` 压过层内 Token，
+      // 编辑器聚焦轮廓：CM baseTheme 的无层 `&.cm-focused { outline: 1px dotted }` 压过层内规则，
       // 网页上露出一圈虚线框（2026-11-06 真机核对）。
       "packages/styles/src/codemirror.css:outline",
     ]);

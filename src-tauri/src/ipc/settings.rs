@@ -22,52 +22,6 @@ pub enum SettingValueDto {
     StringList(Vec<String>),
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
-pub struct SettingGroupResetPlanDto {
-    pub fingerprint: String,
-    pub changes: Vec<SettingSpecDto>,
-}
-
-fn setting_group_reset_plan(
-    settings: &Settings,
-    group: &str,
-    scope: ResetScope,
-    vault: Option<&Path>,
-) -> Result<SettingGroupResetPlanDto, String> {
-    use sha2::{Digest, Sha256};
-    let changes: Vec<_> = settings_spec_dtos(settings)?
-        .into_iter()
-        .filter(|spec| {
-            spec.group == group
-                && spec.available
-                && spec.resettable
-                && spec.modified
-                && (matches!(scope, ResetScope::All) || spec.visibility == "standard")
-        })
-        .collect();
-    let bytes =
-        serde_json::to_vec(&(group, scope, vault, &changes)).map_err(|err| err.to_string())?;
-    Ok(SettingGroupResetPlanDto {
-        fingerprint: format!("{:x}", Sha256::digest(bytes)),
-        changes,
-    })
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn preview_setting_group_reset(
-    state: tauri::State<'_, AppState>,
-    group: String,
-    scope: ResetScope,
-) -> Result<SettingGroupResetPlanDto, String> {
-    let vault = state
-        .vault
-        .lock()
-        .map_err(|_| "Vault lock poisoned".to_owned())?;
-    let settings = state.settings_snapshot();
-    setting_group_reset_plan(&settings, &group, scope, vault.as_ref().map(|v| v.root()))
-}
-
 /// 活动栏布局里，所属一方应用未启用的空间不在设置页出现（ADR-165 ④）：选项与当前值里都拿掉。
 fn without_unavailable_spaces(
     settings: &Settings,
@@ -136,9 +90,18 @@ fn keep_unavailable_rail_slots(
 const RAIL_LAYOUT_SETTING_KEY: &str = "workspace.rail_layout";
 
 pub(crate) fn settings_spec_dtos(settings: &Settings) -> Result<Vec<SettingSpecDto>, String> {
-    SETTINGS
+    // 设置中心的行按版面表的顺序在前，其余按注册表顺序跟在后面：前端照列表顺序渲染。
+    let laid_out = luna_config::LAYOUT
         .iter()
+        .flat_map(|section| section.items)
+        .filter_map(|(key, _)| setting_spec(key));
+    let elsewhere = SETTINGS
+        .iter()
+        .filter(|spec| luna_config::setting_section(spec.key).is_none());
+    laid_out
+        .chain(elsewhere)
         .map(|spec| {
+            let section = luna_config::setting_section(spec.key);
             let current = settings
                 .get(spec.key)
                 .unwrap_or_else(|| spec.default.to_value());
@@ -151,7 +114,9 @@ pub(crate) fn settings_spec_dtos(settings: &Settings) -> Result<Vec<SettingSpecD
             let shortcut_conflict = existing_shortcut_conflict(settings, spec, &current);
             Ok(SettingSpecDto {
                 key: spec.key.to_string(),
-                group: luna_config::setting_page(spec.key).as_str().to_string(),
+                page: section.map(|section| section.page.as_str().to_owned()),
+                section: section.map(|section| section.id.to_owned()),
+                folded: section.is_some_and(|section| section.folded),
                 scope: spec.scope.as_str().to_string(),
                 default_value: SettingValueDto::try_from(spec.default.to_value())?,
                 modified: current != spec.default.to_value(),
@@ -160,22 +125,8 @@ pub(crate) fn settings_spec_dtos(settings: &Settings) -> Result<Vec<SettingSpecD
                 current_value: SettingValueDto::try_from(shown_value)?,
                 requires_restart: spec.requires_restart,
                 surface: SettingSurfaceDto::of(spec),
-                visibility: spec.visibility().as_str().to_owned(),
-                section: luna_config::setting_page_section(spec).map(str::to_owned),
                 i18n_key: spec.i18n_key.to_string(),
-                desc_i18n_key: match (spec.key, current.as_str()) {
-                    ("vault.delete_mode", Some("trash")) => {
-                        "settings:vault.delete_mode_desc_trash".to_owned()
-                    }
-                    ("vault.delete_mode", Some("vault_trash")) => {
-                        "settings:vault.delete_mode_desc_vault_trash".to_owned()
-                    }
-                    ("vault.delete_mode", Some("permanent")) => {
-                        "settings:vault.delete_mode_desc_permanent".to_owned()
-                    }
-                    _ => spec.desc_i18n_key(),
-                },
-                desc_presentation: spec.desc_presentation().into(),
+                desc_i18n_key: spec.desc_i18n_key(),
                 control,
                 shortcut_conflict,
             })
@@ -188,12 +139,49 @@ fn existing_shortcut_conflict(
     settings: &Settings,
     spec: &luna_config::SettingSpec,
     current: &SettingValue,
-) -> Option<String> {
+) -> Option<ShortcutConflictDto> {
     if !matches!(spec.control, luna_config::SettingControl::Shortcut { .. }) {
         return None;
     }
     let value = current.as_str().filter(|value| !value.trim().is_empty())?;
-    luna_config::shortcut::conflicting_key(settings, spec.key, value).map(str::to_owned)
+    let other = luna_config::shortcut::conflicting_key(settings, spec.key, value)?;
+    let route = match luna_config::setting_surface(other) {
+        luna_config::SettingSurface::Row | luna_config::SettingSurface::Panel => {
+            Some(SettingSurfaceDto::settings_route(other))
+        }
+        luna_config::SettingSurface::InPlace(place) => place.route().map(str::to_owned),
+        luna_config::SettingSurface::Internal => None,
+    };
+    Some(ShortcutConflictDto {
+        key: other.to_owned(),
+        route,
+    })
+}
+
+impl TryFrom<SettingValue> for SettingValueDto {
+    type Error = String;
+
+    fn try_from(value: SettingValue) -> Result<Self, Self::Error> {
+        match value {
+            SettingValue::Bool(value) => Ok(Self::Bool(value)),
+            SettingValue::Int(value) => i32::try_from(value)
+                .map(Self::Int)
+                .map_err(|_| format!("setting integer {value} is outside supported IPC range")),
+            SettingValue::Str(value) => Ok(Self::Str(value)),
+            SettingValue::StringList(value) => Ok(Self::StringList(value)),
+        }
+    }
+}
+
+impl From<SettingValueDto> for SettingValue {
+    fn from(value: SettingValueDto) -> Self {
+        match value {
+            SettingValueDto::Bool(value) => Self::Bool(value),
+            SettingValueDto::Int(value) => Self::Int(i64::from(value)),
+            SettingValueDto::Str(value) => Self::Str(value),
+            SettingValueDto::StringList(value) => Self::StringList(value),
+        }
+    }
 }
 
 pub(crate) fn set_setting_value(
@@ -203,7 +191,7 @@ pub(crate) fn set_setting_value(
     key: &str,
     value: SettingValueDto,
 ) -> Result<(), String> {
-    if key.starts_with("ai.assignment.") {
+    if key.starts_with("ai.local_model.") {
         return Err(coded_error_with(
             i18n,
             "SETTING_DOMAIN_CONTROL",
@@ -243,7 +231,7 @@ pub(crate) fn reset_setting_value(
     persistence: &SettingsPersistence,
     key: &str,
 ) -> Result<(), String> {
-    if key.starts_with("ai.assignment.") {
+    if key.starts_with("ai.local_model.") {
         return Err(coded_error_with(
             i18n,
             "SETTING_DOMAIN_CONTROL",
@@ -268,10 +256,7 @@ pub(crate) fn reset_setting_value(
     Ok(())
 }
 
-/// 批量恢复默认（整组恢复的核心，**一次持锁、一次落盘**）。
-///
-/// 逐项调 [`reset_setting_value`] 会把整组恢复变成 N 次配置文件写入，中途失败还会留下
-/// 「改了一半」的状态；批量恢复本就该是一次事务（PRD-09-052）。
+/// 批量恢复默认（一次持锁、一次落盘；清除本机数据用它，PRD-09-052）。
 pub(crate) fn reset_setting_values(
     settings: &Mutex<Settings>,
     persistence: &SettingsPersistence,
@@ -363,7 +348,7 @@ pub(crate) fn mirror_login_item(app: &tauri::AppHandle, state: &AppState) {
     }
 }
 
-/// 某项改动后的**热生效副作用**（改值与恢复默认共用；单项与整组恢复亦共用）。
+/// 某项改动后的**热生效副作用**（改值与恢复默认共用）。
 ///
 /// 抽出的理由不只是省行数：`set_setting`/`reset_setting` 曾各抄一份同样的分支，
 /// 新增一处热切逻辑就必然漏掉另一处（改键生效、恢复默认却不生效，是最难察觉的一类 bug）。
@@ -378,41 +363,28 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
     super::create_actions::publish_create_action_states(app);
     // 运行方式（PRD-10-008）：改一次即热生效，下一个 Job 就按新去向排候选。
     if key.starts_with("ai.compute_") {
+        // 用户自己重选了运行方式：升级时替他保住的「向量只在本机算」到此为止。
+        let kept_local = luna_config::Settings::SEMANTIC_LOCAL_ONLY_KEY;
+        if key == "ai.compute_mode" && state.settings_snapshot().get_bool(kept_local) == Some(true)
+        {
+            let cleared = set_setting_value(
+                state.copy(),
+                &state.settings,
+                &state.settings_persistence,
+                kept_local,
+                SettingValueDto::Bool(false),
+            );
+            if let Err(e) = cleared {
+                eprintln!("[设置] 向量只在本机算的限定没清掉：{e}");
+            }
+        }
         apply_compute_mode(state);
         super::embed::refresh_embed_provider_for_vault(app);
         super::chat::spawn_chat_context_window_refresh(app);
     }
-    // 工作区观测的开关：关掉只停止新增，**不删历史**（删除是另一颗按钮，且要二次确认）。
-    if key == "privacy.local_workspace_metrics" {
-        if let Some(metrics) = app.try_state::<crate::workspace_metrics::LocalWorkspaceMetrics>() {
-            metrics.set_enabled(
-                state
-                    .settings_snapshot()
-                    .get_bool("privacy.local_workspace_metrics")
-                    .unwrap_or(false),
-            );
-        }
-        // 开关翻转之后面板上那句话必须立刻跟上（`enabled` 与存储状态正交，两者一起发）。
-        emit_workspace_metrics_availability_changed(app);
-    }
-    if key == "privacy.local_knowledge_metrics" {
-        if state
-            .settings_snapshot()
-            .get_bool("privacy.local_knowledge_metrics")
-            .unwrap_or(false)
-        {
-            if let Some(metrics) = app.try_state::<crate::metrics::LocalKnowledgeMetrics>() {
-                // 授权投影同步更新；Keychain/SQLite 激活仍留在 blocking worker。
-                metrics.enable();
-            }
-            activate_local_knowledge_metrics(app, true);
-        } else if let Some(metrics) = app.try_state::<crate::metrics::LocalKnowledgeMetrics>() {
-            metrics.disable(metric_now_ms());
-        }
-    }
     // 改全局快捷键 → 立即重注册 + 重建双击手势表（值可能在两种语法间切换，无需重启，
     // PRD-09-001 / TDD-05 §1.2/§3）。
-    if crate::is_global_shortcut_setting(key) || crate::is_double_tap_setting(key) {
+    if crate::is_global_shortcut_setting(key) {
         crate::reregister_global_shortcuts(app);
         crate::apply_double_tap_settings(app);
     }
@@ -430,7 +402,7 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
     }
     // 遥控模式开关 → 浮窗显示着时当场占上 / 还回那组不带修饰的键（ADR-176 ⑥）。
     if key == "teleprompter.remote_enabled" {
-        crate::refresh_teleprompter_shortcuts(app);
+        crate::refresh_global_shortcuts(app);
     }
     // 改细分聚类阈值 → 重建细分 Provider 热生效（模型未装则维持未注册，TDD-03 §10.2）。
     if key == "diarize.cluster_threshold" {
@@ -464,10 +436,8 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
             eprintln!("[设置] ASR 装配对齐失败：{e}");
         }
     }
-    if key == "labs.translate_space_enabled" {
-        if !state.desktop_lens_enabled() {
-            crate::hide_desktop_lens(app);
-        }
+    // 应用装上 / 卸载 / 启用 / 停用 → 它们的全局快捷键随之注册或解绑（ADR-176 ⑤）。
+    if key == luna_config::apps::APPS_ENABLED_KEY {
         crate::reregister_global_shortcuts(app);
         crate::apply_double_tap_settings(app);
     }
@@ -545,97 +515,6 @@ pub(crate) fn reset_setting(
     Ok(())
 }
 
-/// 恢复**整组**默认（PRD-09-052 分层粒度：单项 / 单组 / 全量）。
-///
-/// 只作用于该组内**用户可见**的项（内部状态如首启进度、HUD 几何有专属交互面，不该被
-/// 「恢复本组默认」顺手清掉）；密钥项本就不走 TOML。返回实际恢复的项数供 UI 如实反馈。
-///
-/// # Errors
-/// 分组不存在、含 Vault 级项而未打开 Vault、或写盘失败时返回错误。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn reset_setting_group(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    group: String,
-    scope: ResetScope,
-    fingerprint: String,
-) -> Result<u32, String> {
-    let vault = state
-        .vault
-        .lock()
-        .map_err(|_| "Vault lock poisoned".to_owned())?;
-    let mut settings = state
-        .settings
-        .lock()
-        .map_err(|_| "Settings lock poisoned".to_owned())?;
-    let root = vault.as_ref().map(|v| v.root());
-    let plan = setting_group_reset_plan(&settings, &group, scope, root)?;
-    if plan.fingerprint != fingerprint {
-        return Err(coded_error_with(
-            state.copy(),
-            "SETTING_RESET_STALE",
-            "setting-reset-stale",
-        ));
-    }
-    let keys: Vec<_> = plan
-        .changes
-        .iter()
-        .filter_map(|item| setting_spec(&item.key).map(|spec| spec.key))
-        .collect();
-    if keys.is_empty() {
-        return Ok(0);
-    }
-    let needs_vault = keys
-        .iter()
-        .filter_map(|key| setting_spec(key))
-        .any(|spec| spec.scope == SettingScope::Vault);
-    if needs_vault && root.is_none() {
-        return Err(state.vault_not_open());
-    }
-    let mut next = settings.clone();
-    for key in &keys {
-        next.reset(key);
-    }
-    if needs_vault {
-        next.save_path_for_scope(
-            &vault_settings_path(root.expect("checked vault")),
-            SettingScope::Vault,
-        )
-        .map_err(|err| format!("{SETTING_PERSIST}: {err}"))?;
-    }
-    if keys
-        .iter()
-        .filter_map(|key| setting_spec(key))
-        .any(|spec| spec.scope == SettingScope::Device)
-    {
-        if let Err(error) = persist_device_settings(&next, &state.settings_persistence) {
-            if needs_vault {
-                settings
-                    .save_path_for_scope(
-                        &vault_settings_path(root.expect("checked vault")),
-                        SettingScope::Vault,
-                    )
-                    .map_err(|rollback| {
-                        format!("{SETTING_PERSIST}: {error}; rollback: {rollback}")
-                    })?;
-            }
-            return Err(error);
-        }
-    }
-    *settings = next;
-    drop(settings);
-    drop(vault);
-    for key in &keys {
-        apply_setting_side_effects(&app, &state, key);
-        let _ = SettingsChanged {
-            key: (*key).to_owned(),
-        }
-        .emit(&app);
-    }
-    Ok(u32::try_from(keys.len()).unwrap_or(u32::MAX))
-}
-
 /// 录快捷键期间收起 / 装回全部全局键（PRD-09-003；理由见 `suspend_global_shortcuts`）。
 ///
 /// 调用方在录制结束的每一条出路上都要调 `active: false`（录到了 / Esc / 点到别处 / 组件
@@ -696,9 +575,13 @@ pub(crate) fn shortcut_diagnostics(
             }
         };
         if let Some(code) = code {
+            let fallback = (key == "shortcuts.popup_translate"
+                && crate::popup_translate_fallback_active(&app))
+            .then(|| crate::POPUP_TRANSLATE_FALLBACK_KEY.to_owned());
             out.push(ShortcutDiagnosticDto {
                 key: key.to_owned(),
                 code,
+                fallback,
             });
         }
     }
@@ -708,23 +591,26 @@ pub(crate) fn shortcut_diagnostics(
 /// 同步原生窗口外观（NSWindow/NSPanel 边框与原生控件明暗）。
 ///
 /// 前端 theme.ts 负责 webview 内明暗；此命令把解析后的明暗（`"dark"`/`"light"`/`"system"`）
-/// 投影到 App 级 `NSAppearance`（TDD-11 §主题）。非 macOS 平台为 no-op。
+/// 投影到 App 级 `NSAppearance`（TDD-11 §主题），再按此刻的明暗与主题重铺主窗底色。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn set_native_theme(app: tauri::AppHandle, theme: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        let app_on_main = app.clone();
         app.run_on_main_thread(move || {
             // SAFETY: run_on_main_thread 保证在主线程执行 AppKit 调用。
             unsafe {
                 crate::platform::macos::apply_app_appearance(&theme);
             }
+            crate::repaint_main_canvas(&app_on_main);
         })
         .map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (&app, &theme);
+        let _ = &theme;
+        crate::repaint_main_canvas(&app);
         Ok(())
     }
 }
@@ -767,90 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn reset_preview_tracks_scope_values_and_vault_identity() {
-        let mut settings = Settings::with_defaults();
-        settings.set("appearance.theme", "dark");
-        settings.set("appearance.font_scale", "1.2");
-        let plan = setting_group_reset_plan(
-            &settings,
-            "appearance",
-            ResetScope::All,
-            Some(Path::new("/a")),
-        )
-        .unwrap();
-        assert!(!plan.changes.is_empty());
-        assert!(plan
-            .changes
-            .iter()
-            .all(|item| item.modified && item.resettable && item.available));
-        assert_eq!(
-            plan.fingerprint,
-            setting_group_reset_plan(
-                &settings,
-                "appearance",
-                ResetScope::All,
-                Some(Path::new("/a"))
-            )
-            .unwrap()
-            .fingerprint
-        );
-        assert_ne!(
-            plan.fingerprint,
-            setting_group_reset_plan(
-                &settings,
-                "appearance",
-                ResetScope::All,
-                Some(Path::new("/b"))
-            )
-            .unwrap()
-            .fingerprint
-        );
-        settings.set("appearance.theme", "light");
-        assert_ne!(
-            plan.fingerprint,
-            setting_group_reset_plan(
-                &settings,
-                "appearance",
-                ResetScope::All,
-                Some(Path::new("/a"))
-            )
-            .unwrap()
-            .fingerprint
-        );
-        let standard =
-            setting_group_reset_plan(&settings, "appearance", ResetScope::Standard, None).unwrap();
-        assert!(standard
-            .changes
-            .iter()
-            .all(|item| item.visibility == "standard"));
-        let dtos = settings_spec_dtos(&settings).unwrap();
-        for key in ["storage.vault_root", "storage.models_root"] {
-            assert!(!dtos.iter().find(|item| item.key == key).unwrap().resettable);
-        }
-    }
-
-    #[test]
-    fn deletion_warning_follows_the_authoritative_current_strategy() {
-        let mut settings = Settings::with_defaults();
-        for mode in ["trash", "vault_trash", "permanent"] {
-            settings.set("vault.delete_mode", mode);
-            let dtos = settings_spec_dtos(&settings).unwrap();
-            let spec = dtos
-                .iter()
-                .find(|item| item.key == "vault.delete_mode")
-                .unwrap();
-            assert_eq!(
-                spec.desc_i18n_key,
-                format!("settings:vault.delete_mode_desc_{mode}")
-            );
-            assert!(matches!(
-                spec.desc_presentation,
-                SettingDescPresentationDto::Inline
-            ));
-        }
-    }
-
-    #[test]
     fn an_existing_collision_is_reported_on_both_shortcuts() {
         // W3b：升级加了新的默认键，可能撞上用户早就绑好的全局键（真机现场：语音输入 = ⌘E）。
         let mut settings = Settings::with_defaults();
@@ -863,16 +665,41 @@ mod tests {
                 .shortcut_conflict
                 .clone()
         };
+        let other = |key: &str, route: &str| {
+            Some(ShortcutConflictDto {
+                key: key.to_owned(),
+                route: Some(route.to_owned()),
+            })
+        };
         assert_eq!(
-            conflict("shortcuts.voice_input").as_deref(),
-            Some("shortcuts.toggle_reading_view")
+            conflict("shortcuts.voice_input"),
+            other(
+                "shortcuts.toggle_reading_view",
+                "settings://shortcuts/shortcuts.toggle_reading_view"
+            )
         );
         assert_eq!(
-            conflict("shortcuts.toggle_reading_view").as_deref(),
-            Some("shortcuts.voice_input")
+            conflict("shortcuts.toggle_reading_view"),
+            other(
+                "shortcuts.voice_input",
+                "settings://shortcuts/shortcuts.voice_input"
+            )
         );
         assert_eq!(conflict("shortcuts.command_palette"), None);
         assert_eq!(conflict("appearance.theme"), None, "非快捷键项恒为空");
+
+        // 撞上某个应用的键：去它的详情页改，快捷键页没有那一行。
+        settings.set("shortcuts.desktop_lens", "cmd_or_ctrl+shift+7");
+        assert_eq!(
+            existing_shortcut_conflict(
+                &settings,
+                luna_config::spec("shortcuts.popup_translate").unwrap(),
+                &"cmd_or_ctrl+shift+7".into(),
+            )
+            .and_then(|hit| hit.route)
+            .as_deref(),
+            Some("apps://screen_translate")
+        );
     }
 
     #[test]
@@ -889,20 +716,48 @@ mod tests {
         assert!(
             !initial
                 .iter()
-                .find(|spec| spec.key == "ai.assignment.default_llm")
+                .find(|spec| spec.key == "ai.local_model.chat")
                 .unwrap()
                 .resettable
         );
-        assert!(
-            !initial
-                .iter()
-                .find(|spec| spec.key == "settings.advanced_mode")
-                .unwrap()
-                .resettable
+        for key in ["storage.vault_root", "storage.models_root"] {
+            assert!(
+                !initial
+                    .iter()
+                    .find(|spec| spec.key == key)
+                    .unwrap()
+                    .resettable
+            );
+        }
+        // 设置中心的行排在最前、按版面表的顺序；搬到现场的带着去处。
+        let first: Vec<_> = initial
+            .iter()
+            .take(3)
+            .map(|spec| spec.key.as_str())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                "appearance.language",
+                "appearance.theme",
+                "appearance.theme_family"
+            ]
+        );
+        let word_list = initial
+            .iter()
+            .find(|spec| spec.key == "memory.word_list")
+            .unwrap();
+        assert_eq!(word_list.page, None);
+        assert_eq!(
+            word_list.surface,
+            SettingSurfaceDto::InPlace {
+                place: "glossary".to_owned(),
+                route: Some("settings://voice/glossary".to_owned()),
+            }
         );
         let list = initial
             .iter()
-            .find(|spec| spec.key == "workspace.quick_start_actions")
+            .find(|spec| spec.key == "workspace.rail_layout")
             .expect("ordered setting");
         assert!(!list.modified);
         let default = settings.get(&list.key).unwrap_or_else(|| {
@@ -935,12 +790,20 @@ mod tests {
             .iter()
             .filter(|spec| spec.key.starts_with("shortcuts.desktop_lens"))
             .all(|spec| !spec.available));
-        settings.set("labs.translate_space_enabled", SettingValue::Bool(true));
+        for key in [
+            luna_config::apps::APPS_INSTALLED_KEY,
+            luna_config::apps::APPS_ENABLED_KEY,
+        ] {
+            settings.set(
+                key,
+                SettingValue::StringList(vec!["screen_translate".to_owned()]),
+            );
+        }
         assert!(settings_spec_dtos(&settings)
             .expect("projection")
             .iter()
             .filter(|spec| spec.key.starts_with("shortcuts.desktop_lens"))
-            .all(|spec| spec.available));
+            .all(|spec| spec.available == cfg!(target_os = "macos")));
     }
 
     /// 隐私档、服务端转写开关、服务端地址——三项都必须触发 ASR 重装。

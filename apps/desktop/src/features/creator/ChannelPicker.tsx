@@ -65,19 +65,18 @@ export function ChannelPicker({ home, channels, onChanged }: ChannelPickerProps)
       new Set([...favorites.map((favorite) => favorite.id), ...channels]),
       CHANNEL_FORMATS,
     );
+    const groups = others.map((group) => ({
+      kind: "submenu" as const,
+      id: `channel_group_${group.format}`,
+      label: t(`creator.channelFormat.${group.format}`),
+      items: group.channels.map(add),
+    }));
     const entries: (ContextMenuEntry | false)[] = [
       ...mine.map(add),
-      others.length > 0 && {
-        kind: "submenu",
-        id: "channel_others",
-        label: t("creator.channels.others"),
-        items: others.map((group) => ({
-          kind: "submenu" as const,
-          id: `channel_group_${group.format}`,
-          label: t(`creator.channelFormat.${group.format}`),
-          items: group.channels.map(add),
-        })),
-      },
+      // 常用的都加过了就直接列分类：只剩一个「其他渠道」等于让人多点一层。
+      ...(mine.length === 0
+        ? groups
+        : [{ kind: "submenu" as const, id: "channel_others", label: t("creator.channels.others"), items: groups }]),
       { kind: "separator", id: "channel_sep" },
       { kind: "action", id: "channel_manage", label: t("creator.channels.manage"), onSelect: () => setManaging(true) },
     ];

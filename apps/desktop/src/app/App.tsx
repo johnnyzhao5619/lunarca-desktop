@@ -24,19 +24,14 @@ import { ChatPanel } from "../features/chat/ChatPanel";
 import { NotificationDrawerHost } from "../features/notifications/NotificationDrawerHost";
 import { ExportOptionsHost } from "../features/transcribe/ExportOptionsHost";
 import { NotificationHost } from "../features/notifications/NotificationHost";
-import { FirstTaskScreen } from "../features/onboarding/FirstTaskScreen";
-import { OnboardingWizard } from "../features/onboarding/OnboardingWizard";
+import { VaultSetup } from "../features/onboarding/VaultSetup";
 import { FirstSyncPrompt } from "../features/account/FirstSyncPrompt";
-import { useOnboarding } from "../features/onboarding/use-onboarding";
-import { SetupStatusProvider, useSetupStatus } from "../features/onboarding/use-setup-status";
 import { useAppearance } from "../theme/use-appearance";
-import { OPEN_ONBOARDING_EVENT } from "../lib/app-events";
-import { launchOverviewEnabled } from "../features/dashboard/launch-overview";
 
 export function App() {
   useEditorExitGuard();
   const windowLabel = getCurrentWebviewWindow().label;
-  // 启动快照（PRD-14-066）：外观、引导门控、库状态与全量设置**一次**取回，供首帧用；
+  // 启动快照（PRD-14-066）：外观、首启门控、库状态与全量设置**一次**取回，供首帧用；
   // 此前这四份数据在启动期各自跨进程读了一遍。任何一扇窗都要外观，故每扇窗各取一次。
   const [bootstrap, setBootstrap] = useState<AppBootstrapDto | null>(null);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
@@ -51,10 +46,16 @@ export function App() {
     });
   }, []);
   useAppearance(bootstrap?.settings ?? null, bootstrapFailed);
-  // 装机就绪状态的**唯一**订阅（PRD-14-063）：引导向导、「完成设置」横幅、启动概览门控
-  // 都消费这一份；只有主窗需要它。
-  const setupStatus = useSetupStatus(windowLabel === "main");
-  const onboarding = useOnboarding(bootstrap?.onboarding ?? null, bootstrapFailed, setupStatus);
+  /** 首次启动那一屏刚在这次会话里答完。 */
+  const [justSetUp, setJustSetUp] = useState(false);
+  const vault = bootstrap?.vault;
+  // 库已经在（或配置里指着一个暂时打不开的库）就不再问放哪，只补记「答过了」。
+  const hasVault = Boolean(vault?.open || vault?.missing_root);
+  const onboarded = bootstrapFailed || justSetUp || hasVault || bootstrap?.onboarded === true;
+  const recordOnboarded = windowLabel === "main" && hasVault && bootstrap?.onboarded === false;
+  useEffect(() => {
+    if (recordOnboarded) void commands.onboardingComplete();
+  }, [recordOnboarded]);
   // 库世代：每次切库自增，驱动工作区整体重挂载（见下方 key 注释）。
   const [vaultEpoch, setVaultEpoch] = useState(0);
   // Rust 换了库或交出了库：换了账户跟着换（ADR-151 修订 2026-10-15「续二」），或启动时还在 iCloud
@@ -64,24 +65,6 @@ export function App() {
     const unlisten = events.vaultSwitchedByApp.listen(() => setVaultEpoch((epoch) => epoch + 1));
     return () => void unlisten.then((dispose) => dispose());
   }, [windowLabel]);
-  // 引导覆盖层（PRD-14-060 重入）：设置页「重新运行引导」与「完成设置」横幅都经同一个事件
-  // 打开；引导压在工作区之上而不是替换它——用户正在编辑的东西不该因为想看一眼引导而丢失。
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const openOnboarding = onboarding.open;
-  const finishOnboarding = onboarding.finish;
-  const resumeWorkspace = windowLabel === "main" && onboarding.shouldShow &&
-    Boolean(bootstrap?.vault.open || bootstrap?.vault.missing_root);
-  useEffect(() => {
-    if (resumeWorkspace) void finishOnboarding();
-  }, [resumeWorkspace, finishOnboarding]);
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const step = event instanceof CustomEvent ? (event.detail as string | undefined) : undefined;
-      void openOnboarding(step).then(() => setOverlayOpen(true));
-    };
-    window.addEventListener(OPEN_ONBOARDING_EVENT, handler);
-    return () => window.removeEventListener(OPEN_ONBOARDING_EVENT, handler);
-  }, [openOnboarding]);
   const [presets, setPresets] = useState<PresetInfo[]>([]);
   const isPopup = windowLabel === "popup-translate";
   // 截屏框选层为多屏面板池：`screenshot-overlay-<显示器序号>`（与 Rust SCREENSHOT_OVERLAY_PREFIX 同源）。
@@ -114,13 +97,14 @@ export function App() {
     }
   }, [isPopup]);
 
-  // 冷启动里程碑「首帧」（TDD-13 §6）：主窗读回引导状态、决定画哪一面之后即算。
+  const loading = bootstrap === null && !bootstrapFailed;
+  // 冷启动里程碑「首帧」（TDD-13 §6）：主窗读回快照、决定画哪一面之后即算。
   // 只有主窗打；HUD / 弹窗各有各的预热，不是冷启动的一部分。
   useEffect(() => {
-    if (windowLabel === "main" && !onboarding.loading) {
+    if (windowLabel === "main" && !loading) {
       void commands.startupMark("first_frame");
     }
-  }, [windowLabel, onboarding.loading]);
+  }, [windowLabel, loading]);
 
   if (windowLabel === "calendar") {
     return <CalendarWindow />;
@@ -189,52 +173,32 @@ export function App() {
     return <SecondaryVaultWindow />;
   }
 
-  // 首启状态尚未读回前不能先挂载整套工作区：否则工作区所有查询会在这一帧提前并发，
-  // 随后又被引导页整体卸载，既制造无意义 IPC，也会在慢盘上闪出错误空态。
-  if (onboarding.loading) {
+  // 快照尚未读回前不能先挂载整套工作区：否则工作区所有查询会在这一帧提前并发，
+  // 随后又被选库那一屏整体卸载，既制造无意义 IPC，也会在慢盘上闪出错误空态。
+  if (loading) {
     return <NotificationHost />;
   }
 
-  if (onboarding.shouldShow) {
+  if (!onboarded) {
     return (
       <>
         <NotificationHost />
-        <FirstTaskScreen
-          onEnter={async (note) => {
-            if (!(await finishOnboarding())) return false;
-            const result = await commands.openWorkspaceRoute(`notes://${note ?? ""}`);
-            return result.status === "ok";
-          }}
-          onSetup={() => void openOnboarding().then(() => setOverlayOpen(true))}
-        />
-        {overlayOpen && (
-          <OnboardingWizard controller={onboarding} overlay onClose={() => setOverlayOpen(false)} />
-        )}
+        <VaultSetup onReady={() => setJustSetUp(true)} />
       </>
     );
   }
 
   return (
-    <SetupStatusProvider value={setupStatus}>
+    <>
       {/* key = 库世代：切库完成即整体重挂载工作区（PRD-06-049 / PRD-07-064）——布局按
           新库快照重新恢复，标签页/对话/搜索/图谱等一切前端态一次归零，不逐视图清理。 */}
       <WorkspaceApp
         key={vaultEpoch}
         // 首次挂载吃启动快照；切库重挂载时快照已过期，交给工作区自己重读。
         //
-        // **刚在这次会话里走完引导的那条路同样不能吃快照**：快照是 App 挂载时取的，
-        // 那时还没有库，而用户接着在引导里绑好了库。拿它开工作区，主区会说「尚未选择
-        // Vault」——同一屏上状态栏正显示着库名、顶部横幅还把 Vault 算作已完成
-        // （真机 A1）。索引扫描完成事件本可纠正它，但新库是空的、那个事件在工作区
-        // 挂载前就发完了，于是这个假状态会一直留到下次重启。
-        // 快照存在的意义是省掉"已装机启动"那条快路上的一次 IPC；刚花了几分钟走完引导的
-        // 人不在那条路上。
-        initialVault={
-          vaultEpoch === 0 && bootstrap?.onboarding.completed === true
-            ? (bootstrap?.vault ?? null)
-            : null
-        }
-        launchOverview={launchOverviewEnabled(bootstrap)}
+        // 刚在这次会话里选好库的那条路同样不能吃快照：快照取的时候还没有库，拿它开工作区，
+        // 主区会说「尚未选择笔记库」（真机 A1），而新库是空的、没有扫描完成事件来纠正它。
+        initialVault={vaultEpoch === 0 && !justSetUp ? (vault ?? null) : null}
         onVaultSwitched={() => setVaultEpoch((epoch) => epoch + 1)}
       />
       <KnowledgeReceiptHost />
@@ -247,9 +211,6 @@ export function App() {
       <NotificationDrawerHost />
       {/* 「导出选项」对话框宿主（PRD-11-004）：三个导出入口共用同一张，不各挂一份。 */}
       <ExportOptionsHost />
-      {overlayOpen ? (
-        <OnboardingWizard controller={onboarding} overlay onClose={() => setOverlayOpen(false)} />
-      ) : null}
-    </SetupStatusProvider>
+    </>
   );
 }

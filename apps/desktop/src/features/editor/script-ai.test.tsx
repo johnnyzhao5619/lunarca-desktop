@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
 import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { NoteTypeDto } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
@@ -22,7 +23,7 @@ import type { FloatingMenuResult } from "./use-floating-menu";
 
 beforeEach(() => {
   resetBindingsDouble();
-  setCommandReply("computeStatus", { status: "ok", data: { routes: [] } });
+  setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture() });
   setCommandReply("floatingPresetsList", { status: "ok", data: [] });
   creatorApp(true);
 });
@@ -76,7 +77,7 @@ describe("脚本改稿动作", () => {
     creatorApp(false);
     const script = menu("script");
     // 等清单取回（取回前本就不露），再确认它仍然不在。
-    await waitFor(() => expect(script.container.textContent).toContain(t("editor:floating.action.optimize")));
+    await waitFor(() => expect(script.container.textContent).toContain(t("editor-core:floating.action.optimize")));
     expect(script.container.textContent).not.toContain(t("editor:floating.action.script"));
   });
 
@@ -90,6 +91,7 @@ describe("脚本改稿动作", () => {
       meta: null,
       chunkProgress: null,
       memory: null,
+      library: null,
     };
     const { container } = render(
       withI18n(

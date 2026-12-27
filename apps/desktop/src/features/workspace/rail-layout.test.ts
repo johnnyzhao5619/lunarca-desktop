@@ -9,7 +9,7 @@ import {
   visibleRail,
   railScrollTarget,
 } from "./rail-layout";
-import { isAnchor, PRIMARY_SPACES, railDividerIndices } from "./workspace-ia";
+import { isAnchor, PRIMARY_SPACES } from "./workspace-ia";
 
 const NONE: ReadonlySet<never> = new Set();
 
@@ -43,21 +43,17 @@ describe("兜底布局", () => {
 
 describe("临时显示（PRD-07-003）", () => {
   it("收起的空间不画；站进去时在**原位**出现，离开即消失", () => {
-    const items = layout({ quick_notes: false, transcripts: false });
+    const items = layout({ recordings: false });
     expect(visibleRail(items, "notes", NONE).map((item) => item.space)).toEqual([
-      "search",
       "notes",
       "knowledge",
-      "recordings",
       "chat",
     ]);
-    // 站进「速记」：它回到搜索 / 笔记 / 知识库之后、录音之前的原位，而不是追加到末尾。
-    expect(visibleRail(items, "quick_notes", NONE).map((item) => item.space)).toEqual([
-      "search",
+    // 站进「录音」：它回到笔记之后、知识库之前的原位，而不是追加到末尾。
+    expect(visibleRail(items, "recordings", NONE).map((item) => item.space)).toEqual([
       "notes",
-      "knowledge",
-      "quick_notes",
       "recordings",
+      "knowledge",
       "chat",
     ]);
   });
@@ -74,9 +70,9 @@ describe("临时显示（PRD-07-003）", () => {
   });
 
   it("隐藏候选 = 用户收起的那几格；锚点永远不会在里面", () => {
-    const items = layout({ search: false, chat: false });
+    const items = layout({ recordings: false, chat: false });
     expect(hiddenRailItems(items).map((item) => item.space)).toEqual([
-      "search",
+      "recordings",
       "chat",
       "creator",
       "teleprompter",
@@ -88,12 +84,6 @@ describe("临时显示（PRD-07-003）", () => {
       "teleprompter",
       "voice_clone",
     ]);
-  });
-
-  it("分隔线按**画出来的**那几格的锁定态重算", () => {
-    // 收起搜索后第一格就是锚点，前面那根线随之消失。
-    const shown = visibleRail(layout({ search: false }), "notes", NONE);
-    expect([...railDividerIndices(shown, (item) => item.locked)]).toEqual([2]);
   });
 });
 

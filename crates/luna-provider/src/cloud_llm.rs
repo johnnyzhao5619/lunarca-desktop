@@ -34,17 +34,15 @@ use async_stream::stream;
 use async_trait::async_trait;
 use futures::StreamExt;
 use luna_core::{
-    AIProvider, CancelToken, Capability, CapabilitySet, ExecutorInfo, ExecutorKind, Job, JobError,
-    JobEvent, JobEventStream, JobResult, ModelId, PartialPayload, ProviderDescriptor,
-    ProviderHealth, ProviderId, ProviderLocation, ResultPayload, ServiceClass, Timestamp, Timings,
-    TruncatedBy, Usage, UsageEstimate,
+    build_chat_messages, wire_capability, AIProvider, CancelToken, Capability, CapabilitySet,
+    ExecutorInfo, ExecutorKind, Job, JobError, JobEvent, JobEventStream, JobRequestBody, JobResult,
+    ModelId, PartialPayload, ProviderDescriptor, ProviderHealth, ProviderId, ProviderLocation,
+    ResultPayload, ServiceClass, Timestamp, Timings, TruncatedBy, Usage, UsageEstimate,
 };
 use luna_model_fetch::pinned_tls::PinnedClient;
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::asr_remote::BearerSource;
-use crate::llm_http::build_chat_messages;
 use crate::sse::{SseDecoder, SsePayload};
 
 /// Provider id。
@@ -160,26 +158,6 @@ impl CloudLlmProvider {
                     .tcp_keepalive(std::time::Duration::from_secs(15))
             }),
         }
-    }
-}
-
-/// 领域能力 → 服务端 wire 名。
-///
-/// 逐条写死而不是 `Debug`/`serde` 派生：wire 名是**跨仓契约**，派生出来的名字会跟着
-/// Rust 侧改名悄悄变，而服务端那边不会跟着变——表现是某个能力突然被判成
-/// 「未知 capability」，且没有任何东西会在改名那一刻变红。
-fn wire_capability(capability: Capability) -> &'static str {
-    match capability {
-        Capability::Transcribe => "transcribe",
-        Capability::Translate => "translate",
-        Capability::Summarize => "summarize",
-        Capability::Refine => "refine",
-        Capability::Chat => "chat",
-        Capability::Ocr => "ocr",
-        Capability::Diarize => "diarize",
-        Capability::Embed => "embed",
-        Capability::Custom => "custom",
-        Capability::Speak => "speak",
     }
 }
 
@@ -399,44 +377,6 @@ pub(crate) fn executor_from(accepted: &Value) -> Option<ExecutorInfo> {
     })
 }
 
-#[derive(Serialize)]
-struct JobRequestBody<'a> {
-    capability: &'a str,
-    /// 这次调用要哪一档服务（`realtime` / `batch`，协议 v5 起**必填**，ADR-083 ②）。
-    ///
-    /// **取自 [`Job::service_class`]，调用点一律不声明**：档位是 Job 形状的函数，
-    /// 而让每个提交点自己填的写法本仓已经付过代价——弹窗翻译当初就漏了（ADR-083 ③）。
-    ///
-    /// **恒发，且服务端无 `serde(default)`**：可选字段会把「调用方没想清楚」静默
-    /// 变成「按批量跑」，表现是实时字幕莫名其妙变慢而没有任何东西报错。
-    service_class: &'a str,
-    /// 任务类（协议 26，ADR-193 ④）：只供费用按类拆分，不参与选路与计费。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    task: Option<luna_core::ComputeTask>,
-    messages: Vec<WireMessage>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    max_tokens: Option<u32>,
-    /// 本次合成用的能力提示词版本（`0` = 随包默认，≥1 = 已验签目录版本，ADR-050）。
-    ///
-    /// **纯版本号，绝不是正文**：服务端把它记进用量事件，运营才回答得了
-    /// 「换了这一版提示词之后，时延与 token 是变好还是变差」。零留存承诺一个字节
-    /// 没动——请求体里本来就有的正文照旧转发即忘，这里多的只是一个整数。
-    /// **恒发**（不是 `skip_serializing_if`）：可选字段会让服务端同时处理「没带」
-    /// 与「带了 0」两种情况，而两者的正确处理完全一致。
-    prompt_version: u32,
-    /// 本次合成用的灰度变体 id（ADR-050 修订 ④）；`null` = 对照组或随包默认。
-    ///
-    /// **只是一个 id**（服务端按 `[A-Za-z0-9_.-]{1,64}` 收，不合形状直接丢），不是
-    /// 正文；与 `prompt_version` 同一条纪律、同一个去处（账本）。恒发，理由同上。
-    prompt_variant: Option<String>,
-}
-
-#[derive(Serialize)]
-struct WireMessage {
-    role: String,
-    content: String,
-}
-
 /// 流读完时的观察结果 —— [`stream_terminal`] 的输入。
 ///
 /// 用具名结构而不是继续加位置参数：五个里有两个是同类型的 `bool`、两个是
@@ -611,7 +551,6 @@ impl AIProvider for CloudLlmProvider {
         // 不是提交它的人自报的。`site` 同时是错误映射那侧要用的那一格——两处各推一次的
         // 表现是「请求按实时档发出去、错误却按批量档解释」。
         let service_class = job.service_class();
-        let task = job.routing.task;
         let site = CallSite {
             capability,
             class: service_class,
@@ -625,10 +564,7 @@ impl AIProvider for CloudLlmProvider {
         // 版本与消息同时取（见 `AssembledPrompt`）：目录可能在两次调用之间刷新，
         // 事后再问一次注册表拿到的就不是合成这批消息的那一版。
         let assembled = build_chat_messages(luna_core::prompt::registry(), &job);
-        let messages = assembled.messages;
-        let prompt_version = assembled.prompt_version;
-        let prompt_variant = assembled.prompt_variant;
-        if messages.is_empty() {
+        if assembled.messages.is_empty() {
             return once_failed(JobError::InvalidInput(
                 "本 Provider 不支持该 Job 类型".to_owned(),
             ));
@@ -646,8 +582,8 @@ impl AIProvider for CloudLlmProvider {
         let gate = Arc::clone(&self.config.gate);
         let base = self.config.api_base.trim_end_matches('/').to_owned();
         let job_id = job.id;
-        // 输出预算：不给足的话，长改写会被腰斩在半句话上且不报错（同 `JobOptions` 的注释）。
-        let max_tokens = job.options.output_budget;
+        // 能力、档位、任务类与输出预算都由 Job 定（`JobRequestBody::new`），网页版发的是同一个形状。
+        let body = JobRequestBody::new(&job, assembled);
 
         Box::pin(stream! {
             yield JobEvent::Started;
@@ -658,18 +594,6 @@ impl AIProvider for CloudLlmProvider {
                 return;
             }
 
-            let body = JobRequestBody {
-                capability: wire_capability(capability),
-                service_class: service_class.as_str(),
-                task,
-                messages: messages
-                    .into_iter()
-                    .map(|m| WireMessage { role: m.role, content: m.content })
-                    .collect(),
-                max_tokens,
-                prompt_version,
-                prompt_variant: prompt_variant.clone(),
-            };
             let url = format!("{base}{NATIVE_PATH}/jobs");
 
             // 401 → 刷新一次再试。一次长生成可能跨过 access token 的有效期，而
@@ -945,7 +869,7 @@ mod tests {
             capability: "chat",
             service_class: "realtime",
             task: Some(luna_core::ComputeTask::Quick),
-            messages: vec![WireMessage {
+            messages: vec![luna_core::OpenAiMessage {
                 role: "user".to_owned(),
                 content: "hello".to_owned(),
             }],
@@ -981,7 +905,7 @@ mod tests {
             capability: "translate",
             service_class: "batch",
             task: None,
-            messages: vec![WireMessage {
+            messages: vec![luna_core::OpenAiMessage {
                 role: "system".to_owned(),
                 content: "SYSTEM TEMPLATE".to_owned(),
             }],

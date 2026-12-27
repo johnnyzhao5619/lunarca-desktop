@@ -1,15 +1,14 @@
 {
   "title": "AI Chat",
-  "model_selector_label": "Current AI execution route",
+  "model_selector_label": "Where chat runs",
   "route": {
-    "loading": "Checking execution route",
-    "unavailable": "Execution route unavailable",
-    "managed_service": "Server-managed",
+    "loading": "Checking…",
+    "unavailable": "Unavailable",
+    "managed_service": "Cloud",
     "local_unconfigured": "No on-device model configured"
   },
   "empty": {
     "title": "Ask anything",
-    "hint": "Type a question to start.",
     "hint_panel": "Press {{shortcut}} anytime to open this.",
     "presets_label": "Pick a chat role",
     "hint_temporary": "Temporary chats are gone once closed."
@@ -26,7 +25,7 @@
     "new": "New chat",
     "regenerate": "$t(common:hud.action.regenerate)",
     "save_note": "Save chat to note",
-    "save_message": "Save message to note",
+    "save_message": "Save as note",
     "send": "Send",
     "stop": "$t(common:hud.action.stop) generating",
     "retry": "$t(common:hud.action.retry)",
@@ -36,12 +35,10 @@
     "continue_workspace": "Continue in workspace",
     "more": "More chat actions",
     "copy_message": "Copy message",
-    "quote": "Quote in composer",
-    "save_knowledge": "Save as knowledge note (with sources)"
+    "quote": "Quote in composer"
   },
   "input": {
-    "placeholder": "Ask a question…",
-    "hint": "Enter to send · Shift+Enter for newline"
+    "placeholder": "Ask a question…"
   },
   "context": {
     "label": "Quoted selection",
@@ -65,9 +62,6 @@
     "empty": "Chats are saved here automatically (except temporary ones).",
     "open_in_notes": "Open in notes",
     "delete": "Delete chat",
-    "delete_title": "Delete this chat?",
-    "deleted": "Chat deleted",
-    "delete_failed": "Failed to delete",
     "open_failed": "Failed to load chat",
     "listLabel": "Chat history"
   },
@@ -76,19 +70,19 @@
     "toggle": "Temporary chat (not saved to history)"
   },
   "grounding": {
-    "label": "Knowledge base",
+    "label": "Use my notes",
     "on_hint": "Answers consult your notes and cite them (click to turn off)",
     "off_hint": "Answering from model knowledge only (click to turn on)"
   },
   "sources": {
     "summary": "Searched {{scanned}} → cited {{cited}}",
     "none": "Searched {{scanned}}, nothing relevant found",
-    "emptyHint": "Nothing in your vault matches this question; the answer below comes from the model's own knowledge.",
+    "emptyHint": "Nothing relevant was found; the answer below comes from the model's own knowledge.",
     "truncated": "Too many candidates — results may be incomplete",
-    "failed": "Search failed — this answer did not use your knowledge base",
-    "localOnly": "The note you named is marked “on this device only”; the server answers this time, so it was left out",
+    "failed": "Search failed; your notes were not used this time",
+    "localOnly": "The note you named is marked “on this computer only”; the server answers this time, so it was left out",
     "semantic": {
-      "open": "Open semantic index settings",
+      "open": "Open semantic index",
       "building": "Semantic index is building — keyword search only this time",
       "no_vectors": "Semantic index not built yet — keyword search only this time",
       "not_installed": "Embedding model not installed — keyword search only this time",
@@ -116,8 +110,14 @@
       "error": "The source “{{title}}” could not be opened. Please try again."
     },
     "model_supplement": "Model supplement · not supported by your knowledge base",
-    "model_supplement_section": "\n\n{{label}}\n\n{{content}}",
-    "dismissOutcome": "Dismiss"
+    "dismissOutcome": "Dismiss",
+    "page": "p. {{page}}",
+    "titlePage": "{{title}}, p. {{page}}"
+  },
+  "library": {
+    "summary_one": "Used {{count}} note from your library",
+    "summary_other": "Used {{count}} notes from your library",
+    "none": "Nothing related in your notes"
   },
   "memory": {
     "summary": "Used {{count}} memory items",
@@ -178,5 +178,10 @@
       "previewFailed": "Couldn't prepare the memory preview."
     }
   },
-  "model_selector_open_assignment": "Open model assignment"
+  "model_selector_open_assignment": "Open AI settings",
+  "space": {
+    "heading": "Search in",
+    "all": "Entire vault",
+    "searchAll": "Search the entire vault"
+  }
 }

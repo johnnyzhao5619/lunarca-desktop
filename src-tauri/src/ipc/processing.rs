@@ -20,8 +20,8 @@ pub(crate) fn resolve_batch_asr_model_path(settings: &Settings, root: &Path) -> 
     whisper_model_path_for_assignment(settings, root, "batch_asr")
 }
 
-/// 离线转写语种（`transcribe.lang`）：`auto`/空 = 自动检测（`None`）。
-/// 导入首转 / 二次转写 / 说话人细分嵌入选档共用此单一口径。
+/// 导入的音视频里说的语言（`transcribe.lang`）：`auto`/空 = 自动检测（`None`）。
+/// 导入首转、导入文稿的重新转写与说话人细分嵌入选档共用；录音按录制时选的那种（记在媒体条目上）。
 pub(crate) fn batch_transcribe_lang(settings: &Settings) -> Option<Lang> {
     settings
         .get_str("transcribe.lang")
@@ -187,26 +187,8 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             on_executor: &on_executor,
             on_queue: &on_queue,
         };
-        // 「导入资料」的观测（PRD-07-070）：本地文件与链接抓取是同一个用户动作的两条路。
-        // 在 `match` **之前**取，因为 `kind` 马上就要被移进去；耗时也在这里起表——
-        // 排队等待不算在里面（用户感知的是"我发起之后多久能搜到"，而它从执行那一刻起算）。
         let kind_tag = kind.tag();
         let retry_kind = kind.clone();
-        let material_import = matches!(
-            kind,
-            ProcTaskKind::Import { .. } | ProcTaskKind::Fetch { .. }
-        );
-        let import_started_ms = super::metrics::metric_now_ms();
-        // **授权凭据也在这里取**（TDD-12 §2.1「异步观测的授权生命周期契约」）：一次导入
-        // 跨越几秒到几分钟，这期间用户完全可能关掉开关或清除历史。**开始时未授权就整条
-        // 不记**——到终态再问一次"现在开着吗"，等于把未授权期间发生的事补记进库；而先记
-        // 下来、事后再判"当时大概是开着的"更糟：那是拿时间戳当关联键。
-        let import_grant = if material_import {
-            app.try_state::<crate::workspace_metrics::LocalWorkspaceMetrics>()
-                .and_then(|metrics| metrics.begin())
-        } else {
-            None
-        };
         let organizer = match &kind {
             ProcTaskKind::Retranscribe {
                 meeting: Some(m), ..
@@ -218,16 +200,13 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             ProcTaskKind::History { .. } => Err("HISTORY_NOT_RUNNABLE".to_owned()),
             ProcTaskKind::Import {
                 path,
-                local_only,
-                folder,
                 link_from,
                 lang,
                 translate_to,
                 asr_model,
                 ..
             } => {
-                let mut source = ImportSource::local(path, folder);
-                source.local_only = local_only;
+                let mut source = ImportSource::local(path);
                 source.lang = lang;
                 source.asr_model = asr_model;
                 let done = process_import(&app, source, &report, &cancel).await;
@@ -248,14 +227,12 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 done.map(TaskDone::maybe)
             }
             ProcTaskKind::ImportDocument {
-                path,
-                folder,
-                link_from,
+                path, link_from, ..
             } => {
                 let done = super::doc_import::process_document_import(
                     &app,
                     path,
-                    folder,
+                    report.id,
                     report.progress,
                     &cancel,
                 )
@@ -285,18 +262,15 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 title,
                 media,
                 into_note,
-                folder,
                 link_from,
+                ..
             } => {
                 let done = process_fetch(
                     &app,
                     &url,
                     &title,
                     media,
-                    FetchTarget {
-                        into_note: into_note.as_deref(),
-                        folder,
-                    },
+                    into_note.as_deref(),
                     &report,
                     &cancel,
                 )
@@ -320,11 +294,12 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             } => process_translate(&app, note_rel, target_lang, &progress, &cancel)
                 .await
                 .map(TaskDone::maybe),
-            ProcTaskKind::Diarize { note_rel } => {
-                process_diarize(&app, note_rel, &progress, &cancel)
-                    .await
-                    .map(TaskDone::maybe)
-            }
+            ProcTaskKind::Diarize {
+                note_rel,
+                download_models,
+            } => process_diarize(&app, note_rel, download_models, &progress, &cancel)
+                .await
+                .map(TaskDone::maybe),
             ProcTaskKind::NoteAi {
                 note_rel,
                 action,
@@ -401,10 +376,16 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 .map(TaskDone::maybe),
             ProcTaskKind::PrepareTopicDraft {
                 tag,
+                space,
                 vault_generation,
-            } => super::ingest::run_background_topic_draft(&app, &tag, vault_generation)
-                .await
-                .map(|()| TaskDone::maybe(None)),
+            } => super::ingest::run_background_topic_draft(
+                &app,
+                &tag,
+                space.as_deref(),
+                vault_generation,
+            )
+            .await
+            .map(|()| TaskDone::maybe(None)),
             ProcTaskKind::ApplyIngestPlan {
                 operation_id,
                 vault_generation,
@@ -481,14 +462,12 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
                 );
             }
         }
-        if let Some(grant) = import_grant {
-            // `arrived` 的含义是**真的搜得到**（TDD-12 §2.1）：`Done` 意味着内容已落盘
-            // 且经 `Vault::write` 同步进了全文索引。把"下载完了"记成到达，会让这条指标
-            // 回答的问题从"导入好不好使"悄悄变成"网速快不快"。
-            record_material_import(&app, grant, &status, import_started_ms);
-        }
         let unsuccessful = matches!(status, ProcStatus::Failed { .. } | ProcStatus::Cancelled);
-        let notify_in_background = app.state::<AppState>().processing.set_status(id, status);
+        let processing = &app.state::<AppState>().processing;
+        processing.set_status(id, status);
+        let in_folder_import = processing
+            .task_dto(id)
+            .is_some_and(|task| task.folder_import.is_some());
         if unsuccessful {
             record_queue_outcome(&app, id);
         }
@@ -498,23 +477,14 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
             // 与上面「取消已请求即归 Cancelled」的面板口径无关——载荷的去留只看写盘事实。
             super::knowledge_curation::discard_applied_sealed_plan(&app, operation_id);
         }
-        if completed {
+        // 文件夹里的逐份不通知，结束时只报一次总数。
+        if completed && !in_folder_import {
             notify_processing_done(
                 &app,
                 tag,
                 result.ok().and_then(|d| d.note_rel).as_deref(),
-                notify_in_background,
                 organizer,
             );
-            // 一次成功的处理任务可能就是这台设备上的**首个 AI 结果**（PRD-14-050）。引导的
-            // 「第一个任务」判的正是它，而判定在 `setup_status` 的用量回填里——不发这一条，
-            // 装机状态要等窗口重新聚焦才重读。真机 2026-09-11：点「转写示例」后笔记落了库、
-            // 用量记了两条，而那一步一直不打勾，屏幕上偏偏写着「转写完成后这一步会自动打勾」。
-            //
-            // 发的是「状态可能变了」而不是直接写标志：谁算首个任务的判据只有回填那一处，
-            // 在这里再判一次就是第二份名单。
-            use tauri_specta::Event as _;
-            let _ = super::SetupStatusChanged {}.emit(&app);
         }
     }
     // next_or_release 在无待处理项时已释放 worker 认领。
@@ -558,13 +528,12 @@ pub(crate) fn hold_facts(app: &tauri::AppHandle) -> HoldFacts {
         }
         let translator = local
             || super::short_task_translator(
-                &settings,
                 &installed,
                 crate::cloud::evaluate_for(app),
                 &state.cloud_server(),
             )
             .is_some();
-        // 用户给翻译指定了本机模型也不等。
+        // 翻译整槽都在本机跑时也不等。
         let pinned = state
             .provider_registry
             .slot_assignment(luna_core::ModelSlot::RealtimeLlm)
@@ -588,9 +557,7 @@ pub(crate) fn hold_facts(app: &tauri::AppHandle) -> HoldFacts {
         if waits(luna_core::ComputeTask::SecondPass, "translate") {
             facts.translation = Some(HoldReason::Busy);
         }
-        if settings.get_bool("vault.graph_ai_tags").unwrap_or(true)
-            && waits(luna_core::ComputeTask::Tagging, "chat")
-        {
+        if settings.auto_organize().tags() && waits(luna_core::ComputeTask::Tagging, "chat") {
             facts.tagging = Some(HoldReason::Busy);
         }
     }
@@ -683,8 +650,7 @@ async fn run_knowledge_lifecycle(
         return Ok(());
     }
 
-    let settings = state.settings_snapshot();
-    let tag_enabled = settings.get_bool("vault.graph_ai_tags").unwrap_or(true);
+    let tag_enabled = state.settings_snapshot().auto_organize().tags();
     // embed 只依赖正文，和 tag 左支并行；join 后 tag 已到终态，ingest 才重新读取最新索引。
     let (embed_result, tag_result) =
         tokio::join!(super::embed::embed_if_configured(app, note_rel), async {
@@ -713,7 +679,7 @@ async fn run_knowledge_lifecycle(
         // 聚合页（主题页初稿）不再归入另一页，只刷新地图——地图刷新到位即是本次的
         // 「已更新」，刷不动才是降级。
         let mut updated_topics = Vec::new();
-        match super::knowledge::ensure_knowledge_map_after_topic(app) {
+        match super::knowledge::ensure_knowledge_map_after_topic(app, note_rel) {
             Ok(Some(map_rel)) => updated_topics.push(map_rel),
             Ok(None) => {}
             Err(_) => degraded_steps.push(super::knowledge::KnowledgeMaintenanceStep::KnowledgeMap),
@@ -916,7 +882,7 @@ fn redacted_failure_code(code: &str) -> String {
 /// 判据整体委托给 `luna_fetch::retryable_for_code`——抓取错误码的含义归定义它的 crate，
 /// **这里绝不抄第二份码表**（曾经前端与 Rust 各写一份可重试集合，两边都没接线，
 /// 且新增错误码时没有任何测试会红）。
-fn failure_is_retryable(code: &str) -> bool {
+pub(super) fn failure_is_retryable(code: &str) -> bool {
     // 蒸馏的两个**硬事实**码：原样重跑必然再次失败，给「重试」按钮等于诱导空等
     // （「注定失败的按钮比没给更糟」，PRD-05-006 同一裁决）。
     // - EDITED：知识笔记已被用户编辑，覆盖它的唯一合法路径是差异预览（PRD-06-045），
@@ -941,17 +907,19 @@ fn failure_is_retryable(code: &str) -> bool {
     // 文档导入（ADR-164）的硬事实：文件本身是扫描件 / 有密码 / 没字 / 太大 / 坏了 / 格式不认 /
     // 本平台不支持——原样重跑只会再失败（真机 2026-10-19：扫描件也给了「重试」）。读取超时
     // （先下载云盘文件）、读取失败（权限）与系统转换超时保持可重试。
-    const DOC_HARD_FACTS: [&str; 10] = [
+    const DOC_HARD_FACTS: [&str; 12] = [
         "WEB_CLIP_NOT_HTML",
         "WEB_CLIP_TOO_LARGE",
         "WEB_CLIP_NO_ARTICLE",
         "DOC_NO_TEXT_LAYER",
+        "DOC_NOTHING_RECOGNIZED",
         "DOC_ENCRYPTED",
         "DOC_EMPTY",
         "DOC_TOO_LARGE",
         "DOC_CORRUPT",
         "DOC_UNSUPPORTED",
         "DOC_NEEDS_MACOS",
+        "DOC_LEGACY_PPT",
     ];
     if DOC_HARD_FACTS.iter().any(|hard| code.starts_with(hard)) {
         return false;
@@ -1015,35 +983,63 @@ fn note_route(app: &tauri::AppHandle, note_rel: Option<&str>) -> String {
     }
 }
 
-/// 长任务完成 → 完成通知（脱敏，仅笔记路径入私有载荷）。
+/// 这一篇的文稿状态，判断在 [`luna_vault::transcript_state`]；读不到笔记按还没有文稿。
+fn transcript_state_of(app: &tauri::AppHandle, note_rel: &str) -> luna_vault::TranscriptState {
+    let state = app.state::<AppState>();
+    let doc = state
+        .vault
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref()?.read(note_rel).ok());
+    doc.map_or(luna_vault::TranscriptState::Missing, |doc| {
+        luna_vault::transcript_state(&doc.meta, &doc.content)
+    })
+}
+
+/// 完成通知用哪一种、文案取哪个变体；`None` = 这类任务不发完成通知。
 ///
+/// 转写跑完却一个字都没有时说「没有听到说话声」，不说文稿已就绪、也不提整理。
+fn completion_copy(
+    tag: &str,
+    transcript: luna_vault::TranscriptState,
+    distill_hint: bool,
+) -> Option<(crate::notifications::NotificationKind, Option<&'static str>)> {
+    use crate::notifications::NotificationKind;
+    Some(match tag {
+        "import" | "retranscribe" | "fetch" => {
+            let context = if transcript == luna_vault::TranscriptState::NoSpeech {
+                Some("no_speech")
+            } else {
+                // 「完成后提示」档（PRD-06-044）：不新造一套通知机构，只把「文稿已就绪」换成带一句
+                // 「可以整理成知识笔记」的变体——深链照旧落到笔记，页头徽标承接动作。
+                distill_hint.then_some("distill")
+            };
+            (NotificationKind::TranscriptReady, context)
+        }
+        "translate" => (NotificationKind::TranscriptReady, Some("translated")),
+        "diarize" => (NotificationKind::TranscriptReady, Some("diarized")),
+        // 整篇 AI 动作跑完：深链落回源笔记，打开即由面板呈现待落地结果。
+        "note_ai" => (NotificationKind::NoteAiReady, None),
+        _ => return None,
+    })
+}
+
+/// 长任务完成 → 完成通知（脱敏，仅笔记路径入私有载荷）。
 fn notify_processing_done(
     app: &tauri::AppHandle,
     tag: &str,
     note_rel: Option<&str>,
-    notify_in_background: Option<bool>,
     organizer: Option<crate::calendar::Organizer>,
 ) {
-    let mut kind = match tag {
-        "import" => "transcribe_imported",
-        "translate" => "transcript_translated",
-        "retranscribe" => "recording_retranscribed",
-        "diarize" => "recording_diarized",
-        "fetch" => "transcribe_fetched",
-        // 整篇 AI 动作跑完：深链落回源笔记，打开即由面板呈现待落地结果。
-        "note_ai" => "note_ai_ready",
-        _ => return,
+    let Some((kind, context)) = completion_copy(
+        tag,
+        note_rel.map_or(luna_vault::TranscriptState::Missing, |rel| {
+            transcript_state_of(app, rel)
+        }),
+        note_rel.is_some_and(|rel| super::distill::distill_hint_for(app, rel, organizer)),
+    ) else {
+        return;
     };
-    // 「完成后提示」档（PRD-06-044）：不新造一套通知机构，只把既有完成通知换成带一句
-    // 「可生成知识笔记」的变体——深链照旧落到笔记，页头徽标承接动作。
-    if note_rel.is_some_and(|rel| super::distill::distill_hint_for(app, rel, organizer)) {
-        kind = match kind {
-            "recording_retranscribed" => "recording_retranscribed_distill",
-            "transcribe_fetched" => "transcribe_fetched_distill",
-            "transcribe_imported" => "transcribe_imported_distill",
-            other => other,
-        };
-    }
     if let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() {
         let event = crate::notifications::NotificationEvent::completion(
             kind,
@@ -1054,10 +1050,9 @@ fn notify_processing_done(
             }),
             crate::notifications::PrivatePayload::new(note_rel.unwrap_or("").to_string()),
         );
-        let event = if notify_in_background == Some(false) {
-            event.in_app_only()
-        } else {
-            event
+        let event = match context {
+            Some(context) => event.in_context(context),
+            None => event,
         };
         nc.publish(event, app);
     }
@@ -1083,9 +1078,6 @@ pub(crate) struct ImportSource {
     /// 但**不落媒体、不登记分片**，段落挂在来源地址那个边车槽上（`transcript_slots`）。
     /// 本地文件导入恒 `true`——源文件就在用户磁盘上，"不拷贝"是另一条受阻的路（PRD-05-004②）。
     keep_media: bool,
-    /// 笔记建在哪个文件夹（库相对路径）；`None` = 转写笔记的默认文件夹。
-    folder: Option<String>,
-    local_only: bool,
     /// 见 [`ProcTaskKind::Import`] 的 `lang`。
     lang: Option<String>,
     /// 见 [`ProcTaskKind::Import`] 的 `asr_model`。
@@ -1093,8 +1085,8 @@ pub(crate) struct ImportSource {
 }
 
 impl ImportSource {
-    /// 本地文件导入：stem 取文件名；`folder` 见 [`ProcTaskKind::Import`]。
-    pub(crate) fn local(path: PathBuf, folder: Option<String>) -> Self {
+    /// 本地文件导入：stem 取文件名。
+    pub(crate) fn local(path: PathBuf) -> Self {
         let stem = safe_media_stem(
             path.file_stem()
                 .and_then(|s| s.to_str())
@@ -1105,28 +1097,18 @@ impl ImportSource {
             stem,
             source_url: None,
             keep_media: true,
-            folder,
-            local_only: false,
             lang: None,
             asr_model: None,
         }
     }
 
     /// 抓取产物导入：stem 取视频标题，并携带来源地址与"留不留媒体"。
-    fn fetched(
-        path: PathBuf,
-        title: &str,
-        url: &str,
-        keep_media: bool,
-        folder: Option<String>,
-    ) -> Self {
+    fn fetched(path: PathBuf, title: &str, url: &str, keep_media: bool) -> Self {
         Self {
             path,
             stem: safe_media_stem(title),
             source_url: Some(url.to_owned()),
             keep_media,
-            folder,
-            local_only: false,
             lang: None,
             asr_model: None,
         }
@@ -1155,16 +1137,12 @@ async fn process_import(
         }
         model
     };
-    let target = load_batch_asr_target(app, source.local_only, model.clone()).await?;
+    let target = load_batch_asr_target(app, false, model.clone()).await?;
     // 同步解析其余输入（State 在下一个 await 前释放）。
-    let (queue, vault_arc, transcripts_dir, model_name, lang, glossary) = {
+    let (queue, vault_arc, model_name, lang, glossary) = {
         let state = app.state::<AppState>();
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
-        let transcripts_dir = source
-            .folder
-            .clone()
-            .unwrap_or_else(|| note_type_dir(&settings, NoteType::Transcript));
         let model_name = model
             .or_else(|| resolve_batch_asr_model_path(&settings, &root))
             .map(|p| model_display_name(&p));
@@ -1172,7 +1150,6 @@ async fn process_import(
         (
             state.queue_handle(),
             state.vault_arc(),
-            transcripts_dir,
             model_name,
             lang,
             // 术语表（PRD-05-003）：整批共用同一份，保证跨文件术语一致。
@@ -1194,6 +1171,11 @@ async fn process_import(
     // 2. 建转写笔记 + 定媒体落点（持锁，仅元数据；大 IO 不在锁内）。
     let plan = {
         let state = app.state::<AppState>();
+        // 建笔记这一刻才向队列要文件夹：下载、解码期间改了名也跟得上（ADR-195 ④）。
+        let transcripts_dir = state
+            .processing
+            .folder_of(report.id)
+            .unwrap_or_else(|| note_type_dir(&state.settings_snapshot(), NoteType::Transcript));
         plan_import_note(&state, &transcripts_dir, &src, &source.stem, &pcm)?
     };
     let keep_media = source.keep_media;
@@ -1221,7 +1203,6 @@ async fn process_import(
             lang,
             glossary: &glossary,
             keep_media,
-            local_only: source.local_only,
         },
         pcm,
         &src,
@@ -1233,12 +1214,6 @@ async fn process_import(
     match outcome {
         Ok((note_rel, translated)) => {
             emit_vault_changed(app, &note_rel, false);
-            if source.local_only {
-                let state = app.state::<AppState>();
-                super::onboarding::mark_first_task_done(app, &state);
-                super::onboarding::record_first_audio_result(app, &src);
-                return Ok(Some(note_rel));
-            }
             maybe_enqueue_auto_diarize(app, &note_rel);
             spawn_distill_if_configured(app, &note_rel);
             // 导入转写已权威写回：本设备授权录音/转写作为来源时，为把它当候选的主题准备建议。
@@ -1286,18 +1261,12 @@ fn record_source_url(app: &tauri::AppHandle, note_rel: &str, url: &str) {
 /// ② **临时落点在应用缓存目录而非 Vault**——下到一半的 `.part` 不该出现在用户的知识库里，
 ///    也不该被文件监听器当成新笔记；
 /// ③ **临时目录一律清理**，取消与失败也不例外（媒体动辄数百 MB，留下就是静默漏磁盘）。
-/// 抓下来的媒体去哪：补进一篇既有笔记（按需取回），或新建的转写笔记建在哪个文件夹。
-struct FetchTarget<'a> {
-    into_note: Option<&'a str>,
-    folder: Option<String>,
-}
-
 async fn process_fetch(
     app: &tauri::AppHandle,
     url: &str,
     title: &str,
     media: luna_fetch::FetchMediaKind,
-    target: FetchTarget<'_>,
+    into_note: Option<&str>,
     report: &TaskReporter<'_>,
     cancel: &TaskCancel,
 ) -> Result<Option<String>, String> {
@@ -1367,12 +1336,12 @@ async fn process_fetch(
     };
     // 两条去向：**按需取回**只把媒体补进既有笔记（绝不重跑转写——文稿可能已被校对过）；
     // 首次抓取走完整导入（建笔记 → 转写）。
-    let result = match target.into_note {
+    let result = match into_note {
         Some(note_rel) => attach_media_to_note(app, note_rel, &fetched.path, report.progress).await,
         None => {
             process_import(
                 app,
-                ImportSource::fetched(fetched.path, title, url, media.keeps_media(), target.folder),
+                ImportSource::fetched(fetched.path, title, url, media.keeps_media()),
                 report,
                 cancel,
             )
@@ -1571,8 +1540,6 @@ struct ImportRun<'a> {
     glossary: &'a [luna_core::GlossaryEntry],
     /// 见 [`ImportSource::keep_media`]：`false` 时跳过媒体落库与分片登记。
     keep_media: bool,
-    /// 首次任务选了本机：转写不离开本机，且没听出文字算失败。
-    local_only: bool,
 }
 
 /// 媒体落库 → 登记 → 转写 →（可选）转译 → 权威写回。任一步失败即整体失败，
@@ -1622,18 +1589,11 @@ async fn import_after_plan(
         pcm,
         run.lang,
         run.glossary,
-        run.local_only,
+        false,
         cancel,
         report.on_queue,
     )
     .await?;
-    if run.local_only
-        && segments
-            .iter()
-            .all(|segment| segment.text.trim().is_empty())
-    {
-        return Err("ONBOARDING_NO_SPEECH".to_owned());
-    }
     // 如实记下谁跑的（PRD-17-033）。`None` = 本机，保持默认。
     (report.on_executor)(executor);
 
@@ -1676,28 +1636,25 @@ fn rollback_import(app: &tauri::AppHandle, plan: &ImportPlan) {
             .map(|vault| vault.delete(&plan.note_rel, luna_vault::DeleteMode::Permanent))
     });
     match deleted {
-        Some(Ok(())) => emit_vault_changed(app, &plan.note_rel, true),
+        Some(Ok(_)) => emit_vault_changed(app, &plan.note_rel, true),
         Some(Err(e)) => eprintln!("[import] 回滚删除笔记失败：{e}"),
         None => {}
     }
 }
 
-/// 导入转写完成后按设置自动入队**说话人细分**（`transcribe.diarize_auto`，PRD-05-032）。
+/// 导入转写完成后自动入队**说话人细分**（PRD-05-032）：装了细分模型就做。
 ///
 /// 只作用于**导入**：导入的媒体天生没有任何轨信息，一段会议录音转出来是一整片没有说话人的
 /// 文本；而录音的二次转写对双轨件本就在管线内细分（PRD-04-054），再排一件是重复劳动。
 ///
 /// 走**入队**而非内联：复用同一队列的进度呈现、取消与重试，且不拖长导入任务本身的时长
 /// （用户此刻已能读到转写稿）。模型未装 → 静默跳过（诚实：无此能力，不该让导入报错）。
+/// 没有听到说话声同样跳过：没有文稿可分，排进去只会失败。
 fn maybe_enqueue_auto_diarize(app: &tauri::AppHandle, note_rel: &str) {
-    let state = app.state::<AppState>();
-    if !state
-        .settings_snapshot()
-        .get_bool("transcribe.diarize_auto")
-        .unwrap_or(false)
-    {
+    if transcript_state_of(app, note_rel) == luna_vault::TranscriptState::NoSpeech {
         return;
     }
+    let state = app.state::<AppState>();
     if !crate::diarize_provider::SherpaDiarizeProvider::models_present(&state.models_root(app)) {
         return;
     }
@@ -1708,6 +1665,7 @@ fn maybe_enqueue_auto_diarize(app: &tauri::AppHandle, note_rel: &str) {
     state.processing.enqueue(
         crate::processing_queue::ProcTaskKind::Diarize {
             note_rel: note_rel.to_owned(),
+            download_models: false,
         },
         note_task_label(note_rel),
     );
@@ -1780,10 +1738,6 @@ async fn process_retranscribe(
         let state = app.state::<AppState>();
         let settings = state.settings_snapshot();
         let root = state.models_root(app);
-        let lang = meeting.as_ref().map_or_else(
-            || batch_transcribe_lang(&settings),
-            |m| m.language.as_deref().map(Lang::from),
-        );
         let glossary = load_glossary_entries(&state);
         // 翻译意图随任务走（`translate_to`）：停录后台重转写带目标语言，手动二次转写为 None。
         let translate_config = translate_to
@@ -1800,13 +1754,25 @@ async fn process_retranscribe(
             });
         let model_name =
             resolve_batch_asr_model_path(&settings, &root).map(|p| model_display_name(&p));
-        let parts = {
+        let (parts, recording) = {
             let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
             let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
             if let Some(intent) = &meeting {
                 intent.verify(vault, &note_rel, &MeetingIntent::scope(app, vault.root())?)?;
             }
-            build_retranscribe_parts(vault, &note_rel)?
+            let meta = vault.read(&note_rel).map_err(vault_err)?.meta;
+            (
+                build_retranscribe_parts(vault, &note_rel)?,
+                (meta.note_type == luna_vault::NoteType::Recording).then_some(meta.media),
+            )
+        };
+        let lang = match (&meeting, recording) {
+            (Some(intent), _) => intent.language.as_deref().map(Lang::from),
+            (None, Some(media)) => media
+                .first()
+                .and_then(|m| m.lang.as_deref())
+                .map(Lang::from),
+            (None, None) => batch_transcribe_lang(&settings),
         };
         (
             state.queue_handle(),
@@ -1890,9 +1856,11 @@ async fn process_retranscribe(
     // 停录重转写已权威写回：本设备授权录音/转写作为来源时，为把它当候选的主题准备建议。
     super::ingest::enqueue_topic_preparations(app, &note_rel);
     // 云端翻译额度用完、本机也接不了：译文单排一件等着，转写照常算完成（ADR-193 ③）。
+    // 没有听到说话声就没有可译的，不排。
     let refused = matches!(&translated, luna_jobqueue::BatchTranslateOutcome::Stopped { code }
         if crate::pipeline::is_quota_refusal(code));
-    if let Some(target_lang) = translate_to.filter(|_| defer_translation || refused) {
+    let silent = transcript_state_of(app, &note_rel) == luna_vault::TranscriptState::NoSpeech;
+    if let Some(target_lang) = translate_to.filter(|_| (defer_translation || refused) && !silent) {
         app.state::<AppState>().processing.enqueue(
             ProcTaskKind::Translate {
                 note_rel: note_rel.clone(),
@@ -1976,14 +1944,73 @@ async fn process_translate(
     Ok(Some(note_rel))
 }
 
-/// 处理单件**说话人细分**：逐分片解码+细分（报告分片进度）→ 归属写回。返回笔记路径（即便未写标签）。
+/// 把缺的区分模型下齐：与「设置」里点下载是同一条安装（断点续传、校验、装完即登记），进度按
+/// 几个合计报。严格本地拦下的照原样返回；其余没下成的只记日志，由调用方统一说「没有下载完」。
+async fn download_diarize_models(
+    app: &tauri::AppHandle,
+    progress: &(dyn Fn(crate::processing_queue::ProcPhase, u32, u32) + Sync),
+    cancel: &TaskCancel,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let missing =
+        crate::diarize_provider::SherpaDiarizeProvider::missing_models(&state.models_root(app));
+    if !missing.is_empty() {
+        progress(crate::processing_queue::ProcPhase::Fetching, 0, 0);
+    }
+    let total = missing.iter().map(|spec| spec.weights.size_bytes).sum();
+    let throttle = std::sync::Mutex::new(luna_fetch::ProgressThrottle::new());
+    let mut before = 0;
+    for spec in missing {
+        let on_bytes = |received: u64| {
+            let now = luna_fetch::FetchProgress {
+                downloaded: before + received,
+                total: Some(total),
+            };
+            if throttle.lock().map_or(true, |mut t| t.should_emit(now)) {
+                let (done, total) = now.as_kib();
+                progress(crate::processing_queue::ProcPhase::Fetching, done, total);
+            }
+        };
+        let installed =
+            super::models::execute_install_model(app, &state, &spec.id, cancel, &on_bytes).await;
+        cancel.bail_if_cancelled()?;
+        if let Err(code) = installed {
+            if code.starts_with("STRICT_LOCAL_BLOCKED") {
+                return Err(code);
+            }
+            eprintln!(
+                "[diarize] {} 没有下载完：{}",
+                spec.id,
+                redacted_failure_code(&code)
+            );
+            break;
+        }
+        before += spec.weights.size_bytes;
+    }
+    Ok(())
+}
+
+/// 处理单件**说话人细分**：（同意过的）先下齐模型 → 逐分片解码+细分（报告分片进度）→ 归属写回。
+/// 返回笔记路径（即便未写标签）。
 async fn process_diarize(
     app: &tauri::AppHandle,
     note_rel: String,
+    download_models: bool,
     progress: &(dyn Fn(crate::processing_queue::ProcPhase, u32, u32) + Sync),
     cancel: &TaskCancel,
 ) -> Result<Option<String>, String> {
     use crate::processing_queue::ProcPhase;
+    if download_models {
+        download_diarize_models(app, progress, cancel).await?;
+    }
+    let models_root = app.state::<AppState>().models_root(app);
+    if !crate::diarize_provider::SherpaDiarizeProvider::models_present(&models_root) {
+        return Err(coded_error(
+            app,
+            "DIARIZE_MODELS_MISSING",
+            "diarize-models-missing",
+        ));
+    }
     let (parts, mut segments, queue, vault_arc, diar_lang, local_only) = {
         let state = app.state::<AppState>();
         let local_only = routed_locally(&state, &[&note_rel]);
@@ -2254,47 +2281,36 @@ pub(crate) fn model_display_name(path: &Path) -> String {
         .to_string()
 }
 
-/// 记一次「导入资料」的终态（工作区观测，PRD-07-070 / TDD-12 §2.1）。
-///
-/// **只有终态与耗时桶，没有路径、没有 URL、没有标题**：那三样任意一个都足以指认
-/// 用户导入了什么。
-///
-/// **凭 `grant` 提交，而不是在这里重新问一次"现在还开着吗"**：那张凭据是任务开始时
-/// 取的，它一并回答了"这段时间里授权有没有被收回、历史有没有被清过"（TDD-12 §2.1）。
-fn record_material_import(
-    app: &tauri::AppHandle,
-    grant: crate::workspace_metrics::WorkspaceMetricsGrant,
-    status: &crate::processing_queue::ProcStatus,
-    started_ms: i64,
-) {
-    use luna_metrics::workspace::{EntryResult, WorkspaceEvent};
-    let Some(metrics) = app.try_state::<crate::workspace_metrics::LocalWorkspaceMetrics>() else {
-        return;
-    };
-    let now = super::metrics::metric_now_ms();
-    use crate::processing_queue::ProcStatus;
-    let result = match status {
-        ProcStatus::Done { .. } => EntryResult::Arrived,
-        ProcStatus::Cancelled => EntryResult::Cancelled,
-        ProcStatus::Failed { .. } => EntryResult::Failed,
-        // 其余（排队中 / 执行中）不是终态——不该走到这里，走到了也不记：进行中的尝试
-        // 进库会让分母随时间漂移，同一天的比率每看一次都不一样。
-        _ => return,
-    };
-    let duration_ms = u32::try_from(now.saturating_sub(started_ms)).ok();
-    metrics.commit(
-        grant,
-        WorkspaceEvent::MaterialImportFinished {
-            result,
-            duration_ms,
-        },
-        now,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     /// 这个文件自己选的语言压过设置，「自动检测」也算一种选择；没选才跟随设置。
+    /// 空转写结果：完成通知说没听到说话声，不说文稿已就绪、也不提整理。
+    #[test]
+    fn a_silent_transcription_never_announces_a_ready_transcript() {
+        use crate::notifications::NotificationKind::TranscriptReady;
+        use luna_vault::TranscriptState::{NoSpeech, Ready};
+        for tag in ["import", "retranscribe", "fetch"] {
+            assert_eq!(
+                completion_copy(tag, NoSpeech, true),
+                Some((TranscriptReady, Some("no_speech"))),
+                "{tag}"
+            );
+            assert_eq!(
+                completion_copy(tag, Ready, true),
+                Some((TranscriptReady, Some("distill")))
+            );
+            assert_eq!(
+                completion_copy(tag, Ready, false),
+                Some((TranscriptReady, None))
+            );
+        }
+        assert_eq!(
+            completion_copy("diarize", Ready, false),
+            Some((TranscriptReady, Some("diarized")))
+        );
+        assert_eq!(completion_copy("distill", Ready, false), None);
+    }
+
     #[test]
     fn a_files_own_language_wins_over_the_setting() {
         use super::{import_lang, Lang};
@@ -2429,15 +2445,18 @@ mod tests {
     fn document_import_hard_facts_are_not_retryable() {
         for code in [
             "DOC_NO_TEXT_LAYER: 这份 PDF 几乎没有可提取的文字",
+            "DOC_NOTHING_RECOGNIZED: 这份 PDF 里没有认出文字",
             "DOC_ENCRYPTED: …",
             "DOC_EMPTY: …",
             "DOC_TOO_LARGE: …",
             "DOC_CORRUPT: …",
             "DOC_UNSUPPORTED: …",
             "DOC_NEEDS_MACOS: …",
+            "DOC_LEGACY_PPT: …",
         ] {
             assert!(!failure_is_retryable(code), "{code}");
         }
+        assert!(failure_is_retryable("DOC_RECOGNIZE_FAILED: …"));
         assert!(failure_is_retryable("DOC_READ_TIMEOUT: …"));
         assert!(failure_is_retryable("DOC_READ_FAILED: …"));
         assert!(failure_is_retryable("DOC_CONVERT_TIMEOUT: …"));

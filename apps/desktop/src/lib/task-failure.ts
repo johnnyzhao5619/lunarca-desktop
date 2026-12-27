@@ -8,6 +8,7 @@
  * 未知码一律回落到"未知失败"而不是把原始码糊到界面上：码是给我们看的，用户要的是下一步动作。
  */
 
+import { hasFailureMessage, isAiMissing } from "../i18n/failure";
 import { i18n } from "../i18n/i18n";
 
 /** 已知抓取错误码 → `transcribe:fetchError.*` 的子键。 */
@@ -73,10 +74,26 @@ export function fetchErrorKey(error: string): string | null {
 export const unknownFetchErrorKey = "fetchError.unknown";
 
 /**
+ * 这几族码的后半句是后端已经按界面语言写好的一句话（`coded_error`），直接用。其余的——含本族里写盘
+ * 失败与任务崩溃那两个——冒号后面是 I/O 或上游的原始细节，不能上屏。
+ */
+const LOCALIZED = /^(?:DOC|FOLDER|WEB_CLIP|REMOTE_ASR|DIARIZE)_(?!WRITE_FAILED|TASK_PANIC)[A-Z_]+:\s+(.+)$/su;
+
+/** 错误串里的全部码：后端多是「外层码: 内层码」。 */
+const codesIn = (error: string): string[] => error.match(/[A-Z][A-Z0-9_]{2,}/g) ?? [];
+
+/** 错误串里头一个写过专属文案的码——失败卡据它给修复动作；一个都没有为 `null`。 */
+export const taskFailureCode = (error: string): string | null => codesIn(error).find(hasFailureMessage) ?? null;
+
+/** 这件任务没成的成因可能是缺 AI（此刻真缺不缺另问 `useAiGap`）。 */
+export const isTaskAiMissing = (error: string): boolean => codesIn(error).some(isAiMissing);
+
+/**
  * 任务失败的**展示文本**（队列面板 / 回放内联共用，DRY）。
  *
  * 取文案的顺序：① 抓取错误码有精心措辞的人话就出人话；② 否则看错误串里有没有一个
- * **`common:failure.*` 已经写过精确文案**的 Job 错误码；③ 都没有才走中性的通用失败文案。
+ * **`common:failure.*` 已经写过精确文案**的 Job 错误码；③ 导入文档、剪藏
+ * 网页这几族码自带一句说明，直接用；④ 都没有才走中性的通用失败文案。
  * 错误码是诊断契约，不是用户文案，更不能把后端附带的 I/O / 上游细节回显到界面。
  *
  * # 为什么加第 ② 步
@@ -102,13 +119,13 @@ export function taskFailureText(
   if (key !== null) {
     return t(key);
   }
-  for (const token of code.match(/[A-Z][A-Z0-9_]{2,}/g) ?? []) {
+  for (const token of codesIn(code)) {
     const candidate = `common:failure.${token}`;
     if (i18n.exists(candidate)) {
       return t(candidate);
     }
   }
-  return t(fallbackKey);
+  return LOCALIZED.exec(code)?.[1] ?? t(fallbackKey);
 }
 
 /**

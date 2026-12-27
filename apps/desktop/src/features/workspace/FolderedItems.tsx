@@ -31,10 +31,10 @@ import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu, separator, type ContextMenuEntry } from "../../lib/context-menu";
 import { cssVariables } from "../../lib/css-variables";
 import { noteStem } from "../../lib/note-path";
-import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "../../lib/pointer-drag";
-import { canDropInto, groupByFolder, type FolderedItem, type FolderNode } from "./note-folder-tree";
+import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "@lunarca/editor-core/pointer-drag";
+import { canDropInto, folderLabel, groupByFolder, type FolderedItem, type FolderNode } from "../../lib/note-folder-tree";
 import { useVisibleRowsReport } from "./use-visible-rows";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 /**
  * 条目行的起拖入口：调用方把它挂到行元素的 `onPointerDown` 上。`paths` 缺省即本条；
@@ -46,6 +46,8 @@ export interface FolderedItemsProps<T extends FolderedItem> {
   items: readonly T[];
   /** 该类型的归档目录（Vault 相对，来自 Rust `note_type_archive_dir`）。 */
   rootDir: string;
+  /** 清单里其余类型的归档目录（同样裁掉前缀）。 */
+  extraRoots?: readonly string[];
   /**
    * 归档目录下真实存在的子目录（含**没有任何条目**的那些）。
    *
@@ -60,7 +62,7 @@ export interface FolderedItemsProps<T extends FolderedItem> {
   /**
    * 把一批条目移进某个目录（拖到分节标题上松手；「未分组」标题 = 归档目录根）。
    *
-   * 拖拽走**指针事件**而非 HTML5 DnD——后者在 Tauri 里 drop 永远不来（`lib/pointer-drag.ts`）。
+   * 拖拽走**指针事件**而非 HTML5 DnD——后者在 Tauri 里 drop 永远不来（`@lunarca/editor-core/pointer-drag`）。
    * 不给即不可拖（分节只是分组，不承诺搬运）。真机 2026-09-08：「可以创建文件夹，但无法把
    * 已有内容拖过去」——右键「移动到 ▸」在，但分组的心智就是拖进去。
    */
@@ -103,6 +105,7 @@ export interface FolderedItemsProps<T extends FolderedItem> {
 export function FolderedItems<T extends FolderedItem>({
   items,
   rootDir,
+  extraRoots,
   dirs,
   filtering = false,
   renderItem,
@@ -128,8 +131,8 @@ export function FolderedItems<T extends FolderedItem>({
   const [createDraft, setCreateDraft] = useState("");
 
   const grouped = useMemo(
-    () => (filtering ? null : groupByFolder(items, rootDir, dirs)),
-    [items, rootDir, dirs, filtering],
+    () => (filtering ? null : groupByFolder(items, rootDir, dirs, extraRoots)),
+    [items, rootDir, dirs, extraRoots, filtering],
   );
 
   // ── 拖进分节 ──────────────────────────────────────────────────────────────
@@ -260,11 +263,9 @@ export function FolderedItems<T extends FolderedItem>({
     }
   }
 
-  /** 分节标题：相对归档目录的路径段，嵌套目录以「 / 」相连——分节平铺，不缩进。 */
+  /** 分节标题：相对归档目录的路径段——分节平铺，不缩进。 */
   function groupLabel(folder: FolderNode<T>): string {
-    const prefix = `${rootDir}/`;
-    const rel = folder.path.startsWith(prefix) ? folder.path.slice(prefix.length) : folder.path;
-    return rel.split("/").join(" / ");
+    return folderLabel(folder.path, [rootDir, ...(extraRoots ?? [])]);
   }
 
   /** 一个文件夹 = 一个分节：标题行 + 自己的条目（收起则不渲染）+ 子分节（各自独立收放）。 */
@@ -332,7 +333,7 @@ export function FolderedItems<T extends FolderedItem>({
 
   return (
     <>
-    <ul className={listClassName} {...rootListProps}>
+    <ul className={listClassName} data-drop-scope {...rootListProps}>
       {/* 新建输入框恒在最上方——包括空列表时：先建文件夹再往里放，是常见顺序。 */}
       {creating &&
         renderEditor(createDraft, setCreateDraft, commitCreate, () => {

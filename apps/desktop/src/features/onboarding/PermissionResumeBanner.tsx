@@ -15,7 +15,7 @@ function openFeature(target: TaskPermissionTarget) {
   }
 }
 
-export function PermissionResumeBanner({ inline = false }: { inline?: boolean }) {
+export function PermissionResumeBanner() {
   const { t } = useTranslation("onboarding");
   const [target, setTarget] = useState<TaskPermissionTarget | null>(null);
   const [failed, setFailed] = useState(false);
@@ -55,15 +55,12 @@ export function PermissionResumeBanner({ inline = false }: { inline?: boolean })
   }
 
   return (
-    <section className="luna-setup-banner" data-variant={inline ? "inline" : undefined} aria-label={title}>
-      <div className="luna-setup-banner__text">
-        <strong>{title}</strong>
-        <span>{t("permission_resume.description")}</span>
-        {failed && <span role="alert">{t("first_screen.action_error")}</span>}
-      </div>
-      <div className="luna-setup-banner__actions">
+    <section className="luna-permission-resume" aria-label={title}>
+      <strong>{title}</strong>
+      {failed && <span role="alert">{t("permission_resume.failed")}</span>}
+      <div className="luna-permission-resume__actions">
         <button type="button" className="luna-btn luna-btn--secondary" onClick={() => void handle(false)}>
-          {t("banner.dismiss")}
+          {t("permission_resume.dismiss")}
         </button>
         <button type="button" className="luna-btn luna-btn--primary" onClick={() => void handle(true)}>
           {t("permission_resume.open")}

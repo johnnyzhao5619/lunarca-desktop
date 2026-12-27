@@ -526,7 +526,7 @@ async fn translate_unit(
     .await
     {
         TranslateOutcome::Done(text) => text,
-        TranslateOutcome::Skipped => return None,
+        TranslateOutcome::Skipped | TranslateOutcome::Failed(_) => return None,
         TranslateOutcome::Stopped(code) => return Some(code),
     };
 
@@ -642,8 +642,10 @@ struct TranslateJobSpec<'a> {
 enum TranslateOutcome {
     /// 译出来了。
     Done(String),
-    /// 这一句没出来，但下一句可能会（可重试的失败 / 空结果 / 本句被取消）。
+    /// 这一句没出来，但不是故障（空结果 / 本句被取消）。
     Skipped,
+    /// 这一句以可重试的失败收场，下一句可能会好。携带稳定错误码（无正文）。
+    Failed(&'static str),
     /// **结构性失败**：重试与换腿都改变不了，换下一句也一样。携带稳定错误码（无正文）。
     Stopped(&'static str),
 }
@@ -686,7 +688,7 @@ async fn run_translate_job(
     }
 
     let mut translation: Option<String> = None;
-    let mut stopped: Option<&'static str> = None;
+    let mut failed: Option<TranslateOutcome> = None;
     while let Some(ev) = handle.recv().await {
         match ev {
             JobEvent::Finished(result) => {
@@ -699,8 +701,11 @@ async fn run_translate_job(
                 if err.is_structural() {
                     // 结构性失败：交给调用方按会话/整批处置，本处**不**逐句刷 stderr
                     // ——一场会议里那是一百条一模一样的行，既不是可见信号也不可归因。
-                    stopped = Some(err.code());
+                    failed = Some(TranslateOutcome::Stopped(err.code()));
                 } else {
+                    if !matches!(err, luna_core::JobError::Cancelled) {
+                        failed = Some(TranslateOutcome::Failed(err.code()));
+                    }
                     eprintln!(
                         "[translate] 单元翻译失败（code={}，留待二次补译）。",
                         err.code()
@@ -723,8 +728,8 @@ async fn run_translate_job(
             _ => {}
         }
     }
-    if let Some(code) = stopped {
-        return TranslateOutcome::Stopped(code);
+    if let Some(failed) = failed {
+        return failed;
     }
     translation
         .map(|t| t.trim().to_string())
@@ -744,7 +749,8 @@ pub enum BatchTranslateOutcome {
     Completed,
     /// 用户取消（PRD-05-010）：已译的保留，未译的留空可再次补译。
     Cancelled,
-    /// **整批停**：撞上结构性失败（ADR-083 ⑧）。携带稳定错误码，无正文。
+    /// **整批停**：撞上结构性失败（ADR-083 ⑧），或逐句都失败、一句也没译出来。携带稳定错误码，
+    /// 无正文。
     Stopped {
         /// 稳定错误码（`MODEL_MISSING` / `UNAUTHORIZED` / … ；log-safe）。
         code: &'static str,
@@ -770,7 +776,8 @@ pub enum BatchTranslateOutcome {
 /// 绝不硬塞半个词——那是 `distribute_translation` 的既有契约，本批不动它。
 ///
 /// 逐句顺序提交（保持上下文窗连贯）；某句可重试失败/空只跳过该句（其余照常，诚实元数据），
-/// 撞上结构性失败则**整批停**并把码交给调用方。
+/// 撞上结构性失败则**整批停**并把码交给调用方；跑完了却一句都没译出来、且有句子是失败的，同样
+/// 交出（最后一个）错误码，不报跑完。
 ///
 /// `on_progress(done, total)` 每句界单元处理完回调一次（含被跳过的同语单元，保证单调），
 /// `total` 为句界单元总数——供二次翻译入口投影确定性进度（脱敏：仅计数，无正文）。
@@ -815,6 +822,7 @@ pub async fn translate_segments_batch(
     let mut translations: std::collections::HashMap<SegmentId, String> =
         std::collections::HashMap::new();
     let mut outcome = BatchTranslateOutcome::Completed;
+    let mut last_failure = None;
     for (idx, unit) in units.into_iter().enumerate() {
         // 用户取消（PRD-05-010）：句界即停——已译的句子保留（调用方照常写回），
         // 未译的留空可再次补译。逐句是天然的检查点，不必等整批跑完；**当前那句**的
@@ -861,6 +869,7 @@ pub async fn translate_segments_batch(
                     break;
                 }
                 TranslateOutcome::Skipped => {}
+                TranslateOutcome::Failed(code) => last_failure = Some(code),
                 TranslateOutcome::Done(translation) => {
                     lane.context
                         .push_back((unit.text.clone(), translation.clone()));
@@ -884,6 +893,12 @@ pub async fn translate_segments_batch(
             }
         }
         on_progress(idx + 1, total);
+    }
+
+    if let (BatchTranslateOutcome::Completed, true, Some(code)) =
+        (&outcome, translations.is_empty(), last_failure)
+    {
+        outcome = BatchTranslateOutcome::Stopped { code };
     }
 
     // 3. 回填（整批停/取消时已译的照常写回——它们是真的译出来了）。
@@ -1783,5 +1798,84 @@ mod tests {
         );
         // 进度停在撞上它的那一帧（不伪造 total/total 的「跑完了」）。
         assert_eq!(ticks.last(), Some(&(0, 3)));
+    }
+
+    /// 只译得出 `0` 这一句，其余都以可重试的上游失败收场（真机：小模型把翻译请求整句退回）。
+    struct UpstreamFailingProvider(&'static str);
+
+    #[async_trait]
+    impl AIProvider for UpstreamFailingProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId::from("upstream-fail")
+        }
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                id: self.id(),
+                display_name: "upstream-fail".into(),
+                location: ProviderLocation::Device,
+                model: None,
+                license_summary: None,
+            }
+        }
+        fn capabilities(&self) -> CapabilitySet {
+            CapabilitySet {
+                capabilities: [Capability::Translate].into_iter().collect(),
+                streaming: false,
+                location: ProviderLocation::Device,
+                explicit_only: false,
+            }
+        }
+        async fn health(&self) -> ProviderHealth {
+            ProviderHealth::ready()
+        }
+        async fn execute(&self, job: Job, cancel: CancelToken) -> JobEventStream {
+            if matches!(&job.kind, JobKind::Translate { text: TextRef::Inline(text), .. } if text == self.0)
+            {
+                return EchoTranslateProvider.execute(job, cancel).await;
+            }
+            Box::pin(async_stream::stream! {
+                yield JobEvent::Started;
+                yield JobEvent::Failed(JobError::Upstream {
+                    provider: ProviderId::from("upstream-fail"),
+                    code: None,
+                    message: "退回".into(),
+                });
+            })
+        }
+        fn estimate(&self, _job: &Job) -> Option<luna_core::UsageEstimate> {
+            None
+        }
+    }
+
+    /// 每句都没译出来，就不能报「跑完了」：调用方会照着说「译文已经写进文稿」。
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_that_translated_nothing_reports_why_instead_of_finishing() {
+        let run = |provider: Arc<dyn AIProvider>| async move {
+            let sink: Arc<dyn JobSink + Send + Sync> = queue_with(provider);
+            let mut segments = vec![seg(0, 900, "第一句。"), seg(1000, 1900, "第二句。")];
+            let cancel = TaskCancel::default();
+            let outcome =
+                translate_segments_batch(&sink, &test_cfg(), &mut segments, &cancel, |_, _| {})
+                    .await;
+            let translated: Vec<bool> = segments.iter().map(|s| s.translation.is_some()).collect();
+            (outcome, translated)
+        };
+        assert_eq!(
+            run(Arc::new(UpstreamFailingProvider(""))).await,
+            (
+                BatchTranslateOutcome::Stopped { code: "UPSTREAM" },
+                vec![false, false]
+            )
+        );
+        // 译出了一句就照旧算完成，没出来的那句留空。
+        assert_eq!(
+            run(Arc::new(UpstreamFailingProvider("第二句。"))).await,
+            (BatchTranslateOutcome::Completed, vec![false, true])
+        );
+        // 逐句被取消不是故障。
+        assert_eq!(
+            run(Arc::new(CancelledProvider(Arc::default()))).await.0,
+            BatchTranslateOutcome::Completed
+        );
     }
 }

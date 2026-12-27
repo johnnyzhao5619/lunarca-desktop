@@ -84,21 +84,6 @@
   font-size: var(--font-size-xs);
 }
 
-/* 段控成员：嵌在「译成 ▾ + 翻译」这类一体化段控里的一段——外框归段控，本体不画边界，
-   只保留关掉原生外观与应用自己的 chevron 这两件事（原生 `<select>` 的上下三角就是从这里
-   漏出来的最后一处）。 */
-.luna-select--flush {
-  min-block-size: auto;
-  padding-inline: var(--space-2) var(--space-1-5);
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
-}
-
-.luna-select--flush:focus-within {
-  border-color: transparent;
-}
-
 /* HUD 档：与同排的按钮、图标钮同高（ADR-137 V6）。 */
 .luna-hud-surface .luna-select {
   min-block-size: var(--hud-control-size);

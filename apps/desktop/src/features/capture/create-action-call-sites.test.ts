@@ -40,6 +40,7 @@ import {
   emitEvent,
   resetBindingsDouble,
   setCommandReply,
+  setCurrentWindow,
 } from "../../ipc/bindings-test-double";
 import { commands } from "../../ipc/bindings";
 import { ConfirmHost } from "../../components/ConfirmHost";
@@ -67,6 +68,34 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const needsMicrophone = (microphone: "not_determined" | "denied") => ({
+  microphone, system_audio: "needs_check", microphone_required: true,
+  microphone_fallback: false, fallback_requires_confirmation: false,
+});
+
+/** 还没问过麦克风、系统弹窗开着没人答；返回「用户答了」。 */
+function pendingMicrophoneAnswer() {
+  const waiting: (() => void)[] = [];
+  setCommandReply("requestPermission", () => new Promise<void>((resolve) => waiting.push(resolve)));
+  setCommandReply("checkPermission", { status: "not_determined" });
+  setCommandReply("recordingAudioPreflight", needsMicrophone("not_determined"));
+  setCommandReply("createNote", { status: "ok", data: { path: "Recordings/a.md" } });
+  setCommandReply("recordingStart", { status: "ok", data: { status: "recording", session_id: "s" } });
+  setCommandReply("captionStart", { status: "ok", data: { status: "recording", session_id: "s" } });
+  return async (status: "granted" | "denied") => {
+    await waitFor(() => expect(waiting).not.toHaveLength(0));
+    setCommandReply("checkPermission", { status });
+    setCommandReply("recordingAudioPreflight", status === "denied" ? needsMicrophone("denied") : {
+      microphone: "granted", system_audio: "ready", microphone_required: false,
+      microphone_fallback: false, fallback_requires_confirmation: false,
+    });
+    await act(async () => {
+      for (const resolve of waiting) resolve();
+      await new Promise((done) => setTimeout(done));
+    });
+  };
+}
+
 describe("start_recording：先建 `recording` 归档笔记，再启动会话", () => {
   it("会议录音使用现有 HUD，归档由宿主持有且不写全局设置", async () => {
     const meeting = { revision: 1, id: "meeting", occurrence_date: "2026-12-12" };
@@ -74,10 +103,10 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
       status: "ok", data: { status: "recording", session_id: "meeting-session" },
     });
     const { result } = renderHook(() => useRecording());
-    await act(async () => emitEvent("meetingRecordingRequested", { request: meeting, live: false, target: null }));
+    await act(async () => emitEvent("meetingRecordingRequested", { request: meeting, live: false, twin: false, target: null }));
 
     expect(commandMock("recordingStartMeeting")).toHaveBeenCalledWith(
-      expect.any(String), meeting, false, expect.anything(),
+      expect.any(String), meeting, false, false, expect.anything(),
     );
     expect(commandMock("recordingStart")).not.toHaveBeenCalled();
     expect(commandMock("createNote")).not.toHaveBeenCalled();
@@ -93,7 +122,7 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
     };
     const meeting = {
       request: { revision: 1, id: "meeting", occurrence_date: "2026-12-12" },
-      automatic: true, live: false, target: null,
+      automatic: true, live: false, twin: false, target: null,
     };
     await act(async () => emitEvent("meetingRecordingRequested", meeting));
     act(() => channel.onmessage({
@@ -122,17 +151,48 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
     expect(commandMock("createNote")).not.toHaveBeenCalled();
   });
 
+  it("发给别的窗口的「开会」不理：录音窗要开的那场，字幕窗不抢麦克风", async () => {
+    setCommandReply("createNote", { status: "ok", data: { path: "Recordings/Meeting.md" } });
+    const launch = { request: null, automatic: false, live: true, twin: true, target: null };
+    setCommandReply("captionState", { status: "idle", session_id: null, note_rel: null });
+    setCurrentWindow("live-caption");
+    renderHook(() => useRecording({ mode: "caption" }));
+    await act(async () => emitEvent("meetingRecordingRequested", launch, "recording-hud"));
+    expect(commandMock("captionStart")).not.toHaveBeenCalled();
+    setCurrentWindow("recording-hud");
+    renderHook(() => useRecording());
+    await act(async () => emitEvent("meetingRecordingRequested", launch, "recording-hud"));
+    await waitFor(() => expect(commandMock("recordingStart")).toHaveBeenCalledTimes(1));
+    expect(commandMock("captionStart")).not.toHaveBeenCalled();
+  });
+
   it("双语会议按本场目标显示，普通录音偏好保持不变", async () => {
     const request = { revision: 2, id: "meeting", occurrence_date: "2026-12-12" };
     setCommandReply("recordingStartMeeting", {
       status: "ok", data: { status: "recording", session_id: "meeting-session" },
     });
     const { result } = renderHook(() => useRecording());
-    await act(async () => emitEvent("meetingRecordingRequested", { request, live: true, target: "zh" }));
+    await act(async () => emitEvent("meetingRecordingRequested", { request, live: true, twin: false, target: "zh" }));
     expect(result.current.transcribeEnabled).toBe(true);
     expect(result.current.translateEnabled).toBe(true);
     expect(result.current.translateTarget).toBe("zh");
     expect(commandMock("setSetting")).not.toHaveBeenCalled();
+  });
+
+  it("从会议分身直接「开会」：没有日程也照样建笔记，两路一起录、分身一起开，不改采集源设置", async () => {
+    setCommandReply("createNote", { status: "ok", data: { path: "Recordings/Meeting.md" } });
+    setCommandReply("recordingStart", { status: "ok", data: { status: "recording" } });
+    const { result } = renderHook(() => useRecording());
+    await act(async () => emitEvent("meetingRecordingRequested", {
+      request: null, automatic: false, live: true, twin: true, target: null,
+    }));
+    await waitFor(() => expect(commandMock("recordingStart")).toHaveBeenCalledWith(
+      expect.any(String), "Recordings/Meeting.md", true, false, expect.anything(),
+    ));
+    expect(commandMock("recordingAudioPreflight")).toHaveBeenLastCalledWith(true);
+    expect(commandMock("recordingStartMeeting")).not.toHaveBeenCalled();
+    expect(commandMock("setSetting")).not.toHaveBeenCalled();
+    expect(result.current.captureSource).toBe("both");
   });
 
   it("顺序不能反——先有归档笔记，`recording_start` 才有地方写", async () => {
@@ -168,11 +228,8 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
     expect(result.current.state.message_key).toBe("recording:error.note_create_failed");
   });
 
-  it("缺麦克风权限时，开录既不弹系统授权，也不创建空录音笔记", async () => {
-    setCommandReply("recordingAudioPreflight", {
-      microphone: "not_determined", system_audio: "needs_check", microphone_required: true,
-      microphone_fallback: true, fallback_requires_confirmation: false,
-    });
+  it("麦克风拒绝过：不再弹系统授权，也不创建空录音笔记", async () => {
+    setCommandReply("recordingAudioPreflight", needsMicrophone("denied"));
     const { result } = renderHook(() => useRecording());
     await act(async () => { await result.current.actions.start(); });
 
@@ -182,7 +239,89 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
     expect(result.current.state.message_key).toBe("recording:error.microphone_permission");
   });
 
-  it("仅电脑声音必须明确选择改用麦克风，且不会修改全局声源", async () => {
+  it("第一次录音：点一下就问麦克风，允许后接着录，不用再点；等回答时再点不重复发起", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const { result } = renderHook(() => useRecording());
+    act(() => void result.current.actions.start());
+    await waitFor(() => expect(result.current.askingMicrophone).toBe(true));
+    await act(async () => { await result.current.actions.start(); });
+    expect(commandMock("requestPermission").mock.calls).toEqual([["microphone"]]);
+    expect(commandMock("createNote")).not.toHaveBeenCalled();
+
+    await answer("granted");
+    expect(commandMock("recordingStart")).toHaveBeenCalledTimes(1);
+    expect(result.current.askingMicrophone).toBe(false);
+    expect(result.current.state.status).toBe("recording");
+  });
+
+  it("第一次录音选了不允许：进会前检查，不建空笔记", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const { result } = renderHook(() => useRecording());
+    act(() => void result.current.actions.start());
+    await answer("denied");
+    expect(commandMock("createNote")).not.toHaveBeenCalled();
+    expect(result.current.state.message_key).toBe("recording:error.microphone_permission");
+  });
+
+  it.each(["关掉了面板", "已经另外开录", "正在试音", "预约的会议接了手"])(
+    "系统弹窗答得晚：%s，就不再偷偷开录，也不报错",
+    async (what) => {
+      const answer = pendingMicrophoneAnswer();
+      const startBlocked = { current: false };
+      const { result } = renderHook(() => useRecording({ startBlocked }));
+      act(() => void result.current.actions.start());
+      await waitFor(() => expect(result.current.askingMicrophone).toBe(true));
+      if (what === "关掉了面板") await act(() => result.current.actions.dismiss());
+      if (what === "已经另外开录")
+        act(() => emitEvent("recordingStateChanged", { status: "recording", purpose: "record", session_id: "other" }));
+      if (what === "正在试音") startBlocked.current = true;
+      if (what === "预约的会议接了手")
+        act(() => emitEvent("meetingRecordingRequested", {
+          request: { revision: 1, id: "m", occurrence_date: "2026-12-12" }, automatic: true, live: false, twin: false, target: null,
+        }));
+      await answer("granted");
+      expect(commandMock("createNote")).not.toHaveBeenCalled();
+      expect(commandMock("recordingStart")).not.toHaveBeenCalled();
+      expect(result.current.state.status).not.toBe("error");
+    },
+  );
+
+  it("等回答时关掉又重新点开始：允许后只开一场", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const { result } = renderHook(() => useRecording());
+    act(() => void result.current.actions.start());
+    await waitFor(() => expect(result.current.askingMicrophone).toBe(true));
+    await act(() => result.current.actions.dismiss());
+    act(() => void result.current.actions.start());
+    await waitFor(() => expect(commandMock("requestPermission")).toHaveBeenCalledTimes(2));
+    await answer("granted");
+    expect(commandMock("recordingStart")).toHaveBeenCalledTimes(1);
+  });
+
+  it("会议录音没问过麦克风：照旧停在会前检查，不当场弹系统授权", async () => {
+    setCommandReply("recordingAudioPreflight", needsMicrophone("not_determined"));
+    const { result } = renderHook(() => useRecording());
+    await act(async () => emitEvent("meetingRecordingRequested", {
+      request: null, automatic: false, live: true, twin: true, target: null,
+    }));
+    expect(commandMock("requestPermission")).not.toHaveBeenCalled();
+    expect(result.current.state.message_key).toBe("recording:error.microphone_permission");
+  });
+
+  it("录到一半采集断了：留着 Rust 说的原因，不被后到的失败码换成认不出的一句", async () => {
+    setCommandReply("createNote", { status: "ok", data: { path: "Recordings/a.md" } });
+    setCommandReply("recordingStart", { status: "ok", data: { status: "recording", session_id: "s" } });
+    const { result } = renderHook(() => useRecording());
+    await act(async () => { await result.current.actions.start(); });
+    const channel = commandMock("recordingStart").mock.calls[0][4] as { onmessage: (event: unknown) => void };
+    act(() => {
+      channel.onmessage({ kind: "state", data: { status: "error", session_id: "s", message_key: "recording:error.capture_failed" } });
+      channel.onmessage({ kind: "failed", data: { code: "CAPTURE_FAILED: device gone" } });
+    });
+    expect(result.current.state.message_key).toBe("recording:error.capture_failed");
+  });
+
+  it("要录的电脑声音还没试通时，改用麦克风必须明确选择，且不会修改全局声源", async () => {
     setCommandReply("recordingAudioPreflight", {
       microphone: "granted", system_audio: "needs_check", microphone_required: false,
       microphone_fallback: true, fallback_requires_confirmation: true,
@@ -196,7 +335,7 @@ describe("start_recording：先建 `recording` 归档笔记，再启动会话", 
 
     await act(async () => { await result.current.actions.start(true); });
     expect(commandMock("recordingStart")).toHaveBeenCalledWith(
-      expect.any(String), "Recordings/Meeting.md", true, expect.anything(),
+      expect.any(String), "Recordings/Meeting.md", false, true, expect.anything(),
     );
     expect(commandMock("setSetting")).not.toHaveBeenCalled();
     expect(commandMock("requestPermission")).not.toHaveBeenCalled();
@@ -250,7 +389,12 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
     });
     setCommandReply("importMaterialPaths", { status: "ok", data: 3 });
     const { result } = renderHook(
-      () => useTranscribeImport(() => {}, commands.importMaterialPaths, commands.pickMaterialFiles),
+      () =>
+        useTranscribeImport(
+          () => {},
+          (paths, options) => commands.importMaterialPaths(paths, null, options),
+          commands.pickMaterialFiles,
+        ),
       { wrapper },
     );
 
@@ -260,7 +404,7 @@ describe("import_material：导入走统一处理队列的既有导入命令", (
     });
 
     expect(commandMock("pickMediaFiles")).not.toHaveBeenCalled();
-    expect(commandMock("importMaterialPaths")).toHaveBeenCalledWith(["/a.m4a", "/提纲.docx", "/论文.pdf"], []);
+    expect(commandMock("importMaterialPaths")).toHaveBeenCalledWith(["/a.m4a", "/提纲.docx", "/论文.pdf"], null, []);
     expect(commandMock("importMediaPaths")).not.toHaveBeenCalled();
     expect(queued).toBe(3);
   });
@@ -325,18 +469,11 @@ describe("组装根上的三条接线（源码断言，理由见文件头）", (
   it("text_quick_note：入口要**显式聚焦**捕获框，不靠挂载副作用", () => {
     // 2026-09-09 评审：这条接线此前只有 `go("quick_notes")`，聚焦全靠 `CaptureBox` 的
     // `autoFocus`——那只在这一格第一次挂载时生效。用户已经站在「速记」时再点这一
-    // 项，`go()` 是空操作、组件不重挂载，于是屏幕上什么都不发生，而指标那一侧照记一次
-    // 「到达」。这是「丢了不报错，只是从此不存在」的又一个实例，故钉在这里。
+    // 项，`go()` 是空操作、组件不重挂载，于是屏幕上什么都不发生。这是「丢了不报错，只是从此不存在」的又一个实例，故钉在这里。
     // 2026-10-08 起文字捕获默认收起（R1）：入口发一次展开请求，由捕获胶囊展开并聚焦
     // （`CaptureBox.openRequest`，行为由 capture-ux.test.ts 真实渲染断言）。
     expect(WORKSPACE_APP).toContain("setCaptureOpenRequest((request) => request + 1)");
     expect(WORKSPACE_APP).toContain("captureOpenRequest={captureOpenRequest}");
-  });
-
-  it("text_quick_note：库没打开时终态是 `rejected`，不是恒真的「到达」", () => {
-    // 恒记 arrived 会让入口到达率只可能是 100%——一个恒为 1 的比率比没有这条指标
-    // 更糟：它看起来在回答问题，实际什么都没测（`create-actions.tsx` 文件头同一条纪律）。
-    expect(WORKSPACE_APP).toContain('vaultOpen === false ? "rejected" : "arrived"');
   });
 
   it("new_note：新建正式笔记走 `create_note('note')`", () => {
@@ -386,11 +523,54 @@ it("会议只看字幕走现有面板，不创建录音或改写默认翻译", a
   setCommandReply("checkPermission", { status: "granted" });
   setCommandReply("captionStart", { status: "ok", data: { status: "recording", session_id: "captions" } });
   const { result } = renderHook(() => useRecording({ mode: "caption" }));
-  await act(async () => emitEvent("meetingRecordingRequested", { request, live: true, automatic: false, target: "en" }));
+  await act(async () => emitEvent("meetingRecordingRequested", { request, live: true, automatic: false, twin: false, target: "en" }));
   expect(commandMock("captionStart")).toHaveBeenCalledWith(expect.any(String), request, expect.anything());
   expect(commandMock("createNote")).not.toHaveBeenCalled();
   expect(commandMock("recordingStartMeeting")).not.toHaveBeenCalled();
   act(() => result.current.actions.setTranslate(false));
   expect(result.current.translateEnabled).toBe(false);
   expect(commandMock("setSetting")).not.toHaveBeenCalled();
+});
+
+describe("实时字幕第一次用麦克风", () => {
+  it("点「开始」就问，允许后字幕接着开始", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const { result } = renderHook(() => useRecording({ mode: "caption" }));
+    act(() => void result.current.actions.start());
+    await waitFor(() => expect(result.current.askingMicrophone).toBe(true));
+    expect(result.current.state.status).toBe("idle");
+    await answer("granted");
+    expect(commandMock("captionStart")).toHaveBeenCalledTimes(1);
+    expect(result.current.state.status).toBe("recording");
+  });
+
+  it("不允许才进错误态", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const { result } = renderHook(() => useRecording({ mode: "caption" }));
+    act(() => void result.current.actions.start());
+    await answer("denied");
+    expect(commandMock("captionStart")).not.toHaveBeenCalled();
+    expect(result.current.state.message_key).toBe("recording:error.microphone_permission");
+  });
+
+  it("等回答时关掉了字幕窗：答完不再开始", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const { result } = renderHook(() => useRecording({ mode: "caption" }));
+    act(() => void result.current.actions.start());
+    await waitFor(() => expect(result.current.askingMicrophone).toBe(true));
+    await act(() => result.current.actions.dismiss());
+    await answer("granted");
+    expect(commandMock("captionStart")).not.toHaveBeenCalled();
+  });
+
+  it("会议只看字幕：等回答时改了翻译语言，允许后照样开始这一场", async () => {
+    const answer = pendingMicrophoneAnswer();
+    const request = { revision: 1, id: "meeting", occurrence_date: "2026-12-12" };
+    const { result } = renderHook(() => useRecording({ mode: "caption" }));
+    act(() => emitEvent("meetingRecordingRequested", { request, live: true, automatic: false, twin: false, target: "en" }));
+    await waitFor(() => expect(result.current.askingMicrophone).toBe(true));
+    act(() => result.current.actions.setTranslateTarget("zh"));
+    await answer("granted");
+    expect(commandMock("captionStart")).toHaveBeenCalledWith(expect.any(String), request, expect.anything());
+  });
 });

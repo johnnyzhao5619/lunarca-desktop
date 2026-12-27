@@ -17,7 +17,6 @@ import {
   type RawBytes,
   type SettingValueDto,
   type VoiceInputEvent,
-  type VoiceInputMode,
   type VoiceInputState,
 } from "../../ipc/bindings";
 import { useModels, useSettings } from "../settings/use-settings";
@@ -27,11 +26,13 @@ import { pushLevelFrames, type VoiceLevel, type VoiceLevelPayload } from "./voic
 import { goTo } from "../../lib/navigate";
 import {
   applyVoiceModePatch,
+  buildVoicePrimaryAction,
   isVoiceSessionActive,
   nextLivePartial,
   nextEditedVoiceOutput,
   nextTranscriptFeedback,
   shouldResetVoiceLevels,
+  voicePress,
   type LivePartial,
   type TranscriptFeedback,
 } from "./voice-hud-state";
@@ -53,7 +54,6 @@ function createInitialState(): VoiceInputState {
   return {
     status: "idle",
     landing_mode: "inject",
-    input_mode: "hold",
     auto_refine: true,
     translate_enabled: false,
     translate_target_lang: "en",
@@ -100,18 +100,6 @@ export function useVoiceInput() {
   const announceLanding = () => setLandingReceipt(++landingReceiptSeqRef.current);
   /** 最近一次 `failed` 事件的稳定错误码：出错卡据它查失败注册表给修复动作。 */
   const [failureCode, setFailureCode] = useState<string | null>(null);
-  /**
-   * 「存为速记后 AI 提炼」（PRD-06-058 C′）：设置 `voice_input.quick_note_refine` 的当前值，
-   * 与其它 HUD 内设置一样从已加载的规格快照里读（`null` = 规格未到，不渲染成"关"去误导）。
-   * 此前只在打开设置面板时另发一次 `listSettings`：首次展开那一瞬这枚开关"迟到"出现，
-   * 面板抖一下、连带自动扩容改窗口高度（R-22）。它不进 Rust 的会话态：提炼发生在落盘之后、
-   * 由 Rust 按同一个设置键决定，HUD 只是把这枚开关放到用户手边。
-   */
-  const quickNoteRefine = useMemo(() => {
-    const value = specs.find((s) => s.key === "voice_input.quick_note_refine")?.current_value;
-    return value?.kind === "bool" ? value.value : null;
-  }, [specs]);
-
   useEffect(() => {
     // 状态更新函数必须是纯函数：此前把「记下上一份反馈」这个副作用写在 updater 里，
     // React 在开发态会把 updater 调两遍——第二遍看到"上一份 === 这一份"，于是保留了旧的
@@ -134,6 +122,7 @@ export function useVoiceInput() {
   const pendingControlSessionIdRef = useRef<string | null>(null);
   const startPromiseRef = useRef<Promise<VoiceInputState | null> | null>(null);
   const sessionStartedAtRef = useRef<number | null>(null);
+  const pressedAtRef = useRef<number | null>(null);
 
   // 固定位置（设置为唯一事实源，内部键；HUD 的「⋯」里切换）。
   const pinned = useMemo(() => {
@@ -189,31 +178,14 @@ export function useVoiceInput() {
     };
     void commands.voiceInputSubscribeLevels(levelChannel as unknown as Channel<RawBytes>);
 
-    window.__lunaVoiceHotkey = (action) => {
-      const current = stateRef.current;
-      if (current.input_mode === "toggle") {
-        if (action === "pressed") {
-          if (activeRef.current || startPromiseRef.current) {
-            void stopVoice(activeSessionIdRef.current);
-          } else {
-            void startVoice();
-          }
-        }
-        return;
-      }
-      if (action === "pressed") {
-        void startVoice();
-      } else {
-        void stopVoice();
-      }
-    };
+    window.__lunaVoiceHotkey = pressVoice;
 
     // **每次唤起都重读一次会话状态**（`voice-input://hud-opened`，TDD-07 §2.3）。
     //
     // 上面那句 `voiceInputState()` 只在**挂载时**跑一次，而这扇 HUD 是**预热长驻**窗口：
     // 第二次之后的唤起复用同一个已挂载的 webview，effect 不再执行，于是 Rust 侧
     // `prepare_session` 刚设好的落点预设**永远到不了这一屏**。真机（2026-08-26）表现：
-    // 从「添加内容 → 语音速记」进去，入口标注写着「存到「速记」」，HUD 摘要却是
+    // 从「新建 → 语音速记」进去，入口标注写着「存到「速记」」，HUD 摘要却是
     // 「注入光标」——正是 PRD-07-069 明令禁止的"入口标注去向 ≠ 实际落点"。
     // Rust 侧一直在发这个事件（`voice.rs` 那句注释与顺序断言都写着"据此重读"），
     // 只是前端从来没接。载荷刻意为空：它只是"去重新问一次"的信号，真值恒以 Rust 为准。
@@ -245,6 +217,19 @@ export function useVoiceInput() {
       message_key: "voice:status.error",
       message_detail: error,
     }));
+  }
+
+  /** 说话键的一次按下 / 松开（全局快捷键与圆钮共用）。识别与落地阶段不接。 */
+  function pressVoice(action: "pressed" | "released") {
+    if (buildVoicePrimaryAction(stateRef.current).kind === "processing") return;
+    const next = voicePress(action, {
+      active: activeRef.current || startPromiseRef.current !== null,
+      pressedAt: pressedAtRef.current,
+      now: Date.now(),
+    });
+    pressedAtRef.current = next.pressedAt;
+    if (next.effect === "start") void startVoice();
+    if (next.effect === "stop") void stopVoice();
   }
 
   async function startVoice() {
@@ -404,7 +389,9 @@ export function useVoiceInput() {
     const result = await commands.voiceInputClose();
     if (result.status === "error") {
       showSessionError(result.error);
+      return;
     }
+    setTranscriptFeedback(null);
   }
 
   async function landVoiceOutput(landingMode: LandingMode) {
@@ -442,7 +429,6 @@ export function useVoiceInput() {
     const payload = applyVoiceModePatch(stateRef.current, patch);
     const result = await commands.voiceInputSetMode(
       payload.landingMode,
-      payload.inputMode,
       payload.autoRefine,
       payload.translateEnabled,
       payload.translateTargetLang,
@@ -462,26 +448,11 @@ export function useVoiceInput() {
     );
   }
 
-  async function setInputMode(inputMode: VoiceInputMode) {
-    await updateVoiceMode(
-      { inputMode },
-      { key: "voice_input.input_mode", value: { kind: "str", value: inputMode } },
-    );
-  }
-
   async function setAutoRefine(autoRefine: boolean) {
     await updateVoiceMode(
       { autoRefine },
       { key: "voice_input.auto_refine", value: { kind: "bool", value: autoRefine } },
     );
-  }
-
-  async function setQuickNoteRefine(enabled: boolean) {
-    if (
-      await persistVoiceSetting("voice_input.quick_note_refine", { kind: "bool", value: enabled })
-    ) {
-      await refresh();
-    }
   }
 
   async function setTranslateEnabled(translateEnabled: boolean) {
@@ -530,7 +501,6 @@ export function useVoiceInput() {
     elapsedMs,
     configOpen,
     setConfigOpen,
-    quickNoteRefine,
     downloadableAsrModel,
     progressById,
     isDownloading,
@@ -545,6 +515,7 @@ export function useVoiceInput() {
     voiceShortcut,
     savedNotePath,
     actions: {
+      pressVoice,
       startVoice,
       stopVoice,
       cancelVoice,
@@ -553,9 +524,7 @@ export function useVoiceInput() {
       closeVoicePanel,
       landVoiceOutput,
       setLandingMode,
-      setInputMode,
       setAutoRefine,
-      setQuickNoteRefine,
       setTranslateEnabled,
       setTranslateTargetLang,
       togglePinned,

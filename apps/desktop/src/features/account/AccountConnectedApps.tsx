@@ -12,6 +12,7 @@ import {
 } from "../../ipc/cloud-bindings";
 import { errorText } from "../../lib/cloud-error";
 import { formatInstant } from "../../lib/format-datetime";
+import { Loading } from "../../components/ui/Loading";
 
 /**
  * 账户页「已连接的应用」（PRD-23-002/003，TDD-19 §6）：列表、新建访问密钥（明文只显示一次）与断开。
@@ -130,15 +131,10 @@ export function AccountConnectedApps() {
   const canCompose = apps !== null && !apps.full && apps.available_scopes.length > 0;
 
   return (
-    <section
-      className="luna-settings-panel__section"
-      aria-labelledby="connected-apps-title"
-      aria-busy={busy}
-    >
-      <h2 id="connected-apps-title" className="luna-settings-panel__section-title">
+    <div role="group" aria-labelledby="connected-apps-title" aria-busy={busy}>
+      <h3 id="connected-apps-title" className="luna-settings-panel__ledger-title">
         {t("connected_apps.title")}
-      </h2>
-      <p className="luna-settings-panel__hint">{t("connected_apps.description")}</p>
+      </h3>
 
       {issued ? (
         <div className="luna-settings-panel__block cloud-account__stack" role="status">
@@ -175,9 +171,9 @@ export function AccountConnectedApps() {
       ) : null}
 
       {apps === null ? (
-        error ? null : <p className="luna-empty" role="status">{t("connected_apps.loading")}</p>
+        error ? null : <Loading />
       ) : apps.credentials.length === 0 ? (
-        <p className="luna-empty">{t("connected_apps.empty")}</p>
+        null
       ) : (
         <ul className="luna-settings-panel__rows">
           {apps.credentials.map((row) => (
@@ -277,6 +273,6 @@ export function AccountConnectedApps() {
       {error ? (
         <p className="luna-field-error" role="alert">{errorText(error, t)}</p>
       ) : null}
-    </section>
+    </div>
   );
 }

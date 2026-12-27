@@ -17,11 +17,11 @@
 import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { type ChatHistoryEntryDto } from "../../ipc/bindings";
-import { FolderPlusIcon, MessageIcon, NotebookIcon, PlusIcon, TrashIcon } from "@lunarca/editor-core/Icon";
-import { CaptureStartButton } from "../../components/ui/CaptureStartButton";
+import { EllipsisIcon, FolderPlusIcon, MessageIcon, NotebookIcon, PlusIcon, TrashIcon } from "@lunarca/editor-core/Icon";
+import { useContextMenu } from "../../components/ContextMenuHost";
 import { IconButton } from "../../components/ui/IconButton";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { formatHistoryTime } from "./use-chat-history";
+import { formatRelativeTime } from "@lunarca/editor-core/format-relative-time";
 import { FolderedItems, type RowDragStart } from "../workspace/FolderedItems";
 import { distillFolderAction } from "../distill/distill-actions";
 import { graphScopeSubmenu } from "../knowledge/graph-scope-menu";
@@ -29,7 +29,7 @@ import { useGraphTagExclusions } from "../knowledge/use-graph-tag-exclusions";
 import type { NoteFolders } from "../workspace/use-note-folders";
 import type { NoteSelection } from "../workspace/use-note-selection";
 import { useVisibleRowsReport } from "../workspace/use-visible-rows";
-import { listHasNothing } from "../workspace/note-folder-tree";
+import { listHasNothing } from "../../lib/note-folder-tree";
 import type { ListLoadState } from "../workspace/ListLoadMore";
 import { openNote } from "../../lib/navigate";
 
@@ -40,13 +40,6 @@ export interface ChatHistoryListProps {
   activePath: string | null;
   /** 「在笔记库打开」入口（仅主窗口变体提供）。 */
   canOpenInNotes: boolean;
-  /**
-   * 全库会话**总数**（页头徽标）——不是 `entries.length`。
-   *
-   * 两者在满页时会分道扬镳：清单是分页的，而徽标承诺的是"一共有几场"
-   * （PRD-07-071 ⑦ 与另外四条侧栏同一条规则）。
-   */
-  total: number;
   /** 列尾的「加载更多」（缺省即不给——面板弹层里那是个临时浮层，不做长列表遍历）。 */
   footer?: ReactNode;
   /**
@@ -88,7 +81,6 @@ export interface ChatHistoryListProps {
 export function ChatHistoryList({
   entries,
   loadState,
-  total,
   footer,
   shortcut,
   activePath,
@@ -103,6 +95,7 @@ export function ChatHistoryList({
 }: ChatHistoryListProps) {
   const { t, i18n } = useTranslation("chat");
   const { t: tWorkspace } = useTranslation("workspace");
+  const contextMenu = useContextMenu();
   const [creating, setCreating] = useState(false);
   /** 文件夹右键「AI 关系标签 ▸」（PRD-06-035c，与笔记树/功能清单同一构建器）。 */
   const tagExclusions = useGraphTagExclusions();
@@ -151,7 +144,7 @@ export function ChatHistoryList({
             {entry.title}
           </span>
           <span className="luna-chat-history__item-time">
-            {formatHistoryTime(entry.modified_ms, i18n.language)}
+            {formatRelativeTime(entry.modified_ms, Date.now(), i18n.language)}
           </span>
         </button>
         <span className="luna-chat-history__item-actions">
@@ -198,32 +191,41 @@ export function ChatHistoryList({
 
   return (
     <div className="luna-chat-history" aria-busy={loadState.loading}>
-      {/* 页头与录音 / 转写 / 速记三条侧栏同一顺序与结构（PRD-07-071 ⑦）：计数行在上（计数 +
-          新建文件夹，同住 `__title`），主动作在下；不带标题——空间名已在面包屑里，其余三条
-          也都不写。此前这里主动作在上、标题「历史会话」+ 计数在下、新建文件夹另占一侧，
-          真机上读到的就是"AI 对话的侧栏跟别的不一样"。 */}
+      {/* 页头与其余清单同一个样子：标题、新建、「⋯」（PRD-07-071 ⑦）。 */}
       <header className="luna-sidebar-header">
         <div className="luna-sidebar-header__title">
-          {(entries.length > 0 || (loadState.exhausted && !loadState.loading && !loadState.failed)) && (
-            <span className="luna-count-badge">{total}</span>
-          )}
-          {folders !== undefined && (
+          <h1>{t("title")}</h1>
+          <div className="luna-sidebar-header__actions">
             <IconButton
-              label={tWorkspace("tree.newFolder")}
-              icon={<FolderPlusIcon size={14} />}
-              onClick={() => setCreating(true)}
+              label={
+                shortcut
+                  ? t("common:action.withShortcut", { action: t("action.new"), shortcut })
+                  : t("action.new")
+              }
+              icon={<PlusIcon size={14} />}
+              onClick={onNewChat}
             />
-          )}
+            {folders !== undefined && (
+              <IconButton
+                label={t("common:action.more")}
+                icon={<EllipsisIcon size={14} />}
+                aria-haspopup="menu"
+                onClick={(event) =>
+                  contextMenu.open(event, [
+                    {
+                      kind: "action",
+                      id: "newFolder",
+                      label: tWorkspace("tree.newFolder"),
+                      icon: <FolderPlusIcon size={13} />,
+                      onSelect: () => setCreating(true),
+                    },
+                  ])
+                }
+              />
+            )}
+          </div>
         </div>
       </header>
-      {/* 「新对话」是本面板的主动作，与录音/速记/转写三条侧栏的主按钮同一枚组件——它此前
-          自绘了一份中性描边钮，四条采集侧栏于是有两种"开始"按钮。 */}
-      <CaptureStartButton
-        icon={<PlusIcon size={14} />}
-        label={t("action.new")}
-        shortcut={shortcut}
-        onClick={onNewChat}
-      />
       {/* 空态只在**真的**没东西时出现：有目录就渲染树，否则零会话时建好的文件夹看不见。 */}
       {loadState.exhausted && !loadState.loading && !loadState.failed && listHasNothing({
         itemCount: entries.length,

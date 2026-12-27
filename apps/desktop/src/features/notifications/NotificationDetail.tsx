@@ -31,7 +31,7 @@ export function NotificationDetail({ item, onClose, onNavigate }: NotificationDe
   const baseKey = resolveNotificationBaseKey(item.i18n_key, i18n);
   const title = t(`${baseKey}.title`, item.params);
   const body = t(`${baseKey}.body`, item.params);
-  const actionLabel = i18n.exists(`${baseKey}.action`) ? t(`${baseKey}.action`) : t("action.open");
+  const actionLabel = i18n.exists(`${baseKey}.action`) ? t(`${baseKey}.action`, item.params) : t("action.open");
   const classLabel = t(`history.class.${item.class}`, { defaultValue: item.class });
   const severityLabel = t(`history.severity.${item.severity}`, {
     defaultValue: item.severity,

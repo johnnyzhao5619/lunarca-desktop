@@ -23,7 +23,7 @@ import type { DistillStateDto } from "../../ipc/bindings";
 /** Rust 真会发出来的那一串（稳定机器前缀 + Fluent 说明，三个数由参数代入）。 */
 const QUOTA_SHORT =
   "DISTILL_QUOTA_SHORT: 服务端余量不够跑完这一篇。整理它约需 9000 个输出 token，" +
-  "当前还剩约 1000 个，差约 8000 个。可先补充额度，或在「模型与算力」里改用本机模型。";
+  "当前还剩约 1000 个，差约 8000 个。可先补充额度，或在「设置 › AI」里改用这台电脑。";
 
 const distillStatus = vi.fn();
 const distillNotes = vi.fn();
@@ -60,6 +60,7 @@ function stateWith(overrides: Partial<DistillStateDto>): DistillStateDto {
   return {
     eligible: true,
     source_material: true,
+    makes_minutes: false,
     note_path: null,
     stale: false,
     edited: false,
@@ -129,6 +130,23 @@ describe("预检缺口在界面上看得见（R1.3 / D7′）", () => {
     }
     // 机器前缀是给调用方和日志的，不该摆在用户眼前。
     expect(status.textContent).not.toContain("DISTILL_QUOTA_SHORT");
+  });
+});
+
+describe("按钮说的是这一篇会整理成什么（PRD-06-051）", () => {
+  it("会议类录音写「会议纪要」，其余写「知识笔记」；生成前后一个叫法", async () => {
+    for (const [makes_minutes, make, open] of [
+      [true, "生成会议纪要", "打开会议纪要"],
+      [false, "生成知识笔记", "打开知识笔记"],
+    ] as const) {
+      mount(stateWith({ makes_minutes }));
+      const button = await screen.findByRole("button", { name: make });
+      expect(button.title).toContain(makes_minutes ? "会议纪要" : "知识笔记");
+      cleanup();
+      mount(stateWith({ makes_minutes, note_path: "Notes/会议 · 纪要.md" }));
+      expect(await screen.findByRole("button", { name: open })).toBeTruthy();
+      cleanup();
+    }
   });
 });
 

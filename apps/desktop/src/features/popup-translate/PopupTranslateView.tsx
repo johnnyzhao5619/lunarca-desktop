@@ -16,11 +16,13 @@ import { HudSurface } from "../../components/ui/HudSurface";
 import { HudReceipt } from "../../components/ui/HudReceipt";
 import { HudHeader } from "../../components/ui/HudHeader";
 import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
+import { useShortcutBindings } from "../../hooks/use-shortcut-bindings";
 import { useTablistNavigation } from "../../hooks/use-tablist-navigation";
 import { PopupResultSlot } from "./PopupResultSlot";
 import { PresetSelect } from "./PresetSelect";
 import { presetLabel } from "./popup-meta-label";
 import { type CompositionState, NO_COMPOSITION } from "@lunarca/editor-core/ime-composition";
+import { DOUBLE_TAP_PREFIX, formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { classifyPopupInputKey } from "./popup-keys";
 import { vaultErrorText } from "../../lib/vault-error";
 import { idlePopupVoice, isPopupVoiceActive, popupVoiceOnReopen } from "./popup-voice";
@@ -71,6 +73,9 @@ type PopupTranslateViewProps = {
 /** 草稿写回 Rust 会话的防抖（PRD-01-005 修订）：失焦与关窗前另有冲刷，这里只管打字期间。 */
 const DRAFT_SYNC_MS = 300;
 
+const POPUP_SHORTCUT = "shortcuts.popup_translate";
+const POPUP_SHORTCUT_KEYS = [POPUP_SHORTCUT] as const;
+
 function updateSlot(slots: PopupSlot[], slotId: number, update: (slot: PopupSlot) => PopupSlot) {
   return slots.map((slot) => (slot.id === slotId ? update(slot) : slot));
 }
@@ -84,6 +89,11 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
   const [permissionRepair, setPermissionRepair] =
     useState<"accessibility" | "screen_recording" | null>(null);
   const [popupMode, setPopupMode] = useState<PopupMode>("input");
+  /** 以输入态打开过几次：每次打开都重查一遍双击手势要的权限。 */
+  const [inputOpens, setInputOpens] = useState(0);
+  const binding = useShortcutBindings(POPUP_SHORTCUT_KEYS)[POPUP_SHORTCUT] ?? "";
+  /** 绑的是双击时的那个组合（不带前缀）；按一次的普通键为 `null`。 */
+  const doubleTapCombo = binding.startsWith(DOUBLE_TAP_PREFIX) ? binding.slice(DOUBLE_TAP_PREFIX.length) : null;
   // 展示模式的会话源文本（原文可见 + 「编辑原文」预填，PRD-01-006）。
   const [popupSource, setPopupSource] = useState<string | null>(null);
   const [canReplaceSource, setCanReplaceSource] = useState(false);
@@ -169,6 +179,16 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
     }
   }, [popupMode]);
 
+  // 双击要辅助功能权限：没有就在窗里直接给去打开的按钮（PRD-01-002）。
+  useEffect(() => {
+    if (inputOpens === 0 || doubleTapCombo === null) return;
+    void commands.checkPermission("accessibility").then((report) => {
+      setPermissionRepair((current) =>
+        current === "screen_recording" ? current : report.status === "denied" ? "accessibility" : null,
+      );
+    }).catch(() => {});
+  }, [inputOpens, doubleTapCombo]);
+
   useEffect(() => {
     const refresh = () => {
       void commands.popupSessionState().then((result) => {
@@ -180,6 +200,7 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
             result.data.save_to_translate_space,
             result.data.draft,
             result.data.clipboard_not_restored,
+            result.data.screen_permission_missing,
           );
         }
       });
@@ -198,12 +219,16 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
     saveToTranslateSpace: boolean,
     draft: string | null,
     clipboardNotRestored: boolean,
+    screenPermissionMissing: boolean,
   ) {
     const nextMode: PopupMode = mode === "display" ? "display" : "input";
     const nextSlots = createInitialSlots(presetIds);
     setPopupMode(nextMode);
     setPopupSource(sourceText);
     setClipboardNotRestored(clipboardNotRestored);
+    setPermissionRepair((current) =>
+      screenPermissionMissing ? "screen_recording" : current === "screen_recording" ? null : current,
+    );
     setCanReplaceSource(hasSource);
     setSaveToTranslateSpace(saveToTranslateSpace);
     setSlots(nextSlots);
@@ -218,6 +243,7 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
         useExistingSessionSource: true,
       });
     } else if (nextMode === "input") {
+      setInputOpens((count) => count + 1);
       // 输入模式：会话已有源文本（隐藏后重开/语音填入）则预填回输入框；否则预填未生成的
       // 草稿；都没有才清空。草稿视为已同步（它本来就来自 Rust）。
       const text = sourceText ?? draft ?? "";
@@ -313,6 +339,7 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
             case "floating_chunk":
             case "floating_rejected":
             case "memory":
+            case "library":
               return slot;
           }
         }),
@@ -601,7 +628,11 @@ export function PopupTranslateView({ presets }: PopupTranslateViewProps) {
             ref={popupInputRef}
             value={popupIn}
             rows={2}
-            placeholder={t("input.placeholder")}
+            placeholder={
+              doubleTapCombo === null
+                ? t("input.placeholder")
+                : t("input.placeholder_double", { shortcut: formatShortcut(doubleTapCombo) })
+            }
             onFocus={inputEditing.onFocus}
             onPointerDown={inputEditing.onPointerDown}
             onBlur={() => {

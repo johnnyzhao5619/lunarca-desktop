@@ -137,12 +137,12 @@ describe("控件行高档 · Token 真的被原语消费", () => {
     ).toBe(true);
   });
 
-  it("两档在原始阶梯与舒适密度档都有定义（漏一档 = 该档控件不跟着变高）", () => {
+  it("两档在原始阶梯与「大 / 特大」界面档都有定义（漏一档 = 该档控件不跟着变高）", () => {
     const primitive = reachableStyleSources.find((entry) => entry.path.endsWith("tokens/primitive.css"));
-    const density = reachableStyleSources.find((entry) => entry.path.endsWith("tokens/density.css"));
+    const uiSize = reachableStyleSources.find((entry) => entry.path.endsWith("tokens/ui-size.css"));
     for (const token of ["--control-height-md", "--control-height-sm"]) {
       expect(primitive!.text, `primitive 缺 ${token}`).toContain(`${token}:`);
-      expect(density!.text, `舒适档缺 ${token}`).toContain(`${token}:`);
+      expect(uiSize!.text, `大档缺 ${token}`).toContain(`${token}:`);
     }
   });
 });

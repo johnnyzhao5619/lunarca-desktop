@@ -166,23 +166,28 @@ export const MENU_VIEWPORT_MARGIN = 8;
 /** 子菜单与父项的横向叠压（px）：略微重叠，鼠标斜向移动不会掉出菜单。 */
 export const SUBMENU_OVERLAP = 4;
 
+/** 主菜单锚住的矩形：右键锚指针（四边重合），点按钮打开锚那颗按钮。 */
+export interface MenuAnchor extends ItemRect {
+  bottom: number;
+}
+
 /**
- * 主菜单定位：默认自指针向右下展开；某一轴放不下就**翻转到指针另一侧**
- * （而不是贴着边挤——那会让菜单盖住用户刚点的那一行），两侧都放不下才夹取。
+ * 主菜单定位：默认自锚点左下角向右下展开；某一轴放不下就**翻转到锚点另一侧**
+ * （而不是贴着边挤——那会让菜单盖住用户刚点的那一行或那颗按钮），两侧都放不下才夹取。
  */
-export function placeMenu(anchor: MenuPoint, size: MenuSize, viewport: Viewport): MenuPoint {
+export function placeMenu(anchor: MenuAnchor, size: MenuSize, viewport: Viewport): MenuPoint {
   return {
-    x: placeAxis(anchor.x, size.width, viewport.width),
-    y: placeAxis(anchor.y, size.height, viewport.height),
+    x: placeAxis(anchor.left, anchor.right, size.width, viewport.width),
+    y: placeAxis(anchor.bottom, anchor.top, size.height, viewport.height),
   };
 }
 
-function placeAxis(anchor: number, extent: number, available: number): number {
+function placeAxis(start: number, opposite: number, extent: number, available: number): number {
   const margin = MENU_VIEWPORT_MARGIN;
-  if (anchor + extent <= available - margin) {
-    return Math.max(margin, anchor);
+  if (start + extent <= available - margin) {
+    return Math.max(margin, start);
   }
-  const flipped = anchor - extent;
+  const flipped = opposite - extent;
   if (flipped >= margin) {
     return flipped;
   }

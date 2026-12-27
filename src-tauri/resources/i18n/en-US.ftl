@@ -10,19 +10,22 @@ notifications-prompt_catalog_rejected = The server prompt catalog is incomplete;
 notifications-prompt_catalog_degraded = The server prompt catalog matches an older manifest; some templates use bundled defaults
 notifications-fallback = A status update needs attention
 
-errors-model_missing = Local transcription model not found. Download or choose a whisper model in Settings
+errors-model_missing = No speech-to-text model was found. Download one in Settings › AI
 
 # System tray menu (native menu built in the backend, hence backend i18n).
 tray-show_main = Open Lunarca main window
 tray-text_quick_note = Text quick note
 tray-voice_input = Voice input
-tray-popup_translate = Popup translate
+tray-popup_translate = Translation window
 tray-screenshot_translate = Screenshot translate
 tray-quick_chat = AI Chat
 tray-recording = Start recording
 tray-live_caption = Live captions
 tray-calendar = Calendar
+tray-double_tap = { $name } (press { $keys } twice)
 tray-quit = Quit Lunarca
+menu-backup = Export or import settings…
+menu-onboarding = Run setup again
 
 # Default speaker track labels (export prefix / meeting minutes; mirrors common:track.*).
 track-self = Me
@@ -42,7 +45,7 @@ claim-source-missing = [Source no longer exists, unverified]{" "}
 claim-conflict = [This page records a conflicting statement; neither side is settled]{" "}
 
 # HUD window titles (visible in the system window list / screen readers; frameless windows draw none).
-window-title-popup-translate = Lunarca Popup Translate
+window-title-popup-translate = Lunarca Translation
 window-title-voice-input = Lunarca Voice Input
 window-title-quick-chat = Lunarca Quick Chat
 window-title-text-quick-note = Lunarca Quick Note
@@ -58,8 +61,8 @@ teleprompter-clipboard-empty = There's no text on the clipboard.
 teleprompter-draft-title = Script { $time }
 teleprompter-file-unsupported = The teleprompter reads .txt, .md, .docx, .pdf, .html, .rtf, .doc and .odt files. Spreadsheets and scanned PDFs can't be read aloud.
 window-title-screenshot = Lunarca Screenshot Translate
-window-title-desktop-lens = Lunarca Translate Space
-window-title-desktop-lens-trigger = Lunarca Translate Space Controls
+window-title-desktop-lens = Lunarca Screen Translate
+window-title-desktop-lens-trigger = Lunarca Screen Translate Controls
 merge-tag-stem-suffix = digest
 merge-sources-heading = Sources
 merge-partial-coverage = Note: there were many notes; this digest covers the first part only.
@@ -76,7 +79,7 @@ distill-output-truncated-note = Note: generation hit the per-request output cap 
 # The three numbers are passed in as arguments and are never formatted into the string in
 # Rust — doing that once nails the sentence to one language, and the spot you forget to
 # update hands an English-speaking user a paragraph of Chinese.
-distill-quota-short = There is not enough server quota left to finish this note. Distilling it needs about { $need } output tokens, about { $remaining } remain, and it is short by about { $short }. Top up your quota, or switch to an on-device model under Compute and Models.
+distill-quota-short = There is not enough server quota left to finish this note: it needs about { $need } output tokens, about { $remaining } remain, short by about { $short }. Top up your quota, or switch to this computer in Settings › AI.
 merge-empty = There is nothing to merge.
 merge-empty-selection = Pick what you want to merge first.
 merge-selection-too-small = Pick at least { $min } notes to merge; for a single note use “Write a knowledge note”.
@@ -117,8 +120,6 @@ memory-temporary = A temporary chat can't remember anything.
 memory-not-archived = This chat hasn't been saved yet. Try again in a moment.
 chat-empty-result = That message has no content that can be saved.
 chat-not-chat-note = This note contains no chat records that can be loaded.
-chat-writeback-no-evidence = This answer has no verifiable source in your library, so it cannot be saved to the knowledge base.
-chat-writeback-unverifiable = Model-supplied content and earlier chat history cannot be used as a basis for knowledge-base writes.
 
 # ── Live captions (PRD-04) ─────────────────────────────────────────────────
 caption-empty = There are currently no captions to save.
@@ -131,18 +132,15 @@ voice-empty-result = The recognition result is empty and cannot be saved as a qu
 
 # ── Knowledge map (PRD-16) ─────────────────────────────────────────────────
 knowledge-map-no-topics = There are no topic pages, so no knowledge map is required.
-knowledge-map-conflict = Multiple knowledge maps were detected. Choose which one to keep first.
+knowledge-map-conflict = There is more than one knowledge map. Delete the extras and keep one, and Lunarca will go on updating it.
 knowledge-map-invalid = The knowledge map identifier is not valid.
-knowledge-map-review-stale-ownership = The maintenance state of the knowledge map has changed. Please review it again.
-knowledge-map-review-stale-body = The content of the knowledge map has changed. Please review it again.
-knowledge-map-conflict-stale = The conflict state of the knowledge map has changed. Please check it again.
 
 # ── Deep knowledge checkup (PRD-16) ────────────────────────────────────────
 checkup-not-ignorable = This notice clears itself once the related items are handled; it does not need to be dismissed.
 checkup-nothing-to-do = There are no sourced topic-page claims to verify, and the semantic index is not ready.
-checkup-busy = A deep checkup is in progress. Wait for it to finish.
+checkup-busy = A deep check is in progress. Wait for it to finish.
 checkup-parse = The model output could not be parsed into a verification result.
-checkup-cancelled = This deep checkup was cancelled.
+checkup-cancelled = This deep check was cancelled.
 checkup-no-result = The AI engine returned no result. Please try again.
 
 # ── AI relation tags and full-library rescan (PRD-16) ──────────────────────
@@ -160,12 +158,12 @@ graph-rescan-busy = A tag rescan is in progress. Wait for it to finish.
 # ── Knowledge notes and batch distillation (PRD-06-054 / PRD-13) ───────────
 distill-ineligible = Only recordings, transcripts, chats and captured notes can produce a knowledge note.
 distill-edited = This knowledge note has been edited manually and will not be overwritten automatically.
-distill-empty-source = This material has no body content to distill.
+distill-empty-source = This source has no body content to distill.
 distill-busy = A knowledge note for this note is being generated. Try again shortly.
 distill-vault-switched = The vault changed during generation, so the result was not saved.
 distill-no-preview = There is no preview to apply. Generate it again.
 distill-template-limit = The custom template limit has been reached.
-distill-batch-empty = The selected range contains no material to distill.
+distill-batch-empty = The selected range contains no sources to distill.
 distill-empty = The model produced no content. Please try again.
 distill-job-payload = The AI engine returned a non-text result, which cannot be used for distillation.
 distill-job-no-result = The AI engine returned no result. Please try again.
@@ -175,21 +173,21 @@ demote-not-note = Only a regular note can be turned back into a quick note; sour
 
 # ── Ingesting into topic pages and synthesis (PRD-16) ──────────────────────
 ingest-empty = The model produced no content. Please try again.
-ingest-cancelled = The ingest was cancelled.
+ingest-cancelled = Cancelled.
 ingest-no-result = The AI engine returned no result. Please try again.
-ingest-ineligible-not-markdown = Only Markdown notes can be ingested into a topic page.
-ingest-ineligible-material = Distill this material into a knowledge note before ingesting it into a topic page.
-ingest-ineligible-topic = A topic page cannot be used as an ingest source.
-ingest-busy = An ingest plan for this note is being generated in the background. Try again shortly.
+ingest-ineligible-not-markdown = Only Markdown notes can be added to a topic page.
+ingest-ineligible-material = Distill this source into a knowledge note before adding it to a topic page.
+ingest-ineligible-topic = A topic page cannot be a source for another topic page.
+ingest-busy = Suggestions for this note are being prepared in the background. Try again shortly.
 ingest-vault-switched = The vault changed in the meantime, so the result was not saved.
 ingest-vault-switched-retry = The vault changed in the meantime. Please start over.
-ingest-no-plan = There is no ingest plan waiting to be applied.
-ingest-suggestion-stale = This ingest suggestion is no longer valid.
-ingest-stale = The ingest plan does not match the current version of the note. Generate it again.
-ingest-source-changed = The source note changed. Generate the ingest plan again.
+ingest-no-plan = There are no suggestions waiting to be applied.
+ingest-suggestion-stale = This suggestion is no longer valid.
+ingest-stale = The suggestions do not match the current version of the note. Generate them again.
+ingest-source-changed = The source note changed. Generate the suggestions again.
 ingest-nothing-selected = Select at least one page before applying.
 ingest-not-topic = The target is not a topic page.
-topic-no-sources = This tag has no notes that can be synthesised into a topic page.
+topic-no-sources = This tag has no notes that can be made into a topic page.
 topic-draft-budget = This topic preview exceeds the processing limit. Select fewer sources and try again.
 topic-draft-incomplete = The model stopped before completing the topic preview. No preview was kept; try a different model or fewer sources.
 topic-draft-invalid-output = The model did not return a verifiable topic preview. No content was saved.
@@ -202,7 +200,7 @@ embed-profile-mismatch = The semantic index identifier does not match the model 
 embed-no-model = No embedding model has been configured.
 embed-nothing-to-do = Every note’s semantic index is already up to date; no rebuild is required.
 embed-busy = The semantic index is being rebuilt. Wait for the current task to finish.
-embed-local-no-memory = This device does not have enough free memory to load the embedding model right now, so the index was left unchanged. Close some apps and try again.
+embed-local-no-memory = This computer does not have enough free memory to load the embedding model right now, so the index was left unchanged. Close some apps and try again.
 embed-cancelled = The semantic index rebuild was cancelled.
 embed-no-result = The AI engine returned no result. Please try again.
 # 🔴 One sentence covers all five contract violations: dimension, non-finite value, zero
@@ -218,24 +216,16 @@ dialog-cancelled = Nothing was selected; the operation was cancelled.
 
 # 批次 J：IPC 错误说明迁出硬编码中文（ADR-106）。
 glossary-empty-field = Both the original term and its correction are required.
-metrics-range-start-after-end = The start date cannot be later than the end date.
-metrics-range-format = Dates must use the YYYY-MM-DD format.
-metrics-unavailable = Local knowledge metrics are not ready yet. Try again shortly.
-metrics-vault-unavailable = No vault is open.
-workspace-metrics-clear-failed = Usage metrics are not initialized, so there is nothing to clear.
-workspace-metrics-unavailable = Usage metrics are not ready yet. Try again shortly.
-model-assignment-apply-failed = The assignment was not applied: refreshing the compute provider failed, and the previous assignment was restored ({ $error }).
+model-assignment-apply-failed = Not applied: refreshing the AI settings failed, and the previous choice was restored ({ $error }).
 model-assignment-not-ready = Slot “{ $slot }” requires the { $capability } capability, but the selected target is currently { $readiness }.
-model-assignment-rollback-failed = The assignment was not applied and the previous one could not be restored (refresh: { $error }; rollback: { $rollback }). Set it again under Compute and Models.
-model-name-empty = The model name cannot be empty.
-model-delete-server-managed = This model is managed by the server and cannot be deleted locally. Manage it in the server console.
+model-assignment-rollback-failed = The model was not changed and the previous one could not be restored (refresh: { $error }; rollback: { $rollback }). Choose it again in Settings › AI.
 model-install-unsupported = Installing this model is not supported: { $model }.
-model-install-server-managed = This model is managed by the server; installing it locally is neither needed nor possible.
 model-plan-not-found-delete = That delete plan no longer exists or has already been used. Start again.
 model-plan-not-found-install = That install plan no longer exists or has already been used. Start again.
 model-plan-stale-install = The model, available disk space, or privacy setting has changed. Confirm again.
+model-busy = AI on this computer is busy, so nothing was deleted. Try again when it finishes.
 model-plan-stale-assignment = The model or its assignment has changed. Confirm again.
-strict-local-blocked-install = Strict local mode is on, so the network install was blocked. Turn it off under Storage and Privacy, then retry.
+strict-local-blocked-install = Strict local is on, so nothing was downloaded. Turn it off in Settings › Privacy & data, then retry.
 tidy-list-stale = This note changed after the preview. Start the tidy-up again.
 export-no-transcript-batch = None of the selected notes have transcript content to export.
 export-no-text-batch = None of the selected notes have body text to export.
@@ -244,7 +234,8 @@ export-write-failed = No files were written. Check that the destination folder i
 diarize-not-applicable-audio = This recording has no audio segments, so speaker separation cannot run.
 diarize-not-applicable-media = This recording has no playable media segments.
 diarize-no-transcript = This recording has no transcript yet. Transcribe it first.
-diarize-models-missing = The speaker separation models are not installed. Download both of them under Settings → Models → Speaker separation, then try again.
+diarize-models-missing = The models for telling speakers apart did not finish downloading. Choose “Identify speakers” again to continue.
+diarize-disk-full = Not enough disk space, so the models for telling speakers apart were not downloaded. Free up some space, then try again.
 knowledge-lifecycle-stale = The target note is gone or its body changed, so this knowledge update was discarded.
 knowledge-lifecycle-vault-switched = The vault was switched, so the earlier knowledge update is no longer valid.
 knowledge-apply-stale = The sources, topic, or scope of this update plan changed, or you rejected it, so the topic was not written. Generate a new plan.
@@ -253,14 +244,14 @@ source-grant-unavailable = This permission could not be saved, so recordings and
 topic-upgrade-batch = Upgrade at most { $max } topic pages at a time; please select them in batches.
 translate-no-transcript = This recording has no transcript yet. Transcribe it first.
 backend-i18n-unavailable = Backend copy resources are not initialized.
-fetch-media-already-present = This transcript already has a local media file.
+fetch-media-already-present = The media file for this transcript is already on this computer.
 fetch-no-source-url = This transcript has no source URL on record.
 trust-cloud-unavailable = This build does not include the cloud client.
 empty-result-note = The result is empty; there is nothing to save into a note.
-empty-result-lens-note = The result is empty; there is nothing to save into a Lens note.
+empty-result-lens-note = The result is empty; there is nothing to save as a note.
 vault-missing-path-gone = The vault path no longer exists: { $path }
 vault-missing-open-failed = The vault could not be opened: { $error }
-vault-in-cloud = The files of the vault at { $path } are still in iCloud. Lunarca has asked iCloud to download them to this Mac; iCloud downloads can be slow, so try again later, or right-click the folder in Finder and choose “Keep Downloaded”.
+vault-in-cloud = The files of the vault at { $path } are still in iCloud. Lunarca has asked iCloud to download them to this computer; iCloud downloads can be slow, so try again later, or right-click the folder in Finder and choose “Keep Downloaded”.
 vault-switch-busy = Some tasks could not be paused in time, so the switch was cancelled. Try again shortly.
 vault-queue-save-failed = Pending tasks could not be saved to the vault, so the switch was cancelled. Check disk space and folder permissions, then try again.
 vault-switch-recording = A recording is in progress. Stop it before switching vaults.
@@ -273,7 +264,7 @@ not-an-image = The response is not an image ({ $mime }).
 not-a-note = Only notes can be opened in a separate window.
 window-failed = Could not open the sticky note window: { $error }
 route-rejected = Unsupported navigation target: { $route }
-strict-local-blocked-image = Strict local mode is on, so downloading the remote image was blocked. Turn it off under Storage and Privacy, then retry.
+strict-local-blocked-image = Strict local is on, so the online image was not downloaded. Turn it off in Settings › Privacy & data, then retry.
 url-rejected = Only http/https image links are supported.
 vault-not-registered = That folder is not in your vault list. Add it under Manage vaults first.
 vault-window-is-active = This vault is already open in the main window, so a separate window is not needed.
@@ -282,9 +273,8 @@ app-restarting = Lunarca is saving and restarting. Try opening the window again 
 # 批次 J′：够不着 AppHandle 的那一批（ADR-107）。
 vault-switching = Switching vaults. Try again in a moment.
 vault-not-open = No vault is selected. Choose or create one in the setup guide or in Settings.
-workspace-metrics-range-start-after-end = The start date cannot be later than the end date.
-workspace-metrics-range-format = Dates must use the YYYY-MM-DD format in UTC.
-vault-window-gone = That secondary vault window is no longer valid. Open it again.
+vault-window-gone = This window is no longer valid. Open it again.
+space-type-folder = This folder already holds your notes, recordings or other content, so it can't be a space. Choose another folder.
 setting-domain-control-not-a-slot = { $key } is not a model assignment slot.
 setting-domain-control-assign = Model assignments must be made through Assign model or Clear assignment.
 setting-domain-control-clear = Clearing a model assignment must be done through Clear assignment.
@@ -292,10 +282,9 @@ empty-note = The note is empty and cannot be saved.
 empty-quick-note = The quick note is empty and cannot be saved.
 vault-create-exhausted = A unique note path could not be generated. Use a different name and try again.
 model-load-failed-retranscribe = The re-transcription model failed to load: { $error }
-model-load-failed-asr = The transcription model failed to load. Reinstall it, or choose a valid whisper weight in Settings: { $error }
-model-missing-realtime-asr = No ready real-time transcription model was found. Install and assign one under Settings → Models.
-remote-asr-disabled-realtime = Real-time transcription points at the server, but server-side transcription is turned off. Enable it under Settings → Compute and Models.
-remote-asr-disabled-batch = Batch transcription points at the server, but server-side transcription is turned off. Enable it under Settings → Compute and Models.
+model-load-failed-asr = The speech-to-text model failed to load. Download it again or choose another one in Settings › AI: { $error }
+model-missing-realtime-asr = No speech-to-text model is ready. Download one in Settings › AI.
+remote-asr-disabled-batch = Sending recordings to the cloud for transcription is not allowed yet. Turn on “Transcribe recordings in the cloud too” in Settings › AI.
 path-rejected-file = The file does not exist or is outside the vault: { $path }
 path-rejected-entry = The item does not exist or is outside the vault: { $path }
 url-rejected-external = Only http/https external links are supported: { $url }
@@ -309,8 +298,6 @@ vault-name-empty = The vault name cannot be empty.
 vault-nested = This folder overlaps the existing vault “{ $name }”; their indexes and file watchers would collide. Choose a separate folder.
 vault-path-invalid-parent-component = The path for a new vault cannot contain unresolved parent components (`..`).
 vault-path-invalid = The vault path could not be resolved: { $detail }
-strict-local-blocked-realtime-asr = Real-time transcription points at the server, but the current privacy mode is local-only. Change the privacy mode, or point that slot back at an on-device model.
-strict-local-blocked-batch-asr = Batch transcription points at the server, but the current privacy mode is local-only. Change the privacy mode, or point that slot back at an on-device model.
 
 # 语音速记 AI 提炼写回正文的待办小标题（PRD-06-058 C′）。
 quick-note-refine-todos = To-do
@@ -324,7 +311,6 @@ sync-conflict_copy_label = conflict copy
 
 # Point-in-time restore (PRD-13-007): the new folder name; the time is the chosen point.
 sync-restore-folder-name = { $name } (restored to { $time })
-setting-reset-stale = Settings changed. Review the reset plan again.
 setting-domain-control-reset = Use the dedicated control for this setting.
 
 ## Creator space: skeleton text for a new video project (ADR-162, PRD-19-002)
@@ -371,7 +357,6 @@ creator-brief-questions = Open questions
 creator-research-no-brief = This project has no research brief yet. Write one from Materials & sources first.
 creator-topic-text = The topic can’t be empty or longer than 500 characters.
 creator-script-draft = Script first pass
-link-import-rights-unconfirmed = Before importing from a link for the first time, confirm that you only import content you have the right to use.
 creator-channel-youtube = YouTube
 creator-channel-bilibili = Bilibili
 creator-channel-youtube_shorts = YouTube Shorts
@@ -411,6 +396,7 @@ creator-quote-dash = { " — " }
 app-disabled = This belongs to an app that isn't installed or is turned off. Install or turn it on in Apps; nothing in your vault is affected.
 app-not-installed = This app isn't installed yet. Install it in Apps first.
 calendar-package-unavailable = Calendar data is unavailable. Check for an update in Apps and try again.
+calendar-prepare-question = I have a meeting coming up: "{ $title }". Where did we leave off, what was decided, and what is still open?
 creator-quote-empty = The selection has no text once timestamps are removed, so it can't be saved as a quote.
 creator-quote-no-project = This note doesn't belong to any video project (it isn't in a project folder and isn't linked with a project's home note), so there's nowhere to save the quote.
 creator-publish-chapters = Chapters
@@ -422,6 +408,13 @@ creator-publish-cover = Cover text
 creator-publish-category = Section
 creator-publish-tags = Tags
 creator-publish-sources = Sources
+
+## Creator: YouTube channel and review notes (ADR-196, PRD-19-027 / 048)
+creator-youtube-return = You can go back to Lunarca now
+creator-review-suffix = Review
+creator-review-goal = What I was going for
+creator-review-result = How it went
+creator-review-next = What to change next time
 
 ## Document import (ADR-164)
 import-filter-materials = Audio, video and documents
@@ -443,25 +436,46 @@ doc-import-needs-macos = Legacy Word (.doc), RTF and ODT can only be imported on
 doc-import-timeout = Converting this file took more than a minute and was stopped; the file may be damaged. Save it as .docx in Word and import that instead.
 doc-import-page = Page { $page }
 doc-import-page-separator = ,{" "}
-doc-import-pages-without-text = Pages { $pages } have no extractable text (they may be images or scans).
+doc-import-recognized = The text on pages { $pages } was recognized from images and may contain mistakes. Check it against the original file.
+doc-import-pages-without-text = No text was found on pages { $pages } (they may be blank or images).
 doc-import-pages-unreadable = Pages from { $from } on (of { $total }) could not be read and were not brought in.
-doc-import-encrypted = This PDF is password-protected and was not imported. Remove the password (for example in Preview) and import it again.
-doc-import-no-text-layer = This PDF has almost no extractable text and looks like a scan. Recognizing text in images isn't supported yet, so it was not imported.
+doc-import-encrypted = This file is password-protected and was not imported. Remove the password and import it again.
+doc-import-legacy-ppt = Legacy PowerPoint (.ppt) files can't be imported. Save the file as .pptx and import that instead.
+doc-import-slide = Slide { $slide }
+doc-import-slide-notes = Speaker notes
+doc-import-hidden-slides = Hidden slides were brought in too (slide { $pages }).
+doc-import-slide-objects = Charts, SmartArt, media, equations or embedded objects were not brought in (slide { $pages }).
+doc-import-no-text-layer = This PDF has almost no extractable text and looks like a scan. Text in images can't be recognized here, so it was not imported.
+doc-import-nothing-recognized = No text was recognized in this PDF, so it was not imported. It may be all pictures or blank pages, or the scan may not be clear enough.
+doc-import-recognize-failed = Something went wrong while recognizing the text, so nothing was imported. Pages already done are kept; retry to continue from there.
 creator-quote-page = p. { $page }
-doc-import-read-timeout = Reading this file timed out: it may still be in cloud storage (iCloud, OneDrive, …) and not downloaded to this Mac. Open or download it in Finder first, then retry.
+doc-import-read-timeout = Reading this file timed out: it may still be in cloud storage (iCloud, OneDrive, …) and not downloaded to this computer. Open or download it in Finder first, then retry.
 doc-import-read-failed = This file can't be read: it may have been moved or deleted, or there's no permission to read it.
 doc-import-mostly-images = This PDF has very little text; its content is probably mostly images (for example, a web page printed from a browser). Text inside images was not brought in.
 
+## Importing a whole folder (ADR-164 ⑭)
+import-destination = That folder name can't be used. Try another name, or choose a different folder.
+folder-import-in-library = This folder is already in the current library, so there's nothing to import.
+folder-import-too-many = This folder is too big: at most { $imports } files can be imported at once, out of { $files } files in total. Import its subfolders one at a time.
+folder-import-unreadable = This folder can't be read: it may have been moved or deleted, or there's no permission to read it.
+folder-import-nothing = There's nothing in this folder that can be imported.
+folder-import-unsupported = This kind of file isn't supported.
+folder-import-not-downloaded = Still in cloud storage and not downloaded to this computer. Download it first, then import again.
+folder-import-link = This is a link and was not followed.
+folder-import-library = This is the current library; it isn't imported into itself.
+
 ## Web clipping (ADR-164 ⑦)
-strict-local-blocked-web-clip = Strict local mode is on, so web clipping is blocked. Turn it off under Storage & Privacy and try again.
-web-clip-disabled = Web clipping is turned off in Settings (Storage & Privacy ▸ Web clipping). Turn it on and try again.
-web-clip-timeout = The page didn't respond within 30 seconds and was not clipped. Try again later.
+strict-local-blocked-web-clip = Strict local is on, so the web page was not opened. Turn it off in Settings › Privacy & data, then try again.
+web-clip-disabled = “Import web pages” is off. Turn it on in Settings › Privacy & data, then try again.
+web-clip-url = This isn’t a web page link. It has to start with http:// or https://.
+web-clip-video = This is a video link. Use Import from link to save it.
+web-clip-timeout = The page didn't respond within 30 seconds and was not imported. Try again later.
 web-clip-fetch-failed = This page can't be opened: there's no connection, or the site refused the request.
-web-clip-http = The site returned an error (HTTP { $status }); nothing was clipped.
-web-clip-not-html = This link isn't a web page (it may be a PDF, image or download). Download it and import it with Import material….
-web-clip-too-large = The page is larger than 10 MB and was not clipped.
-web-clip-no-article = No article text could be found on this page (it may need a login, or load its content with scripts). Save it from your browser as a web page and import it with Import material….
-web-clip-notice = Clipped from { $source }
+web-clip-http = The site returned an error (HTTP { $status }); nothing was imported.
+web-clip-not-html = This link isn't a web page (it may be a PDF, image or download). Download it and import it as a file.
+web-clip-too-large = The page is larger than 10 MB and was not imported.
+web-clip-no-article = No article text could be found on this page (it may need a login, or load its content with scripts). Save it from your browser as a web page and import it as a file.
+web-clip-notice = Imported from { $source }
 web-clip-author = Author: { $author }
 web-clip-published = Published: { $published }
 web-clip-snapshot = Full-page snapshot at the time: { $file }

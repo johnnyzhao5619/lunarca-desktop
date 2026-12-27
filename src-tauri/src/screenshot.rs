@@ -210,7 +210,7 @@ async fn run_ocr_job(
         .then(|| state.desktop_lens_attach_ocr(handle.cancel_token()))
         .flatten();
     if desktop_lens_session && lens_ocr_generation.is_none() {
-        return Err("译境已关闭".into());
+        return Err("屏幕翻译已关闭".into());
     }
     let result = loop {
         let Some(ev) = handle.recv().await else {
@@ -254,21 +254,33 @@ fn restore_popup_if_needed(app: &tauri::AppHandle, restore: bool) {
 
 /// 截屏翻译入口（全局快捷键 / 托盘 / 弹窗按钮共用）：权限检查 → 收起弹窗 → 显示框选层。
 ///
+/// 没有屏幕录制权限时打开翻译窗、给去开权限的按钮（PRD-01-007）；`from_popup` = 按的就是窗里
+/// 那个按钮，窗已经开着，不动它。
+///
 /// 后续由框选层回调收口：确认走 [`confirm_region`]、右键/Esc 走 [`cancel_overlay`]。
 #[cfg(target_os = "macos")]
-pub async fn run_screenshot_translate(app: tauri::AppHandle) {
-    use crate::notifications::NotificationEvent;
+pub async fn run_screenshot_translate(app: tauri::AppHandle, from_popup: bool) {
     use tauri::Manager as _;
 
     if !crate::platform::macos::permissions::has_screen_capture_access() {
-        // 触发系统 TCC 弹框（每版本仅一次）+ 应用内引导（含降级说明），本次中止。
-        if let Some(state) = app.try_state::<crate::ipc::AppState>() {
+        let _ = app.clone().run_on_main_thread(move || {
+            let Some(state) = app.try_state::<crate::ipc::AppState>() else {
+                return;
+            };
+            if !from_popup {
+                state.cancel_popup_runs(None);
+                if let Ok(mut session) = state.popup().lock() {
+                    session.open_without_screen_permission();
+                }
+                crate::show_popup_panel(&app);
+            }
+            // 在开窗之后（开窗会重置失焦规则）：去系统设置开权限时窗不收。
             if let Ok(mut blur) = state.popup_blur().lock() {
                 blur.hold_for_permission_settings();
             }
-        }
-        let _ = crate::platform::macos::permissions::request_screen_capture_access();
-        notify(&app, NotificationEvent::screenshot_permission_missing());
+            // 系统自己的授权弹窗，每个版本只弹一次。
+            let _ = crate::platform::macos::permissions::request_screen_capture_access();
+        });
         return;
     }
 
@@ -495,7 +507,7 @@ pub fn cancel_overlay(app: &tauri::AppHandle) {
 
 /// 非 macOS 平台占位：截屏翻译随 Windows 并行兼容阶段接入（与 `TextInjector` 同节奏）。
 #[cfg(not(target_os = "macos"))]
-pub async fn run_screenshot_translate(_app: tauri::AppHandle) {
+pub async fn run_screenshot_translate(_app: tauri::AppHandle, _from_popup: bool) {
     eprintln!("[screenshot] 当前平台尚未实现截屏翻译");
 }
 

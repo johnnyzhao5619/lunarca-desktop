@@ -15,10 +15,14 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import { commands, type OverviewItemDto, type ScriptDraftDto, type SourceGuideDto, type TopicIdeaDto } from "../../ipc/bindings";
+import { commands, type OverviewItemDto, type RetrievalInfoDto, type ScriptDraftDto, type SourceGuideDto, type TopicIdeaDto } from "../../ipc/bindings";
+import { AiGate } from "../../components/AiGate";
+import { LibraryNotes } from "../../components/LibraryNotes";
+import { useAiGap } from "../../hooks/use-ai-gap";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
-import { vaultErrorText } from "../../lib/vault-error";
-import { PageLoading } from "./CreatorPage";
+import { isAiMissing } from "../../i18n/failure";
+import { vaultErrorCode, vaultErrorText } from "../../lib/vault-error";
+import { Loading } from "../../components/ui/Loading";
 
 /** 一份简报最多读几条来源（与 Rust `BRIEF_MAX_SOURCES` 同一个数；超了 Rust 会拒）。 */
 const BRIEF_MAX_SOURCES = 12;
@@ -37,6 +41,9 @@ export function SourceGuideDialog({ path, title, onClose }: SourceGuideDialogPro
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useDialogBehavior<HTMLDivElement>({ onClose, initialFocusRef: closeRef });
   const requestRef = useRef(0);
+  /** 这次没取到是因为缺 AI。看缓存不用模型，所以照常取，取不到才说去哪补。 */
+  const [noAi, setNoAi] = useState(false);
+  const aiGap = useAiGap();
 
   const load = (refresh: boolean) => {
     const request = ++requestRef.current;
@@ -47,6 +54,7 @@ export function SourceGuideDialog({ path, title, onClose }: SourceGuideDialogPro
       setBusy(false);
       if (reply.status !== "ok") {
         setError(vaultErrorText(reply.error));
+        setNoAi(isAiMissing(vaultErrorCode(reply.error)));
         return;
       }
       setGuide(reply.data);
@@ -69,7 +77,7 @@ export function SourceGuideDialog({ path, title, onClose }: SourceGuideDialogPro
           <h3 id="source-guide-title">{t("creator.research.guideTitle", { name: title })}</h3>
           <p>{t("creator.research.guideHint")}</p>
         </header>
-        {busy && guide === null ? <PageLoading /> : null}
+        {busy && guide === null ? <Loading /> : null}
         {guide ? (
           <div className="luna-research__body">
             {guide.summary ? <p className="luna-research__summary">{guide.summary}</p> : null}
@@ -88,10 +96,13 @@ export function SourceGuideDialog({ path, title, onClose }: SourceGuideDialogPro
             {error}
           </p>
         ) : null}
+        {aiGap && error && noAi ? <AiGate gap={aiGap} primary={false} /> : null}
         <div className="luna-dialog__actions">
-          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy} onClick={() => load(true)}>
-            {t(busy && guide !== null ? "creator.research.generating" : "creator.research.regenerate")}
-          </button>
+          {aiGap ? null : (
+            <button type="button" className="luna-btn luna-btn--secondary" disabled={busy} onClick={() => load(true)}>
+              {t(busy && guide !== null ? "creator.research.generating" : "creator.research.regenerate")}
+            </button>
+          )}
           <button ref={closeRef} type="button" className="luna-btn luna-btn--primary" onClick={onClose}>
             {t("common:action.close")}
           </button>
@@ -118,6 +129,7 @@ export function ResearchBriefDialog({ home, sources, onClose, onCreated }: Resea
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const aiGap = useAiGap();
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useDialogBehavior<HTMLDivElement>({ onClose, initialFocusRef: closeRef });
 
@@ -173,7 +185,9 @@ export function ResearchBriefDialog({ home, sources, onClose, onCreated }: Resea
             </li>
           ))}
         </ul>
-        {error ? (
+        {aiGap ? (
+          <AiGate gap={aiGap} what={t("creator.research.briefTitle")} />
+        ) : error ? (
           <p className="luna-research__error" role="alert">
             {error}
           </p>
@@ -182,14 +196,16 @@ export function ResearchBriefDialog({ home, sources, onClose, onCreated }: Resea
           <button ref={closeRef} type="button" className="luna-btn luna-btn--secondary" onClick={onClose}>
             {t("common:action.cancel")}
           </button>
-          <button
-            type="button"
-            className="luna-btn luna-btn--primary"
-            disabled={busy || picked.length === 0}
-            onClick={() => void generate()}
-          >
-            {t(busy ? "creator.research.writing" : "creator.research.write", { count: picked.length })}
-          </button>
+          {aiGap ? null : (
+            <button
+              type="button"
+              className="luna-btn luna-btn--primary"
+              disabled={busy || picked.length === 0}
+              onClick={() => void generate()}
+            >
+              {t(busy ? "creator.research.writing" : "creator.research.write", { count: picked.length })}
+            </button>
+          )}
         </div>
       </div>
     </div>,
@@ -210,9 +226,11 @@ export function BriefNextDialog({ home, onClose, onTopicSaved, onScriptDrafted }
   const { t } = useTranslation("workspace");
   const [busy, setBusy] = useState<"topics" | "script" | "save" | null>(null);
   const [topics, setTopics] = useState<TopicIdeaDto[] | null>(null);
+  const [library, setLibrary] = useState<RetrievalInfoDto | null>(null);
   const [picked, setPicked] = useState(0);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const aiGap = useAiGap();
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useDialogBehavior<HTMLDivElement>({ onClose, initialFocusRef: closeRef });
 
@@ -225,9 +243,10 @@ export function BriefNextDialog({ home, onClose, onTopicSaved, onScriptDrafted }
       setError(vaultErrorText(reply.error));
       return;
     }
-    setTopics(reply.data);
+    setTopics(reply.data.topics);
+    setLibrary(reply.data.library);
     setPicked(0);
-    setText(reply.data[0]?.title ?? "");
+    setText(reply.data.topics[0]?.title ?? "");
   };
 
   const pick = (index: number) => {
@@ -273,14 +292,18 @@ export function BriefNextDialog({ home, onClose, onTopicSaved, onScriptDrafted }
           <h3 id="brief-next-title">{t("creator.research.nextTitle")}</h3>
           <p>{t("creator.research.nextHint")}</p>
         </header>
-        <div className="luna-research__choices">
-          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy !== null} onClick={() => void suggest()}>
-            {t(busy === "topics" ? "creator.research.suggesting" : topics ? "creator.research.suggestAgain" : "creator.research.suggest")}
-          </button>
-          <button type="button" className="luna-btn luna-btn--secondary" disabled={busy !== null} onClick={() => void draft()}>
-            {t(busy === "script" ? "creator.research.drafting" : "creator.research.draft")}
-          </button>
-        </div>
+        {aiGap ? (
+          <AiGate gap={aiGap} what={t("creator.research.nextTitle")} primary={topics === null} />
+        ) : (
+          <div className="luna-research__choices">
+            <button type="button" className="luna-btn luna-btn--secondary" disabled={busy !== null} onClick={() => void suggest()}>
+              {t(busy === "topics" ? "creator.research.suggesting" : topics ? "creator.research.suggestAgain" : "creator.research.suggest")}
+            </button>
+            <button type="button" className="luna-btn luna-btn--secondary" disabled={busy !== null} onClick={() => void draft()}>
+              {t(busy === "script" ? "creator.research.drafting" : "creator.research.draft")}
+            </button>
+          </div>
+        )}
         {topics ? (
           <div className="luna-research__body">
             <ul className="luna-research__sources" aria-label={t("creator.research.topics")}>
@@ -309,6 +332,7 @@ export function BriefNextDialog({ home, onClose, onTopicSaved, onScriptDrafted }
               disabled={busy !== null}
               onChange={(event) => setText(event.target.value)}
             />
+            {library ? <LibraryNotes library={library} /> : null}
           </div>
         ) : null}
         {error ? (

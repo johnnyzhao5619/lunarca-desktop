@@ -20,6 +20,7 @@ import {
 import { formatDateTime } from "../../lib/format-datetime";
 import { FileNodeIcon } from "./NoteTree";
 import { vaultErrorText } from "../../lib/vault-error";
+import { Loading } from "../../components/ui/Loading";
 
 interface TrashPreviewProps {
   entry: TrashEntryDto;
@@ -66,7 +67,7 @@ export function TrashPreview({ entry, onClose, onRestore, onPurge }: TrashPrevie
       return <p className="luna-trash-preview__status">{t("trashPreview.error", { error })}</p>;
     }
     if (!preview) {
-      return <p className="luna-trash-preview__status">{t("trashPreview.loading")}</p>;
+      return <Loading />;
     }
     if (preview.kind === "note") {
       const content = preview.content ?? "";

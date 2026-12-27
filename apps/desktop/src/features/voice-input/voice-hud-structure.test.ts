@@ -30,8 +30,7 @@ describe("语音 HUD：组件只渲染，业务归 hook", () => {
 
   it("空闲态的提示就是圆钮的名字，承载实际快捷键（PRD-02-015）；只有一张表面", () => {
     const code = stripComments(hudRaw);
-    expect(code).toContain('"action.start_hold"');
-    expect(code).toContain('"action.start_toggle"');
+    expect(code).toContain('"action.start_with_shortcut"');
     // 不再有「迷你 / 标准」两套渲染：两份 HudSurface、空闲说明句、大计时都退役了。
     expect(code.match(/<HudSurface/g)?.length).toBe(1);
     expect(code).not.toContain("preview.empty_");

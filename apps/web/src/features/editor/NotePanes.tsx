@@ -7,36 +7,15 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { FileSummary, WrittenFile } from "../../worker/protocol";
-import type { WorkerClient } from "../../worker/worker-client";
-import type { EditorMode } from "./editor-mode";
-import type { NoteSession } from "./note-session";
-import { NoteEditor } from "./NoteEditor";
-import type { SessionRegistry } from "./session-registry";
-import type { WebEditorHost } from "./web-editor-host";
+import { NoteEditor, type NoteEditorProps } from "./NoteEditor";
 
 /** 旁边那一份：冲突副本（或「另存我的这份」存下的那份）。 */
 interface Companion {
   file: FileSummary;
 }
 
-export interface NotePanesProps {
-  client: WorkerClient;
-  host: WebEditorHost;
-  registry: SessionRegistry;
-  file: FileSummary;
-  mode: EditorMode;
-  compact: boolean;
-  jump?: { fileId: string; line: number } | null;
-  onJumpHandled?(): void;
-  onHistory(file: FileSummary): void;
-  onModeChange(mode: EditorMode): void;
-  readOnly: string | null;
-  onOpenPath(path: string): void;
-  onNotText(fileId: string): void;
-  onRename(file: FileSummary): void;
-  onMove(file: FileSummary): void;
-  onDelete(file: FileSummary, session: NoteSession | null): void;
-}
+/** 与编辑器同一份；旁边那一份由这里自己开。 */
+export type NotePanesProps = Omit<NoteEditorProps, "onConflictCopy">;
 
 export function NotePanes(props: NotePanesProps) {
   const { client, file } = props;
@@ -58,21 +37,6 @@ export function NotePanes(props: NotePanesProps) {
     });
   }
 
-  const editorProps = {
-    client,
-    host: props.host,
-    registry: props.registry,
-    mode: props.mode,
-    compact: props.compact,
-    onHistory: props.onHistory,
-    onModeChange: props.onModeChange,
-    readOnly: props.readOnly,
-    onOpenPath: props.onOpenPath,
-    onNotText: props.onNotText,
-    onRename: props.onRename,
-    onMove: props.onMove,
-  };
-
   return (
     <div className="luna-web-panes" data-companion={companion ? "copy" : undefined} data-active-pane={active}>
       {companion ? (
@@ -86,24 +50,18 @@ export function NotePanes(props: NotePanesProps) {
         </div>
       ) : null}
       <div className="luna-web-panes__pane" data-pane="main">
-        <NoteEditor
-          {...editorProps}
-          file={file}
-          jump={props.jump}
-          onJumpHandled={props.onJumpHandled}
-          onConflictCopy={(copy) => void openCopy(copy)}
-          onDelete={props.onDelete}
-        />
+        <NoteEditor {...props} onConflictCopy={(copy) => void openCopy(copy)} />
       </div>
       {companion ? (
         <div className="luna-web-panes__pane" data-pane="companion" data-testid="companion-copy">
           <NoteEditor
-            {...editorProps}
+            {...props}
             file={companion.file}
+            jump={null}
             onConflictCopy={(copy) => void openCopy(copy)}
-            onDelete={(target, session) => {
+            onDelete={(target) => {
               setCompanion(null);
-              props.onDelete(target, session);
+              props.onDelete(target);
             }}
           />
           <button type="button" className="luna-web-button luna-web-button--quiet" onClick={() => setCompanion(null)}>

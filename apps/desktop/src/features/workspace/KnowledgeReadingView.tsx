@@ -29,7 +29,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { vaultErrorText } from "../../lib/vault-error";
 import { ReadingView } from "../editor/ReadingView";
 import { VersionHistoryPanel } from "../editor/VersionHistoryPanel";
-import { parseOutline } from "../editor/outline";
+import { parseOutline } from "@lunarca/editor-core/outline";
 import { useTts, useTtsAvailable } from "../tts/use-tts";
 import { TopicBadge } from "../knowledge/TopicBadge";
 import { TopicEvidencePanel } from "../knowledge/TopicEvidencePanel";
@@ -39,6 +39,7 @@ import { recallReadingScroll, rememberReadingScroll } from "../knowledge/reading
 import { noteStem } from "../../lib/note-path";
 import { reportCitationOutcome } from "../../lib/app-events";
 import { readingHeadings } from "@lunarca/editor-core/reading-view";
+import { Loading } from "../../components/ui/Loading";
 
 /** 标题少于此数的短页不给大纲入口：一屏看得完的页不需要目录（TDD-07 §4.1e）。 */
 const OUTLINE_MIN_HEADINGS = 4;
@@ -109,8 +110,6 @@ export function KnowledgeReadingView({
     };
     load();
     loadRef.current = load;
-    // 记为工作台「继续阅读」的目标；Rust 只收知识产物，失败不影响阅读。
-    void commands.recordKnowledgeVisit(path);
     return () => {
       disposed = true;
       loadRef.current = null;
@@ -153,11 +152,11 @@ export function KnowledgeReadingView({
       <header className="luna-knowledge-reading__header">
         <button type="button" className="luna-btn luna-btn--secondary" onClick={onBack}>
           <ChevronLeftIcon size={13} />
-          <span>{t("topics.home")}</span>
+          <span>{t("nav.section.topics")}</span>
         </button>
         <h1 className="luna-knowledge-reading__title">{title}</h1>
         {/* 身份徽标 + 「立即归入」菜单：与此前编辑器页头**同一个组件**（宿主随产物迁来）。
-            阅读视图没有上下文面板，「查看喂养来源」项由组件按缺省自行不给。 */}
+            阅读视图没有信息面板，「查看喂养来源」项由组件按缺省自行不给。 */}
         <TopicBadge notePath={path} />
         <span className="luna-knowledge-reading__tools">
           {ttsAvailable && (
@@ -285,9 +284,7 @@ export function KnowledgeReadingView({
             }
           />
         ) : content === null ? (
-          <p className="luna-empty" role="status">
-            {t("common:status.loading")}
-          </p>
+          <Loading />
         ) : (
           <ReadingView
             content={content}

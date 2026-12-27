@@ -387,7 +387,14 @@ impl Engine<'_> {
         }
         let vault = binding.remote_vault_id;
         let bases: Vec<BaseFile> = state.bases()?;
-        let pulled = self.pull(state, vault, &bases).await?;
+        let mut pulled = self.pull(state, vault, &bases).await?;
+        // 这台设备不认的位置（更新的客户端放宽了同步范围）：当它不在，别的文件照常同步。留着它，
+        // 落盘那一步会被拒、整轮中止，这个库就再也同步不了。
+        pulled.remote.retain(|_, side| {
+            side.entry
+                .as_ref()
+                .is_none_or(|entry| luna_sync_core::path::in_sync_scope(&entry.path))
+        });
         let scanned = self.local.list()?;
         // 仅云端的文件本来就不在本机：不算进「本地看起来被清空了」的护栏，否则一台只有按需
         // 录音的设备每一轮都被拦下。

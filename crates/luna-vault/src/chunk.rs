@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(quick[0].text, "开会改到下周三下午三点。");
     }
 
-    /// 序号稳定且连续（它是 `embeddings` 表主键的一半）。
+    /// 序号稳定且连续（它是 `embedding_vectors` 表主键的一部分）。
     #[test]
     fn seq_is_dense_and_stable() {
         let content = format!("# 页\n\n{}\n", "内容一二三四五六七八九十。".repeat(400));

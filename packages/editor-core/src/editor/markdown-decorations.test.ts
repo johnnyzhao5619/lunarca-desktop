@@ -7,12 +7,13 @@ import {
   buildTaskDecorations,
   taskToggleChangeAt,
 } from "./markdown-decorations";
+import { fullyParsed, starvedState } from "./syntax-tree-test-fixture";
 
 function mdState(doc: string): EditorState {
-  return EditorState.create({
+  return fullyParsed(starvedState({
     doc,
     extensions: [markdown({ base: markdownLanguage })],
-  });
+  }));
 }
 
 function fullRange(state: EditorState) {

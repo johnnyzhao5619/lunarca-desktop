@@ -62,6 +62,7 @@ describe("运行工作流（纵切 7b B5）", () => {
     const status = vi.fn();
     await runRecipe("Notes/a.md", RECIPE, t, async () => true, status);
     expect(status).toHaveBeenLastCalledWith("workspace:recipes.error.noTranscript");
+    expect(recipeErrorText("RECIPE_NO_SPEECH", t)).toBe("workspace:recipes.error.noSpeech");
     expect(recipeErrorText("RECIPE_INPUT_TOO_LONG: 9 > 3", t)).toBe("workspace:recipes.error.tooLong");
     expect(recipeErrorText("SOMETHING_ELSE", t)).toBe("workspace:recipes.error.failed");
   });

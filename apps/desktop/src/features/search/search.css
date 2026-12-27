@@ -215,14 +215,6 @@
   color: var(--color-status-success);
 }
 
-.luna-search__status {
-  margin: var(--space-0);
-  padding: var(--space-4) var(--space-3);
-  text-align: center;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-}
-
 .luna-search__notes {
   flex: 1;
   overflow-y: auto;

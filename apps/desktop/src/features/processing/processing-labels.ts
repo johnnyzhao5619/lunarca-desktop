@@ -1,12 +1,12 @@
 /**
- * 处理队列任务的展示标签与状态谓词。DRY：面板 / 顶栏角标 / 回放内联状态共用同一判定。
+ * 处理队列任务的展示标签与状态谓词。DRY：面板 / 状态栏角标 / 回放内联状态共用同一判定。
  */
 
 import type { ProcTaskDto } from "../../ipc/bindings";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 
 /**
- * 是否**未终态**（排队 / 运行中）——顶栏角标、spinner、互斥按钮态的唯一口径。
+ * 是否**未终态**（排队 / 运行中）——状态栏角标、spinner、互斥按钮态的唯一口径。
  *
  * 用「终态白名单取反」而非枚举活跃态：新增终态（如 `cancelled`）时不会有某处漏改而
  * 把已结束的任务永远算作进行中（该缺陷曾在引入 `cancelled` 时同时出现在两处）。
@@ -16,19 +16,23 @@ export function isTaskActive(task: ProcTaskDto): boolean {
   return state !== "done" && state !== "failed" && state !== "cancelled";
 }
 
-/** 一篇笔记此刻的处理状态（行内状态胶囊）：在跑、排着、失败了，或没有任务。 */
+/** 行内状态胶囊的三种说法：在跑、排着、失败了；做完、取消或没有任务为 `null`。 */
 export type NoteTaskState = "running" | "queued" | "failed" | null;
+
+/** 一件任务归到哪一种（导入在笔记建出来之前没有 `note_rel`，只能按任务问）。 */
+export function taskState(task: ProcTaskDto): NoteTaskState {
+  if (isTaskActive(task)) return task.status.state === "running" ? "running" : "queued";
+  return task.status.state === "failed" ? "failed" : null;
+}
 
 /**
  * 按 `note_rel` 找这一篇的任务：有未终态的取它（在跑 / 排着），否则看有没有失败的。录音 / 转写
  * 清单与创作「素材与来源」共用这一个口径。
  */
 export function noteTaskState(items: readonly ProcTaskDto[], path: string): NoteTaskState {
-  const active = items.find((task) => task.note_rel === path && isTaskActive(task));
-  if (active) {
-    return active.status.state === "running" ? "running" : "queued";
-  }
-  return items.some((task) => task.note_rel === path && task.status.state === "failed") ? "failed" : null;
+  const own = items.filter((task) => task.note_rel === path);
+  const task = own.find(isTaskActive) ?? own.find((item) => item.status.state === "failed");
+  return task ? taskState(task) : null;
 }
 
 /** 「已完成」段：成功终态。与 `isTaskUnsuccessful` 互斥、与 `isTaskActive` 互斥，三者穷尽。 */

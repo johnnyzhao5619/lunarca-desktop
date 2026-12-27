@@ -1,5 +1,5 @@
 /*
- * 主题色块（`.luna-theme-swatch`，ADR-169 ③）——设置 › 外观与「应用 › 主题」的卡片共用。
+ * 主题色块（`.luna-theme-swatch`，ADR-169 ③）——「设置 › 通用」与「应用 › 主题」的卡片共用。
  *
  * 四个 `--theme-swatch-*` 由 Rust 按主题生成（挂在 `[data-theme-swatch="<id>"]` 上）；没装上之前
  * 回落到当前主题的同名语义色（`tokens/base.css`），色块不会是一片空白。

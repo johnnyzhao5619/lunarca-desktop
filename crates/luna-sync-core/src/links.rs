@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::frontmatter::{body_base_line, body_of};
 use crate::path::name_key;
 
 /// 隐藏路径：库相对路径里任一段以 `.` 开头（`.obsidian/app.json`、`草稿/.私密.md`）。
@@ -89,6 +90,14 @@ pub fn relative_link_path(from: &str, to: &str) -> String {
     parts.join("/")
 }
 
+/// Markdown 链接目标里的空格与括号需转义，否则链接在渲染时断掉。
+#[must_use]
+pub fn encode_link_target(path: &str) -> String {
+    path.replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
 /// [`encode_link_target`] 的逆操作（`%XX` → 字节）。
 ///
 /// 存在的理由是**解析侧要认得自己写出去的东西**：Lunarca 自动生成的链接对空格与括号做过
@@ -152,6 +161,97 @@ pub fn split_wikilink_target(target: &str) -> (&str, Option<&str>) {
         }
         None => (target.trim(), None),
     }
+}
+
+/// 点一条库里还没有的 wikilink 时该新建哪一篇：按写的路径，从库根算起，缺 `.md` 就补上。
+#[must_use]
+pub fn missing_note_path(target: &str) -> String {
+    let bare = split_wikilink_target(target)
+        .0
+        .trim_start_matches(['/', '.'])
+        .trim();
+    if bare.to_ascii_lowercase().ends_with(".md") {
+        bare.to_owned()
+    } else {
+        format!("{bare}.md")
+    }
+}
+
+/// 片段（`[[笔记#片段]]` 的 `#` 之后）落在哪：（行号, 标题序号）。
+///
+/// - `标题`：正文里第一个文字相同的 ATX 标题（忽略大小写、首尾空白与收尾 `#`）；
+/// - `^块`：第一个以 ` ^块` 结尾的行（Obsidian 块标记），标题序号为 `None`。
+///
+/// 行号 1 起、按整个文件计（编辑器载入的是整个文件）；标题序号 0 起、只数正文
+/// （阅读视图不渲染 frontmatter）。围栏代码里的 `#` 行不是标题。
+#[must_use]
+pub fn locate_fragment(content: &str, fragment: &str) -> (Option<u32>, Option<u32>) {
+    let base = body_base_line(content);
+    let wanted = fragment.trim();
+    let block = wanted.strip_prefix('^').map(str::trim);
+    let wanted_heading = wanted.to_lowercase();
+    let mut fence: Option<&str> = None;
+    let mut heading_index = 0u32;
+    for (offset, line) in body_of(content).lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some(open) = fence {
+            if trimmed.starts_with(open) {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+            continue;
+        }
+        let line_no = Some((base + offset + 1) as u32);
+        if let Some(id) = block {
+            let tail = line.trim_end();
+            if !id.is_empty()
+                && tail
+                    .strip_suffix(id)
+                    .is_some_and(|rest| rest.ends_with(" ^") || rest == "^")
+            {
+                return (line_no, None);
+            }
+            continue;
+        }
+        if let Some(text) = atx_heading_text(line) {
+            if text.to_lowercase() == wanted_heading {
+                return (line_no, Some(heading_index));
+            }
+            heading_index += 1;
+        }
+    }
+    (None, None)
+}
+
+/// ATX 标题的文字（`## 标题 ##` → `标题`）；不是标题为 `None`。缩进超过 3 格是代码块。
+#[must_use]
+pub fn atx_heading_text(line: &str) -> Option<&str> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let level = rest.bytes().take_while(|b| *b == b'#').count();
+    if !(1..=6).contains(&level) {
+        return None;
+    }
+    let after = &rest[level..];
+    if !(after.is_empty() || after.starts_with(' ') || after.starts_with('\t')) {
+        return None;
+    }
+    // 收尾的 `#` 串前面必须是空白才算收尾（`## C#` 的 `#` 是文字）。
+    let text = after.trim();
+    let stripped = text.trim_end_matches('#');
+    Some(if stripped.is_empty() {
+        ""
+    } else if stripped.ends_with([' ', '\t']) {
+        stripped.trim_end()
+    } else {
+        text
+    })
 }
 
 /// 链接目标 → 笔记路径的解析表（**全仓唯一**的「这条链接指向哪一篇」实现）。
@@ -427,6 +527,24 @@ pub fn find_file(files: &[String], host: &str, wanted: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fragment_locates_headings_and_block_marks() {
+        let doc = "---\ntitle: x\n---\n# 总览\n```\n# 代码里的井号\n```\n## 下周计划 ##\n要点 ^k1\n## C#\n";
+        assert_eq!(locate_fragment(doc, "下周计划"), (Some(8), Some(1)));
+        assert_eq!(locate_fragment(doc, " 总览 "), (Some(4), Some(0)));
+        assert_eq!(locate_fragment(doc, "c#"), (Some(10), Some(2)));
+        assert_eq!(locate_fragment(doc, "^k1"), (Some(9), None));
+        assert_eq!(locate_fragment(doc, "代码里的井号"), (None, None));
+        assert_eq!(locate_fragment(doc, "^k"), (None, None));
+    }
+
+    #[test]
+    fn a_missing_wikilink_names_the_note_to_create() {
+        assert_eq!(missing_note_path("会议 A#议程"), "会议 A.md");
+        assert_eq!(missing_note_path("/项目/甲.md"), "项目/甲.md");
+        assert_eq!(missing_note_path("../甲"), "甲.md");
+    }
 
     fn rows(items: &[(&str, &str)]) -> Vec<(String, String)> {
         items

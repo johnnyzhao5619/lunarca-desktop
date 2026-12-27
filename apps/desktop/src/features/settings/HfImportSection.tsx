@@ -1,5 +1,5 @@
 /**
- * 按 Hugging Face 仓库 id 添加 GGUF 模型（ADR-144 ③，高级模式）。
+ * 按 Hugging Face 仓库 id 添加 GGUF 模型（ADR-144 ③）。
  *
  * 只认 `owner/name`，不接受任意 URL；清单钉在仓库当前提交上，下载时服务端重新核对文件并边下边
  * 校验 sha256，下完走与本地导入同一道闸。前端零业务（ADR-003）：只发命令、渲染清单与进度。
@@ -79,9 +79,7 @@ export function HfImportSection({ onImported }: { onImported?: () => void }) {
   );
 
   return (
-    <section className="luna-settings-panel__section" aria-label={t("models.hf_import.title")}>
-      <h2 className="luna-settings-panel__section-title">{t("models.hf_import.title")}</h2>
-      <p className="luna-settings-panel__hint">{t("models.hf_import.hint")}</p>
+    <section className="luna-settings-panel__section" aria-label={t("models.import.hugging_face")}>
       <div className="luna-settings-panel__actions">
         <input
           type="text"

@@ -24,6 +24,8 @@ vi.mock("../recording/use-translation-mirror", () => ({
 }));
 
 let status = "idle";
+let failure: { message_key: string | null; message_detail: string | null } = { message_key: null, message_detail: null };
+let askingMicrophone = false;
 const start = vi.fn();
 const stop = vi.fn();
 const setTranslate = vi.fn();
@@ -33,7 +35,8 @@ vi.mock("../recording/use-recording", async (importOriginal) => {
   return {
     ...actual,
     useRecording: () => ({
-      state: { status, purpose: "caption", session_id: null, note_rel: null, elapsed_ms: 0, message_key: null, message_detail: null },
+      state: { status, purpose: "caption", session_id: null, note_rel: null, elapsed_ms: 0, ...failure },
+      askingMicrophone,
       transcript: [],
       hypotheses: [],
       translations: [],
@@ -53,11 +56,14 @@ vi.mock("../recording/use-recording", async (importOriginal) => {
 
 import { commandMock, emitEvent, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { i18n } from "../../i18n/i18n";
 import { CaptionPanel } from "./CaptionPanel";
 
 beforeEach(() => {
   resetBindingsDouble();
   vi.clearAllMocks();
+  failure = { message_key: null, message_detail: null };
+  askingMicrophone = false;
   setCommandReply("listSettings", {
     status: "ok",
     data: [{ key: "caption.frame_opacity", current_value: { kind: "int", value: 40 } }],
@@ -145,5 +151,50 @@ describe("实时字幕浮层", () => {
 
     act(() => emitEvent("captionWindowHidden", { label: "live-caption" }));
     expect(panel()).toBeNull();
+  });
+
+  describe("开始没成", () => {
+    it("没有麦克风权限：窗口里看得见，给去打开的按钮，不再叫人「点击开始」", async () => {
+      status = "error";
+      failure = { message_key: "recording:error.microphone_permission", message_detail: null };
+      setCommandReply("checkPermission", { status: "denied" });
+      render(withI18n(createElement(CaptionPanel)));
+      expect(await screen.findByText(t("onboarding:permission_recovery.microphone.purpose"))).toBeTruthy();
+      expect(screen.queryByText(t("caption:panel.idle"))).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: t("onboarding:permission_recovery.microphone.settings") }));
+      expect(commandMock("openPermissionSettings")).toHaveBeenCalledWith("microphone");
+    });
+
+    it("没有模型：说原因、给修复按钮；开始键还在，点它就是再试", () => {
+      status = "error";
+      failure = { message_key: "recording:error.start_failed", message_detail: "MODEL_MISSING: 尚未安装" };
+      const view = render(withI18n(createElement(CaptionPanel)));
+      expect(screen.getByRole("alert").textContent).toContain(i18n.t("common:failure.MODEL_MISSING"));
+      expect(screen.getByText(t("common:failure.action.open_models"))).toBeTruthy();
+      expect(view.container.querySelector(".luna-subtitle__empty")).toBeNull();
+      fireEvent.click(screen.getByText(t("caption:action.start")));
+      expect(start).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["error", "recording:error.capture_failed", "recording:error.capture_failed"],
+      ["error", "recording:error.never_heard_of", "caption:status.error"],
+      ["mic_busy", "mic.busy.capture_active", "voice-input:status.mic_busy"],
+    ])("%s / %s 也看得见", (next, message_key, shown) => {
+      status = next;
+      failure = { message_key, message_detail: null };
+      render(withI18n(createElement(CaptionPanel)));
+      expect(screen.getByRole("alert").textContent).toContain(t(shown));
+      expect(screen.queryByText(t("caption:panel.idle"))).toBeNull();
+    });
+  });
+
+  it("等用户答麦克风弹窗时开始键转圈、点不动", () => {
+    status = "idle";
+    askingMicrophone = true;
+    render(withI18n(createElement(CaptionPanel)));
+    const button = screen.getByText(t("caption:action.start")).closest("button")!;
+    expect(button.disabled).toBe(true);
+    expect(button.querySelector(".luna-spinner")).not.toBeNull();
   });
 });

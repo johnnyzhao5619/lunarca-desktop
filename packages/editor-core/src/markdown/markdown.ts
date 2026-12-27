@@ -77,7 +77,7 @@ export type MdBlock =
       defaultFolded: boolean;
       blocks: MdBlock[];
     }
-  | { kind: "list"; ordered: boolean; items: MdListItem[] }
+  | { kind: "list"; ordered: boolean; start: number; items: MdListItem[] }
   | { kind: "table"; header: MdInline[][]; align: TableAlign[]; rows: MdInline[][][] }
   | { kind: "hr" };
 
@@ -252,12 +252,16 @@ function blockOf(node: SyntaxNode, text: string): MdBlock | null {
     case "Blockquote":
       return blockquoteOf(node, text);
     case "BulletList":
-    case "OrderedList":
+    case "OrderedList": {
+      const ordered = node.name === "OrderedList";
+      const mark = ordered ? findChild(node, "ListItem", "ListMark") : null;
       return {
         kind: "list",
-        ordered: node.name === "OrderedList",
+        ordered,
+        start: mark ? Number.parseInt(sliceOf(mark, text), 10) : 1,
         items: listItemsOf(node, text),
       };
+    }
     case "Table":
       return tableOf(node, text);
     case "HorizontalRule":
@@ -636,6 +640,11 @@ function inlineOf(node: SyntaxNode, text: string): MdInline | null {
     }
     case "Link": {
       const url = findChild(node, "URL");
+      const raw = sliceOf(node, text);
+      if (!url && /^(?:\[\d+\])+$/u.test(raw)) {
+        // `[1]`、`[1][2]` 是引用角标，不是缺了定义的链接：照原文留着，宿主才认得出来。
+        return { kind: "text", text: raw };
+      }
       const href = url ? sliceOf(url, text) : "";
       const children = inlinesOf(node, text);
       return {

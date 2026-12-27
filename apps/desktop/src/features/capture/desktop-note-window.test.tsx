@@ -69,7 +69,7 @@ describe("桌面便签的写盘纪律", () => {
     setCommandReply("desktopNoteContent", () => new Promise((resolve) => (release = resolve)));
     const { view, area } = mount();
     expect(area(), "还没读回来就不该有输入框").toBeNull();
-    expect(view.container.querySelector(".luna-sticky__loading")).not.toBeNull();
+    expect(view.container.querySelector(".luna-loading")).not.toBeNull();
 
     release({
       status: "ok",

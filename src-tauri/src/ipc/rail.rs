@@ -17,17 +17,15 @@ use luna_config::workspace_space::{
 use super::settings::{apply_setting_side_effects, set_setting_value, SettingValueDto};
 use super::{AppState, SettingsChanged};
 
-/// 一级空间的稳定 id（与 `luna_config::workspace_space::RAIL_SPACE_IDS` 穷尽映射；系统区三格
-/// 不参与活动栏配置但同样是合法目的地）。
+/// 工作区里能去的位置的稳定 id（活动栏那几格与 `luna_config::workspace_space::RAIL_SPACE_IDS`
+/// 穷尽映射；系统区两格与住在「笔记」里的速记 / 搜索 / 回收站不参与配置，但同样是合法目的地）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceSpaceDto {
-    Search,
     Notes,
-    Knowledge,
-    QuickNotes,
+    /// 录音：自己录的与导入的声音，和它们的文稿。
     Recordings,
-    Transcripts,
+    Knowledge,
     Chat,
     /// 创作空间（ADR-162）：归一方应用「创作」，应用未启用时不在活动栏上（ADR-165 ③）。
     Creator,
@@ -35,9 +33,11 @@ pub enum WorkspaceSpaceDto {
     Teleprompter,
     /// 语音克隆空间（PRD-22-001）：归一方应用「语音克隆」，应用未生效时不在活动栏上。
     VoiceClone,
-    /// 「应用」目的地（ADR-165 ⑤）：系统区，贴底在回收站之上。
-    Apps,
+    QuickNotes,
+    Search,
     Trash,
+    /// 「应用」目的地（ADR-165 ⑤）：系统区，贴底在设置之上。
+    Apps,
     Settings,
 }
 
@@ -54,7 +54,6 @@ impl WorkspaceSpaceDto {
             "knowledge" => Some(Self::Knowledge),
             "quick_notes" => Some(Self::QuickNotes),
             "recordings" => Some(Self::Recordings),
-            "transcripts" => Some(Self::Transcripts),
             "chat" => Some(Self::Chat),
             "creator" => Some(Self::Creator),
             "teleprompter" => Some(Self::Teleprompter),
@@ -66,7 +65,7 @@ impl WorkspaceSpaceDto {
         }
     }
 
-    /// 它在活动栏配置里的 id；系统区三格不可配置 → `None`。
+    /// 它在活动栏配置里的 id；不上活动栏或固定贴底的 → `None`。
     #[must_use]
     fn rail_id(self) -> Option<&'static str> {
         let wire = serde_json::to_string(&self).ok()?;
@@ -216,10 +215,10 @@ mod tests {
             assert_eq!(dto.rail_id(), Some(*id));
         }
         assert_eq!(WorkspaceSpaceDto::from_str("materials"), None);
-        // 系统区三格是合法目的地，但不参与活动栏配置。
-        assert_eq!(WorkspaceSpaceDto::Apps.rail_id(), None);
-        assert_eq!(WorkspaceSpaceDto::Trash.rail_id(), None);
-        assert_eq!(WorkspaceSpaceDto::Settings.rail_id(), None);
+        // 这几处是合法目的地，但不参与活动栏配置。
+        for id in ["quick_notes", "search", "trash", "apps", "settings"] {
+            assert_eq!(WorkspaceSpaceDto::from_str(id).unwrap().rail_id(), None);
+        }
     }
 
     #[test]

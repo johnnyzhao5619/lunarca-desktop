@@ -24,9 +24,10 @@
 //! `CATapDescription` 是 ObjC 类，经 `AnyClass::get` 动态查找（同理避免强类引用）；
 //! 其余 HAL API（聚合设备/属性/IOProc）自古存在，直接强链接 CoreAudio.framework。
 //!
-//! **TCC（「系统音频录制」独立类别，TDD-02 §7 / TDD-05 §4）**：授权被拒/被撤销的表现是
-//! `AudioDeviceStart` 成功但 IOProc **静默零回调**（无任何错误码）——检测归
-//! `luna-audio` 消费线程的零回调看门狗（`CaptureDiagnostic::NoCaptureData`），本模块不做。
+//! **TCC（「系统音频录制」独立类别，TDD-02 §7 / TDD-05 §4）**：未授权时 `AudioDeviceStart`
+//! 照样成功、无任何错误码。S11 实测是 IOProc 零回调，macOS 27.2 实测是照常回调、内容全零。
+//! 两种的检测都归 `luna-audio` 消费线程（`NoCaptureData` / `SilentInput`），本模块不做；全零时
+//! 是没权限还是电脑没出声，由 `permissions::system_audio_allowed` 分辨。
 
 use super::coreaudio_hal::{
     fourcc, get_object_list, get_prop, get_prop_var, read_cfstring_prop, AudioObjectId,
@@ -330,43 +331,6 @@ pub fn is_supported() -> bool {
     tap_fns().is_some() && AnyClass::get(c"CATapDescription").is_some()
 }
 
-/// 默认输出是否为**内建扬声器**（外放场景检测；PRD-04-052「建议佩戴耳机」提示，
-/// TDD-02 §3.1-I 外放对策层①）。
-///
-/// 判定口径：默认输出设备 transport = BuiltIn（`bltn`）且输出 data source ≠ 3.5mm
-/// 耳机口（`hdpn`）。蓝牙/USB 等外部设备**不判外放**——外接音箱与外接耳机 DAC 在
-/// HAL 层无法区分，宁可漏报不误报（提示是建议不是门禁）。查询失败按「非外放」处理。
-#[must_use]
-pub fn default_output_is_builtin_speaker() -> bool {
-    let Ok(out_dev) = get_prop::<AudioObjectId>(
-        SYSTEM_OBJECT,
-        &AudioObjectPropertyAddress::global(fourcc(b"dOut")),
-    ) else {
-        return false;
-    };
-    // kAudioDevicePropertyTransportType（'tran'）。
-    let Ok(transport) = get_prop::<u32>(
-        out_dev,
-        &AudioObjectPropertyAddress::global(fourcc(b"tran")),
-    ) else {
-        return false;
-    };
-    if transport != fourcc(b"bltn") {
-        return false;
-    }
-    // 内建设备再分内建扬声器 vs 耳机口：kAudioDevicePropertyDataSource（'ssrc'，输出作用域）。
-    let addr = AudioObjectPropertyAddress {
-        selector: fourcc(b"ssrc"),
-        scope: fourcc(b"outp"), // kAudioObjectPropertyScopeOutput
-        element: 0,
-    };
-    match get_prop::<u32>(out_dev, &addr) {
-        Ok(source) => source != fourcc(b"hdpn"),
-        // 无 data source 属性的内建输出（无耳机口机型）按扬声器处理。
-        Err(_) => true,
-    }
-}
-
 /// 已建 tap、未启动 IO 的中间态：先读格式（上层据此建管线），再 [`start`](Self::start)。
 pub struct SystemAudioTap {
     create_destroy: (CreateTapFn, DestroyTapFn),
@@ -540,7 +504,9 @@ impl SystemAudioTap {
         let out_uid =
             read_cfstring_prop(out_dev, fourcc(b"uid ")).map_err(TapError::OutputDevice)?;
 
-        // 2) 私有聚合设备（不出现在系统设备列表；tapautostart 使 tap 随设备启动）。
+        // 2) 私有聚合设备（不出现在系统设备列表）。**不设 `tapautostart`**：它的意思是
+        // 「等到有应用出声才开始回调」（`AudioHardware.h`），开录时电脑还没出声就会零回调
+        // ——被看门狗当成没授权，对方轨也从第一声才开始计时、和麦克风轨错开。
         static AGG_SEQ: AtomicU64 = AtomicU64::new(0);
         let agg_uid = format!(
             "com.luna.systap.{}.{}",
@@ -558,10 +524,6 @@ impl SystemAudioTap {
             ),
             (
                 CFString::from_static_string("private").as_CFType(),
-                CFBoolean::true_value().as_CFType(),
-            ),
-            (
-                CFString::from_static_string("tapautostart").as_CFType(),
                 CFBoolean::true_value().as_CFType(),
             ),
         ]);

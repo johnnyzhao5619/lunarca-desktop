@@ -3,7 +3,7 @@
  * 上了，能做的是告诉用户是哪几篇、让他把内容复制走，再去登录或解锁。正文不显示在屏幕上，只经剪贴板带走。
  */
 
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDialogs } from "../dialog/DialogHost";
 import type { UnsavedDraft } from "../editor/session-registry";
@@ -19,7 +19,8 @@ export function DraftCopyList({ drafts, onCopied }: { drafts: UnsavedDraft[]; on
   const { t } = useTranslation("web");
   const [copied, setCopied] = useState<Set<string>>(() => new Set());
   const [failed, setFailed] = useState<string | null>(null);
-  useEffect(() => { onCopied?.(copied.size); }, [copied, onCopied]);
+  // 与「已复制」同一帧交出计数：用 useEffect 会晚一拍，用户立刻点「继续」就被多问一次。
+  useLayoutEffect(() => { onCopied?.(copied.size); }, [copied, onCopied]);
 
   async function copy(draft: UnsavedDraft) {
     try {

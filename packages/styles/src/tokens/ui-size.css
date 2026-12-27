@@ -1,0 +1,35 @@
+/*
+ * 界面大小四档（PRD-12-021 / PRD-09-032）：一个设置同时定字号与疏密，组件零改动。
+ * 「标准」就是 primitive.css 的原值；「小」只缩字号，「大」「特大」放大字号并把 spacing 与
+ * 行高整体放宽约 1.25×。与明暗 / 配色族 / 高对比正交：只动尺寸，不碰颜色。
+ */
+:root[data-ui-size="small"] {
+  --font-scale: 0.9;
+}
+
+:root[data-ui-size="large"] {
+  --font-scale: 1.2;
+}
+
+:root[data-ui-size="xlarge"] {
+  --font-scale: 1.5;
+}
+
+:root[data-ui-size="large"],
+:root[data-ui-size="xlarge"] {
+  --space-0-5: 3px;
+  --space-1: 5px;
+  --space-1-5: 8px;
+  --space-2: 10px;
+  --space-2-5: 12px;
+  --space-3: 15px;
+  --space-4: 20px;
+  --space-5: 24px;
+  --space-6: 30px;
+  --space-7: 34px;
+  --line-height-base: 1.6;
+  /* 控件行高档与 `--space-*` 同比放宽（约 1.25×）：它是独立的一层 Token，不会被
+     spacing 的重映射顺带带上，漏改的表现就是控件没变高、只有间距变大。 */
+  --control-height-md: 36px;
+  --control-height-sm: 32px;
+}

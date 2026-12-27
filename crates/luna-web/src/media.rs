@@ -22,27 +22,32 @@ pub const VAULT_SETTINGS_PATH: &str = ".luna/settings.toml";
 /// 网页上单个附件能下载 / 上传的上限（PRD-21-014）：更大的请到桌面端打开。
 pub const WEB_FILE_MAX_BYTES: u64 = 200 * 1024 * 1024;
 
-/// 库级设置里附件位置的两项（`vault.attachment_location` / `vault.attachment_folder`）。读不出、没写过都是空串——
-/// 空串交给 [`attachment_target`] 即注册表默认（笔记同级 `assets`），与桌面「没写过就用默认」同一结果。
+/// 库级设置文件里一项字符串设置的值；读不出、没写过都是空串（调用方按注册表默认处理）。
 #[must_use]
-pub fn attachment_setting(settings_toml: Option<&str>) -> (String, String) {
+pub fn vault_setting(settings_toml: Option<&str>, key: &str) -> String {
     #[derive(serde::Deserialize)]
     struct SettingsFile {
         #[serde(default)]
         values: std::collections::BTreeMap<String, toml::Value>,
     }
-    let parsed = settings_toml.and_then(|text| toml::from_str::<SettingsFile>(text).ok());
-    let read = |key: &str| {
-        parsed
-            .as_ref()
-            .and_then(|file| file.values.get(key))
-            .and_then(toml::Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
+    settings_toml
+        .and_then(|text| toml::from_str::<SettingsFile>(text).ok())
+        .and_then(|file| {
+            file.values
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+/// 库级设置里附件位置的两项（`vault.attachment_location` / `vault.attachment_folder`）。读不出、没写过都是空串——
+/// 空串交给 [`attachment_target`] 即注册表默认（笔记同级 `assets`），与桌面「没写过就用默认」同一结果。
+#[must_use]
+pub fn attachment_setting(settings_toml: Option<&str>) -> (String, String) {
     (
-        read("vault.attachment_location"),
-        read("vault.attachment_folder"),
+        vault_setting(settings_toml, "vault.attachment_location"),
+        vault_setting(settings_toml, "vault.attachment_folder"),
     )
 }
 

@@ -33,8 +33,10 @@ export interface MaterialImport {
   clipUrl: string;
   setClipUrl: (url: string) => void;
   clipping: boolean;
-  /** 上一次剪藏被「网页剪藏」开关拦下：提示旁给直达设置的入口。 */
+  /** 上一次剪藏被「网页剪藏」开关拦下：提示旁给打开它的按钮。 */
   clipDisabled: boolean;
+  /** 打开「网页剪藏」并接着存刚才那个网址。 */
+  enableClip: () => Promise<void>;
   clipWeb: () => Promise<void>;
   /** 粘贴文字存成一篇来源；成功返回 true。 */
   addText: (title: string, text: string) => Promise<boolean>;
@@ -111,6 +113,15 @@ export function useMaterialImport(home: string, onQueued: () => void): MaterialI
     }
   };
 
+  const enableClip = async () => {
+    const result = await commands.setSetting("privacy.web_clip", { kind: "bool", value: true });
+    if (result.status === "error") {
+      setNotice(vaultErrorText(result.error));
+      return;
+    }
+    await clipWeb();
+  };
+
   const addText = async (title: string, text: string) => {
     setSaving(true);
     setNotice(null);
@@ -168,6 +179,7 @@ export function useMaterialImport(home: string, onQueued: () => void): MaterialI
     setClipUrl,
     clipping,
     clipDisabled,
+    enableClip,
     clipWeb,
     addText,
     linkNotes,

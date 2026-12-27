@@ -154,7 +154,7 @@ fn strict_local_guard(app: &tauri::AppHandle, state: &AppState) -> Result<(), St
     Ok(())
 }
 
-/// 列出一个 HF 仓库当前提交上的 GGUF 文件（高级模式「按 HF 仓库 id 添加」；联网，用户显式动作）。
+/// 列出一个 HF 仓库当前提交上的 GGUF 文件（「按 HF 仓库 id 添加」；联网，用户显式动作）。
 ///
 /// # Errors
 /// 严格本地拦截、`MODEL_IMPORT_UNAVAILABLE` 或 `MODEL_IMPORT_HF_*`。

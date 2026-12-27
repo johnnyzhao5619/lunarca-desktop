@@ -15,6 +15,7 @@ import { commands, type TopicPreviewDto } from "../../ipc/bindings";
 import { IconButton } from "../../components/ui/IconButton";
 import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { vaultErrorText } from "../../lib/vault-error";
+import { Loading } from "../../components/ui/Loading";
 
 type Load = { kind: "loading" } | { kind: "ready"; preview: TopicPreviewDto } | { kind: "error"; message: string };
 
@@ -60,9 +61,7 @@ export function TopicPreviewCard({
         />
       </header>
       {load.kind === "loading" ? (
-        <p className="luna-topic-preview__hint" role="status">
-          {t("common:status.loading")}
-        </p>
+        <Loading />
       ) : load.kind === "error" ? (
         <p className="luna-field-error" role="alert">
           {load.message}

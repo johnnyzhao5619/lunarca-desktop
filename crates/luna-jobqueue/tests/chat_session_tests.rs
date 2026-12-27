@@ -169,10 +169,10 @@ fn queue_with(provider: Arc<dyn AIProvider>) -> JobQueue {
     )
 }
 
-/// 只带检索摘录的瞬态上下文。
-fn grounding(text: &str) -> TransientContext<'_> {
+/// 只带检索材料的瞬态上下文。
+fn grounding(materials: &[(usize, String)]) -> TransientContext<'_> {
     TransientContext {
-        grounding: Some(text),
+        materials,
         ..TransientContext::default()
     }
 }
@@ -363,7 +363,7 @@ async fn grounding_context_reaches_provider_but_never_enters_history() {
     let turn = session
         .send(
             "项目 X 的进展如何",
-            grounding("[1] 项目周报\n> 本周完成部署"),
+            grounding(&[(1, "[1] 项目周报\n> 本周完成部署".into())]),
             &queue,
         )
         .expect("send should start");
@@ -378,7 +378,7 @@ async fn grounding_context_reaches_provider_but_never_enters_history() {
     assert_eq!(
         submitted.first().unwrap().content,
         "system rules",
-        "预设 system 仍在队首，瞬态块排其后"
+        "预设 system 仍在队首"
     );
 
     // 会话历史里只有用户那句话与回答，没有任何摘录。
@@ -407,7 +407,11 @@ async fn grounding_context_reserves_budget_against_long_history() {
     }
 
     let turn = session
-        .send("新的问题", grounding("检索到的关键依据在此"), &queue)
+        .send(
+            "新的问题",
+            grounding(&[(25, "检索到的关键依据在此".into())]),
+            &queue,
+        )
         .expect("send should start");
     turn.drain_into(&mut session).await;
 
@@ -436,12 +440,12 @@ async fn regenerate_takes_fresh_grounding_not_the_previous_one() {
     let mut session = session_with_budget(4096, 256);
 
     session
-        .send("问题", grounding("旧的检索摘录"), &queue)
+        .send("问题", grounding(&[(1, "旧的检索摘录".into())]), &queue)
         .expect("send")
         .drain_into(&mut session)
         .await;
     session
-        .regenerate(grounding("新的检索摘录"), &queue)
+        .regenerate(grounding(&[(1, "新的检索摘录".into())]), &queue)
         .expect("regenerate")
         .drain_into(&mut session)
         .await;
@@ -470,10 +474,65 @@ fn recent_user_messages_are_newest_first_and_skip_other_roles() {
     assert_eq!(session.input_limit(), 4_096 - 512);
 }
 
-/// 记忆是一条独立 System 消息（ADR-185 ⑥）：在角色预设之后、检索摘录之前，长历史挤不掉它，
+/// 追问只在末尾添东西：上一轮发出的消息原样是这一轮的开头，引擎才能沿用算过的前缀。
+#[tokio::test]
+async fn a_follow_up_only_appends_to_what_was_sent_before() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let queue = queue_with(RecordingChatProvider::text(seen.clone(), "ok"));
+    let mut session = session_with_budget(4096, 256);
+    let mut materials = vec![(1, "[1] 立项说明".to_owned())];
+    session
+        .send("总预算多少", grounding(&materials), &queue)
+        .expect("send")
+        .drain_into(&mut session)
+        .await;
+    assert_eq!(session.last_user_index(), Some(1));
+    materials.push((3, "[2] 设计报价".to_owned()));
+    session
+        .send("那设计占多少", grounding(&materials), &queue)
+        .expect("send")
+        .drain_into(&mut session)
+        .await;
+
+    let contexts = seen.lock().unwrap();
+    let (first, second) = (&contexts[0], &contexts[1]);
+    assert_eq!(second[..first.len()], first[..]);
+    assert_eq!(first.last().unwrap().content, "[1] 立项说明\n\n总预算多少");
+    assert_eq!(
+        second.last().unwrap().content,
+        "[2] 设计报价\n\n那设计占多少"
+    );
+}
+
+/// 装不下时一次多丢几条，之后几轮的起点不动；上下文报出留下来的第一条是哪条。
+#[tokio::test]
+async fn a_long_history_moves_its_start_in_steps() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let queue = queue_with(RecordingChatProvider::text(seen.clone(), "回答"));
+    let mut session = session_with_budget(260, 20);
+    let mut starts = Vec::new();
+    for i in 0..20 {
+        let turn = session
+            .send(
+                format!("第 {i} 个问题"),
+                TransientContext::default(),
+                &queue,
+            )
+            .expect("send");
+        let context = turn.context();
+        starts.push(context.history_start);
+        let kept = context.messages.len() - 1;
+        assert_eq!(session.messages().len() - kept, context.history_start);
+        turn.drain_into(&mut session).await;
+    }
+    starts.dedup();
+    assert!(starts.len() > 1 && starts.len() <= 6, "{starts:?}");
+}
+
+/// 记忆是一条独立 System 消息（ADR-185 ⑥）：在角色预设之后、依据规则之前，长历史挤不掉它，
 /// 不进会话历史，总量仍守住输入上限；下一轮不给就没有（不缓存）。
 #[tokio::test]
-async fn memory_sits_between_preset_and_grounding_and_never_enters_history() {
+async fn memory_sits_between_preset_and_rules_and_never_enters_history() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let queue = queue_with(RecordingChatProvider::text(seen.clone(), "ok"));
     let mut session = session_with_budget(200, 20);
@@ -487,7 +546,8 @@ async fn memory_sits_between_preset_and_grounding_and_never_enters_history() {
 
     let transient = TransientContext {
         memory: Some("- 回复用中文"),
-        grounding: Some("检索到的关键依据"),
+        instructions: Some("依据摘录回答"),
+        materials: &[],
     };
     session
         .send("新的问题", transient, &queue)
@@ -505,7 +565,7 @@ async fn memory_sits_between_preset_and_grounding_and_never_enters_history() {
     let position = |needle: &str| first.iter().position(|m| m.content.contains(needle));
     assert_eq!(position("system rules"), Some(0));
     assert_eq!(position("回复用中文"), Some(1), "{first:?}");
-    assert_eq!(position("检索到的关键依据"), Some(2), "{first:?}");
+    assert_eq!(position("依据摘录回答"), Some(2), "{first:?}");
     assert_eq!(first[1].role, ChatRole::System);
     assert!(first.last().unwrap().content.contains("新的问题"));
     assert!(CharTokenCounter.count_chat_tokens(first).tokens <= 180);

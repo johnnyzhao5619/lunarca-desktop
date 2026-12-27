@@ -139,8 +139,26 @@ pub enum Item {
     },
     /// 只有修改时间变了。
     Touch { path: String, modified_ms: i64 },
-    /// 磁盘上已经没有了。
+    /// 磁盘上已经没有了：连向量一起忘掉。
     Remove { path: String },
+    /// 在应用外面改了名：向量跟到新路径，不重算。
+    Moved { from: String, to: String },
+}
+
+/// 从索引里删掉这些；`renamed`（[`crate::pair_external_renames`]）里认得出去向的算改名。
+#[must_use]
+pub fn removals(to_remove: &[String], renamed: &[(String, String)]) -> Vec<Item> {
+    let renamed: HashMap<&String, &String> = renamed.iter().map(|(from, to)| (from, to)).collect();
+    to_remove
+        .iter()
+        .map(|path| match renamed.get(path) {
+            Some(to) => Item::Moved {
+                from: path.clone(),
+                to: (*to).clone(),
+            },
+            None => Item::Remove { path: path.clone() },
+        })
+        .collect()
 }
 
 /// 读一批待读的文件（不碰 Vault 锁）。读不出来的（期间被删、不是 UTF-8）跳过，下一次扫描再看。
@@ -220,7 +238,11 @@ impl crate::Vault {
                     Item::Touch { path, modified_ms } => {
                         self.index().touch_modified(path, *modified_ms)?;
                     }
-                    Item::Remove { path } => self.index().remove_note(path)?,
+                    Item::Remove { path } => self.index().forget_note(path)?,
+                    Item::Moved { from, to } => {
+                        self.index().relocate_embeddings(from, to)?;
+                        self.index().forget_note(from)?;
+                    }
                 }
             }
             Ok(())

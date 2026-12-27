@@ -83,13 +83,15 @@ mod tests {
             Arc::new(HeuristicTokenCounter::new()),
         );
         session.set_local_only(found.local_only);
-        let grounding = compose_grounding_prompt(&found.passages, true);
+        let mut evidence = super::super::evidence::Evidence::default();
+        evidence.take(question, 0, &found.passages, 6_000, 6_000);
+        let materials = evidence.materials(true);
         session
             .send(
                 question,
                 TransientContext {
-                    memory: None,
-                    grounding: Some(&grounding),
+                    materials: &materials,
+                    ..TransientContext::default()
                 },
                 &sink,
             )
@@ -150,7 +152,9 @@ mod tests {
         ("popup.rs", "划词弹窗：输入是任意应用里选中的文字"),
         ("models.rs", "自检：固定的一句话"),
         ("memory_pairs.rs", "恒在本机跑"),
+        ("doc_import.rs", "输入是导入的 PDF；识别恒在本机跑"),
         ("background_eval.rs", "只在测试里编译：固定的样例文本"),
+        ("knowledge_eval.rs", "只在测试里编译：虚构的小笔记库"),
     ];
 
     #[test]
@@ -170,7 +174,9 @@ mod tests {
                 .map(|line| line.split("//").next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("\n");
-            if !code.contains("Job::new(") || NOT_FROM_NOTES.iter().any(|(file, _)| *file == name) {
+            // 造 Job 的两个口：`Job::new` 与笔记 AI 核心的 `note_ai::job`（TDD-17 §5.8）。
+            let built = code.matches("Job::new(").count() + code.matches("note_ai::job(").count();
+            if built == 0 || NOT_FROM_NOTES.iter().any(|(file, _)| *file == name) {
                 continue;
             }
             checked += 1;
@@ -188,7 +194,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                code.matches("Job::new(").count(),
+                built,
                 code.matches("routing.local_only =").count(),
                 "{name} 有任务没写 routing.local_only"
             );

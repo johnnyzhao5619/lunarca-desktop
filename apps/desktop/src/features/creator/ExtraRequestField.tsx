@@ -25,18 +25,15 @@ export interface ExtraRequestFieldProps {
 export function ExtraRequestField({ value, onChange }: ExtraRequestFieldProps) {
   const { t } = useTranslation("workspace");
   return (
-    <div className="luna-extra-request">
-      <label className="luna-extra-request__field">
-        <span className="luna-extra-request__label">{t("creator.extra.label")}</span>
-        <input
-          className="luna-input luna-input--sm"
-          value={value}
-          maxLength={EXTRA_MAX_CHARS}
-          placeholder={t("creator.extra.placeholder")}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      </label>
-      <span className="luna-extra-request__hint">{t("creator.extra.hint")}</span>
-    </div>
+    <label className="luna-extra-request">
+      <span className="luna-extra-request__label">{t("creator.extra.label")}</span>
+      <input
+        className="luna-input luna-input--sm"
+        value={value}
+        maxLength={EXTRA_MAX_CHARS}
+        placeholder={t("creator.extra.placeholder")}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
   );
 }

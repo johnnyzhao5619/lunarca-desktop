@@ -160,6 +160,8 @@ impl Router {
             self.preferred_for(job)
         };
 
+        // 嵌入钉了谁就只问谁：换一方算出来的是另一个向量空间（ADR-198 ④）。
+        let bound = matches!(job.kind, JobKind::Embed { .. }) && self.is_pinned(job);
         let providers = self.registry.all();
         let mut candidates: Vec<(ProviderId, ProviderLocation)> = providers
             .iter()
@@ -170,7 +172,7 @@ impl Router {
                     .or(stand_in.as_ref())
                     .is_some_and(|preferred| preferred == &p.id());
                 caps.supports(cap)
-                    && (!caps.explicit_only || explicitly_selected)
+                    && (!(caps.explicit_only || bound) || explicitly_selected)
                     && !(local_only && caps.location.is_external())
             })
             .map(|p| (p.id(), p.capabilities().location))
@@ -887,5 +889,43 @@ mod tests {
             got,
             vec![ProviderId::from("cloud"), ProviderId::from("local")]
         );
+    }
+
+    /// 嵌入钉了谁就只问谁（ADR-198 ④）：另一方算出来的是另一个向量空间，混进来不报错，只是搜不准。
+    #[test]
+    fn a_pinned_embedding_never_falls_back_to_another_provider() {
+        let reg = registry_with(vec![
+            ("local", ProviderLocation::LocalService, Capability::Embed),
+            ("cloud", ProviderLocation::Cloud, Capability::Embed),
+        ]);
+        let router = Router::new(Arc::clone(&reg));
+        let mut job = Job::new(
+            JobKind::Embed {
+                purpose: luna_core::EmbeddingPurpose::Query,
+                texts: vec!["问".into()],
+            },
+            JobOrigin::Embed,
+        );
+        for pinned in ["local", "cloud"] {
+            job.routing.preferred_provider = Some(pinned.into());
+            assert_eq!(ids(&router, &job), [pinned]);
+        }
+        job.routing.local_only = true;
+        assert!(matches!(
+            router.resolve(&job),
+            Err(RouteError::NoLocalProvider(_))
+        ));
+        job.routing = RoutingHint {
+            preferred_provider: Some("local".into()),
+            ..Default::default()
+        };
+        reg.remove(&"local".into());
+        assert!(matches!(
+            router.resolve(&job),
+            Err(RouteError::NoProvider(_))
+        ));
+        // 没钉的（命令行、评测）照旧。
+        job.routing = RoutingHint::default();
+        assert_eq!(ids(&router, &job), ["cloud"]);
     }
 }

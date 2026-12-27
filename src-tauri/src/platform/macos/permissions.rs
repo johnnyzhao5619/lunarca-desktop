@@ -18,6 +18,7 @@ use objc2::runtime::Bool;
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
 use std::process::Command;
+use std::time::Duration;
 
 // 辅助功能（Accessibility）信任检查：CGEventTap 的 HID tap / AX 注入必须进程被 trust 才生效。
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -64,6 +65,70 @@ pub fn has_screen_capture_access() -> bool {
 pub fn request_screen_capture_access() -> bool {
     // SAFETY: 无参 C 调用，返回 bool。
     unsafe { CGRequestScreenCaptureAccess() }
+}
+
+/// 另起一个自己来问电脑声音权限的参数与退出码。
+const SYSTEM_AUDIO_PROBE_ARG: &str = "--luna-probe-system-audio";
+const SYSTEM_AUDIO_ALLOWED: i32 = 10;
+const SYSTEM_AUDIO_REFUSED: i32 = 11;
+const SYSTEM_AUDIO_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 系统让不让本应用录电脑声音（不弹框）；`None` = 查不到。
+///
+/// 每次另起一个自己来问：系统给同一个进程的回答不会更新，用户刚点了允许、问到的还是没有
+/// （macOS 27.2 实测，重启才变）。要等子进程退出（平常约 40 ms，冷启动近 2 秒），别在录音的事件循环里直接调。
+#[must_use]
+pub fn system_audio_allowed() -> Option<bool> {
+    let args = [SYSTEM_AUDIO_PROBE_ARG.as_ref()];
+    let status = crate::whisper_backend::run_self(&args, SYSTEM_AUDIO_PROBE_TIMEOUT)?;
+    system_audio_answer(status.code())
+}
+
+/// 探针退出码 → 回答；崩溃、被杀、不认识参数的都算不知道。
+fn system_audio_answer(code: Option<i32>) -> Option<bool> {
+    match code {
+        Some(SYSTEM_AUDIO_ALLOWED) => Some(true),
+        Some(SYSTEM_AUDIO_REFUSED) => Some(false),
+        _ => None,
+    }
+}
+
+/// 本进程就是 [`system_audio_allowed`] 起来问话的那一个时，问完即退出。必须在起界面之前调。
+pub fn run_system_audio_probe_if_requested() {
+    if std::env::args().nth(1).as_deref() == Some(SYSTEM_AUDIO_PROBE_ARG) {
+        std::process::exit(match ask_system_audio() {
+            Some(true) => SYSTEM_AUDIO_ALLOWED,
+            Some(false) => SYSTEM_AUDIO_REFUSED,
+            None => 0,
+        });
+    }
+}
+
+/// 没有公开的查法：不让录时系统照样给回调、内容全零，和「电脑没出声」分不开。所以经 `dlsym` 弱绑定
+/// 问系统，没有这个符号就当不知道。**回答不能单独当真**——系统不认识的项目也回「拒绝」，
+/// 用的人要拿真录到过声音的结果对照。给了「屏幕录制」的，电脑声音照样录得到（macOS 27.2 实测）。
+fn ask_system_audio() -> Option<bool> {
+    type Preflight = unsafe extern "C" fn(CFStringRef, CFDictionaryRef) -> i32;
+    // SAFETY: 路径与符号名都是以 NUL 结尾的常量；句柄不关，符号在进程内一直有效。
+    // 签名是 `int TCCAccessPreflight(CFStringRef service, CFDictionaryRef options)`。
+    let preflight = unsafe {
+        let framework = libc::dlopen(
+            c"/System/Library/PrivateFrameworks/TCC.framework/TCC".as_ptr(),
+            libc::RTLD_LAZY,
+        );
+        if framework.is_null() {
+            return None;
+        }
+        let symbol = libc::dlsym(framework, c"TCCAccessPreflight".as_ptr());
+        if symbol.is_null() {
+            return None;
+        }
+        std::mem::transmute::<*mut libc::c_void, Preflight>(symbol)
+    };
+    let service = CFString::from_static_string("kTCCServiceAudioCapture");
+    // SAFETY: `service` 在调用期间有效；选项允许为空。0 = 允许，1 = 拒绝，2 = 还没问过。
+    let answer = unsafe { preflight(service.as_concrete_TypeRef(), std::ptr::null()) };
+    Some(answer == 0 || has_screen_capture_access())
 }
 
 /// 检查辅助功能授权，**未授权则弹出系统授权对话框**（把本 app 加入「辅助功能」列表）。
@@ -220,6 +285,16 @@ impl PermissionManager for MacPermissionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 问话的子进程崩了、被杀了或不认识参数，都不能当成「没有权限」。
+    #[test]
+    fn only_a_clear_answer_counts_as_no_permission() {
+        assert_eq!(system_audio_answer(Some(SYSTEM_AUDIO_ALLOWED)), Some(true));
+        assert_eq!(system_audio_answer(Some(SYSTEM_AUDIO_REFUSED)), Some(false));
+        for unclear in [None, Some(0), Some(1), Some(101)] {
+            assert_eq!(system_audio_answer(unclear), None);
+        }
+    }
 
     #[test]
     fn maps_avfoundation_microphone_statuses() {

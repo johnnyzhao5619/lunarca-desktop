@@ -26,9 +26,7 @@ const SPEC = {
     min: 1,
     max: 200,
     step: 1,
-    unit: "gibibyte",
-    display_divisor: 1,
-    display_unit: "gibibyte",
+    unit: "percent",
     style: "stepper",
   },
   current_value: { kind: "int" as const, value: 1 },
@@ -40,20 +38,18 @@ beforeEach(resetBindingsDouble);
 afterEach(cleanup);
 
 describe("数值越界交给 Rust 裁决", () => {
-  it("时长按 Rust 显示比例呈现秒，滑块键盘提交仍保存毫秒", () => {
+  it("滑块带单位读出当前值，键盘调整松手即写入", () => {
     const written: number[] = [];
-    const spec = { ...SPEC, key: "editor.autosave_debounce_ms", i18n_key: "settings:editor.autosave_debounce_ms",
-      control: { ...SPEC.control, min: 200, max: 5000, step: 100, unit: "millisecond", style: "slider", display_divisor: 1000, display_unit: "second" },
-      current_value: { kind: "int" as const, value: 1500 } };
+    const spec = { ...SPEC, control: { ...SPEC.control, style: "slider" }, current_value: { kind: "int" as const, value: 15 } };
     const view = render(withI18n(<SettingControl spec={spec} onVaultChanged={() => {}} setValue={async (_key, value) => {
       if (value.kind === "int") written.push(value.value); return value;
     }} />));
     const input = view.container.querySelector("input[type=range]")!;
-    expect(view.container.querySelector("output")?.textContent).toBe("1.5 秒");
-    expect(input.getAttribute("aria-valuetext")).toBe("1.5 秒");
-    fireEvent.change(input, { target: { value: "1900" } }); fireEvent.keyUp(input, { key: "ArrowRight" });
-    expect(written).toEqual([1900]);
-    expect(view.container.querySelector("output")?.textContent).toBe("1.9 秒");
+    expect(view.container.querySelector("output")?.textContent).toBe("15%");
+    expect(input.getAttribute("aria-valuetext")).toBe("15%");
+    fireEvent.change(input, { target: { value: "19" } }); fireEvent.keyUp(input, { key: "ArrowRight" });
+    expect(written).toEqual([19]);
+    expect(view.container.querySelector("output")?.textContent).toBe("19%");
   });
   it("输入越界值时照原样送出，不在前端夹回范围内", () => {
     const written: number[] = [];

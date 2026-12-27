@@ -26,10 +26,8 @@ pub mod encoder;
 pub mod endpointer;
 #[cfg(test)]
 mod golden;
-pub mod level;
 pub mod metrics;
 pub mod muxer;
-pub mod normalizer;
 pub mod pacer;
 pub mod pipeline;
 #[cfg(feature = "voice-clone")]
@@ -40,14 +38,15 @@ pub mod speak_mix;
 #[cfg(feature = "voice-clone")]
 pub mod speak_mixer;
 pub mod speech_edge;
-/// 确定性测试信号发生器（仅测试编译；夹具电平口径的唯一事实源，见模块文档）。
 #[cfg(test)]
-mod testsig;
+use luna_audio_core::testsig;
 #[cfg(feature = "voice-clone")]
 pub mod training;
 pub mod types;
-pub mod vad;
 pub mod writer;
+
+// 纯逻辑在 luna-audio-core（网页版的 WASM 也用它，TDD-17 §5.8）；模块路径照旧可用。
+pub use luna_audio_core::{level, normalizer, vad};
 
 pub use aec::{create_echo_cancel_pair, AecRole, EchoCanceller, FarEndFeeder};
 pub use capture::{
@@ -84,7 +83,7 @@ pub use segmenter::{SegmenterConfig, SpeechWindow, StreamSegmenter};
 pub use speak_mix::{MixSegment, MixedBatch, SpeakMixInlet, ALIGN_WINDOW_MS};
 #[cfg(feature = "voice-clone")]
 pub use speak_mixer::SpeakMixer;
-pub use speech_edge::{SpeechEdge, SpeechEdges, SPEECH_END, SPEECH_START};
+pub use speech_edge::{FarVoice, SpeechEdge, SpeechEdges, SPEECH_END, SPEECH_LULL, SPEECH_START};
 pub use types::{
     CaptureDiagnostic, CaptureMode, CaptureSource, CapturedSample, MonoF32Frame, RawFrame,
     RawSamples, SampleFormat, SpeechEvent, TARGET_SAMPLE_RATE,

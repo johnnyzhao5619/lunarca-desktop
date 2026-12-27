@@ -92,6 +92,10 @@ const WORKSPACE_ROUTE_PREFIXES: &[&str] = &[
     "quick-notes://",
     "chats://",
     "notes://",
+    // 不是设置、也不常用的几件事（语义索引、没用到的附件、设置备份）：各开一个弹窗。
+    "tools://",
+    // 回收站（ADR-166）：没有尾段，落那一页。
+    "trash://",
     // 创作空间（ADR-162）：`creator://` 落看板；`creator://<项目主页路径>` 打开那篇主页。
     "creator://",
     // 提词器空间（ADR-176 ①）：`teleprompter://` 落提词器首页。
@@ -340,54 +344,6 @@ pub(crate) fn note_window_path(
         .cloned())
 }
 
-/// 采集调参：把设置里的四个旋钮投影为 [`luna_audio::CaptureTuning`]。
-///
-/// **三条采集入口共用同一条投影**：录音（[`super::recording`]）、实时字幕
-/// （[`super::caption`]）、语音输入（[`super::voice`]）。语音输入此前直接用
-/// `CaptureConfig::default()` 起会话，绕过了这里——于是连 `recording.waveform_fps`
-/// 都对语音输入 HUD 无效；接进来之后，"设置里能调的"与"真机上生效的"才是同一份。
-///
-/// `recording.waveform_fps` / `recording.disk_warn_gib` / `recording.rolling_split_gib` /
-/// `recording.vad_sensitivity` 此前**登记了却从未被读取**——writer 与 pipeline 一直只用
-/// 编译期默认，用户怎么调都没反应（PRD-04 §5 磁盘预警与自动切分、PRD-09-040、PRD-04 §3.2）。
-/// 容量项以 GiB 存储，此处是唯一换算点；灵敏度的字面量 ↔ 枚举对应关系在
-/// [`luna_audio::VadSensitivity::from_setting`]（**本层不做任何字符串比较**，否则设置值与
-/// 枚举的对应关系就有了第二处实现，加档位时必然漂移）。
-///
-/// ⏱ **生效时机：下一次会话**。本函数在会话装配时读一次快照，会话进行中改设置不回灌
-/// （VAD 的噪声底跟踪是有状态的，中途换余量会让门限跳变）——与 `caption.capture_source`
-/// 同语义。
-pub(crate) fn capture_tuning(settings: &Settings) -> luna_audio::CaptureTuning {
-    const GIB: u64 = 1024 * 1024 * 1024;
-    let defaults = luna_audio::CaptureTuning::default();
-    let gib = |key: &str, fallback: u64| -> u64 {
-        settings
-            .get_int(key)
-            .and_then(|v| u64::try_from(v).ok())
-            .filter(|v| *v > 0)
-            .map_or(fallback, |v| v.saturating_mul(GIB))
-    };
-    luna_audio::CaptureTuning {
-        waveform_fps: settings
-            .get_int("recording.waveform_fps")
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(defaults.waveform_fps),
-        disk_warn_bytes: gib("recording.disk_warn_gib", defaults.disk_warn_bytes),
-        rolling_split_max_bytes: gib(
-            "recording.rolling_split_gib",
-            defaults.rolling_split_max_bytes,
-        ),
-        vad_sensitivity: luna_audio::VadSensitivity::from_setting(
-            settings
-                .get_str("recording.vad_sensitivity")
-                .unwrap_or_default()
-                .as_str(),
-        ),
-        stream_snapshot_interval_ms: defaults.stream_snapshot_interval_ms,
-    }
-}
-
 /// 录音/导入媒体与边车的落盘目录（Vault 相对；`""` = 仓库根）——媒体作为宿主笔记的**附件**，
 /// 与粘贴/远程下载/图片附件遵循**同一** `vault.attachment_location` / `vault.attachment_folder`
 /// 策略（PRD-06-012 四模式，DRY），不再散落在录音归档目录根下（PRD-04-030 收口）。
@@ -517,7 +473,7 @@ pub(crate) fn save_pasted_asset(
 /// 粘贴 / 拖入的附件**已落盘、插入却被取消**（结果回来前撤销了、或这一格换成了别的笔记）时回收它们
 /// （PRD-06-012 ②）：否则每取消一次就在库里留一份没人引用的文件（E5 真机 2026-10-06：粘贴大图后立刻
 /// ⌘Z，留下一张 20 MB 的图）。`links` 是落盘命令回给前端的**笔记相对链接**，换算到库内路径归 Rust；移走走孤儿移除同一条
-/// 路——此刻重判引用、按删除策略（可还原），被别处引用上的原样留下。作用在发起窗口的那个库上。
+/// 路——此刻重判引用、进回收站（可还原），被别处引用上的原样留下。作用在发起窗口的那个库上。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn discard_pasted_assets(
@@ -532,9 +488,8 @@ pub(crate) fn discard_pasted_assets(
         return Ok(());
     }
     let dest = asset_destination(&state, window.label())?;
-    let mode = vault_delete_mode_from_settings(&dest.settings);
     let removal = state.with_vault(window.label(), |vault| {
-        vault.remove_orphan_assets(&paths, mode).map_err(vault_err)
+        vault.remove_orphan_assets(&paths).map_err(vault_err)
     })?;
     for path in &removal.removed {
         emit_vault_changed_in_scope(&app, path, true, dest.scope);

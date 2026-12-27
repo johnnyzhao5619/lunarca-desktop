@@ -1,40 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RECORDING_SORT,
-  DEFAULT_TRANSCRIBE_SORT,
-  TRANSCRIBE_SORT_OPTIONS,
+  RECORDING_SORTS,
   formatListDuration,
   timeGroupingFor,
   rowTimeFor,
 } from "./transcribe-list";
 
-describe("转写列表排序选项", () => {
-  /**
-   * 这里**不再**测排序结果：排序已经整体归 Rust（TDD-07 §4.1a），行为用例在
-   * `crates/luna-vault/src/index.rs`（含 `name` 的码点序黄金夹具）。前端若再留一份排序
-   * 实现，它排的只是已加载的那几页——那正是本批修掉的错。
-   */
-  it("四个排序键各有一条文案，键名与 Rust 的 `ListSort` 逐字对齐", () => {
-    expect(TRANSCRIBE_SORT_OPTIONS.map(([key]) => key)).toEqual([
-      "modified",
-      "name",
-      "duration",
-      "created",
+describe("录音清单的排序选项", () => {
+  // 排序结果不在这里测：排序整体归 Rust（TDD-07 §4.1a），行为用例在 `crates/luna-vault/src/index.rs`。
+  it("四个排序键各有一条文案，缺省按录制时间排、排在第一位", () => {
+    expect(RECORDING_SORTS).toEqual([
+      ["created", "transcribe:sort.created"],
+      ["modified", "transcribe:sort.modified"],
+      ["name", "transcribe:sort.name"],
+      ["duration", "transcribe:sort.duration"],
     ]);
-    expect(TRANSCRIBE_SORT_OPTIONS.map(([, labelKey]) => labelKey)).toEqual([
-      "sort.modified",
-      "sort.name",
-      "sort.duration",
-      "sort.created",
-    ]);
-  });
-
-  it("转写默认按最近修改（持续产出的流水）；录音默认按录制时间（它的身份时间，PRD-07-007）", () => {
-    expect(DEFAULT_TRANSCRIBE_SORT).toBe("modified");
     expect(DEFAULT_RECORDING_SORT).toBe("created");
-    for (const sort of [DEFAULT_TRANSCRIBE_SORT, DEFAULT_RECORDING_SORT]) {
-      expect(TRANSCRIBE_SORT_OPTIONS.some(([key]) => key === sort)).toBe(true);
-    }
   });
 });
 
@@ -44,7 +26,7 @@ describe("时长呈现", () => {
     expect(formatListDuration(125_000)).toBe("2:05");
   });
 
-  it("0 / null / 非法值不渲染徽标", () => {
+  it("0 / null / 非法值不显示", () => {
     expect(formatListDuration(0)).toBeNull();
     expect(formatListDuration(null)).toBeNull();
     expect(formatListDuration(-1)).toBeNull();

@@ -1,5 +1,5 @@
-# luna-web —— 网页版笔记的 WASM 封装（ADR-177 ⑥，TDD-17 §2 / §3）：把 luna-sync-core 与 luna-opaque 原样
-# 交给浏览器里的专用 Worker，不另写任何格式或规则。原生也能编译（供 workspace 的 check / clippy），
+# luna-web —— 网页版笔记的 WASM 封装（ADR-177 ⑥，TDD-17 §2 / §3）：把 luna-sync-core、luna-opaque 与 luna-core
+# 的笔记 AI 核心动作原样交给浏览器里的专用 Worker，不另写任何格式或规则。原生也能编译（供 workspace 的 check / clippy），
 # 真正的产物是 wasm32-unknown-unknown 的 cdylib。
 [package]
 name = "luna-web"
@@ -16,6 +16,12 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 luna-sync-core = { path = "../luna-sync-core" }
 luna-opaque = { path = "../luna-opaque" }
+# 笔记 AI 核心动作与能力提示词（TDD-17 §5.8）：请求体与桌面同一份组装代码。
+luna-core = { path = "../luna-core" }
+# 录音质量判定、电平条与上传的 WAV（语音克隆，TDD-17 §5.8）：与桌面同一份；只在 voice-clone 下用。
+luna-audio-core = { path = "../luna-audio-core", optional = true }
+# 随包的两套朗读稿（zh-CN、en-US，与桌面同一份）：只在 voice-clone 下用。
+luna-content-schema = { path = "../luna-content-schema", optional = true }
 opaque-ke = { workspace = true }
 # OPAQUE 握手的随机数（OsRng；wasm 下经 getrandom 走 crypto.getRandomValues）。
 aes-gcm = { workspace = true }
@@ -35,6 +41,12 @@ js-sys = "0.3"
 getrandom = { version = "0.2", features = ["js"] }
 uuid = { workspace = true, features = ["js"] }
 
+[features]
+# 语音克隆（ADR-182）：模块只在私有开发仓；apps/web 的 build:wasm 见到 src/speak.rs 才开。
+voice-clone = ["luna-core/voice-clone", "dep:luna-audio-core", "luna-audio-core/voice-clone", "dep:luna-content-schema", "luna-content-schema/voice-clone"]
+
 [dev-dependencies]
 # 在 Node 里跑 WASM 测试（`wasm-bindgen-test-runner`，MIT OR Apache-2.0）。
 wasm-bindgen-test = "0.3"
+# 录音夹具的信号合成与比对（`testsig`，只在测试里编译）。
+luna-audio-core = { path = "../luna-audio-core", features = ["testsig"] }

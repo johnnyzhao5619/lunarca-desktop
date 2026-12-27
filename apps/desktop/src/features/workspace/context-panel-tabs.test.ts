@@ -1,11 +1,11 @@
 /**
- * 「上下文」面板页签集守护（PRD-07-031 / PRD-07-063 / PRD-07-065）。
+ * 信息面板页签集守护（PRD-07-031 / PRD-07-063 / PRD-07-065）。
  *
  * 三条断言各拦一种真实处境：
  *
  * 1. **页签文案缺 key** —— i18next 缺 key 时回落成裸串，用户在面板上读到
  *    `panel.noteTags` 这种东西。
- * 2. **字数被搬进「笔记信息」** —— PRD-07-065 是真机上「同一件事同屏出现三次、字数
+ * 2. **字数被搬进「信息」** —— PRD-07-065 是真机上「同一件事同屏出现三次、字数
  *    两次且措辞还不一样」修出来的，分工写死为「状态栏 = 量化事实」。把字数放进右侧面板
  *    会当场复现那个缺陷，而且更坏：状态栏那个随输入实时变化，面板这个是落盘事实，
  *    两个数必然有一刻不相等。
@@ -33,20 +33,9 @@ const BUNDLES = [
   ["en", enWorkspace as unknown as Dict],
 ] as const;
 
-describe("上下文面板页签集", () => {
-  it("两个对象级页签在场，且排在关系类之后、版本之前", () => {
-    const ids = CONTEXT_TABS.map((tab) => tab.id);
-    expect(ids).toEqual([
-      "outline",
-      "backlinks",
-      "outgoing",
-      "related",
-      "tags",
-      "info",
-      "history",
-    ]);
-    // 版本历史谈的是「这一篇的过去」，与「这一篇是什么」不是一档——它必须留在末位。
-    expect(ids[ids.length - 1]).toBe("history");
+describe("信息面板页签集", () => {
+  it("只有三格：这一篇的结构、它和别的笔记的关系、它自己的事实", () => {
+    expect(CONTEXT_TABS.map((tab) => tab.id)).toEqual(["outline", "links", "info"]);
   });
 
   it("每个页签的文案在两份资源包里都在（缺 key 会渲染成裸串）", () => {
@@ -64,7 +53,7 @@ describe("上下文面板页签集", () => {
    * 字数，就得先有一条 `panel.*` 的字数文案。反过来扫组件源码找 "wordCount" 会被一句
    * 注释绕过（而注释正是本仓其它门禁踩过的坑）。
    */
-  it("「笔记信息」不含字数——量化事实归状态栏", () => {
+  it("「信息」不含字数——量化事实归状态栏", () => {
     for (const [name, bundle] of BUNDLES) {
       const panel = (bundle.panel ?? {}) as Dict;
       const wordish = Object.keys(panel).filter((key) => /word|count|字数/i.test(key));

@@ -26,43 +26,24 @@ import { ExpandIcon, PlayIcon } from "@lunarca/editor-core/Icon";
 import { usePlaybackHostOptional } from "./playback-host";
 import { goTo } from "../../lib/navigate";
 
-/** 这一篇属于「录音」还是「转写」空间；`null` = 没有可回放的媒体，不渲染入口。 */
-export type PlaybackSection = "recordings" | "transcripts";
-
 /**
- * 探测这一篇是不是可回放的录音或转写。
+ * 探测这一篇是不是可回放的录音（录下来的或导入的音视频）。
  *
  * **问 Rust 这一条是不是该类型，不拿路径反推、也不拿"它在不在某个列表里"当判据**
- * （ADR-003）。后者正是处理队列面板注释里记下的那个坑：列表分页之后，"在不在列表里"
- * 只代表**已加载的那几页**，于是第 300 条转写会被静默判成别的东西。
- *
- * **两条查询并发**：它们互不依赖，串行只是白白多一个往返。
+ * （ADR-003）：列表分页之后，"在不在列表里"只代表**已加载的那几页**。
  *
  * **`path_prefix` 之后仍要逐条核对 `hit.path === notePath`**：前缀匹配会把
  * `Recordings/会议.md` 的查询命中到 `Recordings/会议.md.bak` 这类同前缀的邻居上。
  */
-async function probePlaybackSection(notePath: string): Promise<PlaybackSection | null> {
-  const query = (noteType: "recording" | "transcript") =>
-    commands.search({
-      text: null,
-      note_type: noteType,
-      tag: null,
-      path_prefix: notePath,
-      limit: 1,
-    });
-
-  const [recording, transcript] = await Promise.all([query("recording"), query("transcript")]);
-  const hit = (result: Awaited<ReturnType<typeof query>>) =>
-    result.status === "ok" && result.data.some((row) => row.path === notePath);
-
-  if (hit(recording)) {
-    return "recordings";
-  }
-  if (hit(transcript)) {
-    return "transcripts";
-  }
-  // 对话笔记同属来源层（ADR-024）但没有媒体可放，落这里 —— 与普通笔记一样不渲染入口。
-  return null;
+async function probePlayable(notePath: string): Promise<boolean> {
+  const result = await commands.search({
+    text: null,
+    note_types: ["recording", "transcript"],
+    tag: null,
+    path_prefix: notePath,
+    limit: 1,
+  });
+  return result.status === "ok" && result.data.some((row) => row.path === notePath);
 }
 
 export interface PlaybackEntryBadgeProps {
@@ -73,26 +54,26 @@ export interface PlaybackEntryBadgeProps {
    * **一次探测两处用**：编辑器要用它决定"这一篇的时间戳行能不能点"，如果编辑器自己再探
    * 一次，同一个问题就有了两次往返和两个可能不一致的答案。
    */
-  onSectionChange?: (section: PlaybackSection | null) => void;
+  onPlayableChange?: (playable: boolean) => void;
 }
 
-export function PlaybackEntryBadge({ notePath, onSectionChange }: PlaybackEntryBadgeProps) {
+export function PlaybackEntryBadge({ notePath, onPlayableChange }: PlaybackEntryBadgeProps) {
   const { t } = useTranslation(["playback", "workspace"]);
-  const [section, setSection] = useState<PlaybackSection | null>(null);
+  const [playable, setPlayable] = useState(false);
   const host = usePlaybackHostOptional();
 
   useEffect(() => {
     if (!notePath) {
-      setSection(null);
+      setPlayable(false);
       return;
     }
     let disposed = false;
     // 切到另一篇时先清空：否则上一篇的入口会在新一篇的探测回来之前**继续挂着**，
     // 而它按下去送用户去的是上一篇。
-    setSection(null);
-    void probePlaybackSection(notePath).then((next) => {
+    setPlayable(false);
+    void probePlayable(notePath).then((next) => {
       if (!disposed) {
-        setSection(next);
+        setPlayable(next);
       }
     });
     return () => {
@@ -102,14 +83,12 @@ export function PlaybackEntryBadge({ notePath, onSectionChange }: PlaybackEntryB
 
   // 上报与本地状态分开一个 effect：回调的引用变化不该触发重新探测。
   useEffect(() => {
-    onSectionChange?.(section);
-  }, [section, onSectionChange]);
+    onPlayableChange?.(playable);
+  }, [playable, onPlayableChange]);
 
-  if (!section || !notePath) {
+  if (!playable || !notePath) {
     return null;
   }
-
-  const scheme = section === "recordings" ? "recording" : "transcribe";
 
   return (
     <>
@@ -135,7 +114,7 @@ export function PlaybackEntryBadge({ notePath, onSectionChange }: PlaybackEntryB
           // 深链带上对象 → 落点那一格**顺带选中这一篇**（`workspace-routes` 的 `material`
           // 意图）。只切格不选中的话，用户点的是某一篇上的入口、看到的却是一张列表。
           // 路径裸传（与 `notes://` 同口径，见 `workspace-routes` 那条注释）。
-          goTo(`${scheme}://${notePath}`);
+          goTo(`recording://${notePath}`);
         }}
       >
         <ExpandIcon size={13} />

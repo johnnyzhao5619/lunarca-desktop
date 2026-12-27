@@ -1217,7 +1217,7 @@ async fn memory_preference_adherence() {
                 },
                 JobOrigin::Chat,
             );
-            job.options.memory = Some(memory.clone());
+            job.options.background = Some(memory.clone());
             job.options.output_budget = Some(1_024);
             asked += 1;
             match run_text(&provider, job).await {

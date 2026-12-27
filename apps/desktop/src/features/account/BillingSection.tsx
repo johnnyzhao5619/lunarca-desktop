@@ -1,14 +1,15 @@
 /**
- * 「升级与购买」一节（纵切 3 C2，PRD-13-017/019/037/038）。
+ * 「套餐与额度」里和付款有关的那一块（纵切 3 C2，PRD-13-017/019/037/038）：付款处境与「管理订阅」
+ * 常显，在售的套餐、流量包与账单口径收在「升级与购买」里。
  *
  * **卖不卖由服务端说了算**（capabilities `billing.enabled`，协议 v10）：未启用收单的部署
- * （私有化）这一节整个不渲染——不摆点了只会 503 的按钮。卖什么、多少钱、账怎么算全来自
+ * （私有化）这一块整个不渲染——不摆点了只会 503 的按钮。卖什么、多少钱、账怎么算全来自
  * `GET /v1/billing/plans`（经 Rust 换算好的 DTO）；本组件只渲染，结账与账单管理交给 Rust
  * 打开系统浏览器（ADR-003）。
  *
  * 锚点 `settings-section-billing` 是「额度不足」失败卡上「升级或购买额度」的落点
  * （`settings://account/billing`，见 `i18n/failure.ts`），也是催缴 / 冻结通知与「账户被冻结」
- * 失败卡的落点——本节顶部的付款处境横幅说明为什么、该做什么（纵切 3 C3）。
+ * 失败卡的落点——付款处境横幅说明为什么、该做什么（纵切 3 C3）。
  */
 
 import { useTranslation } from "react-i18next";
@@ -22,6 +23,8 @@ import type {
   SubscriptionPlanDto,
   SubscriptionStandingDto,
 } from "../../ipc/cloud-bindings";
+import { RetryButton } from "./RetryButton";
+import { InlineDetails } from "../../components/ui/InlineDetails";
 import { errorMessage } from "../../lib/cloud-error";
 import { formatBytes, isByteDimension } from "@lunarca/editor-core/format-bytes";
 import { formatCount, formatDate } from "../../lib/format-datetime";
@@ -159,7 +162,6 @@ function PlanList({
   purchasable,
   pending,
   onCheckout,
-  onPortal,
 }: {
   plans: BillingPlansDto;
   standing: SubscriptionStandingDto;
@@ -167,7 +169,6 @@ function PlanList({
   purchasable: boolean;
   pending: BillingPending | null;
   onCheckout: (planId: string) => void;
-  onPortal: () => void;
 }) {
   const { t, i18n } = useTranslation("cloud");
   const locale = i18n.language;
@@ -212,21 +213,7 @@ function PlanList({
           {standing === "unknown" ? (
             <p className="luna-settings-panel__hint">{t("billing.tier_unknown_hint")}</p>
           ) : standing === "subscribed" ? (
-            <>
-              <p className="luna-settings-panel__hint">{t("billing.switch_hint")}</p>
-              <div className="luna-settings-panel__actions">
-                <button
-                  type="button"
-                  className="luna-btn luna-btn--secondary"
-                  disabled={busy}
-                  aria-busy={pending?.kind === "portal"}
-                  onClick={onPortal}
-                >
-                  {t("billing.manage")}
-                </button>
-              </div>
-              <p className="luna-settings-panel__hint">{t("billing.manage_hint")}</p>
-            </>
+            <p className="luna-settings-panel__hint">{t("billing.switch_hint")}</p>
           ) : null}
         </div>
       ) : null}
@@ -279,6 +266,7 @@ export function BillingSection({
   opened = null,
   onCheckout,
   onPortal,
+  onRetry,
 }: {
   offer: BillingOfferDto | null;
   /** 取价目失败（已与其余区块同码的失败去重，见 `AccountPanel`）。 */
@@ -289,6 +277,7 @@ export function BillingSection({
   opened?: BillingOpened | null;
   onCheckout: (planId: string) => void;
   onPortal: () => void;
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation("cloud");
   if (error === undefined && (offer === null || offer.state === "disabled")) return null;
@@ -296,19 +285,20 @@ export function BillingSection({
   const empty =
     enabled !== null && enabled.plans.subscriptions.length === 0 && enabled.plans.prepaid_packs.length === 0;
   return (
-    <section
+    <div
       id={`settings-section-${BILLING_SECTION}`}
-      className="luna-settings-panel__section"
+      className="cloud-account__stack"
+      role="group"
       aria-label={t("billing.title")}
       tabIndex={-1}
     >
-      <h2 className="luna-settings-panel__section-title">{t("billing.title")}</h2>
       {enabled ? (
         <PaymentStanding payment={enabled.payment} busy={pending !== null} onPortal={onPortal} />
       ) : null}
       {error ? (
         <p className="luna-settings-panel__hint" role="status">
           {errorMessage(error, t)}
+          {onRetry ? <RetryButton onRetry={onRetry} /> : null}
         </p>
       ) : null}
       {actionError ? (
@@ -321,19 +311,33 @@ export function BillingSection({
           {t(opened === "portal" ? "billing.portal_opened" : "billing.opened")}
         </p>
       ) : null}
+      {enabled?.standing === "subscribed" ? (
+        <div className="luna-settings-panel__actions">
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary"
+            disabled={pending !== null}
+            aria-busy={pending?.kind === "portal"}
+            onClick={onPortal}
+          >
+            {t("billing.manage")}
+          </button>
+        </div>
+      ) : null}
       {enabled === null ? null : empty ? (
         <p className="luna-empty">{t("billing.empty")}</p>
       ) : (
-        <PlanList
-          plans={enabled.plans}
-          standing={enabled.standing}
-          purchasable={enabled.purchasable}
-          pending={pending}
-          onCheckout={onCheckout}
-          onPortal={onPortal}
-        />
+        <InlineDetails summary={t("billing.title")}>
+          <PlanList
+            plans={enabled.plans}
+            standing={enabled.standing}
+            purchasable={enabled.purchasable}
+            pending={pending}
+            onCheckout={onCheckout}
+          />
+          <BillingRules rules={enabled.plans.rules} />
+        </InlineDetails>
       )}
-      {enabled === null ? null : <BillingRules rules={enabled.plans.rules} />}
-    </section>
+    </div>
   );
 }

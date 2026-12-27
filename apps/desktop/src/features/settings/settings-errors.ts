@@ -6,7 +6,7 @@
  * 绝不吞掉（宁可显示英文细节，也不显示一句"操作失败"）。
  */
 
-import type { SettingValueDto } from "../../ipc/bindings";
+import type { SettingSpecDto, SettingValueDto } from "../../ipc/bindings";
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 
 /** 一次失败的呈现材料：i18n key + 插值参数（`raw` = 未识别时的原始错误串）。 */
@@ -20,12 +20,6 @@ const CODE_TO_KEY: Record<string, string> = {
   SETTING_TYPE: "error.type",
   SETTING_OPTION: "error.option",
   SETTING_RANGE: "error.range",
-  // 有序多选的两条新失败模式（TDD-05 §7.5a）。少了它们，用户删到只剩写作入口时
-  // 看到的是 `error.unknown` 里那句英文原文——而"每类至少一项"这条规则的判定归 Rust，
-  // 前端**只负责把理由说成人话**，说不出来等于这条规则从未存在过。
-  SETTING_DUPLICATE_OPTION: "error.duplicate_option",
-  SETTING_REQUIRED_CATEGORY: "error.required_category",
-  SETTING_DECIMAL: "error.decimal",
   SETTING_PATH: "error.path",
   SETTING_FILENAME_TEMPLATE: "error.filename_template",
   SETTING_TEXT_TOO_LONG: "error.text_too_long",
@@ -39,7 +33,6 @@ const CODE_TO_KEY: Record<string, string> = {
   // 登录时启动：系统没有接受（TDD-05 §6）。
   SETTING_LOGIN_ITEM: "error.login_item",
   SETTING_LOGIN_ITEM_APPROVAL: "error.login_item_approval",
-  SETTING_RESET_STALE: "error.reset_stale",
 };
 
 /** 解析 Rust 错误串为可渲染的失败视图。 */
@@ -92,6 +85,13 @@ export function settingErrorText(
   const attempted =
     failure.attempted.kind === "str" ? formatShortcut(failure.attempted.value) : "";
   return t(view.i18nKey, { ...view.params, ...extra, detail, attempted });
+}
+
+/** 数值项的允许范围，随契约下发；给「超出允许范围」那句插值用。 */
+export function settingRange({ control }: SettingSpecDto): { min: number; max: number } | undefined {
+  return control.kind === "number" && control.min !== null && control.max !== null
+    ? { min: control.min, max: control.max }
+    : undefined;
 }
 
 /** 快捷键运行诊断 code → i18n key（PRD-09-003 ②③；code 清单见 Rust `ShortcutDiagnosticDto`）。 */

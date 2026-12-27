@@ -35,8 +35,6 @@ export interface PasteAssetsContext {
   getNotePath: () => string | null;
   /** 确保笔记已落盘并返回其路径（把草稿保存出路径供附件归属）；无法保存返回 null。 */
   ensureNotePath: () => Promise<string | null>;
-  /** 粘贴远程图片链接时是否下载为本地附件（editor.localize_remote_images，PRD-06-012）。 */
-  localizeRemoteImages: () => boolean;
   onStatus: (status: string) => void;
   messages: PasteAssetsMessages;
   richTextEnabled: () => boolean;
@@ -186,7 +184,7 @@ export async function pasteContent(view: EditorView, text: string, html: string 
   if (intent === "plain" || hasMultipleCursors(view) || (intent === "automatic" && (!ctx.richTextEnabled() || isInsideFencedCode(view.state, view.state.selection.main.head)))) { insertAtCursor(view, text); return; }
   if (!html && !text.includes("\t")) {
     if (intent === "markdown") { insertAtCursor(view, text); return; }
-    if (isImageUrl(text) && ctx.localizeRemoteImages()) { await handleRemoteImagePaste(view, text.trim(), ctx); return; }
+    if (isImageUrl(text)) { await handleRemoteImagePaste(view, text.trim(), ctx); return; }
     if (isSingleUrl(text) && !view.state.selection.main.empty) { wrapSelectionAsLink(view, text.trim()); return; }
     insertAtCursor(view, text); return;
   }

@@ -12,6 +12,8 @@ export interface SignInPageProps {
   notice: string | null;
   onSubmit(email: string, password: string, keep: boolean): Promise<string | null>;
   onSignUp(): void;
+  /** 带上已经填的邮箱。 */
+  onForgot(email: string): void;
 }
 
 /** 公共身份源的网页流程：整页跳转，`keep` 记在登录事务上（TDD-16 §9）。 */
@@ -22,7 +24,7 @@ export function oidcStartUrl(provider: "google" | "facebook", options: { keep?: 
   return `/api/v1/web/oidc/start?${query.toString()}`;
 }
 
-export function SignInPage({ notice, onSubmit, onSignUp }: SignInPageProps) {
+export function SignInPage({ notice, onSubmit, onSignUp, onForgot }: SignInPageProps) {
   const { t } = useTranslation("web");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -78,6 +80,9 @@ export function SignInPage({ notice, onSubmit, onSignUp }: SignInPageProps) {
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
+          <button type="button" className="luna-web-link luna-web-auth__forgot" onClick={() => onForgot(email)}>
+            {t("signin.forgot")}
+          </button>
           <label className="luna-web-check">
             <input type="checkbox" checked={keep} onChange={(event) => setKeep(event.target.checked)} />
             <span>{t("signin.keep")}</span>
@@ -103,7 +108,7 @@ export function SignInPage({ notice, onSubmit, onSignUp }: SignInPageProps) {
         </div>
         <p className="luna-web-auth__signup">
           <span>{t("signin.noAccount")}</span>{" "}
-          <button type="button" className="luna-web-auth__switch" onClick={onSignUp}>
+          <button type="button" className="luna-web-link" onClick={onSignUp}>
             {t("signin.signUp")}
           </button>
         </p>

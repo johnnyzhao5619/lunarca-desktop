@@ -130,39 +130,6 @@ describe("账户 · 失败呈现", () => {
     }
   });
 
-  /**
-   * 目录区块此前是三行，其中两行在 Verified 态说同一句话、第三行永远与它们矛盾
-   * （「已验签 v3 / 尚未刷新」——Rust 侧不持久化 `last_refresh_at` 所致，那一半已修）。
-   * 呈现这一半的回归钉子：被合并掉的两个 key 不得复活，否则冗余会原样长回来。
-   */
-  it("目录区块不再保留与状态行重复的「目录版本」文案", () => {
-    for (const bundle of [cloudZh, cloudEn]) {
-      const catalog = bundle.catalog as Record<string, unknown>;
-      expect(catalog.current_label, "「当前目录」是合并后的唯一标签").toBeTypeOf("string");
-      expect(catalog.version_value, "与状态行重复，已合并").toBeUndefined();
-      expect(catalog.version_label, "与状态行重复，已合并").toBeUndefined();
-      expect(catalog.version_bundled, "与状态行重复，已合并").toBeUndefined();
-      // 「被拒」并进「上次刷新」那一行——它描述的是上一次去拿的结果，不是当前生效的目录。
-      expect(catalog.refreshed_rejected, "被拒原因跟着刷新时刻走").toBeTypeOf("string");
-      expect(catalog.state_rejected, "不再单独成行").toBeUndefined();
-    }
-  });
-
-  /**
-   * `rejected` 说的是"上一次去拿被拒了"，而此刻生效的仍是最近一份有效副本
-   * （TDD-14 §3.1 fallback）。把它写成「当前目录：已拒绝」是**假的**——用户会以为
-   * 自己此刻没有可用目录，而他有。这是本次修复过程中一度写错、由自审抓回来的一条，
-   * 故留一枚钉子：两个字段各答一个问题，串在一起答就必然有一个答错。
-   */
-  it("被拒时「当前目录」仍如实报告生效中的那一份", () => {
-    const verifiedCopy = cloudZh.catalog.state_verified;
-    const bundledCopy = cloudZh.catalog.state_bundled;
-    expect(verifiedCopy).toBeTypeOf("string");
-    expect(bundledCopy).toBeTypeOf("string");
-    // 「当前目录」的取值集合只有这两种；「已拒绝」不属于它。
-    expect(verifiedCopy).not.toContain(cloudZh.catalog.refreshed_rejected);
-  });
-
   /** 横幅可关闭这件事有文案支撑（关闭按钮的无障碍名不得是硬编码）。 */
   it("错误横幅的关闭动作有中英文案", () => {
     expect(cloudZh.actions.dismiss).toBeTypeOf("string");
@@ -203,28 +170,6 @@ describe("账户 · 失败呈现", () => {
       { dimension: "egress_bytes", limit: null, used: 4096, alert: "none" },
     ],
   };
-
-  /** 可用的 AI 能力（R4b）：Rust 解析好的清单渲染成一行人话，原始那条权益不再重复露出。 */
-  it("AI 能力一行：部分开放逐项列名，全开说全部，全关说都在本机", () => {
-    const raw = ["inference.capabilities", ["chat", "transcribe"]] as [string, unknown];
-    const partial = renderUsage([subscription], undefined, {
-      ...ents(raw),
-      capabilities: ["transcribe", "chat"],
-    });
-    expect(partial).toContain(translateForTest("cloud:entitlements.capabilities"));
-    expect(partial).toContain(
-      [translateForTest("cloud:entitlements.capability.chat"), translateForTest("cloud:entitlements.capability.transcribe")]
-        .join(translateForTest("cloud:entitlements.capability_separator")),
-    );
-    expect(partial).not.toContain("inference.capabilities");
-    const all = ["chat", "translate", "summarize", "refine", "embed", "transcribe"];
-    expect(renderUsage([subscription], undefined, { ...ents(), capabilities: all })).toContain(
-      translateForTest("cloud:entitlements.capabilities_all"),
-    );
-    expect(renderUsage([subscription], undefined, { ...ents(), capabilities: [] })).toContain(
-      translateForTest("cloud:entitlements.capabilities_none"),
-    );
-  });
 
   /**
    * **取不到 ≠ 没有用量。**
@@ -337,6 +282,7 @@ describe("账户 · 失败呈现", () => {
       "storage_byte_hours",
       "egress_bytes",
       "requests",
+      "tts_characters",
       // 预付账本那一维：Rust 把线上的微 credit 换算成 credit 并改名（纵切 3 C4）。
       "credits",
     ];
@@ -383,58 +329,6 @@ describe("账户 · 失败呈现", () => {
   });
 
   // ---- 权益与账本同处一段（ADR-121 ②③⑤⑥）----
-
-  /**
-   * **四条权益此前 4/4 都在露 key。**
-   *
-   * `t('entitlement.<key>', { defaultValue: item.key })` 是一条正确的兜底裁决，但
-   * `cloud.json` 里从来没有 `entitlement` 这个命名空间——于是服务端 free 档下发的
-   * `devices.max` / `catalog.refresh` / `cloud.inference` / `sync.enabled` 原样画在
-   * 屏幕上。既有的 i18n 存在性校验查不到它：那个 key 只在运行时拼出来。
-   *
-   * 清单逐字取自服务端 `EntitlementSet::free()`。
-   */
-  it("服务端 free 档的四条权益都有登记文案，一条都不露 key", () => {
-    const keys = ["devices.max", "catalog.refresh", "cloud.inference", "sync.enabled"];
-    const html = renderUsage(
-      [],
-      undefined,
-      ents(...keys.map((k) => [k, true] as [string, unknown])),
-    );
-    for (const key of keys) {
-      const label = translateForTest(`cloud:entitlement.${key.replace(/\./g, "_")}`);
-      expect(label, `缺 entitlement.${key} 的登记文案`).not.toContain("cloud:");
-      expect(html).toContain(label);
-      expect(html, `${key} 作为裸标识符漏进了界面`).not.toContain(`>${key}<`);
-    }
-  });
-
-  /** 未登记的 key 走中性标签，标识符降为副信息——不占标签位（ADR-121 ③）。 */
-  it("未登记的权益 key 不占标签位，只作副信息出现", () => {
-    const html = renderUsage([], undefined, ents(["future.capability", 3]));
-    const neutral = translateForTest("cloud:entitlements.other");
-    expect(neutral).not.toContain("cloud:");
-    expect(html).toContain(neutral);
-    // 标识符仍然看得见（宁可露出也不吞掉），但它在副信息行里，不在标题里。
-    expect(html).toContain("future.capability");
-    expect(html).toContain(
-      `<p class="luna-settings-panel__row-desc">future.capability</p>`,
-    );
-    expect(html).not.toContain(
-      `<span class="luna-settings-panel__row-title">future.capability</span>`,
-    );
-  });
-
-  /**
-   * 「订阅包含」不再是独立一段：它与用量是同一件事的两面，分两段读者要自己对照。
-   * 判据是段标题**只有一个**，而不是"页面里找不到权益"——权益照常在，只是同段。
-   */
-  it("权益与账本同处一段，段内没有第二个段标题", () => {
-    const html = renderUsage([subscription], undefined, ents(["cloud.inference", true]));
-    const titles = html.match(/luna-settings-panel__section-title/g) ?? [];
-    expect(titles).toHaveLength(1);
-    expect(html).toContain(translateForTest("cloud:entitlement.cloud_inference"));
-  });
 
   /**
    * 重置信息在**账本标题**上，不逐行重复。
@@ -557,17 +451,14 @@ describe("账户 · 失败呈现", () => {
    * **这是本轮那个缺陷的门禁，不是一条普通用例。**
    *
    * `t('<ns>.<服务端下发的值>', { defaultValue: 中性兜底 })` 这条链上，缺文案**不会报错、
-   * 不会红**——只会把机器标识符画在用户眼前。四条权益 4/4 都在兜底就是这么来的：兜底
-   * 裁决是对的，而 `entitlement` 这个命名空间从来不存在，且既有的 i18n key 存在性校验
-   * 查不到它（那个 key 只在运行时拼出来）。
+   * 不会红**——只会把机器标识符画在用户眼前，而既有的 i18n key 存在性校验查不到它
+   * （那个 key 只在运行时拼出来）。
    *
    * 故这张清单必须**逐字取自服务端契约**，两种语言都查。新增一个服务端取值时，这里
    * 变红是唯一会提醒人补文案的东西。
    */
   it("服务端契约里的每个标识符在中英资源包里都有文案", () => {
     const contract: Record<string, string[]> = {
-      // `EntitlementSet::free()` 的四条（点号在 i18n 侧换成下划线，见 entitlementI18nKey）
-      entitlement: ["devices_max", "catalog_refresh", "cloud_inference", "sync_enabled"],
       // PRD-13 §1.2 的三档（2026-08-14 定案：免费 / Pro / Max）+ 中性兜底
       tier: ["free", "pro", "max", "other"],
     };
@@ -675,7 +566,7 @@ describe("账户 · 失败呈现", () => {
     expect(html).not.toContain(translateForTest("cloud:usage.empty"));
     expect(html).not.toContain(">—<");
     // 设备段同样写明暂不可获取，而不是空着。
-    expect(html.split(translateForTest("cloud:session.unknown")).length - 1).toBeGreaterThanOrEqual(4);
+    expect(html.split(translateForTest("cloud:session.unknown")).length - 1).toBeGreaterThanOrEqual(3);
 
     const mixed = renderSignedIn([], null, false, { devices: blocked, usage: { code: "network", host: "h", kind: "other", detail: "" } });
     expect(mixed.split(notice).length - 1).toBe(1);
@@ -711,8 +602,8 @@ describe("账户 · 失败呈现", () => {
     expect(asked?.title).toBe(translateForTest("cloud:session.logout_confirm.title"));
     expect(asked?.description).toBe(translateForTest("cloud:session.logout_confirm.body"));
     expect(asked?.destructive).toBe(false);
-    expect(cloudZh.session.logout_confirm.body).toContain("再次登录同一账户会自动接着同步");
-    expect(cloudEn.session.logout_confirm.body).toMatch(/same account resumes syncing/);
+    expect(cloudZh.session.logout_confirm.body).toContain("再次登录同一账户会接着同步");
+    expect(cloudEn.session.logout_confirm.body).toMatch(/same account resumes/);
   });
 
   it("切换服务器总要确认：写出退出的是哪台服务器上的哪个账户；之后「登录到」默认另一侧", () => {
@@ -744,11 +635,9 @@ describe("账户 · 失败呈现", () => {
    * `devices.max` 的落点是**设备段的标题**，不是权益清单里的一行（ADR-121 ②）。
    * 同行（Setapp / Dropbox）都把「几台里的第几台」放在设备管理的入口处。
    */
-  it("设备上限出现在设备段标题上，不再占一行权益", () => {
+  it("设备上限出现在设备段标题上", () => {
     const html = renderSignedIn([device(), device({ id: "d2", current: false })], ents(["devices.max", 4]));
     expect(html).toContain(translateForTest("cloud:devices.title_with_limit", { used: 2, limit: 4 }));
-    // 它不再作为权益行出现——同一件事一屏只说一次。
-    expect(html).not.toContain(translateForTest("cloud:entitlement.devices_max"));
   });
 
   /** 失败软着陆：服务端没下发上限时标题退回「设备」，不写 `2 / NaN`。 */
@@ -788,15 +677,6 @@ describe("账户 · 失败呈现", () => {
     }
   });
 
-  /**
-   * 设备上限的值解析不出来时**不能把它吞掉**。过滤的判据是「真的被设备段标题消费了」，
-   * 不是「叫这个名字」——否则一条服务端下发的权益会在界面上整个消失。
-   */
-  it("设备上限的值用不了时，它仍作为一条权益露出来", () => {
-    const html = renderUsage([], undefined, ents(["devices.max", "many"]));
-    expect(html).toContain(translateForTest("cloud:entitlement.devices_max"));
-  });
-
   // ---- 批次 3：三段 + 危险区 + 两条真机发现 ----
 
   /** 段 1 只放身份；档位与租约属于「订阅与用量」那一段（ADR-121 ①）。 */
@@ -811,13 +691,11 @@ describe("账户 · 失败呈现", () => {
   });
 
   /** 危险区不是第四节：它没有段标题那枚原语，改由分隔线与次要色降权。 */
-  it("删除账户在页尾危险区，不作为第四个分节", () => {
+  it("删除账户在页尾危险区，不作为一个分节", () => {
     const html = renderSignedIn([device()], null);
     expect(html).toContain("cloud-account__danger-zone");
-    // 三个段标题：账户 / 订阅与用量 / 设备——危险区不在其中。
-    // 两个段标题：订阅与用量 / 设备。身份段刻意没有标题（页头已经写着「账户」），
-    // 危险区也不在其中。
-    expect(html.match(/luna-settings-panel__section-title/g) ?? []).toHaveLength(2);
+    // 三个段标题：用量 / 设备 / 导出。身份段刻意没有标题（页头已经写着「账户」），危险区也不在其中。
+    expect(html.match(/luna-settings-panel__section-title/g) ?? []).toHaveLength(3);
     expect(html).toContain(translateForTest("cloud:delete.button"));
   });
 
@@ -829,44 +707,6 @@ describe("账户 · 失败呈现", () => {
     expect(confirming).toContain(translateForTest("cloud:delete.warning"));
     expect(confirming).toContain(translateForTest("cloud:delete.confirm"));
     expect(confirming).toContain(translateForTest("cloud:delete.cancel"));
-  });
-
-  /**
-   * 真机 2026-09-10：离线租约那行写着「未验签（no_pubkey）」。
-   * 六个码都是我们自己的（`lease_error_code`），登记过才说出来；认不出只说「未验签」。
-   */
-  it("租约未验签说出人能读的原因，不写内部码", () => {
-    const withReason = renderSignedIn([device()], {
-      tier: "free",
-      entitlements: [],
-      lease_verified: false,
-      lease_expires_at: null,
-      lease_error: "no_pubkey", capabilities: null, speak: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
-    });
-    expect(withReason).toContain(translateForTest("cloud:session.lease_reason.no_pubkey"));
-    expect(withReason, "内部码漏进了界面").not.toContain("no_pubkey");
-
-    const unknown = renderSignedIn([device()], {
-      tier: "free",
-      entitlements: [],
-      lease_verified: false,
-      lease_expires_at: null,
-      lease_error: "something_new", capabilities: null, speak: null, billing_standing: { state: "good" }, free_quota: { state: "not_applicable" },
-    });
-    expect(unknown).toContain(translateForTest("cloud:session.lease_unverified_plain"));
-    expect(unknown).not.toContain("something_new");
-  });
-
-  /** 六个租约码的中英文案齐备——缺一个那一行就会露出内部码。清单取自 `lease_error_code`。 */
-  it("六个租约错误码在中英资源包里都有文案", () => {
-    const codes = ["no_pubkey", "malformed", "unsupported_alg", "bad_signature", "wrong_use", "expired"];
-    for (const bundle of [cloudZh, cloudEn]) {
-      const reason = ((bundle as Record<string, unknown>).session as Record<string, unknown>)
-        .lease_reason as Record<string, unknown>;
-      for (const code of codes) {
-        expect(reason[code], `缺 session.lease_reason.${code}`).toBeTypeOf("string");
-      }
-    }
   });
 
   /**

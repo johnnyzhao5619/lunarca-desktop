@@ -11,11 +11,6 @@
 
 import type { NoteTreeDto } from "../../ipc/bindings";
 
-/** 这一片里有多少个文件（目录不计）——树头那枚件数徽标。 */
-export function countEntries(nodes: readonly NoteTreeDto[]): number {
-  return nodes.reduce((total, node) => total + (node.is_dir ? countEntries(node.children) : 1), 0);
-}
-
 /**
  * 记录态笔记行的**文件级**过滤：把记录态的笔记行从树里摘掉（PRD-06-052）。
  *

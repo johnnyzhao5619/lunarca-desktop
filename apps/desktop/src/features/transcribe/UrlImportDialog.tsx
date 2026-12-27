@@ -6,7 +6,7 @@
  * 确认卡上一并给出「仅音频 / 视频」这个真正影响体积的选择（就地可切，不必去设置页）。
  *
  * 工具缺失不是错误弹窗而是**安装计划**：这台机器将装的几件、来源、约多大、装到哪（Rust 给，
- * 与「外部工具」面板同一份），主按钮执行它；自行安装的命令收在折叠区。严格本地模式则给
+ * 与应用页同一份），主按钮执行它；自行安装的命令收在折叠区。严格本地模式则给
  * 「去关闭」而非「去安装」——两种处境的下一步动作不同。
  *
  * ADR-003 前端零业务：这里没有一行 URL 解析、站点判断或直播判定，全部读后端探测结果。
@@ -35,10 +35,10 @@ import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { formatDuration } from "../../lib/format-duration";
 import { fetchErrorKey, unknownFetchErrorKey } from "../../lib/task-failure";
 import { FETCH_MEDIA_CHOICES, useUrlImport, type FetchMediaChoice } from "./use-url-import";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 import { goTo } from "../../lib/navigate";
+import { InPlaceSetting } from "../settings/InPlaceSetting";
 import { appDetailRoute } from "../../lib/app-route";
-import { useLinkImportRights } from "./use-link-import-rights";
 
 /**
  * 「就地更新 yt-dlp 有望修好」的错误码。
@@ -56,29 +56,29 @@ const MEDIA_ICONS: Record<FetchMediaChoice, typeof MusicIcon> = {
 };
 
 export interface UrlImportDialogProps {
+  /** 从「导入网页」转过来时已经贴好的那条链接。 */
+  initialUrl?: string;
   onClose: () => void;
   /** 入队成功（件数 > 0）：父级据此打开队列面板并提示。 */
   onQueued: (count: number) => void;
-  /** 跳转设置深链（`settings://<页>[/<key>]`）：严格本地去隐私页，工具与代理去外部工具页。 */
+  /** 跳转设置深链（`settings://<页>[/<key>]`）：严格本地去隐私页。 */
   onOpenSettings: (route: string) => void;
 }
 
 /** 严格本地开关的深链（关掉它才能联网下载）。 */
 const STRICT_LOCAL_ROUTE = "settings://privacy/privacy.strict_local";
-/** yt-dlp 路径、代理与 ffmpeg 都在「外部工具」页（Rust `setting_page`）。 */
 /** 组件（yt-dlp、JS 运行时、ffmpeg）的管理在「应用 ▸ 从链接导入」（ADR-167 ⑤）。 */
 const COMPONENTS_ROUTE = appDetailRoute("link_import");
 
 /** 读取视频信息超过这么久仍无结果，就如实说"还在等站点"——不编百分比。 */
 const PROBE_SLOW_MS = 10_000;
 
-export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImportDialogProps) {
+export function UrlImportDialog({ initialUrl, onClose, onQueued, onOpenSettings }: UrlImportDialogProps) {
   const { t, i18n } = useTranslation("transcribe");
   const { t: tCommon } = useTranslation("common");
   const importer = useUrlImport();
-  const ensureRights = useLinkImportRights();
   const toolchain = importer.toolchain;
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialUrl ?? "");
   /** 本次探测已等得够久（只是计时，不是进度）。 */
   const [probeSlow, setProbeSlow] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -88,6 +88,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
   // 打开即把剪贴板里的地址预填（用户刚从浏览器复制过来，这是最可能的下一步）。
   // 只在**确实是 http(s) 地址**时才填——把任意剪贴板内容塞进输入框是惊吓不是便利。
   useEffect(() => {
+    if (initialUrl) return;
     let active = true;
     void commands.readClipboardText().then((result) => {
       if (!active || result.status !== "ok") {
@@ -101,7 +102,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialUrl]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -146,8 +147,6 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
   }
 
   async function startFetch() {
-    // 第一次用之前确认一次权利声明（ADR-167 ④）。
-    if (!(await ensureRights())) return;
     const count = await importer.submit();
     if (count > 0) {
       onQueued(count);
@@ -162,7 +161,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
     }
     return (
       <p className="luna-url-import__status" role="status">
-        <span className="luna-proc-progress__spinner" aria-hidden="true" />
+        <span className="luna-spinner" aria-hidden="true" />
         {installing.progress === ""
           ? t("fetch.installStarting")
           : t("fetch.installProgress", { name: installing.name, progress: installing.progress })}
@@ -276,7 +275,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
                 {t("fetch.managedInstalled", { version: tool.managed_version })}
               </p>
             )}
-            {/* 引导块与「设置 · 外部工具」面板共用同一个原语：命令由后端按平台给。 */}
+            {/* 引导块与应用页共用同一个原语：命令由后端按平台给。 */}
             <InstallGuide guide={guideFor?.("yt_dlp") ?? null} />
             <p className="luna-url-import__hint">{t("fetch.installHint")}</p>
             <button
@@ -431,7 +430,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
             })}
           </div>
           {/* 缺 ffmpeg 只能取站点预合并流（通常 ≤720p）——如实说明，并给一条出路：
-              安装引导集中在设置的「外部工具」面板（唯一一处，DRY），这里只负责把人送过去。 */}
+              安装引导集中在「应用 › 从链接导入」（唯一一处，DRY），这里只负责把人送过去。 */}
           {importer.media === "video" && toolchain.status?.ffmpeg === false && (
             <p className="luna-url-import__notice">
               <span>{t("fetch.noFfmpeg")}</span>
@@ -450,7 +449,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
           )}
         </fieldset>
 
-        <p className="luna-url-import__consent">{t("fetch.consent")}</p>
+        <InPlaceSetting settingKey="transcribe.lang" />
       </div>
     );
   }
@@ -564,7 +563,7 @@ export function UrlImportDialog({ onClose, onQueued, onOpenSettings }: UrlImport
               {importer.phase === "probing" && (
                 <>
                   <p className="luna-url-import__status">
-                    <span className="luna-proc-progress__spinner" aria-hidden="true" />
+                    <span className="luna-spinner" aria-hidden="true" />
                     <span>{t("fetch.probing")}</span>
                     {/* 给一条**回到可编辑**的出路：粘错地址时不必等它跑完，也不必关掉重开。 */}
                     <button

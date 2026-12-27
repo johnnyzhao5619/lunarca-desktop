@@ -8,8 +8,8 @@ use luna_core::{
 // 个人词典是**域类型**（ASR 提示 / canonical 兜底 / 翻译与润色约束四路共用），
 // 事实源在 `luna_core::glossary`；本模块只做语音输入侧的编排，不再自持一份实现。
 pub use luna_core::glossary::{
-    apply_glossary, apply_glossary_to_segments, glossary_initial_prompt, parse_glossary_import,
-    with_glossary_constraint, with_memory_vocabulary, GlossaryEntry,
+    glossary_initial_prompt, parse_glossary_import, with_glossary_constraint,
+    with_memory_vocabulary, GlossaryEntry,
 };
 use luna_jobqueue::{JobHandle, JobQueue, JobSink};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ use crate::arbiter::{MicArbiter, MicHolder};
 #[cfg(target_os = "macos")]
 use crate::platform::TextInjector as _;
 use crate::popup::PopupSession;
+use crate::transcript_text::TranscriptText;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -208,23 +209,6 @@ impl LandingMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum VoiceInputMode {
-    Hold,
-    Toggle,
-}
-
-impl VoiceInputMode {
-    #[must_use]
-    pub fn from_setting(value: Option<String>) -> Self {
-        match value.as_deref() {
-            Some("toggle") => Self::Toggle,
-            _ => Self::Hold,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionTerminal {
     Finished,
@@ -278,7 +262,6 @@ pub enum VoiceInputStatus {
 pub struct VoiceInputState {
     pub status: VoiceInputStatus,
     pub landing_mode: LandingMode,
-    pub input_mode: VoiceInputMode,
     pub auto_refine: bool,
     pub translate_enabled: bool,
     pub translate_target_lang: String,
@@ -335,13 +318,12 @@ pub type SaveQuickNoteFn =
 #[derive(Clone)]
 pub struct VoiceInputStartOptions {
     pub landing_mode: LandingMode,
-    pub input_mode: VoiceInputMode,
     pub auto_refine: bool,
     pub refine_mode: VoiceRefineMode,
     pub translate_enabled: bool,
     pub translate_target_lang: Lang,
     pub glossary: Vec<GlossaryEntry>,
-    /// 记忆「人与项目」词表（ADR-185 ⑭）：只有 HUD 语音输入且开关 `memory.voice_input` 开着时非空。
+    /// 记忆「人与项目」词表（ADR-185 ⑭）：只有 HUD 语音输入且开关 `memory.word_list` 开着时非空。
     pub memory_vocabulary: Vec<String>,
     pub lang_hint: Option<Lang>,
     pub sink: VoiceInputSink,
@@ -351,12 +333,7 @@ pub struct VoiceInputStartOptions {
     /// 原始录音的临时落盘目录（`None` = 不留音频，PRD-02-030）。
     pub audio_capture_dir: Option<std::path::PathBuf>,
     pub client_session_id: Option<String>,
-    /// 采集调参（波形帧率 / VAD 灵敏度…；来自设置，投影点见 `ipc::workspace::capture_tuning`）。
-    ///
-    /// 语音输入此前用 `CaptureConfig::default()` 起会话，**整个绕过了这条投影**：
-    /// 于是 `recording.waveform_fps` 对语音输入 HUD 的波形一直无效，新接的
-    /// `recording.vad_sensitivity` 若不一并接上，就会重演同一个形态——设置页有旋钮、
-    /// 某一条采集路径上不生效，而没有任何东西会因此变红。
+    /// 采集调参（波形帧率、磁盘阈值、实时转写快照间隔）。
     pub tuning: luna_audio::CaptureTuning,
     /// VAD 实现（`None` = 能量 VAD，ADR-012 / ADR-077）。
     pub vad: Option<luna_audio::VadFactory>,
@@ -495,6 +472,8 @@ struct ControllerInner {
     prepared: Option<HudPreset>,
     /// 本次会话「注入光标」的目标窗口（会话开始时记下，[`crate::platform::inject_target_now`]）。
     inject_target: Option<isize>,
+    /// 本次会话的速记落盘动作（会话开始时记下：落点按开始那一刻定，ADR-195 ④）。
+    save_quick_note: Option<SaveQuickNoteFn>,
 }
 
 /// 一次唤起 HUD 时的落点预设（TDD-07 §2.3）。
@@ -521,7 +500,6 @@ impl Default for VoiceInputController {
                 state: VoiceInputState {
                     status: VoiceInputStatus::Idle,
                     landing_mode: LandingMode::Inject,
-                    input_mode: VoiceInputMode::Hold,
                     auto_refine: true,
                     translate_enabled: false,
                     translate_target_lang: "en".into(),
@@ -535,6 +513,7 @@ impl Default for VoiceInputController {
                 pending_output: None,
                 prepared: None,
                 inject_target: None,
+                save_quick_note: None,
             }),
         }
     }
@@ -549,7 +528,6 @@ impl VoiceInputController {
             .unwrap_or_else(|_| VoiceInputState {
                 status: VoiceInputStatus::Error,
                 landing_mode: LandingMode::Inject,
-                input_mode: VoiceInputMode::Hold,
                 auto_refine: true,
                 translate_enabled: false,
                 translate_target_lang: "en".into(),
@@ -688,14 +666,12 @@ impl VoiceInputController {
     pub fn set_mode(
         &self,
         landing_mode: LandingMode,
-        input_mode: VoiceInputMode,
         auto_refine: bool,
         translate_enabled: bool,
         translate_target_lang: String,
     ) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.state.landing_mode = landing_mode;
-            inner.state.input_mode = input_mode;
             inner.state.auto_refine = auto_refine;
             inner.state.translate_enabled = translate_enabled;
             inner.state.translate_target_lang = translate_target_lang;
@@ -705,11 +681,10 @@ impl VoiceInputController {
     pub async fn land_pending(
         &self,
         landing_mode: LandingMode,
-        save_quick_note: Option<SaveQuickNoteFn>,
         // 用户在 HUD 结果区的编辑稿（PRD-02-022）：非空白时覆盖 final_text 落地；raw 保留对照。
         edited_text: Option<String>,
     ) -> Result<VoiceInputState, String> {
-        let (output, mut state, inject_target) = {
+        let (output, mut state, inject_target, save_quick_note) = {
             let mut inner = self
                 .inner
                 .lock()
@@ -743,6 +718,7 @@ impl VoiceInputController {
                 },
                 inner.state.clone(),
                 inner.inject_target,
+                inner.save_quick_note.clone(),
             )
         };
 
@@ -819,6 +795,10 @@ impl VoiceInputController {
                 }
             }
             inner.state.result_pending = false;
+            if matches!(inner.state.status, VoiceInputStatus::CopiedFallback) {
+                inner.state.status = VoiceInputStatus::Idle;
+                inner.state.message_key = Some("voice:status.idle".into());
+            }
         }
     }
 
@@ -836,7 +816,6 @@ impl VoiceInputController {
                 let state = VoiceInputState {
                     status: VoiceInputStatus::MicBusy,
                     landing_mode: options.landing_mode,
-                    input_mode: options.input_mode,
                     auto_refine: options.auto_refine,
                     translate_enabled: options.translate_enabled,
                     translate_target_lang: options.translate_target_lang.to_string(),
@@ -858,7 +837,6 @@ impl VoiceInputController {
             let state = VoiceInputState {
                 status: VoiceInputStatus::MicBusy,
                 landing_mode: options.landing_mode,
-                input_mode: options.input_mode,
                 auto_refine: options.auto_refine,
                 translate_enabled: options.translate_enabled,
                 translate_target_lang: options.translate_target_lang.to_string(),
@@ -885,6 +863,7 @@ impl VoiceInputController {
         inner.pending_output = None;
         // 「注入光标」的目标 = 此刻的前台窗口：HUD 不夺焦，按下开始时前台仍是用户要打字的那个应用。
         inner.inject_target = crate::platform::inject_target_now();
+        inner.save_quick_note.clone_from(&options.save_quick_note);
         inner.active = Some(ActiveSession {
             tx: control_tx.clone(),
             client_session_id: options.client_session_id.clone(),
@@ -1087,6 +1066,7 @@ impl VoiceInputController {
         let stream_id = StreamId::new();
         let reg = asr_provider.register_stream(stream_id);
         let window_tx = reg.window_tx;
+        let detected_lang = reg.lang;
         // 会话**登记**的回收句柄，必须单独接住：只取 `window_tx` 的写法会把它就地丢掉，
         // 那等于在 `execute` 摘走之前把会话从登记表里撤了（随后报「未注册的流式会话」）。
         //
@@ -1121,6 +1101,12 @@ impl VoiceInputController {
         let mut asr_failed: Option<String> = None;
         // 会话累计已定稿转写（HUD 实时反馈；权威 raw 以收口 Finished 为准，此处仅显示用）。
         let mut committed_text = String::new();
+        let mut transcript = TranscriptText::for_this_user();
+        // 识别语言：用户指定的，否则识别器检测到的。
+        let spoken_lang = || {
+            let configured = options.lang_hint.as_ref().map(ToString::to_string);
+            configured.or_else(|| detected_lang.auto_detected())
+        };
         // 是否已就「转写腿还在等本机会话额度」提示过（ADR-078 ③；额度到手即撤）。
         let mut admission_waiting = false;
 
@@ -1162,6 +1148,7 @@ impl VoiceInputController {
                                     samples,
                                     abs_start,
                                     speech_len,
+                                    peek: false,
                                 }))
                                 .is_err()
                             {
@@ -1188,6 +1175,7 @@ impl VoiceInputController {
                         CaptureEvent::SpeechStarted
                         | CaptureEvent::Utterance { .. }
                         | CaptureEvent::SpeechEdge(_)
+                        | CaptureEvent::Lull(_)
                         | CaptureEvent::Window(SpeechEvent::Utterance { .. }) => {}
                     }
                 }
@@ -1233,9 +1221,11 @@ impl VoiceInputController {
                         }
                         Some(JobEvent::Partial(PartialPayload::Asr { committed_delta, hypothesis, .. })) => {
                             forward_voice_partial(
+                                &mut transcript,
                                 &mut committed_text,
                                 committed_delta,
-                                hypothesis,
+                                &hypothesis,
+                                spoken_lang().as_deref(),
                                 &options.glossary,
                                 &on_event,
                             );
@@ -1281,6 +1271,7 @@ impl VoiceInputController {
                         samples,
                         abs_start,
                         speech_len,
+                        peek: false,
                     }));
                 }
                 CaptureEvent::Level(bytes) => self.send_level(bytes),
@@ -1346,9 +1337,11 @@ impl VoiceInputController {
                         }
                         Some(JobEvent::Partial(PartialPayload::Asr { committed_delta, hypothesis, .. })) => {
                             forward_voice_partial(
+                                &mut transcript,
                                 &mut committed_text,
                                 committed_delta,
-                                hypothesis,
+                                &hypothesis,
+                                spoken_lang().as_deref(),
                                 &options.glossary,
                                 &on_event,
                             );
@@ -1383,7 +1376,7 @@ impl VoiceInputController {
             }
         };
 
-        let raw = apply_glossary(&raw, &options.glossary);
+        let raw = transcript.text(&raw, spoken_lang().as_deref(), &options.glossary);
         if raw.trim().is_empty() {
             // 无语音内容：回到空闲（与旧路径静音无 utterance 的语义一致）；录音也没有留的意义。
             if let Some(a) = audio.as_ref() {
@@ -1546,15 +1539,17 @@ impl VoiceInputController {
 /// 追加 committed 段到会话累计转写并回报 HUD（实时反馈，PRD-02-004）。
 ///
 /// committed 永不回退（LocalAgreement-2），故只增量追加；hypothesis 每次全量替换
-/// （空串 = 上一暂定已并入 committed）。词典替换与最终稿同规则，显示与结果一致。
+/// （空串 = 上一暂定已并入 committed）。字形与词典跟最终稿同规则，显示与结果一致。
 fn forward_voice_partial(
+    transcript: &mut TranscriptText,
     committed_text: &mut String,
     committed_delta: Vec<Segment>,
-    hypothesis: String,
+    hypothesis: &str,
+    lang: Option<&str>,
     glossary: &[GlossaryEntry],
     on_event: &Channel<VoiceInputEvent>,
 ) {
-    let delta = apply_glossary_to_segments(committed_delta, glossary);
+    let delta = transcript.segments(committed_delta, lang, glossary);
     let delta_text = segments_to_transcript(&delta);
     if !delta_text.is_empty() {
         if !committed_text.is_empty() {
@@ -1562,7 +1557,7 @@ fn forward_voice_partial(
         }
         committed_text.push_str(&delta_text);
     }
-    let hypothesis = apply_glossary(&hypothesis, glossary);
+    let hypothesis = transcript.text(hypothesis, lang, glossary);
     let _ = on_event.send(VoiceInputEvent::Partial {
         text: committed_text.clone(),
         hypothesis,
@@ -1593,7 +1588,6 @@ fn session_state(
     VoiceInputState {
         status,
         landing_mode: options.landing_mode,
-        input_mode: options.input_mode,
         auto_refine: options.auto_refine,
         translate_enabled: options.translate_enabled,
         translate_target_lang: options.translate_target_lang.to_string(),
@@ -2180,7 +2174,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            apply_glossary("today i used luna ai and luna", &entries),
+            luna_core::apply_glossary("today i used luna ai and luna", &entries),
             "today i used Lunarca AI and Lunarca"
         );
     }
@@ -2213,7 +2207,6 @@ mod tests {
     fn popup_voice_start_options_use_popup_holder_and_raw_sink() {
         let options = VoiceInputStartOptions {
             landing_mode: LandingMode::Inject,
-            input_mode: VoiceInputMode::Hold,
             auto_refine: true,
             refine_mode: VoiceRefineMode::General,
             translate_enabled: false,
@@ -2312,7 +2305,6 @@ mod tests {
 
         let options = VoiceInputStartOptions {
             landing_mode: LandingMode::Inject,
-            input_mode: VoiceInputMode::Hold,
             auto_refine: true,
             refine_mode: VoiceRefineMode::General,
             translate_enabled: false,
@@ -2384,7 +2376,6 @@ mod tests {
 
         let options = VoiceInputStartOptions {
             landing_mode: LandingMode::Inject,
-            input_mode: VoiceInputMode::Hold,
             auto_refine: true,
             refine_mode: VoiceRefineMode::General,
             translate_enabled: true,
@@ -2517,13 +2508,7 @@ mod hud_preset_tests {
         let c = VoiceInputController::default();
         c.prepare_session(HudPreset::Current, LandingMode::Inject)
             .unwrap();
-        c.set_mode(
-            LandingMode::Clipboard,
-            VoiceInputMode::Hold,
-            true,
-            false,
-            "en".into(),
-        );
+        c.set_mode(LandingMode::Clipboard, true, false, "en".into());
         c.clear_session_preset(); // 会话结束
         let next = c
             .prepare_session(HudPreset::Current, LandingMode::Inject)
@@ -2556,13 +2541,7 @@ mod hud_preset_tests {
         let c = VoiceInputController::default();
         c.prepare_session(HudPreset::QuickNote, LandingMode::Inject)
             .unwrap();
-        c.set_mode(
-            LandingMode::Clipboard,
-            VoiceInputMode::Hold,
-            true,
-            false,
-            "en".into(),
-        );
+        c.set_mode(LandingMode::Clipboard, true, false, "en".into());
         let again = c
             .prepare_session(HudPreset::Current, LandingMode::Inject)
             .unwrap();
@@ -2588,14 +2567,9 @@ mod hud_preset_tests {
                 Ok("QuickNotes/x.md".to_owned())
             })
         };
-        let first = c
-            .land_pending(LandingMode::QuickNote, Some(saver.clone()), None)
-            .await
-            .unwrap();
-        let second = c
-            .land_pending(LandingMode::QuickNote, Some(saver), None)
-            .await
-            .unwrap();
+        c.inner.lock().unwrap().save_quick_note = Some(saver);
+        let first = c.land_pending(LandingMode::QuickNote, None).await.unwrap();
+        let second = c.land_pending(LandingMode::QuickNote, None).await.unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(first.message_detail.as_deref(), Some("QuickNotes/x.md"));
         assert_eq!(second.message_detail.as_deref(), Some("QuickNotes/x.md"));
@@ -2615,16 +2589,12 @@ mod hud_preset_tests {
             ..c.state()
         });
         let failing: SaveQuickNoteFn = Arc::new(|_draft| Err("VAULT_IO: 磁盘已满".to_owned()));
-        let failed = c
-            .land_pending(LandingMode::QuickNote, Some(failing), None)
-            .await
-            .unwrap();
+        c.inner.lock().unwrap().save_quick_note = Some(failing);
+        let failed = c.land_pending(LandingMode::QuickNote, None).await.unwrap();
         assert!(failed.result_pending, "落地失败：结果还在，关掉仍会丢");
         let saver: SaveQuickNoteFn = Arc::new(|_draft| Ok("QuickNotes/x.md".to_owned()));
-        let landed = c
-            .land_pending(LandingMode::QuickNote, Some(saver), None)
-            .await
-            .unwrap();
+        c.inner.lock().unwrap().save_quick_note = Some(saver);
+        let landed = c.land_pending(LandingMode::QuickNote, None).await.unwrap();
         assert!(!landed.result_pending, "存成速记之后关掉不算丢");
 
         c.store_pending_output("y".into(), "y".into(), VoiceInputOutputKind::Raw, None);
@@ -2639,6 +2609,20 @@ mod hud_preset_tests {
                 .is_ok(),
             "丢弃之后不再报忙"
         );
+    }
+
+    /// 「已复制，按 ⌘V 粘贴」一直留到关窗为止：关掉再打开，不该还是上一次那句。
+    #[test]
+    fn closing_clears_the_copied_fallback_notice() {
+        let c = VoiceInputController::default();
+        c.replace_state(VoiceInputState {
+            status: VoiceInputStatus::CopiedFallback,
+            message_key: Some("voice:status.copied_fallback".into()),
+            ..c.state()
+        });
+        c.discard_pending_output();
+        assert!(matches!(c.state().status, VoiceInputStatus::Idle));
+        assert_eq!(c.state().message_key.as_deref(), Some("voice:status.idle"));
     }
 
     #[test]

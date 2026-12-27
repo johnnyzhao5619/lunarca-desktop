@@ -50,7 +50,6 @@ function finding(patch: Partial<CheckupFindingDto>): CheckupFindingDto {
     reason: "",
     count: 0,
     ignorable: true,
-    backlog: false,
     fix: null,
     memory_items: [],
     ...patch,

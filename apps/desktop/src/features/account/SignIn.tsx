@@ -49,6 +49,11 @@ type Ready = {
 /** 用一次性码的三种来由：忘记密码、创建账户（这两种先发码），手上已经有码（邀请 / 激活）。 */
 type CodePurpose = CodeKind | "have_code";
 
+/** 登录方式还不知道（自签、没建立信任）时先当能注册，由服务端判。 */
+function signupAllowed({ methods }: Ready): boolean {
+  return methods === null || methods.admission === "open";
+}
+
 type Step =
   | { kind: "email" }
   | { kind: "ready"; ready: Ready }
@@ -186,9 +191,11 @@ export function SignInFlow({
             embedded={embedded}
             strictLocal={strictLocal}
             initialChoice={initialChoice}
-            onReady={(ready) => {
+            onReady={(ready, signup) => {
               setLimitExit(null);
-              setStep({ kind: "ready", ready });
+              setStep(
+                signup && signupAllowed(ready) ? { kind: "code", ready, purpose: "signup" } : { kind: "ready", ready },
+              );
             }}
             onTrust={(trust, retry) => setStep({ kind: "trust", trust, resume: retry })}
           />
@@ -220,7 +227,8 @@ function EmailStep({
   embedded: boolean;
   strictLocal: boolean;
   initialChoice: ServerChoice;
-  onReady: (ready: Ready) => void;
+  /** `signup` = 点的是「创建账户」。 */
+  onReady: (ready: Ready, signup: boolean) => void;
   onTrust: (trust: TrustStatusDto, retry: () => void) => void;
 }) {
   const { t } = useTranslation("cloud");
@@ -240,7 +248,10 @@ function EmailStep({
   // 换了服务器来源（改了「登录到」、送达了链接），上一次的报错说的已不是眼前这台。
   useEffect(() => setError(null), [choice, incoming]);
 
-  const begin = async (target: SignInTarget) => {
+  // 要登录的就是 Lunarca 云时，第一屏直接给注册；组织服务器能不能注册要到下一站才知道。
+  const canSignup = !incoming && (choice === "official" || (choice === "default" && remembered === null));
+
+  const begin = async (target: SignInTarget, signup: boolean) => {
     setBusy(true);
     setError(null);
     const result = await commands.accountSignInBegin(target);
@@ -251,19 +262,19 @@ function EmailStep({
       return;
     }
     if (result.data.step === "needs_trust_confirmation") {
-      onTrust(result.data.trust, () => void begin(target));
+      onTrust(result.data.trust, () => void begin(target, signup));
       return;
     }
     const { server, email: normalized, methods, invite } = result.data;
-    onReady({ server, email: normalized, methods, invite });
+    onReady({ server, email: normalized, methods, invite }, signup);
   };
 
-  const submit = () => {
+  const submit = (signup = false) => {
     if (busy || strictLocal || email.trim() === "") return;
-    if (incoming) void begin({ kind: "incoming_link", email });
-    else if (choice === "other") void begin({ kind: "server", email, input });
-    else if (choice === "official") void begin({ kind: "official", email });
-    else void begin({ kind: "discover", email });
+    if (incoming) void begin({ kind: "incoming_link", email }, signup);
+    else if (choice === "other") void begin({ kind: "server", email, input }, signup);
+    else if (choice === "official") void begin({ kind: "official", email }, signup);
+    else void begin({ kind: "discover", email }, signup);
   };
 
   return (
@@ -337,6 +348,16 @@ function EmailStep({
         >
           {busy ? t("signin.checking") : t("signin.continue")}
         </button>
+        {canSignup ? (
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary"
+            disabled={busy || strictLocal || email.trim() === ""}
+            onClick={() => submit(true)}
+          >
+            {t("password.create_account")}
+          </button>
+        ) : null}
         {incoming ? (
           <button
             type="button"
@@ -399,7 +420,6 @@ export function PasswordStep({
   const methods = ready.methods;
   const passwordAllowed = methods === null || methods.password;
   const resetAllowed = methods === null || methods.password_reset;
-  const signupAllowed = methods === null || methods.admission === "open";
 
   const run = async (call: () => Promise<{ status: "ok"; data: PasswordSignInDto | CodeSignInDto } | { status: "error"; error: CloudError }>) => {
     if (busy || strictLocal) return;
@@ -488,7 +508,7 @@ export function PasswordStep({
             <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={() => onCode("have_code")}>
               {t("password.have_code")}
             </button>
-            {signupAllowed ? (
+            {signupAllowed(ready) ? (
               <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={() => onCode("signup")}>
                 {t("password.create_account")}
               </button>
@@ -550,7 +570,8 @@ const RESEND_COOLDOWN_SECONDS = 60;
 /**
  * 一次性码（ADR-158 ⑥）：忘记密码 / 创建账户先请服务器把码发到邮箱，手上已有码（邀请 / 激活）则
  * 直接输。码对了，这台服务器的身份随之确认，下一站设密码。服务端不说这个邮箱有没有账户（反枚举），
- * 所以发出之后只能说「若可用，码已发出」，并把「没收到怎么办」写全。
+ * 所以重设时只能说「若可用，码已发出」；开放注册的服务器对任何邮箱都会发注册码，直说已发到。
+ * 「没收到怎么办」两种都写全。
  */
 export function CodeStep({
   ready,
@@ -606,6 +627,8 @@ export function CodeStep({
   };
 
   const title = t(`code.${purpose}_title`);
+  // 知道这台开放注册才敢说「已发到」；不知道时照旧只说「如果可以登录」，不替服务器透露账户在不在。
+  const signup = purpose === "signup" && ready.methods?.admission === "open";
   if (!sent) {
     return (
       <div className="cloud-account__stack">
@@ -642,10 +665,10 @@ export function CodeStep({
       <ServerLine ready={ready} onBack={onBack} />
       <h3 className="luna-settings-panel__section-title">{title}</h3>
       <p className="luna-settings-panel__desc" role="status">
-        {purpose === "have_code" ? t("code.have_code_desc") : t("code.sent", { email: ready.email })}
+        {purpose === "have_code" ? t("code.have_code_desc") : t(signup ? "code.sent_signup" : "code.sent", { email: ready.email })}
       </p>
       <label className="cloud-account__field">
-        <span>{t("code.code")}</span>
+        <span>{t(signup ? "code.code_signup" : "code.code")}</span>
         <input
           type="text"
           className="luna-input"

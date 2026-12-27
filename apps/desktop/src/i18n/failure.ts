@@ -44,27 +44,27 @@ export type FailureGuidance = {
  * **文案指了路，界面就必须修路**（H1，判据 T1.4；ADR-102 ④ 修订）：服务端算力失败那
  * 一族（`SERVER_SIDE_FAILURE` / `SERVER_MISCONFIGURED` / `ROUTE_LANE_EMPTY`）此前也在
  * "缺席"名单里，理由是"修复在服务端那侧"——可它们的成因句自己就写着「或先切回本机模型」，
- * 而那个旋钮就在「AI 算力与模型」首屏。一句话指着一扇门、卡片上却没有那扇门，用户只剩
+ * 而那个旋钮就在「设置 › AI」首屏。一句话指着一扇门、卡片上却没有那扇门，用户只剩
  * 「重新生成」一颗永远失败的按钮。判据从此是**文案有没有开出本机动作**，而不是根因在哪一侧；
  * `failure.test.ts` 按这条判据反向守护。
  */
 const FAILURE_GUIDANCE: Record<string, FailureGuidance> = {
   MODEL_MISSING: {
     labelKey: "common:failure.action.open_models",
-    route: "settings://ai_services",
+    route: "settings://ai/models",
   },
   PROVIDER_UNAVAILABLE: {
     labelKey: "common:failure.action.open_models",
-    route: "settings://ai_services",
+    route: "settings://ai/models",
   },
   PROVIDER_NOT_CONFIGURED: {
     labelKey: "common:failure.action.open_models",
-    route: "settings://ai_services",
+    route: "settings://ai/models",
   },
   // 换更小的模型 / 释放资源都在模型页解决。
   RESOURCE_EXHAUSTED: {
     labelKey: "common:failure.action.open_models",
-    route: "settings://ai_services",
+    route: "settings://ai/models",
   },
   STRICT_LOCAL_BLOCKED: {
     labelKey: "common:failure.action.open_privacy",
@@ -87,20 +87,20 @@ const FAILURE_GUIDANCE: Record<string, FailureGuidance> = {
   // 落在算力卡片那一页（见上方「文案指了路，界面就必须修路」）。
   SERVER_SIDE_FAILURE: {
     labelKey: "common:failure.action.switch_local",
-    route: "settings://ai_services",
+    route: "settings://ai",
   },
   SERVER_MISCONFIGURED: {
     labelKey: "common:failure.action.switch_local",
-    route: "settings://ai_services",
+    route: "settings://ai",
   },
   ROUTE_LANE_EMPTY: {
     labelKey: "common:failure.action.switch_local",
-    route: "settings://ai_services",
+    route: "settings://ai",
   },
   // 组织没开放这项能力（R4b）：同属「回本机」这一族，门开在算力卡片那一页。
   CAPABILITY_NOT_ALLOWED: {
     labelKey: "common:failure.action.switch_local",
-    route: "settings://ai_services",
+    route: "settings://ai",
   },
   // 账户被冻结（纵切 3 C3）：下一步是联系支持，门开在账户页「升级与购买」一节——那里的横幅说明
   // 为什么、该找谁。**刻意不进下方的收单替换表**：冻结时结账也回 403，「升级」是一扇画在墙上的门。
@@ -114,14 +114,14 @@ const FAILURE_GUIDANCE: Record<string, FailureGuidance> = {
     labelKey: "common:failure.action.open_deletion",
     route: "settings://account/deletion",
   },
-  // 撞上自设的本月预付上限（纵切 3 C4）：下一步是调整上限，门开在账户页「订阅与用量」里的上限控件。
+  // 撞上自设的本月预付上限（纵切 3 C4）：下一步是调整上限，门开在账户页「套餐与额度」里的上限控件。
   // **刻意不进下方的收单替换表**：上限是用户自己写下的预算，给一颗「购买」等于劝他绕过它。
   SPEND_CAP_REACHED: {
     labelKey: "common:failure.action.open_spend_cap",
     route: "settings://account/spend_cap",
   },
   // 领不到免费额度（纵切 3 C5）：下一步看成因——这台设备已有别的账户领过（用预付 / 订阅，或申诉），
-  // 还是要先验证一次付款方式（不扣费）。失败码本身不带成因，故门开在账户页「订阅与用量」里的免费额度
+  // 还是要先验证一次付款方式（不扣费）。失败码本身不带成因，故门开在账户页「套餐与额度」里的免费额度
   // 说明，那里按权益 `free_quota` 给对应的下一步。**刻意不进下方的收单替换表**：要验证的人只差一次
   // 零扣费验证，给一颗「购买」等于劝他为一件不必花钱的事花钱；预付与订阅的入口就在同一页下一节。
   FREE_QUOTA_WITHHELD: {
@@ -133,6 +133,14 @@ const FAILURE_GUIDANCE: Record<string, FailureGuidance> = {
 /** 取失败码对应的修复动作（未登记返回 `null`，界面只显示文案不显示按钮）。 */
 export function failureGuidance(code: string | null): FailureGuidance | null {
   return code ? (FAILURE_GUIDANCE[code] ?? null) : null;
+}
+
+/**
+ * 成因可能是「这台电脑此刻没有 AI」的码。真缺时（`useAiGap`）界面给登录与下载那两步，不缺了就是
+ * 上表那一颗；补齐之后原样再来一次就能成。
+ */
+export function isAiMissing(code: string | null): boolean {
+  return code === "MODEL_MISSING" || code === "PROVIDER_NOT_CONFIGURED";
 }
 
 /**

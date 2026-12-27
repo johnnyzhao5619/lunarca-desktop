@@ -12,6 +12,7 @@ import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { IconButton } from "../../components/ui/IconButton";
 import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { EXPORT_OPTIONS_EVENT } from "../../lib/app-events";
+import { InPlaceSetting } from "../settings/InPlaceSetting";
 import { useSettings } from "../settings/use-settings";
 import { HAN_VARIANTS, updateExportOptions, useExportOptions } from "./export-options";
 
@@ -199,6 +200,8 @@ export function ExportOptionsHost() {
               <small>{t("exportOptions.bomDesc")}</small>
             </span>
           </label>
+
+          <InPlaceSetting settingKey="export.filename_template" />
         </div>
 
         <footer className="luna-export-options__footer">

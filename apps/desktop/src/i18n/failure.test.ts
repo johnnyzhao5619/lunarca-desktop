@@ -59,7 +59,7 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
   /**
    * H1（判据 T1.4）：成因句开出「切回本机模型」这一本机动作的码，卡片上必须有那扇门。
    * 判据直接读两份资源包：哪句文案提到了本机模型，哪个码就必须登记修复动作，且落在
-   * 「AI 算力与模型」——此前 `SERVER_SIDE_FAILURE` 的文案说「或先切回本机模型」，卡片上
+   * 「AI」页——此前 `SERVER_SIDE_FAILURE` 的文案说「或先切回本机模型」，卡片上
    * 却只有一颗永远失败的「重新生成」。
    */
   it("文案里开出「切回本机模型」的码，都带指向算力页的修复动作", () => {
@@ -74,11 +74,11 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
       checked += 1;
       const guidance = failureGuidance(code);
       expect(guidance, `${code} 的文案指了本机模型，卡片却没有门`).not.toBeNull();
-      expect(guidance?.route, code).toMatch(/^settings:\/\/(ai_services|account)/);
+      expect(guidance?.route, code).toMatch(/^settings:\/\/(ai|account)/);
     }
     expect(checked).toBeGreaterThanOrEqual(3);
     for (const code of ["SERVER_SIDE_FAILURE", "SERVER_MISCONFIGURED", "ROUTE_LANE_EMPTY"]) {
-      expect(failureGuidance(code)?.route, code).toBe("settings://ai_services");
+      expect(failureGuidance(code)?.route, code).toBe("settings://ai");
     }
     // 没有开出本机动作的服务端码仍然刻意无门（ADR-102 ④）。
     expect(failureGuidance("EMPTY_AFTER_THINKING")).toBeNull();
@@ -96,14 +96,14 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
     expect(zhFailure.ACCOUNT_FROZEN).not.toBe(zhFailure.QUOTA_EXHAUSTED);
   });
 
-  it("账户正在注销（TDD-18 §4.4）去注销进度，不说付款、不给升级或购买", () => {
+  it("账户正在删除（TDD-18 §4.4）去删除进度，不说付款、不给升级或购买", () => {
     const erasing = failureGuidance("ACCOUNT_ERASING");
     expect(erasing?.route).toBe("settings://account/deletion");
     expect(erasing?.labelKey).toBe("common:failure.action.open_deletion");
     expect(billingGuidance("ACCOUNT_ERASING")).toBeNull();
     const zhFailure = zh.failure as Record<string, unknown>;
     const enFailure = en.failure as Record<string, unknown>;
-    expect(zhFailure.ACCOUNT_ERASING).toMatch(/正在注销/);
+    expect(zhFailure.ACCOUNT_ERASING).toMatch(/正在删除/);
     expect(String(zhFailure.ACCOUNT_ERASING)).not.toMatch(/拒付|付款争议|联系支持/);
     expect(String(enFailure.ACCOUNT_ERASING)).not.toMatch(/dispute|contact support/i);
     expect(zhFailure.ACCOUNT_ERASING).not.toBe(zhFailure.ACCOUNT_FROZEN);
@@ -116,8 +116,8 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
     expect(billingGuidance("SPEND_CAP_REACHED")).toBeNull();
     const zhFailure = zh.failure as Record<string, unknown>;
     const enFailure = en.failure as Record<string, unknown>;
-    expect(zhFailure.SPEND_CAP_REACHED).toMatch(/本月预付额度上限/);
-    expect(enFailure.SPEND_CAP_REACHED).toMatch(/spending cap/i);
+    expect(zhFailure.SPEND_CAP_REACHED).toMatch(/本月预付上限/);
+    expect(enFailure.SPEND_CAP_REACHED).toMatch(/prepaid cap/i);
     expect(zhFailure.SPEND_CAP_REACHED).not.toBe(zhFailure.QUOTA_EXHAUSTED);
     expect((zh.failure.action as Record<string, unknown>).open_spend_cap).toBeTypeOf("string");
     expect((en.failure.action as Record<string, unknown>).open_spend_cap).toBeTypeOf("string");
@@ -137,8 +137,11 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
     expect((en.failure.action as Record<string, unknown>).open_free_quota).toBeTypeOf("string");
   });
 
-  it("Provider 未装配去 AI 服务页", () => {
-    expect(failureGuidance("PROVIDER_NOT_CONFIGURED")?.route).toBe("settings://ai_services");
+  it("「打开模型设置」落在模型清单，不是 AI 页最上面", () => {
+    for (const code of ["MODEL_MISSING", "PROVIDER_NOT_CONFIGURED", "PROVIDER_UNAVAILABLE", "RESOURCE_EXHAUSTED"]) {
+      expect(failureGuidance(code)?.labelKey, code).toBe("common:failure.action.open_models");
+      expect(failureGuidance(code)?.route, code).toBe("settings://ai/models");
+    }
   });
 
   // ── 原 chat-failure.ts 那张第二深链表的判决，随 ADR-111 ④ 合并搬入 ────────────
@@ -147,9 +150,7 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
     // 修复动作是「看余量/重置时间/找管理员加量」，跟本机装了哪些模型毫无关系；
     // 指去模型页 = 让用户白跑一趟。单表之后翻译弹窗第一次也拿到了这条。
     expect(failureGuidance("QUOTA_EXHAUSTED")?.route).toBe("settings://account");
-    expect(failureGuidance("MODEL_MISSING")?.route).toBe("settings://ai_services");
     expect(failureGuidance("STRICT_LOCAL_BLOCKED")?.route).toBe("settings://privacy");
-    expect(failureGuidance("RESOURCE_EXHAUSTED")?.route).toBe("settings://ai_services");
   });
 
   it("刻意缺席的码保持缺席：文案没开出本机动作，深链只会把用户送错地方", () => {
@@ -162,6 +163,13 @@ describe("Job 失败码修复动作（TDD-15 §4.3 错误码即文案 key）", (
       "ALREADY_PROCESSED",
     ]) {
       expect(failureGuidance(code), `${code} 不该有深链`).toBeNull();
+    }
+  });
+
+  it("缺 AI 的两句自己说清去哪补：通知、脚本改稿这些地方只有这一句、没有按钮", () => {
+    for (const code of ["MODEL_MISSING", "PROVIDER_NOT_CONFIGURED"] as const) {
+      expect(zh.failure[code]).toContain("设置 › AI");
+      expect(en.failure[code]).toContain("Settings › AI");
     }
   });
 

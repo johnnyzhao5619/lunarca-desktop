@@ -56,6 +56,8 @@ pub enum AppPermission {
     VoiceClone,
     /// 接收外部助手送来的草稿，并把已开始说出的句子的最终文字回传给它（会议分身，TDD-18 §6.1）。
     ExternalDrafts,
+    /// 截取屏幕上你框出来的那一块（屏幕翻译）。
+    ScreenCapture,
 }
 
 impl AppPermission {
@@ -70,6 +72,7 @@ impl AppPermission {
             Self::ExternalPrograms => "external_programs",
             Self::VoiceClone => "voice_clone",
             Self::ExternalDrafts => "external_drafts",
+            Self::ScreenCapture => "screen_capture",
         }
     }
 }
@@ -146,13 +149,13 @@ pub struct AppComponent {
 /// 清单渲染，不按应用写分支。空着的那几项沿用通用文案。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreCopy {
-    /// 要订阅才能用：列表与信息栏写明「需订阅」。
-    pub requires_subscription: bool,
+    /// 按邀请开放（ADR-194）：列表与信息栏写明「邀请制」；连着组织服务端时由投影去掉（PRD-18-023）。
+    pub invite_only: bool,
     /// 详情页「权限与隐私」的首条（通用：不收集数据）。
     pub privacy_lead: &'static str,
     /// 安装确认里在权限之后另列的条目（外发与保存的数据、接收方、供应商留存例外）。
     pub install_notes: &'static [&'static str],
-    /// 停用确认的正文（`None` = 通用；可带 `{{name}}`）。
+    /// 停用时先问的正文：停用会当场停掉进行中的事、撤不回来才写；`None` = 不问，停完给撤销。
     pub disable_description: Option<&'static str>,
     /// 卸载确认的正文（`None` = 通用）。
     pub uninstall_description: Option<&'static str>,
@@ -161,7 +164,7 @@ pub struct StoreCopy {
 impl StoreCopy {
     /// 通用文案：没有外发例外、停用与卸载只收起入口的应用。
     pub const GENERIC: Self = Self {
-        requires_subscription: false,
+        invite_only: false,
         privacy_lead: "apps.privacy.noCollection",
         install_notes: &[],
         disable_description: None,
@@ -212,10 +215,6 @@ impl AppManifest {
     }
 }
 
-/// 「从链接导入」第一次使用前确认过权利声明没有（设备级内部键，ADR-167 ④）：只导入你拥有或
-/// 已获授权使用的内容、遵守来源平台条款、不绕过登录 / 付费墙 / DRM。
-pub const LINK_IMPORT_RIGHTS_KEY: &str = "link_import.rights_confirmed";
-
 /// 一方应用的登记处（ADR-169 ⑧）：每个应用只在这里写一次——id 与清单正文。清单常量、
 /// [`FIRST_PARTY_APPS`]（「应用」页的列表顺序）、`apps.enabled` / `apps.installed` 的选项
 /// [`APP_OPTIONS`] 与默认值 [`APPS_ENABLED_DEFAULT`] 都由它展开，不再各写一份名单。
@@ -265,8 +264,7 @@ first_party_apps! {
     CREATOR_APP = "creator" {
         space: Some("creator"),
         note_types: &["video-project", "script", "swipe"],
-        // 创作目录与网页剪藏开关只服务于创作（ADR-164 ⑦ 的剪藏入口在项目概览里）。
-        setting_keys: &["vault.creator_dir", "privacy.web_clip"],
+        setting_keys: &["vault.creator_dir"],
         // 看板偏好与提词器的显示偏好（后者本就是内部键）。
         setting_prefixes: &["creator.", "teleprompter."],
         permissions: &[
@@ -284,7 +282,7 @@ first_party_apps! {
             AppContribution::Prompts,
         ],
         components: &[],
-        highlights: &["pipeline", "teleprompter", "publish"],
+        highlights: &["teleprompter", "subtitles", "publish"],
         // 提词器（PRD-19 §3.4）：与「提词器」应用共用这一扇（ADR-176 ③）。
         windows: &["teleprompter"],
         store_copy: StoreCopy::GENERIC,
@@ -331,13 +329,13 @@ first_party_apps! {
             "transcribe.fetch_proxy",
             "transcribe.fetch_tool_path",
         ],
-        setting_prefixes: &["link_import."],
+        setting_prefixes: &[],
         permissions: &[
             AppPermission::Network,
             AppPermission::ExternalPrograms,
             AppPermission::VaultFolder,
         ],
-        contributions: &[AppContribution::LinkImport, AppContribution::Settings],
+        contributions: &[AppContribution::LinkImport],
         components: &[
             AppComponent {
                 id: "yt_dlp",
@@ -358,7 +356,7 @@ first_party_apps! {
         license: Some(FIRST_PARTY_LICENSE),
     }
 
-    /// 「语音克隆」（PRD-22 / ADR-180）：训练本人声线并用它说话；由 Lunarca 云提供，订阅含语音合成时默认由
+    /// 「语音克隆」（PRD-22 / ADR-180）：训练本人声线并用它说话；由 Lunarca 云提供，受邀的账户默认由
     /// 这台设备合成（ADR-186，安装确认多一条本机保存的告知）。空间是设置向导或
     /// 会议分身首页（两态，TDD-18 §6.7），会议分身本场进行中另有一扇非激活浮窗（PRD-22-032）。
     VOICE_CLONE_APP = "voice_clone" {
@@ -392,7 +390,7 @@ first_party_apps! {
         // 语音克隆模块闭源（ADR-182）。
         license: None,
         store_copy: StoreCopy {
-            requires_subscription: true,
+            invite_only: true,
             privacy_lead: "apps.voice_clone.store.privacy_lead",
             install_notes: &[
                 "apps.voice_clone.store.install.data",
@@ -403,6 +401,26 @@ first_party_apps! {
             disable_description: Some("apps.voice_clone.store.disable"),
             uninstall_description: Some("apps.voice_clone.store.uninstall"),
         },
+    }
+
+    /// 「屏幕翻译」（译境，PRD-01-034，实验）：在屏幕上放一个取景框，按一下就识别并翻译框里的内容。
+    /// 取景框与它的控制条只在 macOS 上有实现，别的平台不列它（[`shipped_apps`]）。
+    SCREEN_TRANSLATE_APP = "screen_translate" {
+        space: None,
+        note_types: &[],
+        setting_keys: &["vault.translate_space_dir"],
+        setting_prefixes: &["shortcuts.desktop_lens", "desktop_lens."],
+        permissions: &[
+            AppPermission::ScreenCapture,
+            AppPermission::Ai,
+            AppPermission::VaultFolder,
+        ],
+        contributions: &[AppContribution::Windows, AppContribution::Settings],
+        components: &[],
+        highlights: &["frame", "quiet"],
+        windows: &["desktop-lens", "desktop-lens-trigger"],
+        store_copy: StoreCopy::GENERIC,
+        license: Some(FIRST_PARTY_LICENSE),
     }
 }
 
@@ -424,12 +442,13 @@ pub fn window_available(settings: &Settings, label: &str) -> bool {
     owners.peek().is_none() || owners.any(|app| is_enabled(settings, app.id))
 }
 
-/// 本构建带的一方应用（清单顺序）：语音克隆只在官方构建里（ADR-182 ②）。清单本身两种构建一致，
-/// 前端绑定与 `apps.*` 选项全集不随构建变。
+/// 本构建带的一方应用（清单顺序）：语音克隆只在官方构建里（ADR-182 ②），屏幕翻译只在 macOS 上。
+/// 清单本身各构建一致，前端绑定与 `apps.*` 选项全集不随构建变。
 pub fn shipped_apps() -> impl Iterator<Item = &'static AppManifest> {
-    FIRST_PARTY_APPS
-        .iter()
-        .filter(|app| cfg!(feature = "voice-clone") || app.id != VOICE_CLONE_APP.id)
+    FIRST_PARTY_APPS.iter().filter(|app| {
+        (cfg!(feature = "voice-clone") || app.id != VOICE_CLONE_APP.id)
+            && (cfg!(target_os = "macos") || app.id != SCREEN_TRANSLATE_APP.id)
+    })
 }
 
 /// 按 id 找本构建带的清单。
@@ -494,8 +513,20 @@ pub fn is_enabled(settings: &Settings, id: &str) -> bool {
 
 /// 只改一位之后某个开关键的取值（完整全集；未知 id 什么都不改）。
 fn with_bit(settings: &Settings, key: &str, id: &str, on: bool) -> Vec<String> {
-    resolved(settings, key)
-        .into_iter()
+    with_bit_of(resolved(settings, key), id, on)
+}
+
+/// 一份旧文件里的 token 列表，把 `id` 那一位改成开（旧开关换算成应用时用，见 `crate::retired`）。
+pub(crate) fn turned_on(tokens: &[String], id: &str) -> Vec<String> {
+    with_bit_of(
+        resolve_ordered_toggle_list(APP_OPTIONS, APPS_OFF_PREFIX, 0, tokens),
+        id,
+        true,
+    )
+}
+
+fn with_bit_of(bits: Vec<(&'static str, bool)>, id: &str, on: bool) -> Vec<String> {
+    bits.into_iter()
         .map(|(app, now)| toggle_token(APPS_OFF_PREFIX, app, if app == id { on } else { now }))
         .collect()
 }
@@ -844,7 +875,8 @@ mod tests {
                 "off:creator",
                 "off:teleprompter",
                 "link_import",
-                "off:voice_clone"
+                "off:voice_clone",
+                "off:screen_translate"
             ]
         );
     }
@@ -1003,7 +1035,8 @@ mod tests {
                 "creator",
                 "off:teleprompter",
                 "off:link_import",
-                "off:voice_clone"
+                "off:voice_clone",
+                "off:screen_translate"
             ]
         );
         let on = with(&["creator"]);
@@ -1014,7 +1047,8 @@ mod tests {
                 "off:creator",
                 "off:teleprompter",
                 "off:link_import",
-                "off:voice_clone"
+                "off:voice_clone",
+                "off:screen_translate"
             ]
         );
         assert_eq!(
@@ -1024,7 +1058,8 @@ mod tests {
                 "creator",
                 "off:teleprompter",
                 "off:link_import",
-                "off:voice_clone"
+                "off:voice_clone",
+                "off:screen_translate"
             ],
             "未知 id 写不进去"
         );
@@ -1036,7 +1071,6 @@ mod tests {
             "creator.board_stages",
             "creator.board_view",
             "vault.creator_dir",
-            "privacy.web_clip",
         ] {
             let owners: Vec<&str> = setting_owners(key).map(|app| app.id).collect();
             assert_eq!(owners, ["creator"], "{key}");
@@ -1053,6 +1087,7 @@ mod tests {
             "workspace.rail_layout",
             "vault.documents_dir",
             "privacy.strict_local",
+            "privacy.web_clip",
             APPS_ENABLED_KEY,
             APPS_INSTALLED_KEY,
         ] {
@@ -1105,7 +1140,7 @@ mod tests {
     fn calendar_owns_its_view_preference_which_stays_off_the_settings_page() {
         let owners: Vec<&str> = setting_owners("calendar.view").map(|app| app.id).collect();
         assert_eq!(owners, ["calendar"]);
-        assert!(crate::registry::is_internal("calendar.view"));
+        assert!(crate::is_internal("calendar.view"));
         let spec = crate::registry::spec("calendar.view").unwrap();
         assert_eq!(spec.scope, crate::registry::SettingScope::Device);
         assert!(matches!(

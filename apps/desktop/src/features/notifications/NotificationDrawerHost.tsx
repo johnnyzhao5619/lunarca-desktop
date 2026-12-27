@@ -25,7 +25,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
-import { useStatusVisitMetrics } from "../../hooks/use-status-visit-metrics";
 import { NotificationHistory } from "./NotificationHistory";
 import { NAVIGATE_EVENT } from "../../lib/navigate";
 
@@ -54,14 +53,6 @@ export function NotificationDrawerHost() {
    */
   const [detailOpen, setDetailOpen] = useState(false);
 
-  /**
-   * 「有什么值得知道」这条状态路径的观测（PRD-07-070 / TDD-12 §2.1）。
-   *
-   * **宿主是它，不是铃铛**：铃铛只是三个打开手势之一（还有 `notifications://` 深链与
-   * 辅助窗口的同一请求），在铃铛上记会漏掉另外两条；而"到访"的终点是抽屉关上那一刻，
-   * 铃铛根本看不到。这也正是 §2.1「只在唯一导航/动作宿主发送」要的落点。
-   */
-  const notificationVisit = useStatusVisitMetrics("notifications", open);
 
   useEffect(() => {
     const onNavigate = (event: Event) => {
@@ -132,17 +123,10 @@ export function NotificationDrawerHost() {
         {/* 关闭键**并入历史面板自己的页头**，不再单占一条工具条。此前抽屉顶上是一颗
             孤零零浮在标题之上的 ✕，下面才是面板的标题行——同一个面板长了两个头
             （真机 2026-09-09「元件简单粗暴地罗列」）。 */}
-        <div className="luna-notification-drawer__body" {...notificationVisit.interactionProps}>
+        <div className="luna-notification-drawer__body">
           <NotificationHistory
             onClose={() => setOpen(false)}
-            onDetailOpenChange={(next) => {
-              // 打开一条通知的详情是这条路径上最实的一次"用起来了"——它也可能来自键盘
-              // 或深链，不一定经过上面那两个捕获监听。
-              if (next) {
-                notificationVisit.markInteracted();
-              }
-              setDetailOpen(next);
-            }}
+            onDetailOpenChange={setDetailOpen}
           />
         </div>
       </div>

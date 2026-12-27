@@ -6,15 +6,19 @@
 
 mod docx;
 mod escape;
+mod ooxml;
 mod pdf;
+mod pptx;
 mod sheet;
 mod table;
 mod text;
 mod web;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use escape::tidy_escapes;
+pub use pdf::PdfPages;
 pub use table::{TABLE_MAX_COLS, TABLE_MAX_ROWS, TABLE_PREVIEW_ROWS};
 pub use text::{decode_text, decode_with_charset};
 pub use web::{extract_article, rewrite_images, strip_tracking, WebArticle};
@@ -44,11 +48,15 @@ pub enum DocFormat {
     Odt,
     /// PDF（有文字层）。
     Pdf,
+    Pptx,
+    /// PowerPoint 97–2003：认得但不转换（[`DocImportError::LegacyPowerPoint`]）；选择框里照样能选，
+    /// 选了才有机会说明原因。
+    Ppt,
 }
 
 impl DocFormat {
     /// 全部取值与各自认的扩展名（小写，不带点）；文件选择框的过滤器也取自这里。
-    pub const EXTENSIONS: [(Self, &'static [&'static str]); 13] = [
+    pub const EXTENSIONS: [(Self, &'static [&'static str]); 15] = [
         (Self::Text, &["txt", "text"]),
         (Self::Markdown, &["md", "markdown"]),
         (Self::Csv, &["csv"]),
@@ -62,6 +70,8 @@ impl DocFormat {
         (Self::Rtf, &["rtf"]),
         (Self::Odt, &["odt"]),
         (Self::Pdf, &["pdf"]),
+        (Self::Pptx, &["pptx"]),
+        (Self::Ppt, &["ppt"]),
     ];
 
     /// 按扩展名认格式（大小写不敏感）；认不出 → `None`。
@@ -113,6 +123,8 @@ impl DocFormat {
             Self::Rtf => "rtf",
             Self::Odt => "odt",
             Self::Pdf => "pdf",
+            Self::Pptx => "pptx",
+            Self::Ppt => "ppt",
         }
     }
 }
@@ -134,7 +146,7 @@ pub enum DocWarning {
         shown_rows: usize,
         shown_cols: usize,
     },
-    /// Word 的批注。
+    /// Word 与 PowerPoint 的批注。
     CommentsDropped,
     /// Word 的修订（删除的文字不带入，插入的文字照常保留）。
     TrackedChangesDropped,
@@ -144,10 +156,16 @@ pub enum DocWarning {
     NotesDropped,
     /// PDF 平均每页文字很少：内容多半是图片（如从浏览器打印的网页只剩页眉页脚的字）。
     MostlyImages,
-    /// PDF 里这几页（从 1 起）没有可提取的文字。
+    /// PDF 里这几页（从 1 起）的文字是从图上识别出来的，可能有错。
+    RecognizedText { pages: Vec<usize> },
+    /// PDF 里这几页（从 1 起）没有取到文字。
     PagesWithoutText { pages: Vec<usize> },
     /// PDF 从第 `from` 页起读不出来（共 `total` 页），后面的页没有带进来。
     PagesUnreadable { from: usize, total: usize },
+    /// 演示文稿里这几张（从 1 起）是隐藏的，照样带进来了。
+    HiddenSlides { slides: Vec<usize> },
+    /// 这几张里有图表、SmartArt、音视频、公式或嵌入的对象没有带进来。
+    SlideObjectsDropped { slides: Vec<usize> },
 }
 
 /// 文档里的一张图片：调用方把它写进附件目录，`link` 是转换时它在正文里用的链接目标。
@@ -179,26 +197,40 @@ pub enum DocImportError {
     /// 这种格式要先经系统转换成 HTML（调用方转好后按 [`DocFormat::Html`] 交进来）。
     #[error("DOC_NEEDS_SYSTEM_HTML")]
     NeedsSystemHtml,
-    /// PDF 有打开密码。
+    /// 有打开密码（PDF、Word、PowerPoint）。
     #[error("DOC_ENCRYPTED")]
     Encrypted,
-    /// PDF 几乎每页都没有文字（扫描件），要先识别文字。
+    /// PDF 几乎每页都没有文字（扫描件），而这里没有识别过。
     #[error("DOC_NO_TEXT_LAYER")]
     NoTextLayer,
-    /// 解压出来超过 [`MAX_DOCUMENT_BYTES`]（压缩炸弹）。
+    /// 识别过了，整份 PDF 还是一个字都没有。
+    #[error("DOC_NOTHING_RECOGNIZED")]
+    NothingRecognized,
+    /// 旧版 PowerPoint（.ppt），不支持。
+    #[error("DOC_LEGACY_PPT")]
+    LegacyPowerPoint,
+    /// 解压出来超过上限（压缩炸弹）。
     #[error("DOC_TOO_LARGE")]
     TooLarge,
 }
 
 /// 转换时要向调用方要的东西：只有调用方知道附件落在哪、界面是什么语言。
 pub trait ConvertHost {
-    /// 第 `index` 张内嵌图片（扩展名 `ext`）在正文里的链接目标（Word 用）。
+    /// 第 `index` 张内嵌图片（扩展名 `ext`）在正文里的链接目标（Word、PowerPoint 用）。
     fn image_link(&mut self, index: usize, ext: &str) -> String;
     /// 第 `page` 页（从 1 起）前的那一行页标（PDF 用）。
     fn page_marker(&mut self, page: usize) -> String;
+    /// 第 `slide` 张（从 1 起）那一节标题的开头（PowerPoint 用）。
+    fn slide_label(&mut self, slide: usize) -> String;
+    /// 演讲者备注那一段的小标题（PowerPoint 用）。
+    fn notes_label(&mut self) -> String;
+    /// 用户用的是不是中文界面（见 [`decode_text`]）。
+    fn reads_chinese(&self) -> bool {
+        false
+    }
 }
 
-/// 只要图片链接的调用方（测试、非 PDF）可以直接传一个闭包；页标退回成不带语言的 `[N](#page=N)`。
+/// 只要图片链接的调用方（测试、非 PDF）可以直接传一个闭包；页标与张数退回成不带语言的写法。
 impl<F: FnMut(usize, &str) -> String> ConvertHost for F {
     fn image_link(&mut self, index: usize, ext: &str) -> String {
         self(index, ext)
@@ -206,6 +238,14 @@ impl<F: FnMut(usize, &str) -> String> ConvertHost for F {
 
     fn page_marker(&mut self, page: usize) -> String {
         format!("[{page}](#page={page})")
+    }
+
+    fn slide_label(&mut self, slide: usize) -> String {
+        slide.to_string()
+    }
+
+    fn notes_label(&mut self) -> String {
+        "Notes".into()
     }
 }
 
@@ -220,7 +260,7 @@ pub fn convert(
 ) -> Result<Converted, DocImportError> {
     let converted = match format {
         DocFormat::Text | DocFormat::Markdown => {
-            let (text, lossy) = decode_text(bytes);
+            let (text, lossy) = decode_text(bytes, host.reads_chinese());
             Converted {
                 markdown: text,
                 warnings: lossy
@@ -231,7 +271,7 @@ pub fn convert(
             }
         }
         DocFormat::Csv | DocFormat::Tsv => {
-            let (text, lossy) = decode_text(bytes);
+            let (text, lossy) = decode_text(bytes, host.reads_chinese());
             let delimiter = if format == DocFormat::Csv {
                 b','
             } else {
@@ -248,7 +288,7 @@ pub fn convert(
             }
         }
         DocFormat::Html => {
-            let (text, lossy) = decode_text(bytes);
+            let (text, lossy) = decode_text(bytes, host.reads_chinese());
             let mut converted = html_to_markdown(&text, false);
             if lossy {
                 converted.warnings.insert(0, DocWarning::UndecodableText);
@@ -256,7 +296,9 @@ pub fn convert(
             converted
         }
         DocFormat::Docx => docx::convert(bytes, &mut |index, ext| host.image_link(index, ext))?,
-        DocFormat::Pdf => pdf::convert(bytes, host)?,
+        DocFormat::Pdf => PdfPages::read(bytes)?.convert(&BTreeMap::new(), host)?,
+        DocFormat::Pptx => pptx::convert(bytes, host)?,
+        DocFormat::Ppt => return Err(DocImportError::LegacyPowerPoint),
         DocFormat::Xlsx | DocFormat::Xls | DocFormat::Ods => sheet::convert(bytes)?,
         DocFormat::Doc | DocFormat::Rtf | DocFormat::Odt => {
             return Err(DocImportError::NeedsSystemHtml);
@@ -355,7 +397,7 @@ mod tests {
     use super::*;
 
     fn no_images(_: usize, _: &str) -> String {
-        unreachable!("只有 Word 有内嵌图片")
+        unreachable!("只有 Word 与 PowerPoint 有内嵌图片")
     }
 
     #[test]
@@ -425,6 +467,17 @@ mod tests {
             cfg!(target_os = "macos")
         );
         assert!(DocFormat::all_extensions().contains(&"xls"));
+    }
+
+    #[test]
+    fn legacy_powerpoint_is_recognised_and_refused_with_its_own_reason() {
+        let format = DocFormat::from_path(Path::new("旧稿.PPT")).unwrap();
+        assert_eq!(
+            convert(format, b"x", &mut no_images),
+            Err(DocImportError::LegacyPowerPoint)
+        );
+        let extensions = DocFormat::all_extensions();
+        assert!(extensions.contains(&"ppt") && extensions.contains(&"pptx"));
     }
 
     #[test]

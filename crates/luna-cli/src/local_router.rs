@@ -60,6 +60,7 @@ impl LocalRouter {
                 role,
                 ctx,
                 kv: KvType::F16,
+                prompt_cache_mib: 0,
             }],
         )
         .map_err(|e| format!("PRESET: {e}"))?;

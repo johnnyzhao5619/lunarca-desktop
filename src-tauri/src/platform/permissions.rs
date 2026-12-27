@@ -49,7 +49,7 @@ pub enum PermissionStatus {
 pub enum PermissionDegradation {
     /// 无需降级（已授予 / 不影响功能）。
     None,
-    /// 双击复制不可用 → 用备用热键 `Cmd+Shift+T` + 剪贴板（辅助功能未授权）。
+    /// 双击复制不可用 → 自动启用备用键（`POPUP_TRANSLATE_FALLBACK_KEY`）+ 剪贴板（辅助功能未授权）。
     DoubleCopyToHotkey,
     /// 文本注入不可用 → 放入剪贴板，用户手动粘贴。
     InjectionToClipboard,
@@ -75,7 +75,7 @@ pub struct PermissionReport {
 /// **降级决策（纯逻辑，可单测，TDD-05 §4）**：给定种类 + 状态 → 降级动作。
 ///
 /// 已授予 → `None`；通知被拒**不阻断**（降级应用内提示，故 `None`）；辅助功能/输入监控缺失 →
-/// 双击降级备用热键；麦克风/屏幕录制缺失 → 相关功能不可用。
+/// 双击自动改用备用键；麦克风/屏幕录制缺失 → 相关功能不可用。
 #[must_use]
 pub fn degradation_for(kind: PermissionKind, status: PermissionStatus) -> PermissionDegradation {
     if status == PermissionStatus::Granted {
@@ -108,18 +108,21 @@ pub fn guidance_key(kind: PermissionKind, status: PermissionStatus) -> &'static 
 
 /// 引导文案中文占位（i18n 落地前直接展示；用人话讲清"为什么需要"，PRD-00 §7）。
 #[must_use]
-pub fn guidance_zh(kind: PermissionKind, status: PermissionStatus) -> &'static str {
+pub fn guidance_zh(kind: PermissionKind, status: PermissionStatus) -> String {
     if status == PermissionStatus::Granted {
-        return "已授权。";
+        return "已授权。".to_owned();
     }
     match kind {
         PermissionKind::Accessibility => {
-            "弹窗翻译的「双击复制」与「替换原文」需要辅助功能权限来观测快捷键、把译文写回光标处。\
-             未授权时可改用备用热键 Cmd+Shift+T，并用「复制译文」手动粘贴。\
-             前往「系统设置 › 隐私与安全性 › 辅助功能」勾选 Lunarca。"
+            return format!(
+                "翻译窗的「双击复制」与「替换原文」需要辅助功能权限来观测快捷键、把译文写回光标处。\
+                 未授权时自动启用备用键 {}，译文用「复制译文」手动粘贴。\
+                 前往「系统设置 › 隐私与安全性 › 辅助功能」勾选 Lunarca。",
+                crate::normalize_to_accelerator(crate::POPUP_TRANSLATE_FALLBACK_KEY)
+            );
         }
         PermissionKind::InputMonitoring => {
-            "部分注入/监听场景需要输入监控权限。未授权时降级为备用热键 + 剪贴板。"
+            "部分注入/监听场景需要输入监控权限。未授权时自动改用备用键与剪贴板。"
         }
         PermissionKind::Microphone => {
             "语音输入与录音需要麦克风权限。未授权时相关功能不可用，可前往「系统设置 › 隐私与安全性 › 麦克风」开启。"
@@ -133,6 +136,7 @@ pub fn guidance_zh(kind: PermissionKind, status: PermissionStatus) -> &'static s
              前往「系统设置 › 隐私与安全性 › 屏幕录制」勾选 Lunarca 后重启应用。"
         }
     }
+    .to_owned()
 }
 
 /// 组装一份完整权限报告（供命令返回）。
@@ -143,7 +147,7 @@ pub fn report(kind: PermissionKind, status: PermissionStatus) -> PermissionRepor
         status,
         degradation: degradation_for(kind, status),
         guidance_key: guidance_key(kind, status).to_owned(),
-        guidance_zh: guidance_zh(kind, status).to_owned(),
+        guidance_zh: guidance_zh(kind, status),
     }
 }
 
@@ -273,6 +277,13 @@ mod tests {
             PermissionKind::Accessibility
         )
         .is_none());
+    }
+
+    #[test]
+    fn accessibility_guidance_names_the_fallback_key_that_is_really_registered() {
+        let text = guidance_zh(PermissionKind::Accessibility, PermissionStatus::Denied);
+        assert!(text.contains("Ctrl+Alt+T"), "{text}");
+        assert!(!text.contains("Cmd+Shift+T"), "{text}");
     }
 
     #[test]

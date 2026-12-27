@@ -18,6 +18,7 @@
 .luna-chat:not([data-panel="true"]) > .luna-chat__header,
 .luna-chat:not([data-panel="true"]) > .luna-chat__body,
 .luna-chat:not([data-panel="true"]) > .luna-chat-memory-card,
+.luna-chat:not([data-panel="true"]) > .luna-chat__ai-gate,
 .luna-chat:not([data-panel="true"]) > .luna-chat__composer {
   inline-size: 100%;
   max-inline-size: 820px;
@@ -47,10 +48,12 @@
 .luna-chat__header h1 {
   font-weight: 600;
   letter-spacing: -0.01em;
-  white-space: nowrap;
 }
 
+/* 长标题折行时不挤它；自定义预设名很长时自己省略。 */
 .luna-chat__preset-badge {
+  flex: none;
+  max-inline-size: 8rem;
   font-size: var(--font-size-xs);
   color: var(--color-accent);
   border: var(--border-width-thin) solid var(--color-border-subtle);
@@ -295,6 +298,23 @@
   opacity: 1;
 }
 
+/* 判定完的回答：模型补充用一条中性竖线标出起止，不用成功色也不用警告色（TDD-07） */
+.luna-chat-segments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.luna-chat-segments__supplement {
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--border-width-thick) solid var(--color-border-subtle);
+}
+
+.luna-chat-segments__label {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
 /* 消息级状态旗标：截断提示 / 已停止 */
 .luna-chat-message__flag {
   align-self: flex-start;
@@ -333,6 +353,15 @@
 }
 
 /* Composer */
+/* 缺 AI 时的下一步，紧贴输入框上方。 */
+.luna-chat__ai-gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  padding: var(--space-2);
+}
+
 .luna-chat__composer {
   position: relative;
   display: flex;
@@ -520,7 +549,11 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding-inline-end: var(--space-6);
+}
+
+/* 行内两颗按钮露出时标题让位，否则长标题的末字被压在按钮下面。 */
+.luna-chat-history__row:is(:hover, :has(.luna-chat-history__item-actions:focus-within)) .luna-chat-history__item-title {
+  padding-inline-end: calc(2 * var(--space-6) + var(--space-0-5));
 }
 
 .luna-chat-history__item-time {
@@ -588,6 +621,13 @@
     background 120ms ease;
 }
 
+.luna-chat__grounding-chip-label {
+  overflow: hidden;
+  max-inline-size: 10rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .luna-chat__grounding-chip:hover {
   color: var(--color-text-primary);
   border-color: var(--color-border-default);
@@ -623,6 +663,10 @@
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
   cursor: pointer;
+}
+
+.luna-chat-sources__toggle .luna-space-badge {
+  margin-inline-end: var(--space-1);
 }
 
 .luna-chat-sources__toggle:hover {
@@ -725,8 +769,7 @@
   color: var(--color-text-secondary);
 }
 
-.luna-chat-sources__hint,
-.luna-chat-sources__empty {
+.luna-chat-sources__hint {
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);

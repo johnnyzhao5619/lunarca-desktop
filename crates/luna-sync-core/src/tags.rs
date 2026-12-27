@@ -2,12 +2,7 @@
 //! 内联 `#标签`。桌面的派生索引、标签改名与网页版的标签列表（PRD-21-042，ADR-177 ⑥）用的是这同一份读法——
 //! 两套判定的结局是「桌面上有的标签网页上没有」，或改名改到了索引不认的地方。
 
-/// frontmatter 之后的正文（无 frontmatter 即全文）：区段定位与写入器同一口径。
-fn body_of(content: &str) -> &str {
-    crate::frontmatter::find_frontmatter(content)
-        .map_or(content, |span| &content[span.body_start..])
-}
-
+use crate::frontmatter::body_of;
 /// 读笔记全部标签（去重保序）：frontmatter 顶层 `tags` ∪ `luna.ai_tags`（AI 关系标签，
 /// PRD-06-035）∪ 正文内联 `#tag`（Obsidian 兼容，PRD-06-033）。frontmatter 顶层 `tags`
 /// 只读不写（§2.3）；内联解析跳过代码块。
@@ -35,6 +30,32 @@ pub fn extract_tags(content: &str) -> Vec<TaggedTerm> {
         // 来源只作区分呈现，不改变"同池"这一契约。
         for tag in yaml_tag_list(value.get("luna").and_then(|l| l.get("ai_tags"))) {
             push(tag, TagSource::Ai);
+        }
+    }
+    out
+}
+
+/// frontmatter 顶层 `aliases` 里的别名（Obsidian 同一写法；对标方案 C2）：列表逐项取，
+/// 写成一个字符串时按逗号分开——别名里常有空格（「周会 纪要」），不能像标签那样按空格切。
+/// 去空白、去空项，不分大小写去重，保留书写顺序。
+#[must_use]
+pub fn frontmatter_aliases(content: &str) -> Vec<String> {
+    let Some(value) = frontmatter_value(content) else {
+        return Vec::new();
+    };
+    let raw: Vec<String> = match value.get("aliases") {
+        Some(serde_yaml_ng::Value::Sequence(seq)) => seq
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        Some(serde_yaml_ng::Value::String(s)) => s.split(',').map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for alias in raw {
+        let alias = alias.trim();
+        if !alias.is_empty() && !out.iter().any(|a| a.to_lowercase() == alias.to_lowercase()) {
+            out.push(alias.to_owned());
         }
     }
     out
@@ -203,6 +224,22 @@ mod tests {
     /// 测试助手：只比对标签串（来源另有专测，避免每条断言都写一遍 `TaggedTerm{..}`）。
     fn tag_names(terms: Vec<TaggedTerm>) -> Vec<String> {
         terms.into_iter().map(|t| t.tag).collect()
+    }
+
+    #[test]
+    fn reads_frontmatter_aliases_list_or_comma_string() {
+        assert_eq!(
+            frontmatter_aliases(
+                "---\naliases:\n  - 周会 纪要\n  - Weekly\n  - weekly\n  - ''\n---\n正文"
+            ),
+            vec!["周会 纪要", "Weekly"]
+        );
+        assert_eq!(
+            frontmatter_aliases("---\naliases: 甲, 乙 丙\n---\n"),
+            vec!["甲", "乙 丙"]
+        );
+        assert!(frontmatter_aliases("---\ntags: [a]\n---\n").is_empty());
+        assert!(frontmatter_aliases("没有 frontmatter").is_empty());
     }
 
     #[test]

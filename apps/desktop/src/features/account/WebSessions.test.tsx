@@ -35,7 +35,7 @@ it("逐个退出：确认后调用、刷新列表；认不出的浏览器也有�
 });
 
 it("全部退出失败：列表留着并显示错误", async () => {
-  commandMock("accountWebSessions").mockResolvedValue({ status: "ok", data: [chrome] });
+  commandMock("accountWebSessions").mockResolvedValue({ status: "ok", data: [chrome, unknown] });
   commandMock("accountRevokeAllWebSessions").mockResolvedValue({ status: "error", error: { code: "web_access_unavailable" } });
   render(withI18n(<ConfirmHost><WebSessions /></ConfirmHost>));
   fireEvent.click(await screen.findByRole("button", { name: t("cloud:web_sessions.revoke_all") }));
@@ -46,9 +46,14 @@ it("全部退出失败：列表留着并显示错误", async () => {
   expect(screen.getByText("Chrome")).toBeTruthy();
 });
 
-it("没有浏览器时写明，且不给「全部退出」", async () => {
-  commandMock("accountWebSessions").mockResolvedValue({ status: "ok", data: [] });
-  render(withI18n(<ConfirmHost><WebSessions /></ConfirmHost>));
-  expect(await screen.findByText(t("cloud:web_sessions.empty"))).toBeTruthy();
+it("只有一台时不给「全部退出」；一台都没有时整块不出现", async () => {
+  const list = commandMock("accountWebSessions").mockResolvedValueOnce({ status: "ok", data: [chrome] });
+  const single = render(withI18n(<ConfirmHost><WebSessions /></ConfirmHost>));
+  expect(await screen.findByText("Chrome")).toBeTruthy();
   expect(screen.queryByRole("button", { name: t("cloud:web_sessions.revoke_all") })).toBeNull();
+  single.unmount();
+
+  list.mockResolvedValue({ status: "ok", data: [] });
+  render(withI18n(<ConfirmHost><WebSessions /></ConfirmHost>));
+  await vi.waitFor(() => expect(screen.queryByText(t("cloud:web_sessions.title"))).toBeNull());
 });

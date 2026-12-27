@@ -1,6 +1,6 @@
 [package]
 name = "luna-docimport"
-description = "Lunarca 文档导入：txt / md / CSV / TSV / HTML / docx → Markdown 的纯函数转换，不碰库、不联网（ADR-164）"
+description = "Lunarca 文档导入：文本 / 表格 / HTML / Word / PowerPoint / PDF → Markdown 的纯函数转换，不碰库、不联网（ADR-164）"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,7 +17,7 @@ encoding_rs = "0.8"
 chardetng = "1"
 # CSV / TSV：引号里的换行与转义交给 csv（MIT / Unlicense），不扩写 html_paste 的单行切分（ADR-164 ⑨）。
 csv = "1"
-# Word：docx 是 zip 包里的一组 XML；两者都已在锁里（zip 9 MIT、quick-xml 0.41 MIT，ADR-164 ⑥）。
+# Word 与 PowerPoint：zip 包里的一组 XML；两者都已在锁里（zip 9 MIT、quick-xml 0.41 MIT，ADR-164 ⑥ ⑪）。
 zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.41"
 # 网页标题（<title>）；与 luna-vault 同一份钉住的版本，MIT。

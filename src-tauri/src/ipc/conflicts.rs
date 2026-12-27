@@ -1,6 +1,6 @@
 //! 同步盘痕迹（TDD-06 §4.1）：冲突副本（①，V3b）与 iCloud 未下载占位（②，V3c）。
 //!
-//! 判定全在 `luna_vault::conflicts`；这里只做 IPC 形状、删除策略取值与广播。只标出、给对比、
+//! 判定全在 `luna_vault::conflicts`；这里只做 IPC 形状与广播。只标出、给对比、
 //! 由用户选保留哪份，不自动合并、不自动删除。
 
 use super::*;
@@ -9,6 +9,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictKindDto {
+    Lunarca,
     Syncthing,
     Dropbox,
     Icloud,
@@ -18,6 +19,7 @@ pub enum ConflictKindDto {
 impl From<luna_vault::ConflictKind> for ConflictKindDto {
     fn from(kind: luna_vault::ConflictKind) -> Self {
         match kind {
+            luna_vault::ConflictKind::Lunarca => Self::Lunarca,
             luna_vault::ConflictKind::Syncthing => Self::Syncthing,
             luna_vault::ConflictKind::Dropbox => Self::Dropbox,
             luna_vault::ConflictKind::ICloud => Self::Icloud,
@@ -77,7 +79,7 @@ pub(crate) fn conflict_copies(
 }
 
 /// 选保留哪份：`keep_copy` = 用副本替换原文（原文留版本可回滚），否则保留原文；副本都按
-/// 当前删除策略移走（可还原）。返回原文路径（前端据此把标签切过去）。
+/// 进回收站（可还原）。返回原文路径（前端据此把标签切过去）。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn resolve_conflict_copy(
@@ -86,12 +88,11 @@ pub(crate) fn resolve_conflict_copy(
     path: String,
     keep_copy: bool,
 ) -> Result<String, String> {
-    let mode = vault_delete_mode_from_settings(&state.settings_snapshot());
     let original = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         vault
-            .resolve_conflict_copy(&path, keep_copy, mode)
+            .resolve_conflict_copy(&path, keep_copy)
             .map_err(vault_err)?
     };
     emit_vault_changes(&app, [(original.clone(), false), (path, true)]);

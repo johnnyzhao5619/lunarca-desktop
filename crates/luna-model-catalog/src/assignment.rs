@@ -1,4 +1,4 @@
-//! 模型分配槽（设置 `ai.assignment.<slot>`）解析成目标的**唯一**一份（TDD-04 §2.4、ADR-059）：
+//! 模型分配槽解析成目标的**唯一**一份（TDD-04 §2.4、ADR-059）：
 //! 应用的 Provider 装配与 `luna` CLI 的缺省模型都问这里，两边对「这件事用哪个模型」说同一句话。
 //!
 //! 纯函数：设置值由调用方以读函数传入（本 crate 不依赖配置层），已装的引擎模型由调用方扫描后传入。
@@ -11,17 +11,6 @@ pub const BUNDLED_WHISPER_ID: &str = "whisper-tiny-bundled";
 /// 推荐的嵌入模型（默认嵌入槽的设备策略：bge-m3 Q8_0，ADR-145）。
 pub const RECOMMENDED_EMBED: &str = "bge-m3-q8_0-gguf";
 
-/// 「服务端转写」这一档的保留分配目标。
-///
-/// **是一个保留 id 而不是某个模型名**：服务端跑哪个模型由部署方决定、随时可换，
-/// 客户端把它钉成具体模型就等于把运营决定写死在设备配置里。用户在这里选的是
-/// **「交给谁做」**，不是「用哪个权重」。
-///
-/// 前缀 `service:` 与模型 id 的命名空间（目录条目 id / `whisper-*`）不重叠，故老配置
-/// 不可能意外落进这一档；反过来，认不出这个前缀的旧客户端会把它当成"模型缺失"
-/// 而如实报 `missing`——诚实降级，不是静默走本地。
-pub const REMOTE_ASR_TARGET: &str = "service:asr";
-
 /// 转写槽的设备策略档：随包最小档。
 pub const DEVICE_POLICY_ASR: &str = BUNDLED_WHISPER_ID;
 
@@ -32,41 +21,37 @@ pub const DEVICE_POLICY_ASR: &str = BUNDLED_WHISPER_ID;
 /// 这一档拿不到时唯一诚实的答案是「去装 bge-m3」，而不是随手换一个能返回向量的模型。
 pub const DEVICE_POLICY_EMBED: &str = RECOMMENDED_EMBED;
 
+/// 在本机跑时，对话用哪个模型（设置键）。只选模型，不决定在哪跑——那归运行方式。
+pub const CHAT_MODEL_KEY: &str = "ai.local_model.chat";
+/// 在本机跑时，语音转文字用哪个模型（设置键）；实时文字与录完的完整转写用同一个。
+pub const TRANSCRIPTION_MODEL_KEY: &str = "ai.local_model.transcription";
+
 /// 模型分配槽：`(槽位, 设置键, 继承自, 所需能力)`。键与继承关系只在此处定义，所有
 /// Provider / IPC / 设置投影 / CLI 共用。
-pub const SLOTS: &[(&str, &str, Option<&str>, &str)] = &[
-    ("default_llm", "ai.assignment.default_llm", None, "chat"),
+///
+/// 五个槽是路由用的（一类任务一个），用户只选两件事：对话用哪个、转写用哪个。没有键的槽由应用
+/// 自己定：翻译优先用装了的专用翻译模型，否则跟对话；离线转写跟实时；嵌入用装了的那一个。
+pub const SLOTS: &[(&str, Option<&str>, Option<&str>, &str)] = &[
+    ("default_llm", Some(CHAT_MODEL_KEY), None, "chat"),
     // 「翻译与实时档」：全部翻译都落这里（D3），故要的是翻译能力——专用翻译模型（Hy-MT2）
     // 只声明 translate，通用对话模型四种都声明。
-    (
-        "realtime_llm",
-        "ai.assignment.realtime_llm",
-        Some("default_llm"),
-        "translate",
-    ),
+    ("realtime_llm", None, Some("default_llm"), "translate"),
     (
         "realtime_asr",
-        "ai.assignment.realtime_asr",
+        Some(TRANSCRIPTION_MODEL_KEY),
         None,
         "transcribe",
     ),
-    (
-        "batch_asr",
-        "ai.assignment.batch_asr",
-        Some("realtime_asr"),
-        "transcribe",
-    ),
-    (
-        "default_embedding",
-        "ai.assignment.default_embedding",
-        None,
-        "embed",
-    ),
+    ("batch_asr", None, Some("realtime_asr"), "transcribe"),
+    ("default_embedding", None, None, "embed"),
 ];
+
+/// 槽位的元数据：`(设置键, 继承自, 所需能力)`。
+pub type SlotMeta = (Option<&'static str>, Option<&'static str>, &'static str);
 
 /// 槽位 → `(设置键, 继承自, 所需能力)`；不认识的槽位为 `None`。
 #[must_use]
-pub fn slot_meta(slot: &str) -> Option<(&'static str, Option<&'static str>, &'static str)> {
+pub fn slot_meta(slot: &str) -> Option<SlotMeta> {
     SLOTS
         .iter()
         .find(|(candidate, ..)| *candidate == slot)
@@ -76,24 +61,13 @@ pub fn slot_meta(slot: &str) -> Option<(&'static str, Option<&'static str>, &'st
 /// 设置的读函数：键 → 字符串值（没有为 `None`）。
 pub type ReadSetting<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
-/// 用户在这个槽位上显式写入的目标（去空白；空值 = 没选）。
+/// 用户在这个槽位上显式写入的目标（去空白；空值或没有键 = 没选）。
 #[must_use]
 pub fn configured(read: &ReadSetting<'_>, slot: &str) -> Option<String> {
     let (key, _, _) = slot_meta(slot)?;
-    read(key)
+    read(key?)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-}
-
-/// 这条继承链上（本槽或任一祖先）是否存在显式选择。
-#[must_use]
-pub fn chain_configured(read: &ReadSetting<'_>, slot: &str) -> bool {
-    if configured(read, slot).is_some() {
-        return true;
-    }
-    slot_meta(slot)
-        .and_then(|(_, parent, _)| parent)
-        .is_some_and(|parent| chain_configured(read, parent))
 }
 
 /// 槽位目标的来历：`explicit`（本槽显式选过）/ `inherited`（跟随上一级槽位）/
@@ -204,23 +178,13 @@ fn smallest(
         .map(|m| m.id.clone())
 }
 
-/// 用户没有显式选过时，这个槽位默认落在哪。
-///
-/// 默认值跟着**算力落点**走，但只有转写需要在这里表达（对话与嵌入的落点由端点决定，槽位存的
-/// 是发给端点的 model 串）。转写的默认值**额外要求一次同意**（ADR-038 ④）：
-/// `transcribe_on_server` = 同意开着、没开严格本地、运行方式不是「本机」；否则默认仍是随包的
-/// 本机兜底模型。对话档**按已装清单挑**（ADR-059/072）。
+/// 用户没有显式选过时，这个槽位在本机用哪个。对话档**按已装清单挑**（ADR-059/072）。
 #[must_use]
-pub fn device_policy_target(
-    installed: &[EngineModelRef],
-    transcribe_on_server: bool,
-    slot: &str,
-) -> Option<String> {
+pub fn device_policy_target(installed: &[EngineModelRef], slot: &str) -> Option<String> {
     match slot {
         "default_llm" => device_policy_llm(installed),
         // 「翻译与实时档」：装了专用翻译模型才有自己的设备策略，否则继承默认档（见调用处）。
         "realtime_llm" => device_policy_translation(installed),
-        "realtime_asr" if transcribe_on_server => Some(REMOTE_ASR_TARGET.to_owned()),
         "realtime_asr" => Some(DEVICE_POLICY_ASR.to_owned()),
         "default_embedding" => Some(DEVICE_POLICY_EMBED.to_owned()),
         _ => None,
@@ -234,7 +198,6 @@ pub fn device_policy_target(
 pub fn effective_target(
     read: &ReadSetting<'_>,
     installed: &[EngineModelRef],
-    transcribe_on_server: bool,
     slot: &str,
 ) -> Option<String> {
     if let Some(target) = configured(read, slot) {
@@ -242,14 +205,14 @@ pub fn effective_target(
     }
     // 「翻译与实时档」的设备策略先于继承：装了专用翻译模型就用它（ADR-145 推荐槽位）。
     if slot == "realtime_llm" {
-        if let Some(target) = device_policy_target(installed, transcribe_on_server, slot) {
+        if let Some(target) = device_policy_target(installed, slot) {
             return Some(target);
         }
     }
     if let Some((_, Some(parent), _)) = slot_meta(slot) {
-        return effective_target(read, installed, transcribe_on_server, parent);
+        return effective_target(read, installed, parent);
     }
-    device_policy_target(installed, transcribe_on_server, slot)
+    device_policy_target(installed, slot)
 }
 
 #[cfg(test)]
@@ -280,37 +243,31 @@ mod tests {
         let installed = [chat("small", 10, false), chat("big", 20, false)];
         let none = reader(&[]);
         assert_eq!(
-            effective_target(&none, &installed, false, "default_llm").as_deref(),
+            effective_target(&none, &installed, "default_llm").as_deref(),
             Some("small")
         );
         // 实时档没装专用翻译模型 → 继承默认档。
         assert_eq!(
-            effective_target(&none, &installed, false, "realtime_llm").as_deref(),
+            effective_target(&none, &installed, "realtime_llm").as_deref(),
             Some("small")
         );
-        // 批量转写继承实时转写；同意开着时落到服务端。
+        // 批量转写继承实时转写。
         assert_eq!(
-            effective_target(&none, &[], false, "batch_asr").as_deref(),
+            effective_target(&none, &[], "batch_asr").as_deref(),
             Some(BUNDLED_WHISPER_ID)
         );
-        assert_eq!(
-            effective_target(&none, &[], true, "batch_asr").as_deref(),
-            Some(REMOTE_ASR_TARGET)
-        );
         // 显式选择原样返回，哪怕没装。
-        let pinned = reader(&[("ai.assignment.default_llm", " not-installed ")]);
+        let pinned = reader(&[(CHAT_MODEL_KEY, " not-installed ")]);
         assert_eq!(
-            effective_target(&pinned, &installed, false, "realtime_llm").as_deref(),
+            effective_target(&pinned, &installed, "realtime_llm").as_deref(),
             Some("not-installed")
         );
-        assert!(chain_configured(&pinned, "realtime_llm"));
-        assert!(!chain_configured(&none, "realtime_llm"));
         // 装了专用翻译模型：实时档先取它，不继承。
         let with_mt = [chat("small", 10, false), chat("mt", 5, true)];
         assert_eq!(
-            effective_target(&none, &with_mt, false, "realtime_llm").as_deref(),
+            effective_target(&none, &with_mt, "realtime_llm").as_deref(),
             Some("mt")
         );
-        assert_eq!(effective_target(&none, &[], false, "unknown"), None);
+        assert_eq!(effective_target(&none, &[], "unknown"), None);
     }
 }

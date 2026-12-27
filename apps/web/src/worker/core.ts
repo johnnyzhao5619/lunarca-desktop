@@ -19,12 +19,21 @@ import {
   send,
 } from "./api";
 import type {
+  AccountPlan,
+  BatchFailure,
+  BatchStage,
   CommandMap,
   CommandName,
+  SlotCommandMap,
   DeletedPage,
+  DeleteManyResult,
+  UndeleteManyResult,
+  Undeletion,
   DeleteResult,
+  DeletionPreview,
   DownloadedFile,
   EmbedHit,
+  FileMove,
   FileSummary,
   FulltextHits,
   FulltextState,
@@ -33,8 +42,11 @@ import type {
   SealedDraft,
   SealedDrafts,
   HistoryText,
+  LocatedLink,
+  NoteLinks,
   NoteText,
   OpenedVault,
+  RelocateResult,
   RestoreOutcome,
   SaveArgs,
   SaveResult,
@@ -53,11 +65,14 @@ import type {
 } from "./protocol";
 import type { LineDiff } from "@lunarca/editor-core/DiffView";
 import type { PropertyRow, TextChange } from "@lunarca/editor-core/editor-host";
+import { NoteAiRuns } from "./note-ai";
+import type { WorkerSlot, WorkerSlotContext, WorkerSlotFactory } from "./voice-clone-slot";
 import {
   wasmCode,
   type WasmApi,
-  type WasmLoginStart,
+  type WasmCivil,
   type WasmPreparedCommit,
+  type WasmRelocation,
   type WasmTextIndex,
   type WasmVaultSession,
 } from "./wasm-api";
@@ -65,12 +80,15 @@ import {
 export interface WorkerDeps {
   fetch: typeof fetch;
   wasm: WasmApi;
-  post(event: WorkerEvent): void;
+  /** `transfer`：随事件移交给主线程的缓冲区（合成的 PCM）。 */
+  post(event: WorkerEvent, transfer?: Transferable[]): void;
   setTimeout(run: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
   createObjectURL(blob: Blob): string;
   revokeObjectURL(url: string): void;
   now(): Date;
+  /** 经槽位装配的闭源模块（`voice-clone-slot.ts`）；公开树里没有。 */
+  slots?: WorkerSlotFactory[];
 }
 
 /** access 令牌到期前多久刷新（TDD-17 §4：令牌 10 分钟）。 */
@@ -186,16 +204,31 @@ interface OpenVault {
   pulling: Promise<void>;
   /** 同一篇的写入串行（TDD-17 §5.2）：键是 `file_id`。 */
   chains: Map<string, Promise<unknown>>;
-  /** 待重发的提交，按用途分槽（`save:` / `merge:` / `copy:` / `create:` / `rename:` / `delete:`）。 */
+  /** 待重发的提交，按用途分槽（`save:` / `merge:` / `copy:` / `create:` / `rename:` / `relink:` / `delete:`）。 */
   pending: Map<string, Pending>;
   baselines: Map<string, Baseline>;
+  /** 一批写入进行中：变了的文件攒到最后一次通知，不为每个文件重发整棵树。 */
+  batch: Set<string> | null;
   /** 写入闸的原因码；`null` = 可写。 */
   readOnly: string | null;
   /** 权益里的单文件上限：`undefined` = 还没取，`null` = 不知道或不限。 */
   maxFileBytes: number | null | undefined;
 }
 
-const IMAGE_TYPES: Record<string, string> = {
+const MIME_TYPES: Record<string, string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  m4a: "audio/mp4",
+  flac: "audio/flac",
+  aac: "audio/aac",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -212,7 +245,7 @@ const IMAGE_TYPES: Record<string, string> = {
 
 function blobType(path: string): string {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return IMAGE_TYPES[ext] ?? "application/octet-stream";
+  return MIME_TYPES[ext] ?? "application/octet-stream";
 }
 
 function summaryOf(token: TokenResponse): SessionSummary {
@@ -226,9 +259,29 @@ export class WorkerCore {
   private refreshing: Promise<void> | null = null;
   private vault: OpenVault | null = null;
   private readonly blobUrls = new Set<string>();
+  private readonly ai: NoteAiRuns;
+  private readonly slots: WorkerSlot[];
+  /** 最近一次取到的权益 `compute.policy`（账户任务表）：笔记 AI 按它定任务类，与桌面同一做法；退出即忘。 */
+  private computePolicy: unknown = undefined;
 
   constructor(deps: WorkerDeps) {
     this.deps = deps;
+    this.ai = new NoteAiRuns({
+      request: (path, init) => this.bearer(path, init),
+      post: (event) => deps.post(event),
+      setTimeout: (run, ms) => deps.setTimeout(run, ms),
+      wasm: deps.wasm,
+    });
+    const context: WorkerSlotContext = {
+      request: (path, init) => this.bearer(path, init),
+      entitlements: () => this.entitlements(),
+      post: (event, transfer) => deps.post(event, transfer),
+      setTimeout: (run, ms) => deps.setTimeout(run, ms),
+      clearTimeout: (handle) => deps.clearTimeout(handle),
+      wasm: deps.wasm,
+      saveFile: (target, bytes) => this.saveFile(target, bytes),
+    };
+    this.slots = (deps.slots ?? []).map((make) => make(context));
   }
 
   /** 一条命令 → 一条应答。抛出的一律折成稳定码。 */
@@ -252,7 +305,11 @@ export class WorkerCore {
   }
 
   private dispatch(request: WorkerRequest): Promise<unknown> {
-    const handlers: { [C in CommandName]: (args: CommandMap[C]["args"]) => Promise<CommandMap[C]["result"]> } = {
+    const slot = this.slots.find((candidate) => Object.hasOwn(candidate.commands, request.cmd));
+    if (slot) return (slot.commands[request.cmd] as (args: unknown) => Promise<unknown>)(request.args);
+    const handlers: {
+      [C in Exclude<CommandName, keyof SlotCommandMap>]: (args: CommandMap[C]["args"]) => Promise<CommandMap[C]["result"]>;
+    } = {
       restore: () => this.restore(),
       info: () => this.info(),
       login_password: (args) => this.loginPassword(args.email, args.password, args.keep),
@@ -261,7 +318,22 @@ export class WorkerCore {
         return null;
       },
       signup_verify: (args) => this.signupVerify(args.email, args.code),
-      signup_complete: (args) => this.signupComplete(args.password, args.keep, args.terms_version),
+      signup_complete: (args) =>
+        this.setPasswordWithCode(args.password, paths.signupRegisterFinish, { terms_version: args.terms_version, keep_signed_in: args.keep }),
+      password_forgot: async (args) => {
+        await this.cookieCall(paths.passwordForgot, { email: args.email, locale: args.locale });
+        return null;
+      },
+      password_reset: (args) => this.setPasswordWithCode(args.password, paths.passwordReset, { keep_signed_in: args.keep }),
+      password_change: (args) => this.passwordChange(args.email, args.current, args.next),
+      account_plan: () => this.accountPlan(),
+      deletion_preview: () => this.bearerJson<DeletionPreview>(paths.deletionPreview),
+      delete_account: async (args) => {
+        await this.refresh();
+        const { login_id, credential_finalization } = await this.prove(args.password, paths.loginStart, { email: args.email });
+        await this.sessionBearer(paths.accountDelete, { login_id, credential_finalization });
+        return null;
+      },
       lock: () => this.lock(),
       check_session: () => this.checkSession(),
       seal_drafts: (args) => this.sealDrafts(args.drafts),
@@ -284,10 +356,7 @@ export class WorkerCore {
         await this.createVault(id, args.name);
         return { id };
       },
-      sync_entitled: async () => {
-        const body = await this.bearerJson<{ entitlements?: Array<{ key: string; value: unknown }> }>(paths.entitlements);
-        return body.entitlements?.some((entry) => entry.key === "sync.enabled" && entry.value === true) ?? false;
-      },
+      sync_entitled: async () => (await this.entitlements()).value("sync.enabled") === true,
       open_vault: (args) => this.openVault(args.vault_id),
       read: (args) => this.read(args.file_id),
       file_by_path: async (args) => this.parseOptional<FileSummary>(this.requireVault().session.file_by_path(args.path)),
@@ -315,11 +384,23 @@ export class WorkerCore {
       resolve_embeds: (args) => this.resolveEmbeds(args.note_path, args.targets),
       save: (args) => this.save(args),
       create: (args) => this.create(args.path, args.text),
-      rename: (args) => this.rename(args.file_id, args.path),
+      relocate: (args) => this.relocate(() => args.moves),
+      move_folder: (args) =>
+        this.relocate((vault) => JSON.parse(vault.session.folder_moves(args.from, args.to)) as FileMove[]),
+      move_many: (args) =>
+        this.relocate((vault) =>
+          args.targets.flatMap((target) =>
+            target.file_id === null
+              ? (JSON.parse(vault.session.folder_moves(target.path, this.deps.wasm.childPath(args.dir, target.name))) as FileMove[])
+              : [{ file_id: target.file_id, path: this.deps.wasm.movedPath(target.path, args.dir) }],
+          ),
+        ),
+      relocate_retry: () => this.retryRelocation(),
+      duplicate: (args) => this.duplicate(args.file_id, args.suffix),
+      delete_many: (args) => this.deleteMany(args.files),
       delete: (args) => this.delete(args.file_id, args.rev),
       save_copy: (args) => this.saveCopy(args.file_id, args.text, args.conflict_label),
       renamed_path: async (args) => this.deps.wasm.renamedPath(args.path, args.name),
-      moved_path: async (args) => this.deps.wasm.movedPath(args.path, args.dir),
       child_path: async (args) => this.deps.wasm.childPath(args.dir, args.name),
       new_note_path: async (args) => {
         const civil = this.deps.wasm.civil(this.deps.now());
@@ -354,6 +435,7 @@ export class WorkerCore {
       upload: (args) => this.upload(args),
       deleted: (args) => this.deletedPage(args.cursor),
       undelete: (args) => this.undelete(args.file_id, args.rev, args.last_rev),
+      undelete_many: (args) => this.undeleteMany(args.files),
       history: (args) => this.history(args.file_id),
       history_text: (args) => this.historyText(args.file_id, args.rev),
       restore_rev: (args) => this.restoreRev(args.file_id, args.rev),
@@ -366,15 +448,26 @@ export class WorkerCore {
       search: async (args) => JSON.parse((await this.readyIndex()).search(args.query, false)) as FulltextHits,
       tags: async () => JSON.parse((await this.readyIndex()).tags()) as TagCount[],
       tag_notes: async (args) => JSON.parse((await this.readyIndex()).tag_notes(args.tag)) as FileSummary[],
+      note_links: async (args) => {
+        const index = await this.readyIndex();
+        return JSON.parse(index.links_of(this.requireVault().session, args.file_id)) as NoteLinks;
+      },
+      note_tags: async (args) => (JSON.parse(this.deps.wasm.noteTags(args.text)) as Array<{ tag: string }>).map((item) => item.tag),
+      locate_wikilink: (args) => this.locateWikilink(args.note_path, args.target),
+      fragment_line: async (args) => this.deps.wasm.fragmentLine(args.text, args.target) ?? null,
+      ai_entitled: async () => (await this.entitlements()).value("compute.cloud_modes") === true,
+      note_local_only: async (args) => this.deps.wasm.noteLocalOnly(args.text),
+      ai_run: async (args) => this.ai.start({ ...args.input, compute_policy: this.computePolicy }, args.note),
+      ai_cancel: (args) => this.ai.cancel(args.run),
     };
-    const handler = handlers[request.cmd] as (args: unknown) => Promise<unknown>;
+    const handler = (handlers as Record<string, (args: unknown) => Promise<unknown>>)[request.cmd];
     return handler(request.args);
   }
 
   // ── 会话 ──────────────────────────────────────────────────────────────────
 
-  /** 注册走到一半（验证码已核对）的凭据；只在 Worker 内存里。 */
-  private signup: { grant: string; email: string; deploymentId: string } | null = null;
+  /** 验证码已核对、还没设口令时的凭据（注册或重设）；只在 Worker 内存里。 */
+  private codeGrant: { grant: string; email: string; deploymentId: string } | null = null;
 
   private async cookieCall(path: string, body?: unknown): Promise<Response> {
     const response = await send(this.deps.fetch, path, cookieRequest(body));
@@ -480,115 +573,154 @@ export class WorkerCore {
     };
   }
 
-  /** OPAQUE 两段（ADR-158）：口令只在这里进 WASM，不出 Worker。 */
-  private async opaque(
-    password: string,
+  /**
+   * OPAQUE 握手（ADR-158）：口令或验证码只在这里进 WASM，不出 Worker。回的两项交给对应的 finish 接口。
+   * 邮箱以服务端回的为准（解锁），没回就用本地规整后的那个。
+   */
+  private async prove(
+    secret: string,
     startPath: string,
-    startBody: (request: string) => unknown,
-    finish: (loginId: string, finalization: string) => Promise<TokenResponse>,
-    identity: (emailFromServer: string | undefined) => string,
-  ): Promise<SessionSummary> {
-    let start: WasmLoginStart | null = this.deps.wasm.loginStart(password);
+    body: { email?: string },
+  ): Promise<{ login_id: string; credential_finalization: string; email: string; deploymentId: string }> {
+    const start = this.deps.wasm.loginStart(secret);
     try {
-      const response = await this.cookieCall(startPath, startBody(start.request()));
+      const response = await this.cookieCall(startPath, { ...body, credential_request: start.request() });
       const ke2 = (await response.json()) as {
         login_id: string;
         deployment_id: string;
         credential_response: string;
         email?: string;
       };
-      const finished = start.finish(ke2.credential_response, identity(ke2.email), ke2.deployment_id);
+      const email = ke2.email ?? this.deps.wasm.normalizeEmail(body.email ?? "");
+      const finished = start.finish(ke2.credential_response, email, ke2.deployment_id);
       const finalization = finished.finalization();
       finished.free();
-      return this.adoptToken(await finish(ke2.login_id, finalization));
+      return { login_id: ke2.login_id, credential_finalization: finalization, email, deploymentId: ke2.deployment_id };
     } finally {
-      start?.free();
-      start = null;
+      start.free();
     }
   }
 
+  private async signIn(secret: string, startPath: string, finishPath: string, body: { email?: string }, extra = {}): Promise<SessionSummary> {
+    const { login_id, credential_finalization } = await this.prove(secret, startPath, body);
+    const response = await this.cookieCall(finishPath, { login_id, credential_finalization, ...extra });
+    return this.adoptToken((await response.json()) as TokenResponse);
+  }
+
+  /** 核对验证码（注册与重设口令共用）：换来的凭据留在 Worker 里，等用户设口令。 */
   private async signupVerify(email: string, code: string): Promise<null> {
     const normalized = this.deps.wasm.normalizeCode(code);
     if (normalized === undefined) throw new ApiError(0, "invalid_code");
-    let start: WasmLoginStart | null = this.deps.wasm.loginStart(normalized);
+    const proof = await this.prove(normalized, paths.signupCodeStart, { email });
+    const granted = await this.cookieCall(paths.signupCodeFinish, {
+      login_id: proof.login_id,
+      credential_finalization: proof.credential_finalization,
+    });
+    const { registration_grant: grant } = (await granted.json()) as { registration_grant: string };
+    this.codeGrant = { grant, email: proof.email, deploymentId: proof.deploymentId };
+    return null;
+  }
+
+  /** 既要同源三件套又要 Bearer 的几条（设口令、改口令、注销）。 */
+  private async sameOriginBearer(path: string, token: string, body: unknown): Promise<Response> {
+    const request = cookieRequest(body);
+    const headers = new Headers(request.headers);
+    headers.set("authorization", `Bearer ${token}`);
+    const response = await send(this.deps.fetch, path, { ...request, headers });
+    if (!response.ok) throw new ApiError(response.status, await errorCodeOf(response));
+    return response;
+  }
+
+  /** 同上，凭当前会话：会话没了或锁定了照样清零。access 在握手之前刚换过，不会中途过期。 */
+  private async sessionBearer(path: string, body: unknown): Promise<Response> {
+    if (this.token === null) throw new ApiError(401, "signed_out");
     try {
-      const response = await this.cookieCall(paths.signupCodeStart, { email, credential_request: start.request() });
-      const ke2 = (await response.json()) as { login_id: string; deployment_id: string; credential_response: string };
-      const identity = this.deps.wasm.normalizeEmail(email);
-      const finished = start.finish(ke2.credential_response, identity, ke2.deployment_id);
-      const finalization = finished.finalization();
-      finished.free();
-      const granted = await this.cookieCall(paths.signupCodeFinish, { login_id: ke2.login_id, credential_finalization: finalization });
-      const { registration_grant: grant } = (await granted.json()) as { registration_grant: string };
-      this.signup = { grant, email: identity, deploymentId: ke2.deployment_id };
-      return null;
-    } finally {
-      start?.free();
-      start = null;
+      return await this.sameOriginBearer(path, this.token, body);
+    } catch (error) {
+      if (error instanceof ApiError) this.onUnauthorized(error);
+      throw error;
     }
   }
 
-  private async signupComplete(password: string, keep: boolean, termsVersion: string): Promise<SessionSummary> {
-    const signup = this.signup;
-    if (signup === null) throw new ApiError(0, "login_expired");
-    const call = (path: string, body: unknown) => {
-      const request = cookieRequest(body);
-      const headers = new Headers(request.headers);
-      headers.set("authorization", `Bearer ${signup.grant}`);
-      return send(this.deps.fetch, path, { ...request, headers }).then(async (response) => {
-        if (!response.ok) throw new ApiError(response.status, await errorCodeOf(response));
-        return response;
-      });
-    };
+  /** OPAQUE 注册两段里本地那一半：回交给 finish 接口的两项。 */
+  private async register(
+    password: string,
+    email: string,
+    deploymentId: string,
+    call: (path: string, body: unknown) => Promise<Response>,
+  ): Promise<{ registration_id: string; registration_upload: string }> {
     const registration = this.deps.wasm.registrationStart(password);
     try {
       const started = await call(paths.signupRegisterStart, { registration_request: registration.request() });
-      const { registration_id: id, registration_response: reply } = (await started.json()) as { registration_id: string; registration_response: string };
-      const upload = registration.finish(reply, signup.email, signup.deploymentId);
-      const finished = await call(paths.signupRegisterFinish, {
-        registration_id: id,
-        registration_upload: upload,
-        terms_version: termsVersion,
-        keep_signed_in: keep,
-      });
-      this.signup = null;
-      return this.adoptToken((await finished.json()) as TokenResponse);
+      const reply = (await started.json()) as { registration_id: string; registration_response: string };
+      return {
+        registration_id: reply.registration_id,
+        registration_upload: registration.finish(reply.registration_response, email, deploymentId),
+      };
     } finally {
       registration.free();
     }
   }
 
+  private async setPasswordWithCode(password: string, finishPath: string, extra: Record<string, unknown>): Promise<SessionSummary> {
+    const held = this.codeGrant;
+    if (held === null) throw new ApiError(0, "login_expired");
+    const call = (path: string, body: unknown) => this.sameOriginBearer(path, held.grant, body);
+    let finished: Response;
+    try {
+      finished = await call(finishPath, { ...(await this.register(password, held.email, held.deploymentId, call)), ...extra });
+    } catch (error) {
+      // 凭据过期或已用：这一步救不回来，要重新发码。
+      if (error instanceof ApiError && error.status === 401) {
+        this.codeGrant = null;
+        throw new ApiError(0, "login_expired");
+      }
+      throw error;
+    }
+    this.codeGrant = null;
+    return this.adoptToken((await finished.json()) as TokenResponse);
+  }
+
+  private async passwordChange(email: string, current: string, next: string): Promise<null> {
+    await this.refresh();
+    const proof = await this.prove(current, paths.loginStart, { email });
+    const registration = await this.register(next, proof.email, proof.deploymentId, (path, body) => this.sessionBearer(path, body));
+    await this.sessionBearer(paths.passwordChange, {
+      login_id: proof.login_id,
+      credential_finalization: proof.credential_finalization,
+      ...registration,
+    });
+    return null;
+  }
+
+  private async accountPlan(): Promise<AccountPlan> {
+    const [plan, storage] = await Promise.all([
+      this.entitlements(),
+      this.bearerJson<{ used_bytes: number | null; limit_bytes: number | null }>(paths.storage),
+    ]);
+    const maxFile = plan.value(ENTITLEMENT_MAX_FILE_BYTES);
+    return {
+      tier: plan.tier,
+      sync_enabled: plan.value("sync.enabled") === true,
+      used_bytes: storage.used_bytes,
+      limit_bytes: storage.limit_bytes,
+      max_file_bytes: typeof maxFile === "number" ? maxFile : null,
+    };
+  }
+
+  private async entitlements(): Promise<{ tier: string; value(key: string): unknown }> {
+    const body = await this.bearerJson<{ tier?: string; entitlements?: Array<{ key: string; value: unknown }> }>(paths.entitlements);
+    const value = (key: string) => body.entitlements?.find((entry) => entry.key === key)?.value;
+    this.computePolicy = value("compute.policy");
+    return { tier: body.tier ?? "", value };
+  }
+
   private loginPassword(email: string, password: string, keep: boolean): Promise<SessionSummary> {
-    return this.opaque(
-      password,
-      paths.loginStart,
-      (request) => ({ email, credential_request: request }),
-      async (loginId, finalization) => {
-        const response = await this.cookieCall(paths.loginFinish, {
-          login_id: loginId,
-          credential_finalization: finalization,
-          keep_signed_in: keep,
-        });
-        return (await response.json()) as TokenResponse;
-      },
-      () => this.deps.wasm.normalizeEmail(email),
-    );
+    return this.signIn(password, paths.loginStart, paths.loginFinish, { email }, { keep_signed_in: keep });
   }
 
   private unlockPassword(password: string): Promise<SessionSummary> {
-    return this.opaque(
-      password,
-      paths.unlockStart,
-      (request) => ({ credential_request: request }),
-      async (loginId, finalization) => {
-        const response = await this.cookieCall(paths.unlockFinish, {
-          login_id: loginId,
-          credential_finalization: finalization,
-        });
-        return (await response.json()) as TokenResponse;
-      },
-      (email) => email ?? "",
-    );
+    return this.signIn(password, paths.unlockStart, paths.unlockFinish, {});
   }
 
   /** 离线锁定前封存没存上的改动（TDD-17 §4）：明文换成只有这个库的密钥解得开的密文，由主线程留在内存里。 */
@@ -634,6 +766,9 @@ export class WorkerCore {
 
   /** 清零：令牌、刷新计时、事件流、库密钥环与清单、全部 Blob URL。 */
   private wipe(): void {
+    this.ai.abortAll();
+    for (const slot of this.slots) slot.wipe();
+    this.computePolicy = undefined;
     this.token = null;
     if (this.refreshTimer !== null) this.deps.clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
@@ -642,6 +777,7 @@ export class WorkerCore {
 
   private closeVault(): void {
     this.dropFulltext();
+    this.dropRelocation();
     if (this.vault) {
       this.vault.events.abort();
       for (const pending of this.vault.pending.values()) pending.prepared.free();
@@ -743,6 +879,7 @@ export class WorkerCore {
       chains: new Map(),
       pending: new Map(),
       baselines: new Map(),
+      batch: null,
       readOnly: null,
       maxFileBytes: undefined,
     };
@@ -832,8 +969,7 @@ export class WorkerCore {
   private async maxFileBytes(vault: OpenVault): Promise<number | null> {
     if (vault.maxFileBytes === undefined) {
       try {
-        const body = await this.bearerJson<{ entitlements?: Array<{ key: string; value: unknown }> }>(paths.entitlements);
-        const value = body.entitlements?.find((entry) => entry.key === ENTITLEMENT_MAX_FILE_BYTES)?.value;
+        const value = (await this.entitlements()).value(ENTITLEMENT_MAX_FILE_BYTES);
         vault.maxFileBytes = typeof value === "number" ? value : null;
       } catch {
         return null;
@@ -915,11 +1051,29 @@ export class WorkerCore {
       } else if (before && before.rev === pending.base && pending.path !== null) {
         vault.baselines.set(pending.file_id, { ...before, rev: result.rev, path: pending.path });
       }
-      this.deps.post({ event: "vault_changed", vault_id: vault.id, changed: [pending.file_id], ...this.snapshot(vault) });
+      this.announce(vault, [pending.file_id]);
     }
     this.dropPending(vault, slot);
     if (result.outcome === "too_large") throw new ApiError(0, "too_large", result.max_bytes);
     return result;
+  }
+
+  private announce(vault: OpenVault, changed: string[]): void {
+    if (vault.batch) for (const id of changed) vault.batch.add(id);
+    else this.deps.post({ event: "vault_changed", vault_id: vault.id, changed, ...this.snapshot(vault) });
+  }
+
+  /** 一批写入：做完才通知一次。 */
+  private async batched<T>(vault: OpenVault, run: () => Promise<T>): Promise<T> {
+    if (vault.batch) throw new ApiError(0, "sync_busy");
+    vault.batch = new Set();
+    try {
+      return await run();
+    } finally {
+      const changed = [...vault.batch];
+      vault.batch = null;
+      if (changed.length > 0 && this.vault === vault) this.announce(vault, changed);
+    }
   }
 
   /**
@@ -1146,6 +1300,25 @@ export class WorkerCore {
 
   /** 新建（TDD-17 §3）：新的 `file_id`，路径合法且不撞名（名字比较键）。 */
   private async create(path: string, text: string): Promise<WrittenFile> {
+    // 同一路径的并发新建（双击、连按）排队：同一份内容直接复用前一次的结果，不同内容等前一次收尾再进。
+    const prior = this.creating.get(path);
+    if (prior && prior.text === text) return prior.done;
+    const run = (async () => {
+      await prior?.done.catch(() => undefined);
+      return this.createNow(path, text);
+    })();
+    const mine = { text, done: run };
+    this.creating.set(path, mine);
+    try {
+      return await run;
+    } finally {
+      if (this.creating.get(path) === mine) this.creating.delete(path);
+    }
+  }
+
+  private readonly creating = new Map<string, { text: string; done: Promise<WrittenFile> }>();
+
+  private async createNow(path: string, text: string): Promise<WrittenFile> {
     const vault = this.requireVault();
     this.requireWritable(vault);
     const slot = `create:${path}`;
@@ -1154,6 +1327,255 @@ export class WorkerCore {
     const { result, pending } = await this.put(vault, slot, { file_id: fileId, base: null, path, text }, (p) => p.text === text);
     if (result.outcome !== "committed") throw new ApiError(0, "sync_remote_corrupt");
     return { file_id: fileId, path: pending.path ?? path, rev: result.rev };
+  }
+
+  // ── 改名、移动、复制、批量删除（PRD-21-022 / 023，TDD-17 §5.4） ────────────────────────
+
+  private relocation: Relocating | null = null;
+
+  private dropRelocation(): void {
+    this.relocation?.plan.free();
+    this.relocation = null;
+  }
+
+  /**
+   * 改名或移动：先备好全文索引（引用可能在任何一篇里），记下移动之前的库，再逐个提交改名，最后逐篇改写指向它们的
+   * 链接。桌面收到改名只搬字节，所以链接由发起的这一端改。
+   */
+  private async relocate(wanted: (vault: OpenVault) => FileMove[]): Promise<RelocateResult> {
+    const vault = this.requireVault();
+    this.requireWritable(vault);
+    const index = await this.linkIndex();
+    if (this.vault !== vault) throw new ApiError(0, "vault_not_open");
+    if (vault.batch) throw new ApiError(0, "sync_busy");
+    // 同一个文件上一次没得到结论：带上它原来的路径，其实已经搬了的照样改得到链接。
+    const unsettled = this.relocation?.vault === vault ? this.relocation.moves : [];
+    const moves = wanted(vault).map(({ file_id, path }) => ({
+      file_id,
+      path,
+      from: unsettled.find((item) => item.file_id === file_id && item.path === path)?.from,
+    }));
+    const plan = index.begin_relocation(vault.session, JSON.stringify(moves));
+    this.dropRelocation();
+    this.relocation = { vault, plan, moves: [], notes: [] };
+    return this.batched(vault, () => this.moveAndRelink(vault, index, plan));
+  }
+
+  private async moveAndRelink(vault: OpenVault, index: WasmTextIndex, plan: WasmRelocation): Promise<RelocateResult> {
+    const moves = JSON.parse(plan.moves()) as PlannedMove[];
+    const failed: BatchFailure[] = [];
+    const stuck: PlannedMove[] = [];
+    let refused: unknown = null;
+    let unsettled = false;
+    let moved = 0;
+    await this.inLanes("move", moves, async (item) => {
+      try {
+        if (this.pathOf(vault, item.file_id) !== item.path) await this.rename(item.file_id, item.path);
+        moved += 1;
+      } catch (error) {
+        refused ??= error;
+        unsettled ||= isRetryable(error);
+        plan.drop_move(item.file_id);
+        stuck.push(item);
+        failed.push({ file_id: item.file_id, path: item.from, code: codeOf(error) });
+      }
+    });
+    if (moved === 0 && refused !== null) {
+      // 断网时说不准搬没搬成：留着，接着做时再认。
+      if (unsettled) return this.settleRelocation({ moved, relinked: 0, failed }, stuck);
+      this.dropRelocation();
+      throw refused;
+    }
+    try {
+      await this.refreshFulltext(this.requireFulltext(vault, index));
+    } catch (error) {
+      for (const item of moves) {
+        if (!stuck.includes(item)) failed.push({ file_id: item.file_id, path: item.path, code: codeOf(error) });
+      }
+      return this.settleRelocation({ moved, relinked: 0, failed }, moves);
+    }
+    const notes = JSON.parse(plan.rewrites(index)) as NoteRewrite[];
+    const relinked = await this.relinkAll(vault, plan, notes, failed);
+    return this.settleRelocation({ moved, relinked, failed }, stuck);
+  }
+
+  /** 接着做：先补没改成的链接（按移动之前的库解析），再把没搬成的当作一次新的移动。 */
+  private async retryRelocation(): Promise<RelocateResult> {
+    const vault = this.requireVault();
+    this.requireWritable(vault);
+    const left = this.relocation;
+    if (!left || left.vault !== vault) throw new ApiError(0, "not_found");
+    const { moves } = left;
+    const failed: BatchFailure[] = [];
+    const relinked = await this.batched(vault, () => this.relinkAll(vault, left.plan, left.notes, failed));
+    if (failed.length > 0 || moves.length === 0) return this.settleRelocation({ moved: 0, relinked, failed }, moves);
+    const rest = await this.relocate(() => moves);
+    return { ...rest, relinked: rest.relinked + relinked };
+  }
+
+  private settleRelocation(result: RelocateResult, stuck: PlannedMove[]): RelocateResult {
+    if (this.relocation) this.relocation.moves = stuck;
+    if (result.failed.length === 0) this.dropRelocation();
+    return result;
+  }
+
+  private async relinkAll(
+    vault: OpenVault,
+    plan: WasmRelocation,
+    notes: NoteRewrite[],
+    failed: BatchFailure[],
+  ): Promise<number> {
+    const left: NoteRewrite[] = [];
+    await this.inLanes("relink", notes, async (note) => {
+      try {
+        await this.serial(vault, note.file_id, () => this.relink(vault, plan, note));
+      } catch (error) {
+        left.push(note);
+        failed.push({ file_id: note.file_id, path: note.path, code: codeOf(error) });
+      }
+    });
+    if (this.relocation?.plan === plan) this.relocation.notes = left;
+    return notes.length - left.length;
+  }
+
+  /** 改写一篇：撞上别处的改动就取最新正文重算，两边的改动都在。 */
+  private async relink(vault: OpenVault, plan: WasmRelocation, note: NoteRewrite): Promise<void> {
+    let { rev, path, text } = note;
+    for (let attempt = 0; attempt < MERGE_ATTEMPTS; attempt += 1) {
+      this.requireWritable(vault);
+      const { result } = await this.put(
+        vault,
+        `relink:${note.file_id}`,
+        { file_id: note.file_id, base: rev, path, text },
+        (pending) => pending.text === text && pending.base === rev,
+      );
+      // 编辑器不知道这一版：它的下一次保存以自己读到的版本为基线，走三路合并，不会盖掉刚改好的链接。
+      vault.baselines.delete(note.file_id);
+      if (result.outcome === "committed") return;
+      if (result.outcome !== "stale_base") throw new ApiError(0, "sync_remote_corrupt");
+      if (result.current_rev === null) return;
+      const head = await this.entryAt(vault, note.file_id, result.current_rev, true);
+      const latest = head?.entry ? await this.entryText(vault, head.entry) : null;
+      const next = latest === null ? undefined : plan.rewrite(note.file_id, latest);
+      if (!head?.entry || next === undefined) return;
+      rev = result.current_rev;
+      path = head.entry.path;
+      text = next;
+    }
+    throw new ApiError(0, "sync_busy");
+  }
+
+  /** 几条并行的提交；每做完一项报一次进度。 */
+  private async inLanes<T>(stage: BatchStage, items: T[], run: (item: T) => Promise<void>): Promise<void> {
+    let next = 0;
+    let done = 0;
+    const report = () => this.deps.post({ event: "batch_progress", stage, done, total: items.length });
+    if (items.length > 0) report();
+    const lane = async () => {
+      while (next < items.length) {
+        const item = items[next];
+        next += 1;
+        await run(item);
+        done += 1;
+        report();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(COMMIT_LANES, items.length) }, lane));
+  }
+
+  /** 建好（或对照过）的全文索引；第一次要下载全部正文，进度随改名一起报。 */
+  private async linkIndex(): Promise<WasmTextIndex> {
+    const vault = this.requireVault();
+    const building = this.buildFulltext();
+    const fulltext = this.fulltext;
+    if (fulltext?.building) {
+      const report = () =>
+        this.deps.post({ event: "batch_progress", stage: "index", done: fulltext.done, total: fulltext.total });
+      fulltext.onProgress = report;
+      report();
+    }
+    await building;
+    if (fulltext) fulltext.onProgress = null;
+    await this.refreshFulltext(this.requireFulltext(vault));
+    return this.requireFulltext(vault).index;
+  }
+
+  /** 点一条 wikilink：先按名字找；找不到再备好索引按别名找——真没有才给新建的路径，不拿空笔记顶替别名。 */
+  private async locateWikilink(notePath: string, target: string): Promise<LocatedLink> {
+    const { session } = this.requireVault();
+    const [named] = JSON.parse(session.resolve_wikilinks(notePath, [target])) as (string | null)[];
+    if (named) return { path: named, missing: false };
+    const aliased = (await this.linkIndex()).resolve_wikilink(session, notePath, target);
+    return aliased === undefined
+      ? { path: this.deps.wasm.missingNotePath(target), missing: true }
+      : { path: aliased, missing: false };
+  }
+
+  private requireFulltext(vault: OpenVault, index?: WasmTextIndex): Fulltext {
+    const fulltext = this.fulltext;
+    if (!fulltext || fulltext.vault !== vault || (index && fulltext.index !== index)) {
+      throw new ApiError(0, "fulltext_not_ready");
+    }
+    return fulltext;
+  }
+
+  private duplicate(fileId: string, suffix: string): Promise<WrittenFile> {
+    const vault = this.requireVault();
+    return this.serial(vault, fileId, async () => {
+      this.requireWritable(vault);
+      const source = this.pathOf(vault, fileId);
+      if (source === null) throw new ApiError(0, "not_found");
+      const path = vault.session.duplicate_path(source, suffix);
+      if (source.toLowerCase().endsWith(".md")) {
+        const text = await this.noteText(vault, fileId);
+        if (text === null) throw new ApiError(0, "not_text");
+        return this.create(path, this.deps.wasm.duplicatedNote(text));
+      }
+      const copyId = this.deps.wasm.newId();
+      const prepared = vault.session.prepare_copy(fileId, copyId, path, this.deps.now().getTime());
+      const slot = `copy:${copyId}`;
+      const pending: Pending = {
+        key: this.deps.wasm.newId(),
+        kind: "put",
+        prepared,
+        file_id: copyId,
+        base: null,
+        path: prepared.path() ?? path,
+        text: null,
+        target: path,
+      };
+      vault.pending.set(slot, pending);
+      try {
+        const result = await this.deliver(vault, slot, pending);
+        if (result.outcome !== "committed") throw new ApiError(0, "sync_remote_corrupt");
+        return { file_id: copyId, path: pending.path ?? path, rev: result.rev };
+      } finally {
+        this.dropPending(vault, slot);
+      }
+    });
+  }
+
+  private deleteMany(files: Array<{ file_id: string; rev: number }>): Promise<DeleteManyResult> {
+    const vault = this.requireVault();
+    const result: DeleteManyResult = { deleted: [], undoable: [], failed: [] };
+    return this.batched(vault, async () => {
+      await this.inLanes("delete", files, async ({ file_id: fileId, rev }) => {
+        const path = this.pathOf(vault, fileId);
+        if (path === null) return;
+        try {
+          const outcome = await this.delete(fileId, rev);
+          if (outcome.kind !== "deleted") {
+            result.failed.push({ file_id: fileId, path, code: "changed_elsewhere" });
+            return;
+          }
+          result.deleted.push(fileId);
+          if (outcome.last_rev !== null) result.undoable.push({ file_id: fileId, path, rev: outcome.rev, last_rev: outcome.last_rev });
+        } catch (error) {
+          result.failed.push({ file_id: fileId, path, code: codeOf(error) });
+        }
+      });
+      return result;
+    });
   }
 
   private rename(fileId: string, path: string): Promise<WrittenFile> {
@@ -1221,12 +1643,12 @@ export class WorkerCore {
         vault.pending.set(slot, pending);
       }
       const result = await this.deliver(vault, slot, pending);
-      if (result.outcome === "committed") return { kind: "deleted", rev: result.rev };
-      if (result.outcome !== "stale_base" || result.current_rev === null) return { kind: "deleted", rev };
+      if (result.outcome === "committed") return { kind: "deleted", rev: result.rev, last_rev: rev };
+      if (result.outcome !== "stale_base" || result.current_rev === null) return { kind: "deleted", rev, last_rev: null };
       // 别处在这之后改过（或删过）它：修改优先于删除，不删（ADR-148 ⑤）。
       const current = await this.entryAt(vault, fileId, result.current_rev, true);
-      if (!current || current.deleted) return { kind: "deleted", rev: result.current_rev };
-      this.deps.post({ event: "vault_changed", vault_id: vault.id, changed: [fileId], ...this.snapshot(vault) });
+      if (!current || current.deleted) return { kind: "deleted", rev: result.current_rev, last_rev: null };
+      this.announce(vault, [fileId]);
       return { kind: "changed_elsewhere", rev: result.current_rev };
     });
   }
@@ -1378,36 +1800,66 @@ export class WorkerCore {
    * 写入闸（容量满、只读、冻结）照常回稳定码并让本页进入只读。
    */
   private async upload(args: UploadArgs): Promise<UploadedFile> {
+    let link = "";
+    const written = await this.putNewFile(
+      args.file.size,
+      (session, settings, civil) => {
+        const target = JSON.parse(
+          session.attachment_upload_target(args.note_path, settings, args.kind, args.name, args.mime, civil),
+        ) as { path: string; link: string };
+        link = target.link;
+        return target.path;
+      },
+      async () => new Uint8Array(await args.file.arrayBuffer()),
+    );
+    return { ...written, link };
+  }
+
+  /** 闭源模块写一个新文件（`WorkerSlotContext.saveFile`）：与上传同一条路。 */
+  private saveFile(
+    target: (session: WasmVaultSession, settings: string | undefined, civil: WasmCivil) => string,
+    bytes: Uint8Array,
+  ): Promise<{ file_id: string; path: string; rev: number }> {
+    return this.putNewFile(bytes.byteLength, target, async () => bytes);
+  }
+
+  /**
+   * 提交一个新文件：先过写入闸与单文件上限，再由 `target` 按库级设置与此刻时间给出路径（规则在 WASM），分块、加密、
+   * 补传缺的块后提交。
+   */
+  private async putNewFile(
+    size: number,
+    target: (session: WasmVaultSession, settings: string | undefined, civil: WasmCivil) => string,
+    read: () => Promise<Uint8Array>,
+  ): Promise<{ file_id: string; path: string; rev: number }> {
     const vault = this.requireVault();
     this.requireWritable(vault);
     const web = vault.session.web_file_max_bytes();
     const quota = await this.maxFileBytes(vault);
     const max = quota === null ? web : Math.min(quota, web);
-    if (args.file.size > max) throw new ApiError(0, "too_large", max);
+    if (size > max) throw new ApiError(0, "too_large", max);
     const settings = await this.vaultSettingsText(vault);
     const civil = this.deps.wasm.civil(this.deps.now());
-    let target: { path: string; link: string };
+    let path: string;
     try {
-      target = JSON.parse(
-        vault.session.attachment_upload_target(args.note_path, settings ?? undefined, args.kind, args.name, args.mime, civil),
-      ) as { path: string; link: string };
+      path = target(vault.session, settings ?? undefined, civil);
     } finally {
       civil.free();
     }
-    const bytes = new Uint8Array(await args.file.arrayBuffer());
+    const bytes = await read();
     if (this.vault !== vault) throw new ApiError(0, "vault_not_open");
     const fileId = this.deps.wasm.newId();
     const slot = `upload:${fileId}`;
-    const prepared = vault.session.prepare_put_bytes(fileId, undefined, target.path, bytes, this.deps.now().getTime());
+    const prepared = vault.session.prepare_put_bytes(fileId, undefined, path, bytes, this.deps.now().getTime());
     const pending: Pending = {
       key: this.deps.wasm.newId(),
       kind: "put",
       prepared,
       file_id: fileId,
       base: null,
-      path: prepared.path() ?? target.path,
+      path: prepared.path() ?? path,
       text: null,
-      target: target.path,
+      target: path,
     };
     vault.pending.set(slot, pending);
     let result: CommitResult;
@@ -1418,7 +1870,7 @@ export class WorkerCore {
       this.dropPending(vault, slot);
     }
     if (result.outcome !== "committed") throw new ApiError(0, "sync_remote_corrupt");
-    return { file_id: fileId, path: pending.path ?? target.path, rev: result.rev, link: target.link };
+    return { file_id: fileId, path: pending.path ?? path, rev: result.rev };
   }
 
   // ── 最近删除与版本历史（PRD-21-024 / 026，TDD-17 §5.4） ────────────────────────────
@@ -1470,6 +1922,21 @@ export class WorkerCore {
       // 别处在这期间已经恢复或改过它：不再覆盖。
       if (result.outcome === "stale_base") throw new ApiError(0, "changed_elsewhere");
       throw new ApiError(0, "sync_remote_corrupt");
+    });
+  }
+
+  /** 撤回一批删除（PRD-21-023）：没成的逐个列出。 */
+  private undeleteMany(files: Undeletion[]): Promise<UndeleteManyResult> {
+    const result: UndeleteManyResult = { restored: [], failed: [] };
+    return this.batched(this.requireVault(), async () => {
+      await this.inLanes("restore", files, async ({ file_id: fileId, path, rev, last_rev: lastRev }) => {
+        try {
+          result.restored.push(await this.undelete(fileId, rev, lastRev));
+        } catch (error) {
+          result.failed.push({ file_id: fileId, path, code: codeOf(error) });
+        }
+      });
+      return result;
     });
   }
 
@@ -1559,6 +2026,7 @@ export class WorkerCore {
       cancelled: false,
       building: null,
       refreshing: Promise.resolve(),
+      onProgress: null,
     };
     this.fulltext = fulltext;
     fulltext.building = this.fillIndex(fulltext, true).then(
@@ -1589,7 +2057,10 @@ export class WorkerCore {
         const text = await this.noteText(fulltext.vault, item.file_id);
         if (!live()) throw new ApiError(0, "fulltext_cancelled");
         if (text !== null) fulltext.index.add(fulltext.vault.session, item.file_id, text);
-        if (counted) fulltext.done += 1;
+        if (counted) {
+          fulltext.done += 1;
+          fulltext.onProgress?.();
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(FULLTEXT_LANES, wanted.length) }, lane));
@@ -1641,4 +2112,32 @@ interface Fulltext {
   building: Promise<FulltextState> | null;
   /** 用之前的补齐串行排队。 */
   refreshing: Promise<void>;
+  onProgress: (() => void) | null;
+}
+
+/** 改名、改写与批量删除同时提交几个。 */
+const COMMIT_LANES = 4;
+
+/** 一篇要改写的笔记（`WasmRelocation.rewrites`）：`rev` 是改写所基于的版本。 */
+interface NoteRewrite {
+  file_id: string;
+  rev: number;
+  path: string;
+  text: string;
+}
+
+/** 一项移动，`from` 是它原来的路径。 */
+type PlannedMove = FileMove & { from: string };
+
+/** 正在做、或没做完等着重试的一次移动。 */
+interface Relocating {
+  vault: OpenVault;
+  plan: WasmRelocation;
+  /** 没搬成、或搬了还没能改链接的。 */
+  moves: PlannedMove[];
+  notes: NoteRewrite[];
+}
+
+function codeOf(error: unknown): string {
+  return error instanceof ApiError ? error.code : wasmCode(error);
 }

@@ -6,31 +6,22 @@
  *
  * **订阅收在模块级，消费者按需取值**（2026-10-15 真机卡顿）：任务运行期间进度一拍一推，
  * 此前工作区根持有整份队列，于是每一拍都重渲染整个工作区（编辑器、回放、知识库页）。
- * 现在各消费者经选择器只取自己要的那一位——顶栏入口要角标数、回放要这一篇的任务、根只要
- * 「启动时有没有活」——选出来的值没变就不渲染。首个消费者取一次快照并挂监听，最后一个
- * 卸载时撤掉并回到「还没读回来」。
+ * 现在各消费者经选择器只取自己要的那一位——状态栏入口要角标数、回放要这一篇的任务——
+ * 选出来的值没变就不渲染。首个消费者取一次快照并挂监听，最后一个卸载时撤掉。
  */
 
 import { commands, events, type ProcTaskDto } from "../../ipc/bindings";
 import { sameStructure, useStoreSelector, type SelectionEquality } from "../../hooks/use-store-selector";
 import { isTaskActive } from "./processing-labels";
 
-/**
- * 队列 + **快照到没到**。
- *
- * `loaded` 不是可有可无的：空数组既是"队列真的空"也是"还没读回来"，而启动概览的
- * 「有事才弹」判据要区分这两者——判早了就把"还不知道"当成"没事"，于是冷启动时
- * "有任务在跑"这个触发条件基本不会成立（PRD-07-050）。
- */
-export interface ProcessingQueueState {
+interface ProcessingQueueState {
   items: ProcTaskDto[];
-  loaded: boolean;
 }
 
-const NOT_LOADED: ProcessingQueueState = { items: [], loaded: false };
+const EMPTY: ProcessingQueueState = { items: [] };
 
 const listeners = new Set<() => void>();
-let current: ProcessingQueueState = NOT_LOADED;
+let current: ProcessingQueueState = EMPTY;
 let disposer: Promise<() => void> | null = null;
 /** 订阅世代：撤掉之后才回来的那次快照不能写进下一轮订阅。 */
 let generation = 0;
@@ -49,12 +40,12 @@ function subscribe(listener: () => void): () => void {
     let heardEvent = false;
     disposer = events.processingQueue.listen((event) => {
       heardEvent = true;
-      publish({ items: event.payload.items, loaded: true });
+      publish({ items: event.payload.items });
     });
     void disposer.then(async () => {
       if (epoch !== generation || heardEvent) return;
       const snapshot = await commands.processingQueueSnapshot();
-      if (epoch === generation && !heardEvent) publish({ items: snapshot, loaded: true });
+      if (epoch === generation && !heardEvent) publish({ items: snapshot });
     });
   }
   return () => {
@@ -63,7 +54,7 @@ function subscribe(listener: () => void): () => void {
     void disposer?.then((dispose) => dispose());
     disposer = null;
     generation += 1;
-    current = NOT_LOADED;
+    current = EMPTY;
   };
 }
 
@@ -99,7 +90,7 @@ export function currentProcessingQueue(): ProcTaskDto[] {
   return current.items;
 }
 
-/** 非终态（排队/运行中）项数——用于顶栏角标与 spinner 判定。 */
+/** 非终态（排队/运行中）项数——用于状态栏角标与 spinner 判定。 */
 export function activeCount(items: ProcTaskDto[]): number {
   return items.filter(isTaskActive).length;
 }

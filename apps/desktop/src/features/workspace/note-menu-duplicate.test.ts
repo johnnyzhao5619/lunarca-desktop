@@ -17,7 +17,6 @@ function menu(overrides: Partial<NoteMenuOptions> = {}): ContextMenuItem[] {
     [],
     async () => false,
     async () => null,
-    "",
   );
 }
 

@@ -19,30 +19,37 @@
 
 import { useTranslation } from "react-i18next";
 import type { CloudVaultDto, VaultEntryDto } from "../../ipc/bindings";
-import { DownloadIcon, HardDriveIcon, SettingsIcon } from "@lunarca/editor-core/Icon";
+import { DownloadIcon, HardDriveIcon, PlusIcon, SettingsIcon } from "@lunarca/editor-core/Icon";
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu, heading, separator, type ContextMenuEntry } from "../../lib/context-menu";
+import { vaultErrorText } from "../../lib/vault-error";
 import { syncErrorText } from "../account/sync-error";
 import { pickParentTitle } from "../account/cloud-vault-download";
-import { downloadCloudVaultHere } from "./vault-actions";
+import { useSyncDriveCheck } from "../account/use-sync-drive-check";
+import { downloadCloudVaultHere, pickAndOpenVault } from "./vault-actions";
+import { useVaultPickPrompts } from "./use-vault-pick-prompts";
 import { refreshVaultList, useVaultList, vaultSections } from "./vault-list-store";
 
 interface VaultSwitcherProps {
   /** 打开管理库弹窗（宿主承载，切换器只派发）。 */
   onManage: () => void;
+  /** 新建好一个库、已经换过去（宿主以此重挂载工作区）。 */
+  onCreated: () => void;
   /** 请求切换到某个库（护栏与过渡态由宿主统一处理）。 */
   onSwitch: (path: string) => void;
   /** 正在切换到的库名；非空即整个切换器转为过渡态。 */
   switchingTo: string | null;
-  /** 下载云端库失败时的一句话（宿主放在状态栏）。 */
+  /** 新建库、下载云端库失败时的一句话（宿主放在状态栏）。 */
   onError?: (message: string) => void;
 }
 
-export function VaultSwitcher({ onManage, onSwitch, switchingTo, onError }: VaultSwitcherProps) {
+export function VaultSwitcher({ onManage, onCreated, onSwitch, switchingTo, onError }: VaultSwitcherProps) {
   const { t } = useTranslation("workspace");
   const { t: tCloud } = useTranslation("cloud");
   const snapshot = useVaultList((current) => current);
   const contextMenu = useContextMenu();
+  const checkDrive = useSyncDriveCheck();
+  const pickPrompts = useVaultPickPrompts();
 
   const { device, account } = vaultSections(snapshot.list);
   const cloud = snapshot.cloud;
@@ -74,7 +81,7 @@ export function VaultSwitcher({ onManage, onSwitch, switchingTo, onError }: Vaul
     title: t("vault.cloudDownloadHint"),
     icon: <DownloadIcon size={13} />,
     onSelect: () => {
-      void downloadCloudVaultHere(vault.id, pickParentTitle(vault.name, tCloud)).then((outcome) => {
+      void downloadCloudVaultHere(vault.id, pickParentTitle(vault.name, tCloud), checkDrive).then((outcome) => {
         if (outcome.kind === "done") {
           onSwitch(outcome.path);
         } else if (outcome.kind === "failed") {
@@ -83,6 +90,12 @@ export function VaultSwitcher({ onManage, onSwitch, switchingTo, onError }: Vaul
       });
     },
   });
+
+  const create = async () => {
+    const outcome = await pickAndOpenVault(true, pickPrompts);
+    if (outcome.kind === "done") onCreated();
+    else if (outcome.kind === "failed") onError?.(vaultErrorText(outcome.code));
+  };
 
   return (
     <div className="luna-vault-switcher">
@@ -109,6 +122,13 @@ export function VaultSwitcher({ onManage, onSwitch, switchingTo, onError }: Vaul
               heading("cloud-title", t("vault.sectionCloud")),
               ...cloud.map(cloudItem),
               separator("manage"),
+              {
+                kind: "action" as const,
+                id: "create",
+                label: t("vault.create"),
+                icon: <PlusIcon size={13} />,
+                onSelect: () => void create(),
+              },
               {
                 kind: "action" as const,
                 id: "manage",

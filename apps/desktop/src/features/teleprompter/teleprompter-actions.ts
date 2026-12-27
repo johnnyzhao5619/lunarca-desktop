@@ -4,7 +4,7 @@
  */
 
 import { commands, type TeleprompterDraftSourceDto } from "../../ipc/bindings";
-import { goTo } from "../../lib/navigate";
+import { openNewNote } from "../../lib/navigate";
 import { vaultErrorText } from "../../lib/vault-error";
 
 /** 用提词器打开一篇稿子；失败时给出可读原因。 */
@@ -20,7 +20,7 @@ export async function openInTeleprompter(path: string): Promise<string | null> {
 export async function createTeleprompterDraft(source: TeleprompterDraftSourceDto): Promise<string | null> {
   const created = await commands.teleprompterNewDraft(source);
   if (created.status !== "ok") return vaultErrorText(created.error);
-  if (source.kind === "empty") goTo(`notes://${created.data}`);
+  if (source.kind === "empty") openNewNote(created.data);
   return null;
 }
 

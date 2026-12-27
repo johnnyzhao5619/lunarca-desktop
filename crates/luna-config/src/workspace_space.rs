@@ -11,15 +11,13 @@ use crate::registry::{resolve_ordered_toggle_list, toggle_token, ToggleOption};
 
 /// 活动栏上可配置的内容空间——顺序即**默认顺序**（PRD-07-002）。
 ///
-/// 系统区（应用 / 回收站 / 设置）固定贴底、不参与配置，故不在此表。创作空间（ADR-162）排在
-/// 最后；它归一方应用「创作」，应用未启用时整格不出现（ADR-165 ③，判定在 [`crate::apps`]）。
+/// 系统区（应用 / 设置）固定贴底、不参与配置，故不在此表；速记、搜索与回收站住在「笔记」里，
+/// 不单占一格。后三个归各自的一方应用，应用未启用时整格不出现（ADR-165 ③，判定在
+/// [`crate::apps`]）。
 pub const RAIL_SPACE_IDS: &[&str] = &[
-    "search",
     "notes",
-    "knowledge",
-    "quick_notes",
     "recordings",
-    "transcripts",
+    "knowledge",
     "chat",
     "creator",
     "teleprompter",
@@ -29,17 +27,14 @@ pub const RAIL_SPACE_IDS: &[&str] = &[
 /// 隐藏项的值语法前缀：`hidden:<space id>`（TDD-05 §7.5a）。
 pub const RAIL_HIDDEN_PREFIX: &str = "hidden:";
 
-/// 默认布局：默认顺序；创作空间默认隐藏（ADR-162 ①），其余全部显示。
+/// 默认布局：默认顺序，全部显示。
 ///
 /// 与 [`RAIL_SPACE_OPTIONS`] 的 `default_visible` 是同一个事实的两种写法，由
 /// `the_default_layout_matches_each_options_default_visibility` 钉成一致。
 pub const RAIL_LAYOUT_DEFAULT: &[&str] = &[
-    "search",
     "notes",
-    "knowledge",
-    "quick_notes",
     "recordings",
-    "transcripts",
+    "knowledge",
     "chat",
     "creator",
     "teleprompter",
@@ -48,31 +43,13 @@ pub const RAIL_LAYOUT_DEFAULT: &[&str] = &[
 
 /// 设置控件的选项元数据：id、名字键、是否锁定（锚点，PRD-07-003）、默认是否显示。
 ///
-/// 名字键指向各空间**已有的**那一个名字（`workspace:nav.*` / `workspace:search.title` /
-/// `chat:title`），不为设置页另起一套 `option.*` 标签——每个目的地只有一个名字键。
+/// 名字键指向各空间**已有的**那一个名字（`workspace:nav.*` / `chat:title`），不为设置页另起
+/// 一套 `option.*` 标签——每个目的地只有一个名字键。
 pub const RAIL_SPACE_OPTIONS: &[ToggleOption] = &[
-    ToggleOption {
-        id: "search",
-        label_key: "workspace:search.title",
-        locked: false,
-        default_visible: true,
-    },
     ToggleOption {
         id: "notes",
         label_key: "workspace:nav.notes",
         locked: true,
-        default_visible: true,
-    },
-    ToggleOption {
-        id: "knowledge",
-        label_key: "workspace:nav.knowledge",
-        locked: true,
-        default_visible: true,
-    },
-    ToggleOption {
-        id: "quick_notes",
-        label_key: "workspace:nav.quickNotes",
-        locked: false,
         default_visible: true,
     },
     ToggleOption {
@@ -82,9 +59,9 @@ pub const RAIL_SPACE_OPTIONS: &[ToggleOption] = &[
         default_visible: true,
     },
     ToggleOption {
-        id: "transcripts",
-        label_key: "workspace:nav.transcripts",
-        locked: false,
+        id: "knowledge",
+        label_key: "workspace:nav.knowledge",
+        locked: true,
         default_visible: true,
     },
     ToggleOption {
@@ -243,50 +220,26 @@ mod tests {
     #[test]
     fn reorder_keeps_hidden_slots_in_place_and_is_a_compare_and_set() {
         let entries = resolve_rail_layout(&tokens(&[
-            "search",
             "notes",
+            "hidden:recordings",
             "knowledge",
-            "hidden:quick_notes",
-            "recordings",
-            "transcripts",
             "chat",
             "creator",
         ]));
         // 创作、提词器与语音克隆所属的应用未启用：它们不在可见顺序里，槽位原地冻结（ADR-165 ③）。
         let frozen = ["creator", "teleprompter", "voice_clone"];
-        let visible = [
-            "search",
-            "notes",
-            "knowledge",
-            "recordings",
-            "transcripts",
-            "chat",
-        ];
-        // 把「录音」拖到最前：收起的「速记」仍在第 4 槽。
-        let next = reorder_rail_visible(
-            &entries,
-            &frozen,
-            &visible,
-            &[
-                "recordings",
-                "search",
-                "notes",
-                "knowledge",
-                "transcripts",
-                "chat",
-            ],
-        )
-        .unwrap();
+        let visible = ["notes", "knowledge", "chat"];
+        // 把「对话」拖到最前：收起的「录音」仍在第 2 槽。
+        let next =
+            reorder_rail_visible(&entries, &frozen, &visible, &["chat", "notes", "knowledge"])
+                .unwrap();
         assert_eq!(
             rail_layout_tokens(&next),
             tokens(&[
-                "recordings",
-                "search",
-                "notes",
-                "hidden:quick_notes",
-                "knowledge",
-                "transcripts",
                 "chat",
+                "hidden:recordings",
+                "notes",
+                "knowledge",
                 "creator",
                 "teleprompter",
                 "voice_clone",
@@ -294,7 +247,7 @@ mod tests {
         );
         // 期望顺序过期 → 拒绝，让调用方重读。
         assert_eq!(
-            reorder_rail_visible(&entries, &frozen, &["notes", "search"], &visible),
+            reorder_rail_visible(&entries, &frozen, &["notes", "chat"], &visible),
             Err(RailReorderError::Stale)
         );
         // 不冻结时创作是可见项，同一个期望就过期了。
@@ -302,21 +255,9 @@ mod tests {
             reorder_rail_visible(&entries, &[], &visible, &visible),
             Err(RailReorderError::Stale)
         );
-        // 不是排列（少一项 / 重复）→ 拒绝。
+        // 不是排列（重复）→ 拒绝。
         assert_eq!(
-            reorder_rail_visible(
-                &entries,
-                &frozen,
-                &visible,
-                &[
-                    "search",
-                    "search",
-                    "notes",
-                    "knowledge",
-                    "recordings",
-                    "transcripts"
-                ]
-            ),
+            reorder_rail_visible(&entries, &frozen, &visible, &["chat", "chat", "notes"]),
             Err(RailReorderError::NotAPermutation)
         );
     }
@@ -357,7 +298,7 @@ mod tests {
             .collect();
         assert_eq!(locked, ["notes", "knowledge"]);
         assert!(is_rail_anchor("notes"));
-        assert!(!is_rail_anchor("search"));
+        assert!(!is_rail_anchor("chat"));
         assert!(!is_rail_anchor("nope"));
     }
 
@@ -373,40 +314,32 @@ mod tests {
     #[test]
     fn hidden_tokens_keep_their_position_and_anchors_cannot_hide() {
         let entries = resolve_rail_layout(&tokens(&[
-            "hidden:search",
             "notes",
+            "hidden:recordings",
             "hidden:knowledge",
-            "quick_notes",
-            "recordings",
-            "transcripts",
             "chat",
-            "creator",
         ]));
         assert_eq!(ids(&entries), RAIL_SPACE_IDS);
-        assert!(!entries[0].visible, "search 按 token 隐藏");
-        assert!(entries[7].visible, "用户显式显示过的创作空间照旧显示");
+        assert!(!entries[1].visible, "录音按 token 隐藏");
         assert!(entries[2].visible, "锚点 knowledge 强制显示");
     }
 
     #[test]
     fn unknown_and_duplicate_ids_are_dropped_and_missing_ones_return_to_their_default_slot() {
-        // 用户把 chat 拖到最前、search 第二，其余丢了（比如来自更早版本的文件）。
-        let entries = resolve_rail_layout(&tokens(&["chat", "search", "bogus", "chat"]));
+        // 用户把 chat 拖到最前；`search`、`transcripts` 是以前的格子，现在不认识了。
+        let entries =
+            resolve_rail_layout(&tokens(&["chat", "search", "notes", "transcripts", "chat"]));
         assert_eq!(
             ids(&entries),
             [
                 "chat",
-                // 创作缺失：补在它的默认前驱（chat）之后——chat 被拖到了最前，它就跟到第二格；
-                // 提词器与语音克隆依次跟在后面。
+                // 缺的各自补在默认前驱之后：chat 被拖到了最前，创作几格就跟着它。
                 "creator",
                 "teleprompter",
                 "voice_clone",
-                "search",
                 "notes",
-                "knowledge",
-                "quick_notes",
                 "recordings",
-                "transcripts"
+                "knowledge",
             ]
         );
         // 缺失的项按各自的默认可见性补回（现在全是显示）。
@@ -415,26 +348,9 @@ mod tests {
 
     #[test]
     fn a_frozen_space_keeps_its_slot_and_visibility_when_the_settings_page_writes_back() {
-        // 创作被用户放在第二格并收起；应用停用期间设置页里看不到它，用户把「对话」挪到最前。
-        let previous = tokens(&[
-            "search",
-            "hidden:creator",
-            "notes",
-            "knowledge",
-            "quick_notes",
-            "recordings",
-            "transcripts",
-            "chat",
-        ]);
-        let next = tokens(&[
-            "chat",
-            "search",
-            "notes",
-            "knowledge",
-            "quick_notes",
-            "recordings",
-            "transcripts",
-        ]);
+        // 创作被用户放在第二格并收起；应用停用期间看不到它，用户把「对话」挪到最前。
+        let previous = tokens(&["notes", "hidden:creator", "recordings", "knowledge", "chat"]);
+        let next = tokens(&["chat", "notes", "recordings", "knowledge"]);
         assert_eq!(
             keep_frozen_slots(
                 &previous,
@@ -446,12 +362,9 @@ mod tests {
                 "hidden:creator",
                 "teleprompter",
                 "voice_clone",
-                "search",
                 "notes",
-                "knowledge",
-                "quick_notes",
                 "recordings",
-                "transcripts",
+                "knowledge",
             ])
         );
         // 没有冻结项时就是普通的归一化。
@@ -463,9 +376,9 @@ mod tests {
 
     #[test]
     fn tokens_round_trip() {
-        let entries = resolve_rail_layout(&tokens(&["hidden:transcripts", "notes"]));
+        let entries = resolve_rail_layout(&tokens(&["hidden:recordings", "notes"]));
         let back = rail_layout_tokens(&entries);
-        assert!(back.contains(&"hidden:transcripts".to_owned()));
+        assert!(back.contains(&"hidden:recordings".to_owned()));
         assert_eq!(resolve_rail_layout(&back), entries);
     }
 }

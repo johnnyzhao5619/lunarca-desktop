@@ -24,7 +24,7 @@ import {
 } from "../../lib/app-events";
 import { cssVariables } from "../../lib/css-variables";
 import { formatClock } from "../../lib/format-duration";
-import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "../../lib/pointer-drag";
+import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "@lunarca/editor-core/pointer-drag";
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { vaultErrorText } from "../../lib/vault-error";
 
@@ -100,7 +100,7 @@ function ScriptSections({ path, outline }: { path: string; outline: ScriptOutlin
         <p className="luna-script__hint">{t("creator.script.noSections")}</p>
       ) : (
         <>
-          <ul className="luna-script__sections" data-dragging={dragging || undefined}>
+          <ul className="luna-script__sections" data-drop-scope data-dragging={dragging || undefined}>
             {sections.map((section) => {
               const isMovable = section.heading !== null;
               const label = section.heading ?? t("creator.script.opening");

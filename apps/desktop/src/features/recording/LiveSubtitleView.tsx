@@ -18,8 +18,8 @@ interface LiveSubtitleViewProps {
   translationFirst?: boolean;
   /** 字号密度：hud = 紧凑（面板内）；caption = 大字（独立字幕窗）。 */
   variant: "hud" | "caption";
-  /** 无内容时的占位提示。 */
-  emptyLabel: string;
+  /** 无内容时的占位提示；`null` = 不占位（出错时原因另有一行）。 */
+  emptyLabel: string | null;
   /**
    * 是否进入读屏 live 区（默认是）。录音 HUD 传 `false`：那扇窗的状态一句另有 live 区，
    * 字幕每来一段都播报会持续打断朗读；独立字幕窗字幕就是主体，保持播报。
@@ -99,7 +99,7 @@ export function LiveSubtitleView({
               </p>
             ))}
         </>
-      ) : (
+      ) : emptyLabel === null ? null : (
         <p className="luna-subtitle__empty">{emptyLabel}</p>
       )}
     </div>

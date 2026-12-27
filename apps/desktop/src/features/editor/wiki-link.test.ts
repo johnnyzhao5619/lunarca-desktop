@@ -8,7 +8,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 
@@ -17,6 +16,7 @@ vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { consumePendingEditorReveal } from "../../lib/app-events";
 import { resetWikiResolutions, wikiLinkClickHandler, wikiLinkExtension } from "@lunarca/editor-core/wiki-link";
+import { fullyParsed, starvedState } from "@lunarca/editor-core/syntax-tree-test-fixture";
 import { openWikiLink } from "./wiki-link-open";
 import { desktopEditorHost } from "./editor-host";
 
@@ -39,11 +39,11 @@ function mount(doc: string, resolve: (path: string, targets: string[]) => Promis
   document.body.appendChild(parent);
   const view = new EditorView({
     parent,
-    state: EditorState.create({ doc, extensions: [
+    state: fullyParsed(starvedState({ doc, extensions: [
       markdown({ base: markdownLanguage, addKeymap: false }),
       wikiLinkExtension(host, ctx),
       wikiLinkClickHandler(ctx),
-    ] }),
+    ] })),
   });
   return { view, onActivate };
 }

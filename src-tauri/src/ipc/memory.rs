@@ -37,8 +37,9 @@ impl MemoryPurpose {
         match self {
             Self::Chat | Self::NotePanel => true,
             Self::TemporaryChat => false,
-            Self::Translate => settings.get_bool("memory.translate").unwrap_or(false),
-            Self::VoiceInput => settings.get_bool("memory.voice_input").unwrap_or(false),
+            Self::Translate | Self::VoiceInput => {
+                settings.get_bool("memory.word_list").unwrap_or(false)
+            }
             #[cfg(feature = "voice-clone")]
             Self::SpokenAnswer => false,
         }
@@ -329,11 +330,18 @@ impl MemoryContext {
 /// 本用途、本输入上限下要带的记忆。`None` = 不适用（用途不带 / 总开关关 / 没开库 / 页里没有常驻条目）。
 /// 翻译与 HUD 语音输入带的记忆词表（ADR-185 ⑭）：生效页「人与项目」节的条目原文，最近确认的
 /// 在前；偏好与自述一律不带。开关关着（或总开关关）时连记忆页都不读。出处只在本机处理的条目
-/// 只在严格本地下带（ADR-042 ①）。
+/// 只在严格本地下带（ADR-042 ①）；出处在别的空间的不带（ADR-195 ⑧）。
 pub(crate) fn memory_vocabulary_for(state: &AppState, purpose: MemoryPurpose) -> Vec<String> {
     vocabulary_when_enabled(&state.settings_snapshot(), purpose, || {
+        let (spaces, current) = state.spaces_now();
         let guard = state.vault.lock().ok()?;
-        memory_rows(guard.as_ref()?, state.strict_local())
+        let mut rows = memory_rows(guard.as_ref()?, state.strict_local())?;
+        if let Some(here) = &current {
+            rows.retain(|row| {
+                !luna_vault::is_from_elsewhere(&spaces, row.source_path.as_deref(), here)
+            });
+        }
+        Some(rows)
     })
 }
 
@@ -500,7 +508,7 @@ fn compose_memory_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luna_vault::memory::{MemoryRow, MemorySection};
+    use luna_vault::memory::{self, MemoryRow, MemorySection, MemorySource};
 
     fn row(id: &str, section: MemorySection, text: &str, confirmed_ms: i64) -> MemoryRow {
         MemoryRow {
@@ -546,8 +554,7 @@ mod tests {
             );
         }
         let mut on = luna_config::Settings::default();
-        on.set("memory.translate", true);
-        on.set("memory.voice_input", true);
+        on.set("memory.word_list", true);
         for purpose in [MemoryPurpose::Translate, MemoryPurpose::VoiceInput] {
             assert_eq!(
                 vocabulary_when_enabled(&on, purpose, rows),
@@ -561,6 +568,49 @@ mod tests {
             rows()
         });
         assert!(none.is_empty() && !read.get(), "总开关关掉时同样不读");
+    }
+
+    /// 选了一个空间，词表里就没有别的空间的人与项目；没选时全带（ADR-195 ⑧）。
+    #[tokio::test]
+    async fn vocabulary_leaves_out_the_people_of_other_spaces() {
+        let (_dir, state) = crate::ipc::spaces::tests::state_with_spaces();
+        let rel = "Knowledge/关于我.md";
+        let mut page = memory::new_memory_page(true);
+        for (i, (text, path)) in [
+            ("林岚", Some("工作/甲.md")),
+            ("外婆", Some("个人/乙.md")),
+            ("北极星", Some("其他/丁.md")),
+            ("手记", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let source = path.map(|path| MemorySource {
+                path,
+                title: "c",
+                quote: None,
+            });
+            let id = format!("019d1a08-7cf3-72d7-90fa-382ef03524c{i}");
+            page = memory::remember(rel, &page, MemorySection::People, text, source, &id, true);
+        }
+        let guard = state.vault.lock().unwrap();
+        guard.as_ref().unwrap().write(rel, &page).unwrap();
+        drop(guard);
+        let mut settings = state.settings.lock().unwrap();
+        settings.set("memory.word_list", true);
+        drop(settings);
+        for (current, expected) in [
+            (None, vec!["北极星", "外婆", "手记", "林岚"]),
+            (Some("工作"), vec!["北极星", "手记", "林岚"]),
+            (Some("个人"), vec!["北极星", "外婆", "手记"]),
+        ] {
+            state.switch_space(current.map(str::to_owned)).unwrap();
+            for purpose in [MemoryPurpose::Translate, MemoryPurpose::VoiceInput] {
+                let mut words = memory_vocabulary_for(&state, purpose);
+                words.sort();
+                assert_eq!(words, expected, "{current:?}");
+            }
+        }
     }
 
     /// 出处失效的条目照带，发给模型的那一行加注；透明行正文不带说明，状态随条目下发。
@@ -722,7 +772,7 @@ mod tests {
             let source = MemorySource {
                 path,
                 title: "c",
-                quote,
+                quote: Some(quote),
             };
             let id = format!("019d1a08-7cf3-72d7-90fa-382ef03524b{i}");
             page = memory::remember(
@@ -826,8 +876,7 @@ mod tests {
         assert!(!MemoryPurpose::VoiceInput.injects(&settings));
 
         let mut opted_in = luna_config::Settings::default();
-        opted_in.set("memory.translate", true);
-        opted_in.set("memory.voice_input", true);
+        opted_in.set("memory.word_list", true);
         #[cfg(feature = "voice-clone")]
         assert!(
             !MemoryPurpose::SpokenAnswer.injects(&opted_in),

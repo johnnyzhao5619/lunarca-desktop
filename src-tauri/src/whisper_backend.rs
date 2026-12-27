@@ -12,7 +12,9 @@
 //! 结论按「模型文件指纹 + 探针版本」缓存于模型同目录 `metal_probe.txt`；模型或探针逻辑变更即失效。
 //! 环境变量 `LUNA_WHISPER_BACKEND=cpu|metal|auto` 可强制覆盖（CI 确定性 / 安全逃生阀）。
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use luna_engine::{WhisperBackend, WhisperConfig, WhisperProvider};
@@ -170,45 +172,38 @@ fn write_cache(model_path: &Path, key: &str, backend: WhisperBackend) {
 
 /// spawn 自身探针子进程并按退出码判定后端；超时/错误一律 CPU。
 fn probe_via_subprocess(model_path: &Path) -> WhisperBackend {
-    let Ok(exe) = std::env::current_exe() else {
-        return WhisperBackend::Cpu;
-    };
-    let child = std::process::Command::new(exe)
-        .arg(PROBE_ARG)
-        .arg(model_path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(_) => return WhisperBackend::Cpu,
-    };
-
     let timeout = if coreml_encoder_beside(model_path).is_some() {
         COREML_PROBE_TIMEOUT
     } else {
         PROBE_TIMEOUT
     };
+    match run_self(&[PROBE_ARG.as_ref(), model_path.as_os_str()], timeout) {
+        Some(status) if status.success() => WhisperBackend::Metal,
+        _ => WhisperBackend::Cpu,
+    }
+}
+
+/// 另起一个自己、带上探针参数，等它退出；起不来或超时为 `None`。
+///
+/// 参数必须在 `run_with` 最开头就有人认领并退出，否则会多开一个应用。
+pub(crate) fn run_self(args: &[&OsStr], timeout: Duration) -> Option<ExitStatus> {
+    let mut child = Command::new(std::env::current_exe().ok()?)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() {
-                    WhisperBackend::Metal
-                } else {
-                    WhisperBackend::Cpu
-                };
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return WhisperBackend::Cpu;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(_) => return WhisperBackend::Cpu,
         }
     }
 }

@@ -1,5 +1,9 @@
+// @vitest-environment happy-dom
+import { fireEvent, render as mount, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { isValidElement } from "react";
+import { withI18n } from "../../i18n/i18n-test-fixture";
+import { AnswerSegments, ChatMarkdown } from "./ChatMarkdown";
 import {
   chatSourcesLayout,
   citationTextRenderer,
@@ -7,6 +11,7 @@ import {
   sourceHoverTitle,
 } from "./ChatSources";
 import type { RetrievalSourceDto } from "../../ipc/bindings";
+import { onePerNote } from "../../lib/one-per-note";
 
 /** 取词桩：只回声 key 与参数，断言看的是「取了哪一句」而不是具体译文。 */
 const t = (key: string, params?: Record<string, unknown>) =>
@@ -21,6 +26,7 @@ function source(index: number, title: string, draft = false): RetrievalSourceDto
     source_material: false,
     draft,
     snippet: `${title} 的摘录`,
+    page: null,
     anchor: { heading_path: [], quote: "", prefix: "", suffix: "", line_hint: 1, source_hash: "" },
   };
 }
@@ -54,9 +60,53 @@ describe("citationTextRenderer", () => {
     expect(children.some((c) => isValidElement(c))).toBe(true);
   });
 
+  it("经过真正的 Markdown 渲染仍是可点角标（`[1]` 不能被当成没有目标的链接吃掉方括号）", () => {
+    const onOpen = vi.fn();
+    const sources = [source(1, "甲"), source(2, "乙")];
+    mount(
+      <ChatMarkdown
+        content={"押金两个月（[1]）。\n\n- **免租期** 二十天 [1][2]"}
+        renderText={citationTextRenderer(sources, onOpen, t)}
+      />,
+    );
+    const markers = screen.getAllByRole("button", { name: /^sources\.marker:/u });
+    expect(markers.map((marker) => marker.textContent)).toEqual(["1", "1", "2"]);
+    fireEvent.click(markers[2]);
+    expect(onOpen).toHaveBeenCalledWith(sources[1]);
+  });
+
   it("不含方括号的文本走快速路径", () => {
     const render = citationTextRenderer([source(1, "甲")], vi.fn(), t);
     expect(render("普通文本", 0)).toBeNull();
+  });
+});
+
+describe("有依据与模型补充交错的回答", () => {
+  it("补充各自成块、标明身份且不出角标，后面的有依据段不在块里，列表接着原来的号数", async () => {
+    const { container } = mount(
+      await withI18n(
+        <AnswerSegments
+          segments={[
+            { kind: "model_supplement", markdown: "先说结论。" },
+            { kind: "knowledge_evidence", markdown: "1. 依据一 [1]" },
+            { kind: "model_supplement", markdown: "2. 插一句 [1]" },
+            { kind: "knowledge_evidence", markdown: "3. 依据二 [1]" },
+          ]}
+          renderText={citationTextRenderer([source(1, "甲")], vi.fn(), t)}
+        />,
+      ),
+    );
+    const answer = within(container);
+    const blocks = answer.getAllByRole("group", { name: "模型补充 · 未由知识库支持" });
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].textContent).toContain("先说结论。");
+    expect(blocks[1].textContent).toContain("插一句 [1]");
+    expect(blocks.some((block) => block.textContent?.includes("依据"))).toBe(false);
+    expect(answer.getAllByRole("button", { name: /^sources\.marker:/u })).toHaveLength(2);
+    // 号数由样式照 `value` 显示（`.luna-markdown ol > li::before`），所以断言落在每一项上。
+    expect(answer.getAllByRole("listitem").map((item) => (item as HTMLLIElement).value)).toEqual([
+      1, 2, 3,
+    ]);
   });
 });
 
@@ -74,6 +124,13 @@ describe("角标与芯片的编号空间分工", () => {
   });
 });
 
+describe("onePerNote", () => {
+  it("一篇给出几段依据时，候选清单只列一次、篇数按篇算", () => {
+    const sources = [source(1, "甲"), source(2, "甲"), source(3, "乙")];
+    expect(onePerNote(sources).map((item) => item.index)).toEqual([1, 3]);
+  });
+});
+
 describe("chatSourcesLayout（PRD-16-011：归档重载必须恢复出处芯片）", () => {
   it("会话运行期：透明行与芯片都在", () => {
     const retrieval = {
@@ -86,6 +143,8 @@ describe("chatSourcesLayout（PRD-16-011：归档重载必须恢复出处芯片�
       semantic: "ready" as const,
       failed: false,
       withheld_local_only: false,
+      space: null,
+      entire_library: false,
     };
     expect(chatSourcesLayout(retrieval, [source(1, "甲")])).toEqual({
       transparency: true,
@@ -121,7 +180,6 @@ describe("「来自记录」标注（PRD-16-041 / ADR-086）", () => {
 describe("语义状态提示（PRD-16-029：降级要看得见）", () => {
   it("正常与用户自己关掉时不提示", () => {
     expect(semanticNoticeKey("ready")).toBeNull();
-    expect(semanticNoticeKey("disabled")).toBeNull();
   });
 
   it("没向量 / 没装模型 / 本次失败各给一句，不并成一个「不可用」", () => {

@@ -8,11 +8,11 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { afterEditorsSaved, withEditorSaveGuard } from "../features/editor/editor-save-guard";
+import { afterEditorsSaved, withEditorSaveGuard } from "../lib/editor-save-guard";
 import { cssVariables } from "../lib/css-variables";
 import { IconButton } from "../components/ui/IconButton";
 import { LunaLogo } from "../components/ui/LunaLogo";
-import { requestEditorReveal, requestKnowledgeCheckup } from "../lib/app-events";
+import { RELOCATED_EVENT, requestEditorCommand, requestEditorReveal, requestKnowledgeCheckup } from "../lib/app-events";
 import {
   commands,
   events,
@@ -26,6 +26,7 @@ import {
   type TopicDirectoryRowDto,
   type TrashEntryDto,
   type VaultStatusDto,
+  type YouTubeChannelRef,
 } from "../ipc/bindings";
 import { ChatView } from "../features/chat/ChatView";
 import { AppsView } from "../features/apps/AppsView";
@@ -38,7 +39,6 @@ import { NewProjectDialog } from "../features/creator/NewProjectDialog";
 import { ScriptProjectBanner } from "../features/creator/ScriptProjectBanner";
 import { ProjectWorkspace } from "../features/creator/ProjectWorkspace";
 import {
-  creatorActivePath,
   creatorViewOf,
   remapCreatorView,
   type CreatorView,
@@ -46,6 +46,8 @@ import {
 import { PublishView } from "../features/creator/PublishView";
 import { SwipeLibrary } from "../features/creator/SwipeLibrary";
 import { CreatorSidebar } from "../features/creator/CreatorSidebar";
+import { YouTubeChannelPage } from "../features/creator/YouTubeChannelPage";
+import { YouTubeConnectDialog } from "../features/creator/YouTubeConnectDialog";
 import { useCreatorBoard } from "../features/creator/use-creator-board";
 import type { ProjectMenuNav } from "../features/creator/project-menu";
 import type { ContextMenuEntry } from "../lib/context-menu";
@@ -66,20 +68,11 @@ import { EMPTY_EDITOR_METRICS, VaultEditor, type EditorMetrics } from "../featur
 import { setTabFocusMode, useTabFocusMode } from "@lunarca/editor-core/tab-focus-mode";
 import { AssetView } from "../features/media/AssetView";
 import { classifyAssetTarget } from "@lunarca/editor-core/asset-kind";
-import { DashboardView } from "../features/dashboard/DashboardView";
-import { LAUNCH_OVERVIEW_KEY } from "../features/dashboard/launch-overview";
 import { PermissionResumeBanner } from "../features/onboarding/PermissionResumeBanner";
-import { SetupBanner } from "../features/onboarding/SetupBanner";
-import { projectSetupBanner, useSetupStatusContext } from "../features/onboarding/use-setup-status";
 import { TrashView } from "../features/workspace/TrashView";
-import {
-  useDeleteConsequence,
-  useDeleteMode,
-} from "../hooks/use-delete-mode";
 import { useDesktopLens } from "../features/popup-translate/use-desktop-lens";
 import { useTranslation } from "react-i18next";
 import { SettingsView, type SettingsPagePanels } from "../features/settings/SettingsView";
-import { CaptionSettingsPreview } from "../features/caption/CaptionSettingsPreview";
 import { AccountPanel } from "../features/account/AccountPanel";
 import { SettingsNav } from "../features/settings/SettingsNav";
 import { useSettingsController } from "../features/settings/use-settings-controller";
@@ -89,20 +82,21 @@ import {
   type RecordingIndicator,
 } from "../features/workspace/recording-indicator";
 import { requestDistillNotes } from "../features/distill/distill-actions";
-import { FilteredNoteList } from "../features/workspace/FilteredNoteList";
 import { useNoteSelection } from "../features/workspace/use-note-selection";
 import { useVaultReload } from "../hooks/use-vault-reload";
-import { useBoolSetting } from "../hooks/use-bool-setting";
 import { useApps } from "../hooks/use-apps";
 import { DraftInbox } from "../features/capture/DraftInbox";
 import { QuickNoteActions } from "../features/capture/QuickNoteActions";
+import { useDroppedDocuments } from "../features/workspace/dropped-documents";
+import { useFileImport } from "../features/workspace/file-import";
+import { useFolderImport } from "../features/workspace/folder-import";
+import { WebImportDialog } from "../features/workspace/WebImportDialog";
 import { useNoteFolders, type NoteFolders } from "../features/workspace/use-note-folders";
 import { SyncPlaybackView } from "../features/playback/SyncPlaybackView";
 import { PlaybackProvider } from "../features/playback/playback-host";
-import { TranscribeNoteList } from "./TranscribeNoteList";
-import { TranscribeView } from "../features/transcribe/TranscribeView";
+import { RecordingStart } from "../features/recording/RecordingStart";
+import { RecordingsList, recordingNoteTypes, type RecordingFilter } from "./RecordingsSpace";
 import { UrlImportDialog } from "../features/transcribe/UrlImportDialog";
-import { useTranscribeImport } from "../features/transcribe/use-transcribe-import";
 import { useMediaDrop } from "../features/transcribe/use-media-drop";
 import { TemplatePicker } from "../features/workspace/TemplatePicker";
 import { ContextPanel } from "../features/workspace/ContextPanel";
@@ -120,7 +114,6 @@ import {
   spaceLabelKey,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
-  type NavBadge,
   type SidebarKey,
   type WorkspaceLocation,
   type WorkspaceSection,
@@ -131,52 +124,48 @@ import { parseWorkspaceRoute } from "../features/workspace/workspace-routes";
 import { pageOf, usePagedList } from "../features/workspace/paged-list";
 import { useDebouncedValue } from "../hooks/use-debounced-value";
 import { ListLoadMore } from "../features/workspace/ListLoadMore";
-import { CaptureStartButton } from "../components/ui/CaptureStartButton";
-import {
-  DEFAULT_RECORDING_SORT,
-  DEFAULT_TRANSCRIBE_SORT,
-  timeGroupingFor,
-  rowTimeFor,
-  formatListDuration,
-} from "../features/transcribe/transcribe-list";
+import { ShowWholeLibrary, useListScope } from "../components/ListScope";
+import { useVaultSpaces } from "../hooks/use-vault-spaces";
+import { DEFAULT_RECORDING_SORT } from "../features/transcribe/transcribe-list";
 import { WorkspacePrimaryRail } from "../features/workspace/WorkspacePrimaryRail";
-import { WorkspaceSectionNav } from "../features/workspace/WorkspaceSectionNav";
+import { QuickNotesLink, SidebarBottom, SidebarTop } from "../features/workspace/SidebarLinks";
+import { ContinueRecent } from "../features/workspace/ContinueRecent";
+import { PurposeCard } from "../features/workspace/PurposeCard";
+import { VideoStarter } from "../features/apps/VideoStarter";
 import { useRailLayout } from "../features/workspace/use-rail-layout";
 import { KnowledgeWorkbench } from "../features/knowledge/KnowledgeWorkbench";
 import { KnowledgeReadingView } from "../features/workspace/KnowledgeReadingView";
 import { TopicsView } from "../features/knowledge/TopicsView";
-import { AddContentPopover } from "../features/capture/AddContentPopover";
-import { CalendarEntry } from "../features/calendar/CalendarSurface";
+import { useTopicDirectory } from "../features/knowledge/use-topic-directory";
+import { AddContentPopover, type AddContentTool } from "../features/capture/AddContentPopover";
 import type { CreateActionContext } from "../features/capture/create-actions";
-import { useSurfaceMetrics } from "../features/workspace/use-workspace-metrics";
 import {
   ArrowClockwiseIcon,
   CameraIcon,
   CaptionsIcon,
   ChevronRightIcon,
   CloseIcon,
-  DiscIcon,
   FolderIcon,
   HardDriveIcon,
   InfoIcon,
   LanguagesIcon,
-  MicIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
   SidebarCloseIcon,
   SidebarOpenIcon,
-  StickyNoteIcon,
 } from "@lunarca/editor-core/Icon";
 import { EmptyState } from "../components/ui/EmptyState";
-import { useDialogBehavior } from "../hooks/use-dialog-behavior";
 import { GraphView } from "../features/graph/GraphView";
+import { GraphRescanProgress } from "../features/graph/GraphRescanProgress";
 import { GraphSidebar } from "../features/graph/GraphSidebar";
 import { GraphRescanDialog } from "../features/graph/GraphRescanDialog";
 import { DistillBatchDialog } from "../features/distill/DistillBatchDialog";
 import { CheckupDialog } from "../features/knowledge/CheckupDialog";
+import { ToolDialog } from "../features/settings/ToolDialog";
 import { OAuthApprovalDialog } from "../features/account/OAuthApprovalDialog";
 import { TopicDraftHost } from "../features/knowledge/TopicDraftHost";
+import { SpaceSwitcher } from "../features/vault/SpaceSwitcher";
 import { VaultSwitcher } from "../features/vault/VaultSwitcher";
 import { VaultManagerDialog } from "../features/vault/VaultManagerDialog";
 import { VaultEmptyActions } from "../features/vault/VaultEmptyActions";
@@ -189,31 +178,24 @@ import { useDistillPreview } from "../features/distill/use-distill-preview";
 import { useDistillBatch } from "../features/distill/use-distill-batch";
 import { useGraphController } from "../features/graph/use-graph-controller";
 import { ProcessingQueueEntry } from "../features/processing/ProcessingQueueEntry";
-import { useStatusVisitMetrics } from "../hooks/use-status-visit-metrics";
-import {
-  activeCount,
-  currentProcessingQueue,
-  useProcessingQueueSelector,
-} from "../features/processing/use-processing-queue";
+import type { QueueView } from "../features/processing/ProcessingQueuePanel";
+import { currentProcessingQueue } from "../features/processing/use-processing-queue";
 import { NoteTree } from "../features/workspace/NoteTree";
 import { useContextMenu } from "../components/ContextMenuHost";
 import {
-  StatusBarCompute,
   StatusBarMessage,
   StatusBarNotifications,
   StatusBarRecording,
-  StatusBarResource,
   StatusBarSync,
 } from "./StatusBarIndicators";
-import { ArchiveRowMeta } from "./ArchiveRowMeta";
-import { deleteNotesWithConfirm, useNoteMenu } from "../features/workspace/note-menu";
-import { useConfirm, type ConfirmOptions } from "../components/ConfirmHost";
+import { useNoteMenu } from "../features/workspace/note-menu";
+import { deleteNotes } from "../features/undo/undo-receipt";
+import { useConfirm } from "../components/ConfirmHost";
 import { isTaskActive } from "../features/processing/processing-labels";
-import { ArchiveListFilters } from "../features/transcribe/ArchiveListFilters";
 import { withoutErrorCode } from "../lib/task-failure";
 import { noteStem } from "../lib/note-path";
 import { NoteTabsBar } from "../features/workspace/NoteTabsBar";
-import { RelocationReceiptBar, useRelocationReceipt } from "../features/workspace/RelocationReceiptBar";
+import { EditorTabSlotProvider } from "../features/editor/editor-tab-slot";
 import { ExternalRenameBar, useExternalRenamePrompt } from "../features/workspace/ExternalRenameBar";
 import { ObsidianSuggestionBar, useObsidianSuggestion } from "../features/workspace/ObsidianSuggestionBar";
 import {
@@ -247,12 +229,13 @@ import {
   type OpenNoteOptions,
 } from "../features/workspace/note-panes";
 import type {
+  MovedPathDto,
   AppId,
   VoiceInputHudPresetDto,
-  WorkspaceMetricEntryResultDto,
 } from "../ipc/bindings";
 import { vaultErrorText } from "../lib/vault-error";
-import { navigationHandled, NAVIGATE_EVENT } from "../lib/navigate";
+import { toolRoute, type ToolId } from "../lib/tool-routes";
+import { goTo, navigationHandled, NAVIGATE_EVENT } from "../lib/navigate";
 
 function countFolderChildren(node: NoteTreeDto): { files: number; folders: number } {
   let files = 0;
@@ -263,7 +246,7 @@ function countFolderChildren(node: NoteTreeDto): { files: number; folders: numbe
       const sub = countFolderChildren(child);
       files += sub.files;
       folders += sub.folders;
-    } else {
+    } else if (child.path.toLowerCase().endsWith(".md")) {
       files += 1;
     }
   }
@@ -278,14 +261,6 @@ function findNode(node: NoteTreeDto, path: string): NoteTreeDto | null {
   }
   return null;
 }
-
-/**
- * 启动概览弹窗的进程内一次性标志（PRD-07-057 二次修订：仪表盘弹窗化）。
- *
- * module 级而非组件 state：切库会以 key 整体重挂载 WorkspaceShell（换库 = 换内容源），
- * 但"本次运行已看过概览"不该随之重置——重启应用才重置。
- */
-let dashboardShownThisRun = false;
 
 /** 转正撤销条挂多久（毫秒）。可逆动作值这几秒的安全感，但它不该赖着不走。 */
 const UNDO_SETTLE_WINDOW_MS = 8_000;
@@ -325,18 +300,13 @@ const SHORTCUT_HINT_KEYS: readonly string[] = [
 export function WorkspaceApp({
   onVaultSwitched,
   initialVault,
-  launchOverview,
 }: {
   onVaultSwitched?: () => void;
   /** 启动快照里的库状态（首次挂载）；`null` = 自己读（切库重挂载）。 */
   initialVault: VaultStatusDto | null;
-  /** `appearance.launch_overview`（启动快照里读好的）。 */
-  launchOverview: boolean;
 }) {
   const { t } = useTranslation("workspace");
-  const { t: tTranscribe } = useTranslation("transcribe");
   const { t: tCommon } = useTranslation("common");
-  const { t: tChat } = useTranslation("chat");
   // 启动落点 = 笔记（PRD-07-057 修订 / 2026-07-28 用户定位裁决）：知识库是核心，
   /**
    * 用户此刻站在哪儿（ADR-087 ①）。**一级空间 + 二级分区**，不再是扁平目的地。
@@ -364,7 +334,6 @@ export function WorkspaceApp({
       });
   }, []);
   const space = location.space;
-  const section = location.section;
   /** 去某个位置（不传分区 = 该空间的默认分区）。 */
   const go = useCallback((target: WorkspaceSpace, to?: WorkspaceSection) => {
     setLocation(locationFor(target, to));
@@ -372,7 +341,7 @@ export function WorkspaceApp({
   /** 此刻是不是正站在这个位置。 */
   const isAt = (target: WorkspaceSpace, to?: WorkspaceSection) =>
     sameLocation(location, locationFor(target, to));
-  // 设置深链（`settings://<大类|分组>[/<key>]` 原样交给 SettingsView 解析；nonce 支持同目标重复导航）。
+  // 设置深链（`settings://<页>[/<key>]` 原样交给 SettingsView 解析；nonce 支持同目标重复导航）。
   const [settingsFocus, setSettingsFocus] = useState<{
     route: string;
     nonce: number;
@@ -382,6 +351,8 @@ export function WorkspaceApp({
   const settingsController = useSettingsController(space === "settings");
   // 标签树与主区清单共享唯一控制器：选择、摘要、笔记结果和 vault 刷新保持同一拍。
   const tagController = useTagBrowser(isAt("knowledge", "tags"));
+  // 主题页目录：侧栏与首页卡片共用同一份。
+  const topicDirectory = useTopicDirectory(isAt("knowledge", "topics"));
   const [tree, setTree] = useState<NoteTreeDto | null>(null);
   /** 知识产物路径集（主题页 + 知识地图，ADR-096 ③）：Rust 已判定事实的缓存（与树同批
       随 `refreshVault` 重取），编辑桌与「笔记」投影据此把产物让路到知识库——前端不判定
@@ -403,7 +374,7 @@ export function WorkspaceApp({
   // （`can_merge` / `merge_min` / `merge_max` 就是这么来的），中间形状漏抄一次不会有任何
   // 东西变红——界面只是悄悄少了一条规则（ADR-003）。条目本身由分页控制器持有，故这里
   // 只留信封上的那几位（两个计数与合并限额，它们不随页变）。
-  /** 「速记」侧栏快速捕获的展开请求序号（见 `captureTextQuickNote`）。 */
+  /** 「速记」侧栏文字速记的展开请求序号（见 `captureTextQuickNote`）。 */
   const [captureOpenRequest, setCaptureOpenRequest] = useState(0);
   const [draftMeta, setDraftMeta] = useState<Omit<DraftInboxDto, "notes" | "next_cursor">>({
     total: 0,
@@ -411,41 +382,9 @@ export function WorkspaceApp({
     merge_min: 0,
     merge_max: 0,
   });
-  const [selectedTranscribePath, setSelectedTranscribePath] = useState<string | null>(null);
-  /** 「转写」清单的多选与可见行（口径同录音清单）。 */
-  const [transcribeRows, setTranscribeRows] = useState<readonly string[]>([]);
-  const transcribeSelection = useNoteSelection({
-    current: selectedTranscribePath,
-    visible: transcribeRows,
-    onDelete: () => deleteTranscribeSelection(),
-  });
-  /**
-   * 「转写」列表的筛选词与排序键。
-   *
-   * **它们归这里而不是那个列表组件**：排序与筛选已经整体下沉给 Rust（TDD-07 §4.1a），
-   * 于是它们是**取数口径**的一部分——留在组件内部就只能作用于已加载的那几页。
-   */
-  const [transcribeQuery, setTranscribeQuery] = useState("");
-  const [transcribeSort, setTranscribeSort] = useState<ListSortDto>(DEFAULT_TRANSCRIBE_SORT);
-  /**
-   * 真正送去取数的那个筛选词，比输入框慢一拍。
-   *
-   * 筛选下沉之后每敲一个字都是一次跨进程查询；不缓一下，打「周会」两个字就发三次，
-   * 而只有最后那次的结果有意义。缓的是**取数**，不是输入框——输入框仍然逐字即时回显。
-   */
-  const [transcribeNeedle, setTranscribeNeedle] = useState("");
-  useEffect(() => {
-    const timer = window.setTimeout(() => setTranscribeNeedle(transcribeQuery.trim()), 200);
-    return () => window.clearTimeout(timer);
-  }, [transcribeQuery]);
-  /** 「录音」列表的筛选词与排序键——与转写同一套口径、同一份控件（PRD-07-007）。 */
-  const [recordingQuery, setRecordingQuery] = useState("");
+  /** 「录音」清单的来源筛选与排序键（PRD-07-012）：都由 Rust 施加，是取数口径的一部分。 */
+  const [recordingFilter, setRecordingFilter] = useState<RecordingFilter>("all");
   const [recordingSort, setRecordingSort] = useState<ListSortDto>(DEFAULT_RECORDING_SORT);
-  const [recordingNeedle, setRecordingNeedle] = useState("");
-  useEffect(() => {
-    const timer = window.setTimeout(() => setRecordingNeedle(recordingQuery.trim()), 200);
-    return () => window.clearTimeout(timer);
-  }, [recordingQuery]);
   const [trashEntries, setTrashEntries] = useState<TrashEntryDto[]>([]);
   const [selectedPath, setSelectedPathRaw] = useState<string | null>(null);
   const setSelectedPath = useCallback((update: SetStateAction<string | null>) => {
@@ -468,7 +407,7 @@ export function WorkspaceApp({
   /**
    * 库快照的版本号：任何"库变了"的信号都把它 +1。
    *
-   * 三份分页列表把它编进各自的取数身份（`key`），故一次 `vault://changed` 就让它们各自
+   * 两份分页列表把它编进各自的取数身份（`key`），故一次 `vault://changed` 就让它们各自
    * 从第一页重来——**重来是刻意的**：写盘之后已加载的那几页是不是还成立，前端答不了
    * （那条笔记可能改了名、换了类型、被删了），而拿旧游标去续一个已经变过的列表，正是
    * 键集游标要防的那种"看起来没错"的错。
@@ -476,7 +415,7 @@ export function WorkspaceApp({
   const [vaultRevision, setVaultRevision] = useState(0);
 
   /**
-   * 三份内容列表的分页取数（TDD-07 §4.1a）。
+   * 两份内容列表的分页取数（TDD-07 §4.1a）。
    *
    * **取数口径全在 `key` 里**：库版本 / 排序键 / 筛选词。它一变就丢掉游标从第一页重来
    * ——拿旧口径的游标去续新口径的列表，Rust 会当场判 `LIST_CURSOR_INVALID`。
@@ -523,66 +462,39 @@ export function WorkspaceApp({
     },
   });
 
+  // 录音清单与主题页目录默认只列当前空间，各自可换成整个库（PRD-06-066）。
+  const currentSpace = useVaultSpaces().state.current;
+  const recordingScope = useListScope(currentSpace);
+  const topicScope = useListScope(currentSpace);
+  const [recordingsElsewhere, setRecordingsElsewhere] = useState(0);
   const recordingList = usePagedList<SearchHitDto>({
-    key: `recordings|${vaultRevision}|${recordingSort}|${recordingNeedle}`,
+    key: `recordings|${vaultRevision}|${recordingFilter}|${recordingSort}|${recordingScope.space ?? ""}`,
     enabled: vaultReady,
     fetchPage: async (cursor) => {
-      const result = await commands.search({
-        text: null,
-        note_type: "recording",
-        tag: null,
-        path_prefix: null,
-        // 与转写清单同一口径：按标题/路径的 `name_like`，可分页可排序。全文检索的 `text`
-        // 按相关度排序且不分页（TDD-07 §4.1a），与分页游标同传会被 Rust 直接拒绝——
-        // 真机上表现为一输入筛选词整张清单就空掉。
-        name_like: recordingNeedle || null,
-        limit: null,
-        page: { sort: recordingSort, cursor },
-      });
-      return result.status === "ok" ? pageOf(result.data) : null;
-    },
-  });
-
-  const transcribeList = usePagedList<SearchHitDto>({
-    key: `transcripts|${vaultRevision}|${transcribeSort}|${transcribeNeedle}`,
-    enabled: vaultReady,
-    fetchPage: async (cursor) => {
-      const result = await commands.search({
-        text: null,
-        note_type: "transcript",
-        tag: null,
-        path_prefix: null,
-        // 筛选词也下沉给 Rust：留在前端只会筛已加载的那几页，于是「筛出 0 条」与
-        // 「库里没有」变成同一个画面，而后者是错的。
-        name_like: transcribeNeedle || null,
-        limit: null,
-        page: { sort: transcribeSort, cursor },
-      });
-      return result.status === "ok" ? pageOf(result.data) : null;
+      const result = await commands.listRecordings(
+        recordingNoteTypes(recordingFilter),
+        recordingScope.space,
+        recordingSort,
+        cursor,
+      );
+      if (result.status !== "ok") {
+        return null;
+      }
+      setRecordingsElsewhere(result.data.elsewhere);
+      return pageOf(result.data.items);
     },
   });
 
   const recordingNotes = recordingList.items;
-  const transcribeNotes = transcribeList.items;
-  /**
-   * 「转写」的主区空态问的是**库里有没有转写**，不是"当前筛选结果有没有"。
-   *
-   * 筛选下沉给 Rust 之后 `transcribeNotes` 是**筛过**的结果，只看它为空会让主区对着
-   * 一个筛出 0 条的库说「你还没导入过任何东西」——侧栏那边已经如实说了「没有匹配」。
-   */
-  const transcribeLibraryHasNotes = transcribeNotes.length > 0 || transcribeNeedle.length > 0;
 
-  /** 启动概览弹窗（仪表盘的新形态）：每次运行第一次进入工作区时呈现，关闭即笔记。 */
-  const [dashboardOpen, setDashboardOpen] = useState(false);
-  /** 概览底部那个勾选框的当前值：初值来自真实设置，用户改了当场跟手。 */
-  const [showOnLaunch, setShowOnLaunch] = useState(launchOverview);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [tool, setTool] = useState<ToolId | null>(null);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   /** 主侧栏折叠（PRD-07-057 收起列表扩大编辑区；随布局快照持久化，跨视图记忆）。 */
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(true);
-  /** 「添加内容」Popover（PRD-07-067 ②）：侧栏页头常驻，收起时同一动作退到顶栏。 */
+  /** 顶栏「新建」菜单（PRD-07-067）。 */
   const [addContentOpen, setAddContentOpen] = useState(false);
   /** 主侧栏列宽（px；null = 未定制走 CSS 默认；全视图共享，随布局快照持久化）。 */
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
@@ -593,18 +505,23 @@ export function WorkspaceApp({
   // 命令上下文是 memo 化的：要知道「此刻有没有可重开的标签」得经 ref 读。
   const panesStateRef = useRef(panesState);
   panesStateRef.current = panesState;
-  // 预览标签（PRD-07-035 2026-10-05 修订）：浏览类入口以预览打开、明确意图以常驻打开；
-  // 开关关掉时两者都退回「复用当前标签」（`as` 缺省）。
-  const previewTabs = useBoolSetting("editor.preview_tabs", true);
-  const browseAs = previewTabs ? ("preview" as const) : undefined;
-  const intentAs = previewTabs ? ("permanent" as const) : undefined;
-  /** 改名 / 移动的回执与撤销（PRD-06-030 ③）：入口各处，宿主只有这一个。 */
-  const [relocationReceipt, dismissRelocationReceipt] = useRelocationReceipt();
+  // 预览标签（PRD-07-035）：浏览类入口以预览打开、明确意图以常驻打开。
+  const browseAs = "preview" as const;
+  const intentAs = "permanent" as const;
   const externalRenamePrompt = useExternalRenamePrompt();
   const [obsidianSuggestion, settleObsidianSuggestion] = useObsidianSuggestion();
   const setPanesState = useCallback((update: SetStateAction<NotePanesState>) => {
     void withEditorSaveGuard(() => setPanesStateRaw(update));
   }, []);
+  // 撤销了改名 / 移动：打开着的标签页跟着回到原路径。
+  useEffect(() => {
+    const onRelocated = (event: Event) => {
+      const moved = (event as CustomEvent<readonly MovedPathDto[]>).detail;
+      setPanesState((state) => moved.reduce((next, { from, to }) => remapPath(next, from, to), state));
+    };
+    window.addEventListener(RELOCATED_EVENT, onRelocated);
+    return () => window.removeEventListener(RELOCATED_EVENT, onRelocated);
+  }, [setPanesState]);
   /** 每个 pane 当前编辑器的字数/脏态（标签脏点 + 状态栏取活跃 pane）。 */
   const [paneMetrics, setPaneMetrics] = useState<
     Record<number, EditorMetrics>
@@ -618,7 +535,7 @@ export function WorkspaceApp({
    * 结果是加第五条时**只加了 state、忘了加取数**——那颗按钮于是永远不显示快捷键。
    * 界面不写第二份默认值，一律取 Rust 下发的真值。
    */
-  const { bindings: shortcutHints, doubleTapWindowMs } = useShortcutBindings(SHORTCUT_HINT_KEYS);
+  const shortcutHints = useShortcutBindings(SHORTCUT_HINT_KEYS);
   const doubleTapDetector = useRef(new DoubleTapDetector());
   const recordingShortcut = shortcutHints["shortcuts.recording_toggle"] ?? "";
   const voiceInputShortcut = shortcutHints["shortcuts.voice_input"] ?? "";
@@ -626,18 +543,18 @@ export function WorkspaceApp({
   const quickChatShortcut = shortcutHints["shortcuts.quick_chat"] ?? "";
   /* 删除策略与它派生的那句「删了之后会怎样」——回收站页按前者选形态，全部删除确认卡按
      后者说话（此前逐处硬写「可从回收站还原」，默认策略下指错地方、永久删除档下是反的）。 */
-  const deleteMode = useDeleteMode();
-  const deleteConsequence = useDeleteConsequence();
-  // 译境实验室入口的可用性与运行态：启用后才显示顶栏图标，快捷键共用同一运行态。
+  // 屏幕翻译的可用性与运行态：启用后才出现在「新建」菜单里，快捷键共用同一运行态。
   const desktopLens = useDesktopLens();
   const [selectedRecordingPath, setSelectedRecordingPath] = useState<string | null>(null);
   /** 创作空间主区此刻在哪（ADR-165 ⑥）：看板 / 灵感库 / 某个项目的某个页签 / 一篇灵感。 */
   const [creatorView, setCreatorView] = useState<CreatorView>({ view: "board" });
+  /** 「连接 YouTube 频道」开着；带频道清单 = 直接从选频道开始。 */
+  const [youtubeDialog, setYouTubeDialog] = useState<{ channels?: YouTubeChannelRef[] } | null>(null);
   /** 深链到语音克隆的次数：空间已开着二级页时，靠它回到首页（进行中的会议分身在那里）。 */
   const [voiceCloneHomeRequest, setVoiceCloneHomeRequest] = useState(0);
   /** 新建项目对话框（开着时的状态；`null` = 关着）。 */
   const [newProjectDialog, setNewProjectDialog] = useState<{ busy: boolean; error: string | null } | null>(null);
-  /** 创作空间主区里此刻在编辑的那一篇（上下文面板、状态栏据此跟上）；没有编辑器时为 `null`。 */
+  /** 创作空间主区里此刻在编辑的那一篇（信息面板、状态栏据此跟上）；没有编辑器时为 `null`。 */
   const [creatorDocumentPath, setCreatorDocumentPath] = useState<string | null>(null);
   /** 「应用」目的地此刻看的是哪个应用的详情（ADR-165 ⑤）；`null` = 列表。 */
   const [appsSelection, setAppsSelection] = useState<string | null>(null);
@@ -645,6 +562,10 @@ export function WorkspaceApp({
   const calendarEnabled = firstPartyApps.some((app) => app.id === ("calendar" satisfies AppId) && app.enabled);
   /** 「从链接导入」应用开着没有：入口随它出现与收回（ADR-167 ⑤）。 */
   const linkImportEnabled = firstPartyApps.some((app) => app.id === ("link_import" satisfies AppId) && app.enabled);
+  /** 语音克隆给创作项目录制页签包的那一层：没装、停用、公开源码构建时没有（ADR-165 ⑧）。 */
+  const RecordingTab = firstPartyApps.some((app) => app.id === ("voice_clone" satisfies AppId) && app.enabled)
+    ? voiceCloneModule?.RecordingTab
+    : undefined;
   /** 此刻到不了的空间 → 它所属的应用 id（应用未启用，ADR-165 ③ ④）。清单取回前为空。 */
   const appOfUnavailableSpace = useMemo(() => {
     const map = new Map<WorkspaceSpace, string>();
@@ -685,26 +606,14 @@ export function WorkspaceApp({
    * 任何地方派发过，于是麦克风在录、文件在长，状态栏却一直写着「就绪」。
    */
   const [recordingIndicator, setRecordingIndicator] = useState<RecordingIndicator | null>(null);
-  /**
-   * 统一处理队列（导入/二次转写/二次翻译/说话人细分，PRD-04-032/055）在根上**只取一位**：
-   * 启动概览「有事才弹」要的「快照到没到、有没有在跑的」。整份队列与进度归顶栏入口、回放
-   * 视图与清单行各自按需订（2026-10-15 真机卡顿：根持有整份队列 = 每一拍重渲染整个工作区）。
-   */
-  const launchQueue = useProcessingQueueSelector((state) =>
-    !state.loaded ? "loading" : activeCount(state.items) > 0 ? "busy" : "idle",
-  );
   const [queueOpen, setQueueOpen] = useState(false);
-  /**
-   * 「现在什么在处理」这条状态路径的观测（PRD-07-070 / TDD-12 §2.1）。
-   *
-   * **宿主是持有 `queueOpen` 的这一层，不是面板也不是顶栏入口**：到访的终点是面板关上
-   * 那一刻，而面板条件渲染、关闭即卸载，自己报不了这一刻；挂在入口按钮上则要在三条关闭
-   * 路径（关闭钮、`setQueueOpen(false)`、跳转笔记后收起）上各记一次，那正是"重复各报一
-   * 次"。三条路径只在这个开关上汇合，所以观测生在这里、句柄传给面板。
-   */
-  const queueVisit = useStatusVisitMetrics("queue", queueOpen);
-  /** 「从链接导入」对话框（PRD-05-006）：转写侧栏与主区 landing 共用同一实例。 */
+  const [queueView, setQueueView] = useState<QueueView>("now");
+  /** 「从链接导入」对话框（PRD-05-006）：录音侧栏的「从链接导入」。 */
   const [urlImportOpen, setUrlImportOpen] = useState(false);
+  /** 从「导入网页」转过来的视频链接；自己打开「从链接导入」时没有。 */
+  const [urlImportLink, setUrlImportLink] = useState<string>();
+  /** 「导入网页」对话框（PRD-06-065）：`into` = 从哪个文件夹进来的。 */
+  const [webImport, setWebImport] = useState<{ into?: string } | null>(null);
   const [autoFocusTitle, setAutoFocusTitle] = useState(false);
   /**
    * 刚转正的那一篇（撤销条的对象）；`null` = 不显示。
@@ -725,7 +634,7 @@ export function WorkspaceApp({
   /** 共享 AI 对话控制器（主区对话 ChatView 与主侧栏历史列表共用同一会话，PRD-03-013）。 */
   const chatController = useChatController("workspace");
   /**
-   * 根上只取会话的这一位：「当前链接的是哪一篇」（侧栏高亮、多选、上下文面板都认它）。
+   * 根上只取会话的这一位：「当前链接的是哪一篇」（侧栏高亮、多选、信息面板都认它）。
    * 消息列表由对话视图自己订——流式回答一个 token 一换，挂在根上就是整个工作区一拍一渲（D1）。
    */
   const chatNotePath = useChatSessionSelector(chatController.store, (session) => session.notePath);
@@ -790,22 +699,24 @@ export function WorkspaceApp({
     },
     report: (reason) => setStatus(t(`vaultLink.rejected.${reason}`)),
   });
-  /** 媒体导入动作（「转写」目的地的主动作，PRD-05-030）。 */
-  const transcribeImport = useTranscribeImport(() => setStatus(t("status.error")));
-  // 「添加内容 ▸ 导入资料」（ADR-164 ⑩）：音视频与文档同一个选择框，分流在 Rust；「转写」页自己的
-  // 导入按钮仍只认音视频（上面那个）。
-  const materialImport = useTranscribeImport(
-    () => setStatus(t("status.error")),
-    commands.importMaterialPaths,
-    commands.pickMaterialFiles,
-  );
+  /** 导入：音视频与文档同一个选择框，分流在 Rust（ADR-164 ⑩）。「新建」与「录音」共用。 */
+  const materialImport = useFileImport(() => setStatus(t("status.error")));
+  /** 导入整个文件夹（ADR-164 ⑭）。 */
+  const importFolder = useFolderImport(() => setQueueOpen(true));
+  /** 从系统拖入的文档先问转成资料笔记还是只存文件（PRD-07-008）。 */
+  const askDroppedDocuments = useDroppedDocuments({
+    onQueued: () => setQueueOpen(true),
+    onCopied: (path) => openNoteInPanes(path),
+    onStatus: setStatus,
+  });
   /** 从系统拖入音/视频即入队（PRD-05-001）：窗口级监听，落到哪个目的地都受理。 */
   const mediaDrop = useMediaDrop(
     () => {
       setQueueOpen(true);
-      go("transcripts");
+      go("recordings");
     },
     () => setStatus(t("status.error")),
+    askDroppedDocuments,
   );
 
   // 活动栏布局（PRD-07-003）：顺序、显隐、锚点由 Rust 归一化后下发；录音进行中「录音」
@@ -899,7 +810,7 @@ export function WorkspaceApp({
     }
   }
 
-  // 笔记页的「当前选择」派生自活跃 pane 的活跃标签（面包屑/上下文面板/文件树高亮同源）。
+  // 笔记页的「当前选择」派生自活跃 pane 的活跃标签（面包屑/信息面板/文件树高亮同源）。
   useEffect(() => {
     if (location.space === "notes") {
       setSelectedPathRaw(activeNoteTab(panesState)?.path ?? null);
@@ -918,53 +829,6 @@ export function WorkspaceApp({
       return next;
     });
   }, [panesState, location]);
-
-  // 启动概览弹窗（PRD-07-050 / PRD-14-068「有事才弹」）：每次运行、工作区首次就绪时至多
-  // 呈现一次，且只在处理队列有活或装机仍有未完成项时才弹。首启引导期间 vaultOpen 非 true
-  // 故不弹；切库重挂载不再弹（module 级标志跨挂载存活）；关闭即露出下面的笔记视图。
-  // 受 `appearance.launch_overview` 总闸门控（真机诉求「可选择下次不弹」）——启动快照里
-  // 读一次即可：本次运行弹不弹在此刻已定，设置页里改的是下一次。
-  // 装机就绪状态（PRD-14-063）：横幅与启动概览门控共用这一份。
-  const { setup: setupStatus } = useSetupStatusContext();
-  // 「有事才弹」（PRD-14-068）：处理队列有活、或装机仍有未完成项时才弹启动概览；
-  // 什么都没有就不打扰——想看时从命令面板「打开概览」叫出来（`open_overview` 命令）。
-  // **两份数据都到齐才判**：判据锁死是一次性的，谁没到就把"还不知道"当成了"没事"。
-  // 队列快照是另一条订阅，此前只等 `setup_status`——冷启动时队列多半还是空数组，
-  // 于是"有任务在跑"这个触发条件基本不会成立。
-  useEffect(() => {
-    if (
-      vaultOpen !== true ||
-      dashboardShownThisRun ||
-      setupStatus === null ||
-      launchQueue === "loading"
-    ) {
-      return;
-    }
-    dashboardShownThisRun = true;
-    const somethingToShow =
-      launchQueue === "busy" || projectSetupBanner(setupStatus).firstRemaining !== null;
-    if (launchOverview && somethingToShow) {
-      setDashboardOpen(true);
-    }
-  }, [vaultOpen, launchOverview, setupStatus, launchQueue]);
-
-  // 弹窗内点任意深链卡片（luna:navigate）即自行关闭——用户的意图是"去那儿"，
-  // 弹窗完成了引导使命就该让路。
-  // 启动概览弹窗：任意导航即关（深链会把用户带走，弹窗留在原地就成了挡路的）。
-  // Esc / 焦点圈定 / 焦点归还归共享 hook（见下方 `overviewRef`）——此处只剩导航这一条。
-  useEffect(() => {
-    if (!dashboardOpen) {
-      return;
-    }
-    const close = () => setDashboardOpen(false);
-    window.addEventListener(NAVIGATE_EVENT, close);
-    return () => window.removeEventListener(NAVIGATE_EVENT, close);
-  }, [dashboardOpen]);
-
-  const overviewRef = useDialogBehavior<HTMLDivElement>({
-    onClose: () => setDashboardOpen(false),
-    enabled: dashboardOpen,
-  });
 
   // 布局快照恢复（PRD-07-035 重启恢复）：Vault 打开后一次性加载，Rust 侧已剪枝失效路径。
   useEffect(() => {
@@ -1048,10 +912,10 @@ export function WorkspaceApp({
    *
    * 判据取 `hasEditorSurface(location)` 而不是 `space === "notes"`：**搜索与笔记共用
    * 同一片编辑面**（PRD-07-058），按空间判会让搜索里打开的那篇笔记既不报字数、也拿不到
-   * 上下文面板——而它明明就在主区上摊着。
+   * 信息面板——而它明明就在主区上摊着。
    */
   // 创作空间里有编辑器时（项目的概览 / 研究 / 脚本页签、一篇灵感）同样是一张写作的桌子：
-  // 上下文面板与状态栏的字数、口播时长跟着它走（ADR-165 ⑥）。
+  // 信息面板与状态栏的字数、口播时长跟着它走（ADR-165 ⑥）。
   const editorCanvasVisible =
     hasEditorSurface(location) || isAt("quick_notes") || (isAt("creator") && creatorDocumentPath !== null);
   const activePaneId = activePaneOf(panesState).id;
@@ -1063,22 +927,6 @@ export function WorkspaceApp({
     isAt("quick_notes") && draftList.items.some((note) => note.path === selectedPath)
       ? selectedPath
       : null;
-
-  /**
-   * 一级角标：只有「速记」有——未处理速记数（PRD-07-066）。
-   *
-   * **通知未读不在这里**：它只挂状态栏铃铛（ADR-087 ②）。两处角标各答各的问题，
-   * 位置与取数口径都不共用。
-   */
-  const draftBadge: NavBadge = {
-    count: draftMeta.total,
-    labelKey: "draft.navPending",
-    numeric: true,
-  };
-  const railBadges: Partial<Record<WorkspaceSpace, NavBadge>> = { quick_notes: draftBadge };
-
-  /** 二级角标：知识库三个分区此刻都没有需要挂的计数（PRD-07-066 的计数只在一级）。 */
-  const sectionBadges: Partial<Record<WorkspaceSection, NavBadge>> = {};
 
   /**
    * 当前正在查看的对象路径——「我在看什么」的**唯一取数口径**（PRD-07-057）。
@@ -1094,42 +942,26 @@ export function WorkspaceApp({
       ? selectedDraftPath
       : isAt("recordings")
         ? selectedRecordingPath
-        : isAt("transcripts")
-          ? selectedTranscribePath
-          : isAt("chat")
-            ? chatNotePath
-            : isAt("creator")
-              ? creatorDocumentPath
-              : null;
+        : isAt("chat")
+          ? chatNotePath
+          : isAt("creator")
+            ? creatorDocumentPath
+            : null;
 
   /**
-   * 「上下文」面板可用吗——判据是**当前主区确有一篇 Markdown 笔记**（PRD-07-063），
+   * 「信息」面板可用吗——判据是**当前主区确有一篇 Markdown 笔记**（PRD-07-063），
    * 不再是一张易漂移的目的地白名单。
    *
    * 旧判据同时错在两头：设置/回收站之外它在「标签」这种**集合页**上也会出现（点开只
-   * 得到一句「未选择」），而在录音/转写上它描述的又是 `selectedPath`——那是笔记空间的
+   * 得到一句「未选择」），而在录音上它描述的又是 `selectedPath`——那是笔记空间的
    * 选择，与主区正在放的那条录音无关。收敛成一份投影后，两个毛病同时没了。
    */
   const contextNotePath = activeDocumentPath?.endsWith(".md") ? activeDocumentPath : null;
   const contextPanelAvailable = contextNotePath !== null;
 
-  /**
-   * 面包屑分段。**末段去掉 `.md`**：文件树、标签页与编辑器标题都按笔记名呈现（不带
-   * 扩展名），只有这里把路径原样劈开——同一篇笔记在同屏四处出现，唯独面包屑多一个
-   * `.md`，读者会以为那是另一个东西。扩展名是存储细节，不是笔记的名字。
-   * 非 md（附件/文件夹）保持原样：那时扩展名**就是**它的身份的一部分。
-   */
-  const breadcrumbs = activeDocumentPath
-    ? activeDocumentPath
-        .split("/")
-        .map((segment, idx, all) =>
-          idx === all.length - 1 ? segment.replace(/\.md$/u, "") : segment,
-        )
-    : editorCanvasVisible
-      ? // 面包屑说的是"你在这一格里还没选东西"，故话术跟着目的地走（PRD-06-058 P1-1）：
-        // 站在「记录」里被告知「未选择笔记」，说的是另一格的事。
-        [t(`canvas.noSelection.${canvasDestination(location)}`)]
-      : [t(spaceLabelKey(space))];
+  /** 面包屑只说「在哪」：空间名，或这一篇所在的文件夹。笔记名在标签与正文里、项目名在创作的页头里，不再说一遍。 */
+  const folders = isAt("creator") ? [] : (activeDocumentPath?.split("/").slice(0, -1) ?? []);
+  const breadcrumbs = folders.length > 0 ? folders : [t(spaceLabelKey(space))];
 
   /** 文件夹占位卡统计（按 pane 的活跃标签路径取，分屏各自独立）。 */
   const folderStatsFor = useMemo(() => {
@@ -1168,8 +1000,7 @@ export function WorkspaceApp({
   }
 
   async function refreshVault() {
-    setStatus(t("status.loading"));
-    // 先把版本推上去：三份列表据此各自重取第一页（它们不在这条 await 链上，各自有加载态）。
+    // 先把版本推上去：两份列表据此各自重取第一页（它们不在这条 await 链上，各自有加载态）。
     setVaultRevision((revision) => revision + 1);
     const [treeResult, trashResult, productResult] = await Promise.all([
       commands.vaultTree(),
@@ -1190,16 +1021,10 @@ export function WorkspaceApp({
     }
 
     setTrashEntries(trashResult);
-    setStatus(t("status.ready"));
+    setStatus("");
     // 冷启动里程碑「工作区就绪」（TDD-13 §6）：Rust 侧幂等，切库重取不会再记一次。
     void commands.startupMark("workspace_ready");
   }
-
-  useEffect(() => {
-    if (!status) {
-      setStatus(t("status.loading"));
-    }
-  }, [t]);
 
   // 库变了就重取整份工作区数据（树 + 四条清单 + 回收站）。
   // **合并同一阵变更**（`use-vault-reload`）：一次批量移动/删除会逐条广播，逐条各拉
@@ -1236,9 +1061,6 @@ export function WorkspaceApp({
       if (route === null) {
         return;
       }
-      // 有确切去处的启动不再弹启动概览：概览是「没地方要去」时的落点，这一跳刚把用户
-      // 带到他点链接要去的地方，再压一张概览上去，看起来就像没跳过去。
-      dashboardShownThisRun = true;
       // 这里**直接派发**而不是调 `goTo`：本处理器是"跨窗口请求落地"的那一端，
       // 再走一次 `goTo` 就有把它原样送回 Rust 的可能（无人受理的 route 正是如此），
       // 两端互相转发就是一个死循环。
@@ -1288,9 +1110,11 @@ export function WorkspaceApp({
       // 这一格接下了：`goTo` 据此不再把它兜一圈 Rust（辅助窗里没有本处理器，正是靠
       // 这个差别自动走「唤起主窗」那条路）。
       navigationHandled(event);
+      // 从工具对话框里点「去下载」这类去处：先收起它，否则它盖在目的地上面。
+      if (intent.kind !== "tool") setTool(null);
       switch (intent.kind) {
         case "settings":
-          // 设置深链（settings://ai_services 等）：切到归属页面并滚动定位到目标。
+          // 设置深链（settings://ai 等）：切到归属页面并滚动定位到目标。
           openSettingsRoute(intent.route);
           break;
         case "checkup":
@@ -1298,9 +1122,12 @@ export function WorkspaceApp({
           requestKnowledgeCheckup();
           break;
         case "queue":
-          // 队列/任务进度深链 → 顶栏处理队列面板（任务态的常驻真身；仪表盘已弹窗化，
-          // 不再是可落地的目的地，PRD-07-057 二次修订）。
+          // 队列/任务进度深链 → 底栏处理队列面板（任务态的常驻真身）。
+          setQueueView(intent.view);
           setQueueOpen(true);
+          break;
+        case "tool":
+          setTool(intent.tool);
           break;
         case "goto":
           setLocation(intent.location);
@@ -1320,10 +1147,8 @@ export function WorkspaceApp({
           setLocation(intent.location);
           break;
         case "recording":
-        case "transcript":
-          // 录音 / 转写深链带对象时**先选中再切格**：这两格的主区是"选中哪一条就放哪一条"，
-          // 只切格不选中，用户看到的是一张列表加一句「选择一个录音以回放」——而他刚刚
-          // 点的明明是某一篇上的入口。两个 setter 各归各的空间，不共用一个"当前对象"。
+          // 带对象时**先选中再切格**：主区是"选中哪一条就放哪一条"，只切格不选中，用户看到的
+          // 是一张列表加一句「选择一个录音以回放」——而他刚刚点的明明是某一篇上的入口。
           // 历史通知兜底（真机第六轮）：早期主题合成通知存的是 `recording://<产物>`
           // （当时 note_route 对非转写一律按录音兜底），存量行改不了——按产物清单让路。
           if (intent.path && productPathsRef.current.has(intent.path)) {
@@ -1332,16 +1157,16 @@ export function WorkspaceApp({
             break;
           }
           if (intent.path) {
-            if (intent.kind === "recording") {
-              setSelectedRecordingPath(intent.path);
-            } else {
-              setSelectedTranscribePath(intent.path);
-            }
+            setSelectedRecordingPath(intent.path);
           }
           setLocation(intent.location);
           break;
+        case "link_import":
+          setLocation(intent.location);
+          setUrlImportOpen(true);
+          break;
         case "quick_note":
-          // 速记格的主区是"选中哪一条就放哪一条"（与录音 / 转写同一理由）：带路径就先选中再切格。
+          // 速记格的主区是"选中哪一条就放哪一条"（与录音同一理由）：带路径就先选中再切格。
           if (intent.path) {
             setSelectedPath(intent.path);
           }
@@ -1400,7 +1225,7 @@ export function WorkspaceApp({
               break;
             }
             setPanesState((state) => openNote(state, target.path));
-            setAutoFocusTitle(true);
+            setAutoFocusTitle(target.created === true);
             if (target.line !== null) {
               // 暂存 + 广播：深链目标多半还没打开（否则不需要深链），纯事件必然丢失。
               requestEditorReveal({ path: target.path, line: target.line, headingIndex: null, focusEditor: true });
@@ -1477,7 +1302,12 @@ export function WorkspaceApp({
         }
         setPanesState((state) => reopenClosedTab(state));
       },
-      openOverview: () => setDashboardOpen(true),
+      openTool: (id) => goTo(toolRoute(id)),
+      rebuildNoteIndex: () => {
+        void commands.rebuildVaultIndex().then((result) => {
+          if (result.status === "error") setStatus(vaultErrorText(result.error));
+        });
+      },
       openCalendar: calendarEnabled ? () => {
         void commands.calendarOpen(null).then((result) => {
           if (result.status === "error") setStatus(t("calendar.unavailable"));
@@ -1532,12 +1362,11 @@ export function WorkspaceApp({
   );
 
   // 工作区快捷键只挂一个监听：命中哪条有键的命令由注册表判（`workspaceCommandForKey`），
-  // 执行一律 `run(commandContext)`；可配置键位与双击时间窗都来自设置真值。
+  // 执行一律 `run(commandContext)`；键位来自设置真值。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const command = workspaceCommandForKey(event, shortcutHints, {
         detector: doubleTapDetector.current,
-        windowMs: doubleTapWindowMs,
         nowMs: event.timeStamp,
       });
       if (!command) {
@@ -1550,7 +1379,7 @@ export function WorkspaceApp({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [commandContext, shortcutHints, doubleTapWindowMs]);
+  }, [commandContext, shortcutHints]);
 
   // 创作命令组要的几件事（命令上下文是 memo 化的，经 ref 取此刻的实现）。
   const creatorViewRef = useRef(creatorView);
@@ -1578,20 +1407,19 @@ export function WorkspaceApp({
     },
   };
 
-  const createNewNoteRef = useRef<() => Promise<WorkspaceMetricEntryResultDto>>(() =>
-    Promise.resolve("failed" as const),
+  const createNewNoteRef = useRef<() => Promise<void>>(() =>
+    Promise.resolve(),
   );
-  async function createNewNote(): Promise<WorkspaceMetricEntryResultDto> {
+  async function createNewNote(): Promise<void> {
     const result = await commands.createNote("note");
     if (result.status === "ok") {
       openNoteInPanes(result.data.path);
       setAutoFocusTitle(true);
       await refreshVault();
-      setStatus(t("status.ready"));
-      return "arrived";
+      setStatus("");
+      return;
     }
     setStatus(t("status.error"));
-    return "failed";
   }
   createNewNoteRef.current = createNewNote;
 
@@ -1614,7 +1442,7 @@ export function WorkspaceApp({
     setCreatorView({ view: "project", home: result.data.path, pane: { tab: "overview" } });
     go("creator");
     await refreshVault();
-    setStatus(t("status.ready"));
+    setStatus("");
   }
 
   /** 新建一条灵感（`type: swipe`，落创作目录下的灵感文件夹），在创作空间里就地编辑。 */
@@ -1625,7 +1453,7 @@ export function WorkspaceApp({
       go("creator");
       setAutoFocusTitle(true);
       await refreshVault();
-      setStatus(t("status.ready"));
+      setStatus("");
       return;
     }
     setStatus(t("status.error"));
@@ -1659,52 +1487,46 @@ export function WorkspaceApp({
 
   /**
    * 文字速记入口的**唯一实现**（PRD-06-058 B / PRD-07-067 ②）：跳到「速记」、展开侧栏、
-   * 展开那里的「快速捕获」并把光标放进去。「添加内容」浮层与命令面板都走它，不各写一份。
+   * 展开那里的「文字速记」并把光标放进去。「新建」菜单与命令面板都走它，不各写一份。
    *
    * **聚焦必须显式做**：用户已经站在「速记」时再点这一项，`go()` 是空操作、组件不重挂载，
-   * 挂载副作用不会再触发——屏幕上什么都不发生，而指标那一侧照记一次「到达」。2026-10-08
+   * 挂载副作用不会再触发——屏幕上什么都不发生。2026-10-08
    * 起文字捕获默认收起（R1），故这里发一次展开请求（`captureOpenRequest` +1），由捕获胶囊
    * 展开并聚焦，而不是去查一个此刻可能不存在的输入框。
-   *
-   * **终态如实回报**：库没打开时那个框存在也存不下东西，那是一次 `rejected`。恒记
-   * `arrived` 会让入口到达率（PRD-07-070）**只可能是 100%**。
    */
-  const captureTextRef = useRef<() => Promise<WorkspaceMetricEntryResultDto>>(() =>
-    Promise.resolve("failed" as const),
+  const captureTextRef = useRef<() => Promise<void>>(() =>
+    Promise.resolve(),
   );
-  function captureTextQuickNote(): Promise<WorkspaceMetricEntryResultDto> {
+  function captureTextQuickNote(): Promise<void> {
     go("quick_notes");
     setSidebarCollapsed(false);
     setCaptureOpenRequest((request) => request + 1);
-    return Promise.resolve(vaultOpen === false ? "rejected" : "arrived");
+    return Promise.resolve();
   }
   captureTextRef.current = captureTextQuickNote;
 
-  /** 唤起录音 HUD（不自动开始采音；与全局热键共用同一常驻面板，PRD-04-001）。 */
-  async function showRecordingHud(): Promise<WorkspaceMetricEntryResultDto> {
-    const result = await commands.recordingShowHud();
+  /** 开始录音（PRD-04-001）：与全局热键同一条路，预检与失败提示都在录音面板里；`false` 只显示面板。 */
+  async function showRecordingHud(start = true): Promise<void> {
+    const result = await commands.recordingShowHud(start);
     if (result.status === "error") {
       setStatus(t("status.error"));
-      return "failed";
     }
-    return "arrived";
   }
 
   /** 导入音/视频入统一处理队列（PRD-05-030）；有入队即展开队列面板反馈进度。 */
-  async function startImport(): Promise<WorkspaceMetricEntryResultDto> {
-    // 选文件对话框被关掉 → 一件都没入队。那是**取消**，不是失败——把用户的主动放弃
-    // 记成失败，会让「入口到达率」看起来像产品坏了。
-    if ((await materialImport.start()) > 0) {
-      setQueueOpen(true);
-      return "arrived";
-    }
-    return "cancelled";
+  async function startImport(into?: string): Promise<void> {
+    if ((await materialImport.start(into)) > 0) setQueueOpen(true);
+  }
+
+  function closeUrlImport() {
+    setUrlImportOpen(false);
+    setUrlImportLink(undefined);
   }
 
   /** 「从链接导入」入队成功（PRD-05-006）：开队列面板 + 状态栏如实报件数。 */
   function onUrlQueued(count: number) {
     setQueueOpen(true);
-    setStatus(tTranscribe("fetch.queued", { count }));
+    setStatus(t("transcribe:fetch.queued", { count }));
   }
 
   /** 跳到设置页某处（抓取工具路径 / 隐私开关等就地可达，不让用户自己去找）；解析归 SettingsView。 */
@@ -1716,14 +1538,9 @@ export function WorkspaceApp({
   /**
    * 五类创建动作的执行上下文（PRD-07-069）。
    *
-   * **这里一条业务都不写**：全部复用既有 handler。「添加内容」与「快速开始」是两个
-   * 呈现面，不是两套执行栈——刻意没有引入 `execute_create_action` 那样的通用执行命令
+   * **这里一条业务都不写**：全部复用既有 handler——刻意没有引入 `execute_create_action` 那样的通用执行命令
    * （TDD-07 §2.2），因为每个动作本来就有自己的权威命令，再包一层只会多一处要同步的判定。
    */
-  // 工作区到访观测（PRD-07-070）：**只在这一个导航宿主发送**——两个展示面各报一次，
-  // 同一次到访会被记成两次（TDD-12 §2.1）。授权判定在 Rust，关着时命令静默 no-op。
-  useSurfaceMetrics(location);
-
   const createActionContext: CreateActionContext = {
     // 文字速记：落到「速记」并把光标放进那里的捕获框（`captureTextQuickNote`，与命令
     // 面板共用那一份实现）——不必在 Popover 里嵌第二个编辑器（PRD-07-067 ②）。
@@ -1733,6 +1550,8 @@ export function WorkspaceApp({
     createNote: () => createNewNote(),
     startRecording: () => showRecordingHud(),
     importMaterial: () => startImport(),
+    importFolder,
+    importWeb: async () => setWebImport({}),
   };
 
   /**
@@ -1746,22 +1565,16 @@ export function WorkspaceApp({
    */
   async function showVoiceInputHud(
     preset: VoiceInputHudPresetDto,
-  ): Promise<WorkspaceMetricEntryResultDto> {
+  ): Promise<void> {
     const result = await commands.voiceInputShowHud(preset);
-    if (result.status === "ok") {
-      return "arrived";
-    }
-    setStatus(t("status.error"));
-    // 已有会话在跑不是失败：HUD 照样显示出来了，用户回到的正是那个会话（TDD-07 §2.3）。
-    // 把它记成 failed 会让这条指标把一次正常的"回到原会话"算成产品出错。
-    return result.error.startsWith("VOICE_SESSION_BUSY") ? "rejected" : "failed";
+    if (result.status === "error") setStatus(t("status.error"));
   }
 
   // ── 记录收件箱的三条动线（PRD-06-058 B/C/D）─────────────────────────────
   // 全部只发命令、消费返回的事实：落盘形态、成熟度判定与拒绝理由都在 Rust（ADR-003）。
 
   /**
-   * 文字快速捕获：回车即落袋；`open` = ⌘/Ctrl+回车，落袋后打开编辑器。
+   * 文字速记：回车即落袋；`open` = ⌘/Ctrl+回车，落袋后打开编辑器。
    *
    * 与空白编辑器画布**同一条命令、同一个目的地事实**（PRD-06-058 P0-1）：捕获框长在
    * 「记录」里，故它恒传 `"drafts"`——这不是分支，是这块界面的常量。
@@ -1789,7 +1602,10 @@ export function WorkspaceApp({
    * 两个入口于是给出同一套收尾（此前主区那条路一样也不做，转正之后无从撤销）。
    */
   async function settleDraft(path: string): Promise<void> {
-    const result = await commands.settleNoteAsKnowledge(path);
+    const result = await afterEditorsSaved(
+      () => commands.settleNoteAsKnowledge(path),
+      () => ({ status: "error" as const, error: tCommon("saveBlocksMove") }),
+    );
     if (result.status === "error") {
       setStatus(vaultErrorText(result.error));
       return;
@@ -1849,53 +1665,49 @@ export function WorkspaceApp({
   }
 
 
-  /**
-   * 归档类笔记的删除通道（速记 / 录音 / 转写 / 标签结果共用）：确认 → `vault_delete`
-   * → 清选中 → 刷新。此前三个视图各写一份同形状的函数，右键菜单再来一份就是第四份。
-   * 多选即整批：一次确认、一条命令（剪枝、幂等与逐项成败都归 Rust），收尾只作用于
-   * **真正删掉的那些**。
-   */
-  async function deleteArchivedNotes(
-    paths: readonly string[],
-    confirm: ConfirmOptions,
-    afterDeleted: (deleted: readonly string[]) => void,
-  ) {
-    const deleted = await deleteNotesWithConfirm({
-      paths,
-      confirm,
-      ask,
-      onDeleted: afterDeleted,
-      onError: () => setStatus(t("status.error")),
-    });
-    if (!deleted) {
+  /** 「新建」菜单里建不出笔记的那几样：翻译文本、实时字幕、屏幕翻译。 */
+  const toolActions: AddContentTool[] = [
+    { id: "translate", icon: <LanguagesIcon size={16} />, label: t("tools.translate"), run: () => void showPopupTranslate() },
+    { id: "caption", icon: <CaptionsIcon size={16} />, label: t("tools.caption"), run: () => void showCaptionHud() },
+    ...(desktopLens.enabled
+      ? [
+          {
+            id: "desktop_lens",
+            icon: <CameraIcon size={16} />,
+            label: t(desktopLens.active ? "tools.desktopLensClose" : "tools.desktopLens"),
+            run: () => void desktopLens.toggle(),
+          },
+        ]
+      : []),
+  ];
+
+  /** 归档类清单（速记 / 录音）删掉选中的这一批：清选中 → 刷新（通道见 `deleteNotes`）。 */
+  async function deleteArchivedNotes(paths: readonly string[], afterDeleted: () => void) {
+    const deleted = await deleteNotes(paths, setStatus);
+    if (deleted.length === 0) {
       return;
     }
+    afterDeleted();
     await refreshVault();
-    setStatus(t("status.ready"));
   }
 
   /**
    * 归档类列表行的右键菜单（PRD-07-004 / PRD-07-059）：条目集来自共享构建器，
    * 各视图只声明"这一类对象有没有转写能力、删除时怎么问、删完清哪个选中"。
    */
-  // 文件夹能力（PRD-07-062）：三条清单各一份实例（归档目录与条目集各不相同），
+  // 文件夹能力（PRD-07-062）：每条清单一份实例（归档目录与条目集各不相同），
   // 但实现只有 `use-note-folders.ts` 一处，动作全部落在既有 Vault 命令上。
   const recordingFolders = useNoteFolders({
     noteType: "recording",
+    alsoOf: "transcript",
     items: recordingNotes,
-    selectedPath: selectedRecordingPath,
     onStatus: setStatus,
     onChanged: () => void refreshVault(),
-    deleteConfirm: (path) => ({
-      title: t("folder.deleteConfirm", { path }),
-      description: deleteConsequence,
-      confirmLabel: tCommon("action.delete"),
-    }),
   });
-  // 速记同样有文件夹（PRD-07-062）：它的清单基座与录音/转写不同（时间桶），但"文件夹是
+  // 速记同样有文件夹（PRD-07-062）：它的清单基座与录音不同（时间桶），但"文件夹是
   // Vault 里的目录"这件事没有差别，故用同一个 hook、同一批 Vault 命令。
   /**
-   * 速记的多选（PRD-06-059）：与笔记树、录音、转写、标签结果同一套原语。
+   * 速记的多选（PRD-06-059）：与笔记树、录音、标签结果同一套原语。
    *
    * 此前这一格自带一套行首勾选框——同一件事在应用里于是有两种做法与两种外观
    * （2026-09-09 用户裁决：统一为 Cmd/Ctrl 加选、Shift 连选，批量动作走右键菜单）。
@@ -1910,17 +1722,11 @@ export function WorkspaceApp({
   const draftFolders = useNoteFolders({
     noteType: "quick-note",
     items: draftList.items,
-    selectedPath: selectedDraftPath,
     onStatus: setStatus,
     onChanged: () => void refreshVault(),
-    deleteConfirm: (path) => ({
-      title: t("folder.deleteConfirm", { path }),
-      description: deleteConsequence,
-      confirmLabel: tCommon("action.delete"),
-    }),
   });
   /**
-   * AI 对话历史的多选（PRD-06-059）：与另外五条清单同一套原语。
+   * AI 对话历史的多选（PRD-06-059）：与其余清单同一套原语。
    *
    * 会话归档也是库里的一篇 Markdown——"选几篇一起删 / 一起蒸馏"在这里同样成立，而此前
    * 这条清单连加选都没有（真机 2026-09-09）。
@@ -1935,80 +1741,23 @@ export function WorkspaceApp({
   const chatFolders = useNoteFolders({
     noteType: "chat",
     items: chatController.history.entries,
-    selectedPath: chatNotePath,
     onStatus: setStatus,
     onChanged: () => void chatController.history.refresh(),
-    deleteConfirm: (path) => ({
-      title: t("folder.deleteConfirm", { path }),
-      description: deleteConsequence,
-      confirmLabel: tCommon("action.delete"),
-    }),
   });
-  const transcribeFolders = useNoteFolders({
-    noteType: "transcript",
-    items: transcribeNotes,
-    selectedPath: selectedTranscribePath,
-    onStatus: setStatus,
-    onChanged: () => void refreshVault(),
-    deleteConfirm: (path) => ({
-      title: t("folder.deleteConfirm", { path }),
-      description: deleteConsequence,
-      confirmLabel: tCommon("action.delete"),
-    }),
-  });
-
   /** 删除录音清单里选中的这一批（工具栏按钮与 Delete 键共用）。 */
   function deleteRecordingSelection() {
-    const paths = recordingSelection.ordered;
-    if (paths.length === 0) {
-      return;
-    }
-    void deleteArchivedNotes(
-      paths,
-      // 多选走数得清的那句共享文案；单选仍用录音自己的措辞（它还要交代"音频文件一并
-      // 删除"这件只有录音才有的事）。
-      paths.length > 1
-        ? {
-            title: tCommon("menu.deleteSelectedTitle", { count: paths.length }),
-            description: t("main.deleteRecordingDesc"),
-            confirmLabel: tCommon("action.delete"),
-          }
-        : {
-            title: t("main.deleteRecordingTitle", { path: paths[0] }),
-            description: t("main.deleteRecordingDesc"),
-            confirmLabel: tCommon("action.delete"),
-          },
-      () => setSelectedRecordingPath(null),
-    );
+    void deleteArchivedNotes(recordingSelection.ordered, () => setSelectedRecordingPath(null));
   }
 
-  /** 删除「速记」清单里选中的这一批（Delete 键与右键菜单同一条通道、同一张确认卡）。 */
+  /** 删除「速记」清单里选中的这一批（同上）。 */
   function deleteDraftSelection() {
-    const paths = draftSelection.ordered;
-    if (paths.length === 0) {
-      return;
-    }
-    void deleteArchivedNotes(
-      paths,
-      paths.length > 1
-        ? {
-            title: tCommon("menu.deleteSelectedTitle", { count: paths.length }),
-            description: deleteConsequence,
-            confirmLabel: tCommon("action.delete"),
-          }
-        : {
-            title: t("main.deleteQuickNoteTitle", { path: paths[0] }),
-            description: deleteConsequence,
-            confirmLabel: tCommon("action.delete"),
-          },
-      () => setSelectedPath(null),
-    );
+    void deleteArchivedNotes(draftSelection.ordered, () => setSelectedPath(null));
   }
 
   /**
    * 删除「AI 对话」清单里选中的这一批（Delete 键、右键菜单与行内按钮同一条通道）。
    *
-   * 与另外四条清单同一条共享删除通道（一次确认、一条命令），只是会话多一步收尾：删掉的
+   * 与其余清单同一条共享删除通道，只是会话多一步收尾：删掉的
    * 那批里含正开着的那篇时要换成新对话——那一步归 `use-chat-controller`。
    */
   function deleteChatSelection() {
@@ -2019,33 +1768,9 @@ export function WorkspaceApp({
     void deleteChatEntries(paths);
   }
 
-  /** 删除这些会话（上面那条与行内按钮共用）。确认、收尾与"删掉的正是开着的那篇"归控制器。 */
+  /** 删除这些会话（上面那条与行内按钮共用）。"删掉的正是开着的那篇"归控制器收尾。 */
   async function deleteChatEntries(paths: readonly string[]) {
-    const removal = await chatController.deleteHistoryEntries(paths);
-    setStatus(removal.failed ? t("status.error") : t("status.ready"));
-  }
-
-  /** 删除「转写」清单里选中的这一批（同上）。 */
-  function deleteTranscribeSelection() {
-    const paths = transcribeSelection.ordered;
-    if (paths.length === 0) {
-      return;
-    }
-    void deleteArchivedNotes(
-      paths,
-      paths.length > 1
-        ? {
-            title: tCommon("menu.deleteSelectedTitle", { count: paths.length }),
-            description: tTranscribe("deleteDesc"),
-            confirmLabel: tCommon("action.delete"),
-          }
-        : {
-            title: tTranscribe("deleteTitle", { path: paths[0] }),
-            description: tTranscribe("deleteDesc"),
-            confirmLabel: tCommon("action.delete"),
-          },
-      () => setSelectedTranscribePath(null),
-    );
+    await chatController.deleteHistoryEntries(paths, setStatus);
   }
 
   /**
@@ -2078,11 +1803,6 @@ export function WorkspaceApp({
   function openCreatorNoteMenu(event: ReactMouseEvent, path: string, leading?: ContextMenuEntry[]) {
     openArchivedNoteMenu(event, path, {
       leading,
-      confirm: {
-        title: t("main.deleteNoteTitle"),
-        description: deleteConsequence,
-        confirmLabel: tCommon("action.delete"),
-      },
       onDeleted: () =>
         setCreatorView((view) => {
           if (view.view === "note" && view.path === path) return { view: "swipes" };
@@ -2111,10 +1831,8 @@ export function WorkspaceApp({
       /** 整批可「汇总成一篇」（记录收件箱的勾选集才成立，资格由 Rust 下发）。 */
       mergeable?: boolean;
       transcript?: boolean;
-      /** 资料区笔记（录音 / 转写 / 对话）：给「生成知识笔记」（PRD-06-044）。 */
+      /** 资料区笔记（录音 / 导入的音视频 / 对话）：给「生成知识笔记」（PRD-06-044）。 */
       distillable?: boolean;
-      /** 语音速记：给「升级为笔记」（PRD-02-055 收件箱闭环）。 */
-      promotable?: boolean;
       /** 速记此刻钉在桌面上没有（ADR-119）：据此给「钉到桌面」或「取消钉住」。 */
       pinnedToDesktop?: boolean;
       /** 记录态笔记：给「沉淀为知识」（PRD-06-053）。 */
@@ -2125,7 +1843,6 @@ export function WorkspaceApp({
       onRenamed?: (to: string) => void;
       /** 这一行专有、排在最前的几项（如创作来源的「移出项目」）。 */
       leading?: ContextMenuEntry[];
-      confirm: ConfirmOptions;
       onDeleted: () => void;
       folders?: NoteFolders;
     },
@@ -2158,11 +1875,10 @@ export function WorkspaceApp({
             }
           : undefined,
         distillable: options.distillable,
-        promotable: options.promotable,
         pinnedToDesktop: options.pinnedToDesktop,
         settleable: options.settleable,
         onSettled: options.onSettled,
-        remove: { confirm: options.confirm, onDeleted: options.onDeleted },
+        remove: { onDeleted: options.onDeleted },
         onStatus: setStatus,
         onChanged: () => void refreshVault(),
       }),
@@ -2222,11 +1938,6 @@ export function WorkspaceApp({
               : undefined,
         },
         remove: {
-          confirm: {
-            title: t("main.deleteNoteTitle"),
-            description: deleteConsequence,
-            confirmLabel: tCommon("action.delete"),
-          },
           // 删掉的正是阅读中的那一页：回首页，而不是对着一页已不存在的内容。
           onDeleted: (deleted) =>
             setTopicSelection((current) =>
@@ -2251,38 +1962,47 @@ export function WorkspaceApp({
     if (!hasSidebar(space)) {
       return null;
     }
+    // 回收站的侧栏仍是这棵树：删错了多半要对着原来的位置找；从这里点一篇就回到「笔记」。
+    const renderNoteTree = () => (
+      <NoteTree
+        tree={tree}
+        selectedPath={space === "notes" ? selectedPath : null}
+        onSelect={(path, options) => {
+          if (path === null) {
+            setSelectedPath(null);
+            return;
+          }
+          if (space !== "notes") go("notes");
+          // 文件树单击 = 浏览（预览标签）；双击 / ⌘ / 中键由树传来明确意图。
+          setPanesState((state) =>
+            openNote(
+              state,
+              path,
+              options?.newTab ? { newTab: true } : { as: options?.keep ? intentAs : browseAs },
+            ),
+          );
+        }}
+        onCreateNote={() => void createNewNote()}
+        onOpenTemplatePicker={() => setTemplatePickerOpen(true)}
+        onStatus={setStatus}
+        onMoved={(from, to) => {
+          setPanesState((state) => remapPath(state, from, to));
+        }}
+        onDeleted={(path) => {
+          setPanesState((state) => closeTabsUnder(state, path));
+        }}
+        onOpenInSplit={openNoteInSplit}
+        onOpenInWindow={(path) => void openNoteWindow(path)}
+        onImport={(folder, kind) => {
+          if (kind === "web") setWebImport({ into: folder });
+          else void (kind === "files" ? startImport(folder) : importFolder(folder));
+        }}
+        quickNotes={<QuickNotesLink drafts={draftMeta.total} onOpen={() => go("quick_notes")} />}
+      />
+    );
     const renderers: Record<SidebarKey, () => ReactNode> = {
-      notes: () => (
-        <NoteTree
-          tree={tree}
-          selectedPath={selectedPath}
-          onSelect={(path, options) => {
-            if (path === null) {
-              setSelectedPath(null);
-              return;
-            }
-            // 文件树单击 = 浏览（预览标签）；双击 / ⌘ / 中键由树传来明确意图。
-            setPanesState((state) =>
-              openNote(
-                state,
-                path,
-                options?.newTab ? { newTab: true } : { as: options?.keep ? intentAs : browseAs },
-              ),
-            );
-          }}
-          onCreateNote={() => void createNewNote()}
-          onOpenTemplatePicker={() => setTemplatePickerOpen(true)}
-          onStatus={setStatus}
-          onMoved={(from, to) => {
-            setPanesState((state) => remapPath(state, from, to));
-          }}
-          onDeleted={(path) => {
-            setPanesState((state) => closeTabsUnder(state, path));
-          }}
-          onOpenInSplit={openNoteInSplit}
-          onOpenInWindow={(path) => void openNoteWindow(path)}
-        />
-      ),
+      notes: renderNoteTree,
+      trash: renderNoteTree,
       search: () => (
         <SearchView
           controller={searchController}
@@ -2304,7 +2024,7 @@ export function WorkspaceApp({
         <DraftInbox
           notes={draftList.items}
           loadState={draftList}
-          // 页头徽标读**筛出来有几条**；活动栏角标读全库总数（`draftBadge`），两个数
+          // 页头徽标读**筛出来有几条**；「笔记」侧栏那一行读全库总数，两个数
           // 各有各的问题要答（PRD-07-066）。
           total={draftMeta.matched}
           filter={draftFilter}
@@ -2351,9 +2071,6 @@ export function WorkspaceApp({
                 targets.every((path) =>
                   draftList.items.some((item) => item.path === path && item.can_merge),
                 ),
-              // 「升级为笔记」只对速记成立（PRD-02-055）；被标记为记录的普通笔记
-              // 已经在 `notes_dir` 里，它的毕业动作是「沉淀为知识」。判据来自 Rust。
-              promotable: note.quick_note,
               // 钉到桌面 / 取消钉住（ADR-119）：同一个位置按此刻的状态给出两种说法。
               pinnedToDesktop: note.pinned_to_desktop,
               // 留了原始录音的速记可以重新转写（PRD-02-032）：判据由 Rust 下发。
@@ -2362,43 +2079,39 @@ export function WorkspaceApp({
               distillable: true,
               onSettled: (to) => setSelectedPath(to),
               onRenamed: (to) => setSelectedPath(to),
-              confirm: {
-                title: t("main.deleteQuickNoteTitle", { path: note.path }),
-                description: deleteConsequence,
-                confirmLabel: tCommon("action.delete"),
-              },
               onDeleted: () => setSelectedPath(null),
             })
           }
         />
       ),
       recordings: () => (
-        // 时长徽标与转写列表**同一个字段、同一份渲染**（PRD-07-007）：同基座的两个
-        // 消费者此前能力不对等，而不对等的方向还错了——录音才是回访最频繁的一类。
-        <FilteredNoteList
-          noteType="recording"
+        <RecordingsList
           items={recordingNotes}
           loadState={recordingList}
-          itemBadge={(item) => formatListDuration(item.duration_ms)}
           footer={
-            <ListLoadMore
-              loading={recordingList.loading}
-              exhausted={recordingList.exhausted}
-              failed={recordingList.failed}
-              onLoadMore={recordingList.loadMore}
-              onRetry={() => void recordingList.reload()}
-            />
+            <>
+              <ListLoadMore
+                loading={recordingList.loading}
+                exhausted={recordingList.exhausted}
+                failed={recordingList.failed}
+                onLoadMore={recordingList.loadMore}
+                onRetry={() => void recordingList.reload()}
+              />
+              {recordingList.exhausted && (
+                <ShowWholeLibrary scope={recordingScope} hidden={recordingsElsewhere} />
+              )}
+            </>
           }
+          scope={recordingScope}
+          filter={recordingFilter}
+          onFilterChange={setRecordingFilter}
+          sort={recordingSort}
+          onSortChange={setRecordingSort}
           selectedPath={selectedRecordingPath}
           onSelect={setSelectedRecordingPath}
           selection={recordingSelection}
           onVisibleRows={setRecordingRows}
-          rootDir={recordingFolders.rootDir}
-          dirs={recordingFolders.dirs}
-          onCreateFolder={recordingFolders.createFolder}
-          onRenameFolder={recordingFolders.renameFolder}
-          onDeleteFolder={recordingFolders.deleteFolder}
-          onMoveInto={recordingFolders.moveInto}
+          folders={recordingFolders}
           onItemContextMenu={(event, item, paths) =>
             openArchivedNoteMenu(event, item.path, {
               paths,
@@ -2407,116 +2120,12 @@ export function WorkspaceApp({
               // 「汇总成一篇」（PRD-06-047 修订：资料照样能当碎片）——这份清单的每一行
               // 都是该类型的一篇 `.md`，不可能是聚合页，故整批恒可汇总。
               mergeable: true,
-              confirm: {
-                title: t("main.deleteRecordingTitle", { path: item.path }),
-                description: t("main.deleteRecordingDesc"),
-                confirmLabel: tCommon("action.delete"),
-              },
               onDeleted: () => setSelectedRecordingPath(null),
               onRenamed: (to) => setSelectedRecordingPath(to),
               folders: recordingFolders,
             })
           }
-          itemMeta={(item) => <ArchiveRowMeta item={item} timeOf={rowTimeFor(recordingSort)} />}
-          groupTime={timeGroupingFor(recordingSort)}
-          filtering={recordingNeedle.length > 0}
-          action={
-            /* 与「转写」同一套侧栏模板（PRD-07-003 / PRD-07-007）：一枚主动作 + 搜索/排序一行。
-               没有常驻的编辑与删除按钮：编辑 = 主区工具栏的「校对」，删除走行右键、多选
-               批量菜单与 Delete 键——它们此前与主动作同尺寸并排，一颗还是红的。 */
-            <div className="luna-capture-toolbar">
-              <CaptureStartButton
-                icon={<MicIcon size={14} />}
-                label={t("capture.startRecording")}
-                shortcut={recordingShortcut ? formatShortcut(recordingShortcut) : ""}
-                onClick={() => void showRecordingHud()}
-              />
-              {(recordingNotes.length > 0 || recordingNeedle.length > 0) && (
-                <ArchiveListFilters
-                  query={recordingQuery}
-                  onQueryChange={setRecordingQuery}
-                  sort={recordingSort}
-                  onSortChange={setRecordingSort}
-                  searchLabel={t("archive.searchRecordings")}
-                  sortLabels={{ created: t("archive.sortRecorded") }}
-                />
-              )}
-            </div>
-          }
-          emptyState={
-            recordingNeedle.length > 0 ? (
-              <EmptyState
-                icon={<SearchIcon size={24} />}
-                title={t("capture.recordingNoMatchTitle")}
-                description={tTranscribe("noMatchBody")}
-                action={
-                  <button
-                    type="button"
-                    className="luna-btn luna-btn--secondary"
-                    onClick={() => setRecordingQuery("")}
-                  >
-                    {tTranscribe("clearFilter")}
-                  </button>
-                }
-              />
-            ) : (
-              <EmptyState
-                icon={<MicIcon size={24} />}
-                title={t("capture.recordingEmptyTitle")}
-                description={t("capture.recordingEmptyBody")}
-                footnote={
-                  recordingShortcut ? (
-                    <>
-                      {t("capture.shortcutHint")}
-                      <kbd>{formatShortcut(recordingShortcut)}</kbd>
-                    </>
-                  ) : undefined
-                }
-              />
-            )
-          }
-        />
-      ),
-      transcripts: () => (
-        <TranscribeNoteList
-          items={transcribeNotes}
-          loadState={transcribeList}
-          query={transcribeQuery}
-          onQueryChange={setTranscribeQuery}
-          sort={transcribeSort}
-          onSortChange={setTranscribeSort}
-          footer={
-            <ListLoadMore
-              loading={transcribeList.loading}
-              exhausted={transcribeList.exhausted}
-              failed={transcribeList.failed}
-              onLoadMore={transcribeList.loadMore}
-              onRetry={() => void transcribeList.reload()}
-            />
-          }
-          selectedPath={selectedTranscribePath}
-          onSelect={setSelectedTranscribePath}
-          selection={transcribeSelection}
-          onVisibleRows={setTranscribeRows}
-          folders={transcribeFolders}
-          onItemContextMenu={(event, item, paths) =>
-            openArchivedNoteMenu(event, item.path, {
-              paths,
-              transcript: true,
-              distillable: true,
-              mergeable: true,
-              confirm: {
-                title: tTranscribe("deleteTitle", { path: item.path }),
-                description: tTranscribe("deleteDesc"),
-                confirmLabel: tCommon("action.delete"),
-              },
-              onDeleted: () => setSelectedTranscribePath(null),
-              onRenamed: (to) => setSelectedTranscribePath(to),
-              folders: transcribeFolders,
-            })
-          }
-          itemMeta={(item) => <ArchiveRowMeta item={item} timeOf={rowTimeFor(transcribeSort)} />}
-          importer={transcribeImport}
+          importing={materialImport.importing}
           onImport={() => void startImport()}
           onImportUrl={linkImportEnabled ? () => setUrlImportOpen(true) : undefined}
           onStatus={setStatus}
@@ -2525,24 +2134,25 @@ export function WorkspaceApp({
       creator: () => (
         <CreatorSidebar
           board={creatorBoard}
-          revision={vaultRevision}
-          enabled={vaultReady}
-          activePath={creatorActivePath(creatorView)}
-          onOpen={(path) => setCreatorView({ view: "note", path })}
+          activePath={creatorView.view === "project" ? creatorView.home : null}
+          swipesActive={creatorView.view === "swipes" || creatorView.view === "note"}
           onOpenProject={(path) => setCreatorView({ view: "project", home: path, pane: { tab: "overview" } })}
+          onOpenBoard={(view) => {
+            setCreatorView({ view: "board" });
+            void creatorBoard.setView(view);
+          }}
           onCreateProject={() => void createCreatorProject()}
-          onCreateSwipe={() => void createSwipe()}
-          onOpenLibrary={() => setCreatorView({ view: "swipes" })}
+          onOpenSwipes={() => setCreatorView({ view: "swipes" })}
+          channelActive={creatorView.view === "channel"}
+          onOpenChannel={() => setCreatorView({ view: "channel" })}
+          onConnectYouTube={() => setYouTubeDialog({})}
           projectNav={creatorProjectNav}
-          onSwipeMenu={openCreatorNoteMenu}
         />
       ),
       chat: () => (
         <ChatHistoryList
           entries={chatController.history.entries}
           loadState={chatController.history.page}
-          // 徽标是全库总数（Rust 的 `COUNT(*)`），不是已加载条数——与另外四条侧栏同一条规则。
-          total={chatController.history.total}
           // 「新对话」也在别的应用里按得到（PRD-09 §2.6）——此前只有速记那颗提示了。
           shortcut={quickChatShortcut ? formatShortcut(quickChatShortcut) : ""}
           footer={
@@ -2563,7 +2173,7 @@ export function WorkspaceApp({
           onDelete={(paths) => void deleteChatEntries(paths)}
           selection={chatSelection}
           onVisibleRows={setChatRows}
-          // 行右键走与另外四条清单**同一个**构建器：会话归档就是库里的一篇 Markdown，
+          // 行右键走与其余清单**同一个**构建器：会话归档就是库里的一篇 Markdown，
           // 同一条笔记在这儿与在文件树里能做的事不该分叉。这一格此前自己拼了一份菜单。
           onItemContextMenu={(event, entry, targets) =>
             openArchivedNoteMenu(event, entry.path, {
@@ -2571,7 +2181,7 @@ export function WorkspaceApp({
               // 两项资格都由 Rust 下发（`ChatHistoryDto`）：它们是**类型级**的，故挂在
               // 信封上——前端仍然不自己拼「对话是资料所以可蒸馏」这句话。
               distillable: chatController.history.distillable,
-              // 「汇总为一篇」与另外四条清单同一条规则：条数区间来自 Rust，前端不写
+              // 「汇总为一篇」与其余清单同一条规则：条数区间来自 Rust，前端不写
               // 第二份数字（"至少两条"由共享构建器的多选判据本身兑现）。
               mergeable:
                 chatController.history.mergeable &&
@@ -2579,11 +2189,6 @@ export function WorkspaceApp({
                 targets.length <= chatController.history.mergeBounds.max,
               folders: chatFolders,
               onRenamed: () => void chatController.history.refresh(),
-              confirm: {
-                title: tChat("history.delete_title"),
-                description: deleteConsequence,
-                confirmLabel: tCommon("action.delete"),
-              },
               onDeleted: () => void chatController.history.refresh(),
             })
           }
@@ -2604,10 +2209,13 @@ export function WorkspaceApp({
       // 与「侧栏承载列表、主区呈现内容」的全应用形态对齐。
       "knowledge/topics": () => (
         <TopicsView
+          topics={topicDirectory}
+          scope={topicScope}
           onOpen={openNoteInPanes}
           selectedPath={topicSelection}
           onRowMenu={openTopicRowMenu}
           onOpenHome={() => setTopicSelection(null)}
+          onGo={(to) => go("knowledge", to)}
         />
       ),
       settings: () => <SettingsNav controller={settingsController} />,
@@ -2629,58 +2237,12 @@ export function WorkspaceApp({
       {/* 知识体检报告：同一常驻宿主模式，经 `luna:checkup` 唤起（PRD-16-030/032）。
           它必须在 Shell 层——体检卡的动作会把用户带去笔记/批量确认卡，报告自己得先关掉。 */}
       <CheckupDialog />
+      {tool ? <ToolDialog key={tool} tool={tool} onClose={() => setTool(null)} /> : null}
       {/* 「在 Lunarca 中批准」同意框（TDD-19 §6）：浏览器授权的深链送达即弹，不属于任何目的地。 */}
       <OAuthApprovalDialog />
       {/* 新建主题页的对话框（整理中 → 逐条预览 → 确认发布，PRD-16-016/017 ADR-134 修订）。 */}
       <TopicDraftHost />
       <DistillPreviewDialog controller={distillPreview} />
-      {/* 启动概览弹窗（仪表盘的新形态，PRD-07-057 二次修订）：每次运行呈现一次，
-          关闭即落在笔记。内容原封复用 DashboardView（继续上次 / 队列态 / 引擎 / 用量）。 */}
-      {dashboardOpen && (
-        <div className="luna-overlay" role="presentation" onClick={() => setDashboardOpen(false)}>
-          <div
-            ref={overviewRef}
-            className="luna-dialog luna-dialog--panel luna-dashboard-overlay"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("tabs.overview")}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <header className="luna-dashboard-overlay__header">
-              <strong>{t("tabs.overview")}</strong>
-              <IconButton
-                label={tCommon("action.close")}
-                icon={<CloseIcon size={14} />}
-                onClick={() => setDashboardOpen(false)}
-              />
-            </header>
-            <div className="luna-dashboard-overlay__body">
-              <DashboardView
-                onDismiss={() => setDashboardOpen(false)}
-                createActions={createActionContext}
-              />
-            </div>
-            <footer className="luna-dashboard-overlay__footer">
-              {/* 正向语义的勾选（「启动时显示」而非「不再显示」），取消即写设置
-                  （改动即时保存惯例）；设置 › 外观里是同一个键、同一句说明。
-                  受控读真实值而不是 `defaultChecked`：写死一个默认值等于界面自己编了
-                  一份状态——此刻恰好等价（弹出来说明它是开的），下一次改了触发条件就不是。 */}
-              <label className="luna-dashboard-overlay__toggle">
-                <input
-                  type="checkbox"
-                  checked={showOnLaunch}
-                  onChange={(event) => {
-                    const value = event.target.checked;
-                    setShowOnLaunch(value);
-                    void commands.setSetting(LAUNCH_OVERVIEW_KEY, { kind: "bool", value });
-                  }}
-                />
-                <span>{t("dashboard.showOnLaunch")}</span>
-              </label>
-            </footer>
-          </div>
-        </div>
-      )}
       <VaultSwitchDialog controller={vaultSwitch} />
       <VaultManagerDialog
         open={vaultManagerOpen}
@@ -2755,6 +2317,10 @@ export function WorkspaceApp({
           openNoteInSplit(path);
           go("notes");
         }}
+        onSearchContent={(query) => {
+          searchController.setQuery(query);
+          go("search");
+        }}
       />
       <CommandPalette
         open={commandPaletteOpen}
@@ -2778,6 +2344,16 @@ export function WorkspaceApp({
           onClose={() => setNewProjectDialog(null)}
         />
       ) : null}
+      {youtubeDialog !== null ? (
+        <YouTubeConnectDialog
+          channels={youtubeDialog.channels}
+          onConnected={() => {
+            setYouTubeDialog(null);
+            setCreatorView({ view: "channel" });
+          }}
+          onClose={() => setYouTubeDialog(null)}
+        />
+      ) : null}
       <TemplatePicker
         open={templatePickerOpen}
         onClose={() => setTemplatePickerOpen(false)}
@@ -2791,18 +2367,29 @@ export function WorkspaceApp({
           mount，常挂会让每次进工作区都白跑一遍子进程。 */}
       {urlImportOpen && linkImportEnabled && (
         <UrlImportDialog
-          onClose={() => setUrlImportOpen(false)}
+          initialUrl={urlImportLink}
+          onClose={closeUrlImport}
           onQueued={onUrlQueued}
           onOpenSettings={(route) => {
-            setUrlImportOpen(false);
+            closeUrlImport();
             openSettingsRoute(route);
+          }}
+        />
+      )}
+      {webImport && (
+        <WebImportDialog
+          into={webImport.into}
+          onClose={() => setWebImport(null)}
+          onQueued={() => setQueueOpen(true)}
+          onVideo={(url) => {
+            setWebImport(null);
+            setUrlImportLink(url);
+            setUrlImportOpen(true);
           }}
         />
       )}
       <div className="luna-workspace__banners">
         <PermissionResumeBanner />
-        {/* 概览在场时它自己带着同一行（PRD-07-065 同一事实同屏只说一次）。 */}
-        {dashboardOpen ? null : <SetupBanner setup={setupStatus} />}
       </div>
       <header className="luna-workspace__topbar">
         <div className="luna-workspace__topbar-left">
@@ -2832,92 +2419,22 @@ export function WorkspaceApp({
           </div>
         </div>
         <div className="luna-workspace__topbar-right">
-          {/* 队列入口**常驻**（PRD-07-055）：此前只在
-              `processingQueue.length > 0` 时渲染，于是空闲时「现在什么在处理」这条状态
-              分流**没有入口**——用户想确认"是不是卡住了"只能靠等。空队列时面板照开，
-              显示它自带的空态（`processing.empty`）。 */}
-          <ProcessingQueueEntry
-            open={queueOpen}
-            setOpen={setQueueOpen}
-            visit={queueVisit}
-            onSelectNote={(noteRel) => {
-              setQueueOpen(false);
-              // 目的地由**这篇是什么**决定，且穷尽全部产出形态——此前这里是
-              // 「transcript 否则一律录音」的二分（队列只有转写任务时代的遗留）：
-              // 归入/合成任务完成后点它会跳去录音界面（真机第十轮）。
-              // 知识产物（主题页/知识地图）走唯一路由闸口进知识库阅读视图。
-              if (routeIfKnowledgeProduct(noteRel)) {
-                return;
-              }
-              // 其余按笔记类型分流，直接问 Rust（ADR-003：前端不从路径反推类型；
-              // 也不拿"它在不在某个列表里"当判据——分页后那只是已加载的那几页）。
-              void commands.readNote(noteRel).then((result) => {
-                const kind = result.status === "ok" ? result.data.meta.note_type : "note";
-                if (kind === "transcript") {
-                  setSelectedTranscribePath(noteRel);
-                  go("transcripts");
-                } else if (kind === "recording") {
-                  setSelectedRecordingPath(noteRel);
-                  go("recordings");
-                } else {
-                  // 普通笔记 / 速记 / 对话存档：打开那篇文档本身。
-                  openNoteInPanes(noteRel);
-                }
-              });
-            }}
-          />
-          <div className="luna-workspace__topbar-tools" aria-label={t("tools.label")}>
-            {/* 完整创建菜单固定在功能区最左，速记、录音和日历是直接入口（PRD-07-067/073）。 */}
-            <div className="luna-workspace__create">
-              <button
-                type="button"
-                className="luna-btn luna-btn--secondary luna-btn--sm luna-workspace__create-btn"
-                aria-haspopup="menu"
-                aria-expanded={addContentOpen}
-                onClick={() => setAddContentOpen((open) => !open)}
-              >
-                <PlusIcon size={14} />
-                <span>{t("create.title")}</span>
-              </button>
-              {addContentOpen && (
-                <AddContentPopover
-                  onClose={() => setAddContentOpen(false)}
-                  context={createActionContext}
-                />
-              )}
-            </div>
-            <IconButton
-              className="luna-workspace__tool-button"
-              label={t("create.textQuickNote")}
-              icon={<StickyNoteIcon />}
-              onClick={() => void captureTextQuickNote()}
-            />
-            <IconButton
-              className="luna-workspace__tool-button"
-              label={t("create.startRecording")}
-              icon={<MicIcon />}
-              onClick={() => void showRecordingHud()}
-            />
-            <CalendarEntry enabled={calendarEnabled} />
-            <IconButton
-              className="luna-workspace__tool-button"
-              label={t("tools.translate")}
-              icon={<LanguagesIcon />}
-              onClick={() => void showPopupTranslate()}
-            />
-            <IconButton
-              className="luna-workspace__tool-button"
-              label={t("tools.caption")}
-              icon={<CaptionsIcon />}
-              onClick={() => void showCaptionHud()}
-            />
-            {desktopLens.enabled && (
-              <IconButton
-                className="luna-workspace__tool-button"
-                label={t(desktopLens.active ? "tools.desktopLensClose" : "tools.desktopLens")}
-                icon={<CameraIcon />}
-                aria-pressed={desktopLens.active}
-                onClick={() => void desktopLens.toggle()}
+          <div className="luna-workspace__create">
+            <button
+              type="button"
+              className="luna-btn luna-btn--secondary luna-btn--sm luna-workspace__create-btn"
+              aria-haspopup="menu"
+              aria-expanded={addContentOpen}
+              onClick={() => setAddContentOpen((open) => !open)}
+            >
+              <PlusIcon size={14} />
+              <span>{t("create.title")}</span>
+            </button>
+            {addContentOpen && (
+              <AddContentPopover
+                onClose={() => setAddContentOpen(false)}
+                context={createActionContext}
+                tools={toolActions}
               />
             )}
           </div>
@@ -2926,8 +2443,8 @@ export function WorkspaceApp({
             icon={<SearchIcon />}
             onClick={() => setQuickSwitcherOpen(true)}
           />
-          {/* 上下文面板（大纲 / 反向链接 / 外链 / 版本）**只在编辑工作面出现**：
-              它的四个页签全是"当前这篇笔记的什么"，而在设置、动态、回收站这些目的地
+          {/* 信息面板（大纲 / 链接 / 信息）**只在主区有一篇笔记时出现**：
+              它的页签全是"当前这篇笔记的什么"，而在设置、回收站这些目的地
               根本没有"当前这篇"，点开只会得到一句「未选择」——一个在哪儿都能开、
               大多数地方开了没内容的入口，本身就是噪声（真机反馈）。 */}
           {contextPanelAvailable && (
@@ -2951,7 +2468,6 @@ export function WorkspaceApp({
           activeSpace={space}
           layout={railLayout.items}
           forceVisible={railForceVisible}
-          badges={railBadges}
           onSelect={selectSpace}
           onSetVisible={(target, visible) => void railLayout.setVisible(target, visible)}
           onReorder={(expected, ordered) => void railLayout.reorder(expected, ordered)}
@@ -2972,27 +2488,12 @@ export function WorkspaceApp({
         {/* 设置在**无 Vault 时也要可用**——选库入口正在这一页，侧栏跟着可用。 */}
         {sidebarVisible && (vaultOpen !== false || space === "settings") ? (
           <>
-            {/* 二级分区在 `sidebar-body` **之外**：body 是滚动区，把切换器放进去会
-                让它在长文件树里滚出视野——而它是这一格唯一的换挡入口（PRD-07-057 ②）。 */}
-            {/* 侧栏页头**不再有创建入口**（ADR-095）：「添加内容」已收敛到顶栏工具区，
-                这一格让位给二级分区与列表首行。此处原是一颗全宽实色主按钮，它与其下各
-                空间的上下文主动作（开始录音 / 导入文件 / 新对话）同级同色上下相邻——而
-                后者才是用户已经走到这一格时真正要按的那一颗。同一侧栏内不得再出现第二颗
-                同级实色主按钮。 */}
-            <WorkspaceSectionNav
-              space={space}
-              activeSection={section}
-              badges={sectionBadges}
-              onSelect={(to) => {
-                // 已在「主题页」再点一次 = 回到首页（工作台）：与活动栏「再点当前图标」
-                // 收起侧栏同一直觉，也是选中一页后回去的第二条路。
-                if (space === "knowledge" && to === "topics" && section === "topics") {
-                  setTopicSelection(null);
-                }
-                go(space, to);
-              }}
-            />
+            {/* 侧栏页头**没有创建入口**（ADR-095）：「新建」在顶栏，这一格只有该空间自己的
+                主动作。同一侧栏内不得出现第二颗同级实色主按钮。 */}
+            <SidebarTop location={location} onGo={go} />
+            {space === "knowledge" && <GraphRescanProgress controller={graphController} />}
             <div className="luna-workspace__sidebar-body">{renderSidebar()}</div>
+            <SidebarBottom location={location} onGo={go} />
             <div
               className="luna-sidebar-resizer"
               role="separator"
@@ -3092,7 +2593,7 @@ export function WorkspaceApp({
                 <section
                   key={pane.id}
                   className="luna-pane"
-                  data-active={paneActive || undefined}
+                  data-active={(paneActive && panesState.panes.length > 1) || undefined}
                   aria-label={t("tabsbar.paneLabel")}
                   onMouseDownCapture={() => {
                     if (!paneActive) {
@@ -3100,6 +2601,7 @@ export function WorkspaceApp({
                     }
                   }}
                 >
+                  <EditorTabSlotProvider>
                   <NoteTabsBar
                     pane={pane}
                     paneActive={paneActive}
@@ -3161,6 +2663,20 @@ export function WorkspaceApp({
                   {!assetKind && tab?.path && paneMetrics[pane.id]?.path === tab.path && paneMetrics[pane.id]?.script ? (
                     <ScriptProjectBanner path={tab.path} />
                   ) : null}
+                  {!tab?.path && location.space === "notes" && !(paneMetrics[pane.id]?.dirty ?? false) ? (
+                    <>
+                      <ContinueRecent
+                        revision={vaultRevision}
+                        onOpen={(path) => {
+                          if (routeIfKnowledgeProduct(path)) return;
+                          setPanesState((state) => openNote(state, path, { paneId: pane.id, as: intentAs }));
+                        }}
+                      />
+                      <PurposeCard onError={setStatus}>
+                        <VideoStarter />
+                      </PurposeCard>
+                    </>
+                  ) : null}
                   {assetKind && tab?.path ? (
                     <AssetView path={tab.path} kind={assetKind} />
                   ) : (
@@ -3191,6 +2707,10 @@ export function WorkspaceApp({
                             ? remapPath(state, previousPath, savedPath)
                             : openNote(state, savedPath, { paneId: pane.id }),
                         );
+                        void refreshVault();
+                      }}
+                      onDeleted={(deleted) => {
+                        setPanesState((state) => closeTabsUnder(state, deleted));
                         void refreshVault();
                       }}
                       onStatus={setStatus}
@@ -3232,14 +2752,7 @@ export function WorkspaceApp({
                       onStatus={setStatus}
                     />
                   )}
-                  {paneActive && relocationReceipt !== null && (
-                    <RelocationReceiptBar
-                      receipt={relocationReceipt}
-                      onDismiss={dismissRelocationReceipt}
-                      onMovedBack={(from, to) => setPanesState((state) => remapPath(state, from, to))}
-                      onStatus={setStatus}
-                    />
-                  )}
+                  </EditorTabSlotProvider>
                 </section>
               );
             })}
@@ -3271,21 +2784,13 @@ export function WorkspaceApp({
                 未选中时主区是空白捕获画布，栏不出现。 */}
             {selectedDraftPath !== null && (
               <QuickNoteActions
+                path={selectedDraftPath}
+                pinned={draftList.items.some((item) => item.path === selectedDraftPath && item.pinned_to_desktop)}
+                onStatus={setStatus}
                 onSettle={() => void settleDraft(selectedDraftPath)}
-                onDistill={() => requestDistillNotes([selectedDraftPath])}
+                onOpenNote={openNoteInPanes}
                 onOpenInNotes={() => openNoteInPanes(selectedDraftPath)}
-                onDelete={() => {
-                  const path = selectedDraftPath;
-                  void deleteArchivedNotes(
-                    [path],
-                    {
-                      title: t("main.deleteQuickNoteTitle", { path }),
-                      description: deleteConsequence,
-                      confirmLabel: tCommon("action.delete"),
-                    },
-                    () => setSelectedPath(null),
-                  );
-                }}
+                onDelete={() => void deleteArchivedNotes([selectedDraftPath], () => setSelectedPath(null))}
               />
             )}
             <VaultEditor
@@ -3308,7 +2813,7 @@ export function WorkspaceApp({
         )}
 
         {/* 主题页分区的主区两态（PRD-07-024a 2026-08-31 修订）：选中页 = 只读阅读视图；
-            未选中 = 库级工作台（原「概览」分区的内容，分区已退役）。 */}
+            未选中 = 知识库首页。 */}
         {isAt("knowledge", "topics") &&
           vaultOpen !== false &&
           (topicSelection !== null ? (
@@ -3320,7 +2825,16 @@ export function WorkspaceApp({
               onBack={() => setTopicSelection(null)}
             />
           ) : (
-            <KnowledgeWorkbench onCreateNote={() => void createNewNote()} />
+            <KnowledgeWorkbench
+              topics={topicDirectory}
+              scope={topicScope}
+              onOpenPath={openNoteInPanes}
+              onCreateNote={() => void createNewNote()}
+              onAskNotes={() => {
+                void chatController.store.setGrounding(true);
+                go("chat");
+              }}
+            />
           ))}
 
         {isAt("knowledge", "tags") && vaultOpen !== false && (
@@ -3335,11 +2849,6 @@ export function WorkspaceApp({
             onItemContextMenu={(event, item, paths) =>
               openArchivedNoteMenu(event, item.path, {
                 paths,
-                confirm: {
-                  title: t("main.deleteNoteTitle"),
-                  description: deleteConsequence,
-                  confirmLabel: tCommon("action.delete"),
-                },
                 onDeleted: () => setSelectedPath(null),
                 onRenamed: (to) => setSelectedPath(to),
               })
@@ -3363,60 +2872,20 @@ export function WorkspaceApp({
           vaultOpen !== false &&
           (selectedRecordingPath ? (
             <SyncPlaybackView noteRel={selectedRecordingPath} />
-          ) : /* 主区两态各说各的：库里一条录音都没有 = 去开始录一段（给动作，不是把侧栏
-               那句话再念一遍）；有录音但没选 = 从左边挑一条。此前两态共用一句裸 `<p>`，
-               还与侧栏空态重复。 */
-          // 「一条都没有」只看库里有没有，不看筛选后剩几条：筛选查无时库里仍有录音，主区该说
-          // 「从左边挑一条」，而不是「还没有录音 · 开始录音」（真机 2026-10-06）。
-          recordingNotes.length === 0 && recordingNeedle.length === 0 ? (
-            /* 主区不复述侧栏那句「还没有录音」（同屏同一句话两遍，PRD-07-065；真机 2026-10-06
-               两处标题、说明、按钮一模一样）：这里说录音能给你什么，并给录音设置的入口，与转写
-               空库的主区同一个思路。 */
-            <EmptyState
-              icon={<DiscIcon size={24} />}
-              title={t("capture.recordingLandingTitle")}
-              description={t("capture.recordingLandingBody")}
-              action={
-                <>
-                  <button
-                    type="button"
-                    className="luna-btn luna-btn--primary"
-                    onClick={() => void showRecordingHud()}
-                  >
-                    <DiscIcon size={14} />
-                    <span>{t("capture.startRecording")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="luna-btn luna-btn--secondary"
-                    onClick={() => openSettingsRoute("settings://recording")}
-                  >
-                    <SettingsIcon size={14} />
-                    <span>{t("capture.recordingSettings")}</span>
-                  </button>
-                </>
-              }
-            />
           ) : (
-            <EmptyState icon={<DiscIcon size={24} />} title={t("main.recordingSelectHint")} />
+            <RecordingStart
+              active={recordingIndicator !== null}
+              shortcut={recordingShortcut ? formatShortcut(recordingShortcut) : ""}
+              onStart={() => void showRecordingHud()}
+              onReturn={() => void showRecordingHud(false)}
+              importing={materialImport.importing}
+              onImport={() => void startImport()}
+            />
           ))}
-
-        {isAt("transcripts") && vaultOpen !== false && (
-          <TranscribeView
-            selectedPath={selectedTranscribePath}
-            hasNotes={transcribeLibraryHasNotes}
-            renderPlayback={(noteRel) => <SyncPlaybackView noteRel={noteRel} />}
-            importer={transcribeImport}
-            onImport={() => void startImport()}
-            onImportUrl={linkImportEnabled ? () => setUrlImportOpen(true) : undefined}
-            onOpenSettings={() => openSettingsRoute("settings://recording/media")}
-          />
-        )}
 
         {isAt("trash") && vaultOpen !== false && (
           <TrashView
             entries={trashEntries}
-            mode={deleteMode}
             onRestored={(path) => openNoteInPanes(path)}
             onChanged={() => void refreshVault()}
             onStatus={(message) => setStatus(message)}
@@ -3436,7 +2905,7 @@ export function WorkspaceApp({
             renderPublish={({ home }) => (
               <PublishView
                 home={home}
-                onImportQueued={() => setQueueOpen(true)}
+                onOpenTasks={() => setQueueOpen(true)}
                 onOpenNote={(path) => setCreatorView({ view: "project", home, pane: { tab: "doc", path } })}
               />
             )}
@@ -3445,6 +2914,7 @@ export function WorkspaceApp({
             onActiveDocument={setCreatorDocumentPath}
             scriptOutline={editorMetrics.path === creatorDocumentPath ? editorMetrics.script : null}
             createActions={createActionContext}
+            wrapRecording={RecordingTab && ((recording) => <RecordingTab {...recording} />)}
             projectNav={creatorProjectNav}
             onItemMenu={openCreatorNoteMenu}
           />
@@ -3459,7 +2929,7 @@ export function WorkspaceApp({
             onOpenPath={(path) => setCreatorView({ view: "note", path })}
             onOpenInNotes={(path) => openNoteInPanes(path)}
             onActiveDocument={setCreatorDocumentPath}
-            onMore={openCreatorNoteMenu}
+            onDelete={(path) => void deleteArchivedNotes([path], () => setCreatorView({ view: "swipes" }))}
           />
         )}
 
@@ -3468,6 +2938,16 @@ export function WorkspaceApp({
             onBack={() => setCreatorView({ view: "board" })}
             onOpenNote={(path) => setCreatorView({ view: "note", path })}
             onCreateSwipe={() => void createSwipe()}
+            onSwipeMenu={openCreatorNoteMenu}
+          />
+        )}
+
+        {isAt("creator") && vaultOpen !== false && creatorView.view === "channel" && (
+          <YouTubeChannelPage
+            projects={creatorBoard.board ? [...creatorBoard.board.projects, ...creatorBoard.board.archived] : []}
+            onBack={() => setCreatorView({ view: "board" })}
+            onConnect={(channels) => setYouTubeDialog({ channels })}
+            onOpenReview={(home, path) => setCreatorView({ view: "project", home, pane: { tab: "doc", path } })}
           />
         )}
 
@@ -3475,7 +2955,6 @@ export function WorkspaceApp({
           <CreatorBoard
             state={creatorBoard}
             onCreateProject={() => void createCreatorProject()}
-            onOpenColumnSettings={() => openSettingsRoute("settings://general/creator.board_stages")}
             onOpenProject={(card) =>
               setCreatorView({ view: "project", home: card.path, pane: { tab: "overview" } })
             }
@@ -3493,7 +2972,6 @@ export function WorkspaceApp({
           <SettingsView
             controller={settingsController}
             pagePanels={SETTINGS_PAGE_PANELS}
-            captionPreview={<CaptionSettingsPreview specs={settingsController.allSpecs} />}
             focus={settingsFocus}
           />
         )}
@@ -3522,7 +3000,7 @@ export function WorkspaceApp({
           <ContextPanel
             path={contextNotePath}
             outline={editorCanvasVisible && activeMetrics.path === contextNotePath ? activeMetrics.outline : undefined}
-            defaultTab={isAt("recordings") || isAt("transcripts") || isAt("chat") ? "info" : "outline"}
+            defaultTab={isAt("recordings") || isAt("chat") ? "info" : "outline"}
             onOpenPath={(path) => openNoteInPanes(path, { as: browseAs })}
             onOpenTag={openTagView}
             onOpenGraph={(path) => {
@@ -3539,6 +3017,7 @@ export function WorkspaceApp({
               与「就绪 / 字数」同级，是工作区的基础可观测信息。 */}
           <VaultSwitcher
             onManage={() => setVaultManagerOpen(true)}
+            onCreated={() => onVaultSwitched?.()}
             onSwitch={(path) => {
               const name = path.split("/").filter(Boolean).pop() ?? path;
               vaultSwitch.request(path, name);
@@ -3546,6 +3025,7 @@ export function WorkspaceApp({
             switchingTo={vaultSwitch.switchingTo}
             onError={setStatus}
           />
+          <SpaceSwitcher onError={setStatus} />
           {/* 录音中的回程（B2）：点它回到录音面板，而不是录音列表——面板才是现场。
               每秒走的计时只属于这颗按钮（根只持有录音状态的转移）。 */}
           <StatusBarRecording indicator={recordingIndicator} />
@@ -3555,9 +3035,13 @@ export function WorkspaceApp({
         <div className="luna-workspace__statusbar-right">
           {editorCanvasVisible && (!activeDocumentPath || activeDocumentPath.endsWith(".md")) && !activeMetrics.loadFailed && (
             <>
-              {/* 字数目标（W6b）：设了目标就报「已写 / 目标」，达成后换一种说法并着强调色。 */}
-              <span
-                className="luna-workspace__statusbar-words"
+              {/* 点它设字数目标（W6b）；设了就报「已写 / 目标」，达成后换一种说法并着强调色。 */}
+              <button
+                type="button"
+                className="luna-workspace__statusbar-mode-btn luna-workspace__statusbar-words"
+                title={t("editor:wordGoal.menu")}
+                disabled={!activeDocumentPath}
+                onClick={() => requestEditorCommand("word_goal")}
                 data-goal-reached={
                   (activeMetrics.selectedWords === null &&
                     activeMetrics.wordGoal !== null &&
@@ -3573,19 +3057,16 @@ export function WorkspaceApp({
                         count: activeMetrics.wordCount,
                         goal: activeMetrics.wordGoal,
                       })}
-              </span>
-              {/* 视频脚本的口播时长（PRD-19-012）：Rust 估算，未按本人语速校准时标「约」。 */}
-              {activeMetrics.script ? (
+              </button>
+              {/* 视频脚本的口播时长（PRD-19-012）：Rust 估算，未按本人语速校准时标「约」。
+                  在项目的脚本页签里不写：脚本工具条上已经有总时长。 */}
+              {activeMetrics.script && !isAt("creator") ? (
                 <span className="luna-workspace__statusbar-item">
                   {t(activeMetrics.script.calibrated ? "statusbar.scriptDuration" : "statusbar.scriptDurationApprox", {
                     duration: formatClock(activeMetrics.script.total_seconds * 1000),
                   })}
                 </span>
               ) : null}
-              <span className="luna-workspace__statusbar-item">
-                <span className="luna-dirty-dot" data-dirty={activeMetrics.dirty} />
-                {activeMetrics.dirty ? t("statusbar.dirty") : t(activeDocumentPath ? "statusbar.saved" : "statusbar.draft")}
-              </span>
             </>
           )}
           {/* 「Tab 键移动焦点」开着时常驻指示，点按即关（VS Code 状态栏同法）：开关会改变整个编辑器
@@ -3601,11 +3082,41 @@ export function WorkspaceApp({
               {t("statusbar.tabFocus")}
             </button>
           )}
-          {/* 底栏上自带订阅的指示（CPU / GPU、算力、同步、通知）各自订各自的广播：
-              一拍只重渲染那一颗，不经工作区根（2026-10-15 真机卡顿）。 */}
-          <StatusBarResource />
-          <StatusBarCompute />
+          {/* 底栏上自带订阅的指示（同步、任务、通知）各自订各自的广播：一拍只重渲染那一颗，
+              不经工作区根（2026-10-15 真机卡顿）。 */}
           <StatusBarSync />
+          {/* 队列入口**常驻**（PRD-07-055）：此前只在
+              `processingQueue.length > 0` 时渲染，于是空闲时「现在什么在处理」这条状态
+              分流**没有入口**——用户想确认"是不是卡住了"只能靠等。空队列时面板照开，
+              显示它自带的空态（`processing.empty`）。 */}
+          <ProcessingQueueEntry
+            open={queueOpen}
+            setOpen={setQueueOpen}
+            view={queueView}
+            setView={setQueueView}
+            onSelectNote={(noteRel) => {
+              setQueueOpen(false);
+              // 目的地由**这篇是什么**决定，且穷尽全部产出形态——此前这里是
+              // 「transcript 否则一律录音」的二分（队列只有转写任务时代的遗留）：
+              // 归入/合成任务完成后点它会跳去录音界面（真机第十轮）。
+              // 知识产物（主题页/知识地图）走唯一路由闸口进知识库阅读视图。
+              if (routeIfKnowledgeProduct(noteRel)) {
+                return;
+              }
+              // 其余按笔记类型分流，直接问 Rust（ADR-003：前端不从路径反推类型；
+              // 也不拿"它在不在某个列表里"当判据——分页后那只是已加载的那几页）。
+              void commands.readNote(noteRel).then((result) => {
+                const kind = result.status === "ok" ? result.data.meta.note_type : "note";
+                if (kind === "recording" || kind === "transcript") {
+                  setSelectedRecordingPath(noteRel);
+                  go("recordings");
+                } else {
+                  // 普通笔记 / 速记 / 对话存档：打开那篇文档本身。
+                  openNoteInPanes(noteRel);
+                }
+              });
+            }}
+          />
           <StatusBarNotifications />
         </div>
       </footer>

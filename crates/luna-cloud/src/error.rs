@@ -206,6 +206,8 @@ pub enum LoginRejection {
     AccountDisabled,
     /// 账户所在组织已归档。
     OrganizationArchived,
+    /// 账户只能用组织的单点登录，不认密码和一次性码（ADR-069 ①）。
+    EnterpriseSignInOnly,
     /// 新密码不合规（长度 8–128，或与当前密码相同）。
     PasswordInvalid,
 }
@@ -218,6 +220,7 @@ impl LoginRejection {
             "invalid_credentials" => Self::InvalidCredentials,
             "account_disabled" => Self::AccountDisabled,
             "organization_archived" => Self::OrganizationArchived,
+            "enterprise_sign_in_only" => Self::EnterpriseSignInOnly,
             "password_invalid" => Self::PasswordInvalid,
             _ => return None,
         })

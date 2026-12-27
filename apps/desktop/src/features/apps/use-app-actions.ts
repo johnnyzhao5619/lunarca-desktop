@@ -16,7 +16,9 @@ import { useTranslation } from "react-i18next";
 
 import { commands, events, type AppDto } from "../../ipc/bindings";
 import { useConfirm } from "../../components/ConfirmHost";
-import { installApp, refreshApps, setAppEnabled, uninstallApp } from "../../hooks/use-apps";
+import { installApp, refreshApps, setAppEnabled } from "../../hooks/use-apps";
+import { useAfterYouTube, useYouTubeLeaveNote } from "../../hooks/use-youtube";
+import { announceUndo } from "../undo/undo-receipt";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { goTo } from "../../lib/navigate";
 import { appUi } from "./app-registry";
@@ -51,6 +53,8 @@ export interface AppActions {
   /** 安装或修复进行中按钮上那句（「正在下载 45%」）；没在装为 `null`。 */
   progressLabel: string | null;
   notice: AppActionNotice | null;
+  /** 主按钮那件事没做成的说明，连同它要的系统权限；做成了为 `null`。 */
+  launchError: { message: string; permission?: "screen_recording" } | null;
   /** 提示是不是失败（受限也是提示，但不是失败）。 */
   failed: boolean;
   /** 这一次刚装上或刚启用（入门卡据此出现；离开或点「跳过」就收起，不落盘）。 */
@@ -61,6 +65,8 @@ export interface AppActions {
 export interface AppActionOptions {
   /** 装上或启用成功之后（列表行用它把人带去详情页看入门）。 */
   onEnabled?: () => void;
+  /** 装上或启用、并且生效之后直接去做的那件事（代替打开它的空间与入门）；安装确认框的按钮写 `confirmLabel`。 */
+  then?: { confirmLabel: string; run: () => void };
 }
 
 /** 一次安装或更新的下载进度：每件组件下了多少、一共多少（事件没给总数时用计划里的约数）。 */
@@ -87,13 +93,16 @@ function progressPercent(downloads: readonly PendingDownload[], progress: Downlo
 export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppActions {
   const { t, i18n } = useTranslation("workspace");
   const confirm = useConfirm();
+  const afterYouTube = useAfterYouTube();
+  const youtubeNote = useYouTubeLeaveNote();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<AppActionNotice | null>(null);
+  const [launchError, setLaunchError] = useState<AppActions["launchError"]>(null);
   const [justEnabled, setJustEnabled] = useState(() => pendingSetup.has(app.id));
   /** 正在装的这一份计划里要下载的东西（进度按它们认领事件）；没在装为 `null`。 */
   const [installing, setInstalling] = useState<readonly PendingDownload[] | null>(null);
   const [progress, setProgress] = useState<DownloadProgress>({});
-  /** 刚装上、自己没有入门的应用：清单里一生效就进它的空间（没生效时进去会被送回「应用」）。 */
+  /** 清单里一生效就接着走（进它的空间，或 `then`）：没生效时进去会被送回「应用」。 */
   const [openWhenEnabled, setOpenWhenEnabled] = useState(false);
   const name = t(`apps.${app.id}.name`);
   const latestOptions = useRef(options);
@@ -107,7 +116,9 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
   useEffect(() => {
     if (!openWhenEnabled || !app.enabled || app.space === null) return;
     setOpenWhenEnabled(false);
-    goTo(`${app.space}://`);
+    const { then } = latestOptions.current;
+    if (then) then.run();
+    else goTo(`${app.space}://`);
   }, [openWhenEnabled, app.enabled, app.space]);
 
   useEffect(() => {
@@ -134,6 +145,7 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
   const run = async (work: () => Promise<boolean | "cancelled">, enabling: boolean) => {
     setBusy(true);
     setNotice(null);
+    setLaunchError(null);
     const saved = await work();
     setBusy(false);
     setInstalling(null);
@@ -144,6 +156,10 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
       return;
     }
     if (!enabling) return;
+    if (latestOptions.current.then) {
+      setOpenWhenEnabled(true);
+      return;
+    }
     const onEnabled = latestOptions.current.onEnabled;
     if (onEnabled) {
       pendingSetup.add(app.id);
@@ -177,7 +193,7 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
               })),
           onOption: (id: string, on: boolean) => void (on ? declined.delete(id) : declined.add(id)),
         }),
-        confirmLabel: t(repair ? "apps.action.repair" : "apps.action.install"),
+        confirmLabel: repair ? t("apps.action.repair") : (options.then?.confirmLabel ?? t("apps.action.install")),
         destructive: false,
       });
       if (!ok) return "cancelled";
@@ -217,6 +233,8 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
       return true;
     }, false);
 
+  const launch = appUi(app.id)?.launch ?? null;
+
   const primary = ((): AppAction | null => {
     switch (app.action) {
       case "install":
@@ -232,8 +250,16 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
       case "leave_strict_local":
         return { id: "leave_strict_local", label: t("apps.action.leave_strict_local"), run: () => goTo(STRICT_LOCAL_ROUTE) };
       case "open":
-        if (app.id === "calendar") {
-          return { id: "open", label: t("apps.action.open"), run: () => void commands.calendarOpen(null) };
+        if (options.then) return { id: "open", label: t("apps.action.open"), run: options.then.run };
+        if (launch) {
+          return {
+            id: "open",
+            label: t(launch.label),
+            run: () =>
+              void launch
+                .run()
+                .then((message) => setLaunchError(message === null ? null : { message, permission: launch.permission })),
+          };
         }
         return app.space ? { id: "open", label: t("apps.action.open"), run: () => goTo(`${app.space}://`) } : null;
       case "update":
@@ -248,13 +274,29 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
         label: t("apps.disable.action"),
         run: () =>
           void (async () => {
-            const ok = await confirm({
-              title: t("apps.disable.title", { name }),
-              description: t(app.store_copy.disable_description ?? "apps.disable.description", { name }),
-              confirmLabel: t("apps.disable.confirm"),
-              destructive: false,
-            });
-            if (ok) await run(() => setAppEnabled(app.id, false), false);
+            // 停用只收起入口，做完给撤销；声明了停用后果的（会当场停掉正在进行的事）撤不回来，仍先问。
+            const consequence = app.store_copy.disable_description;
+            if (
+              consequence !== null &&
+              !(await confirm({
+                title: t("apps.disable.title", { name }),
+                description: t(consequence, { name }),
+                confirmLabel: t("apps.disable.confirm"),
+                destructive: false,
+              }))
+            ) {
+              return;
+            }
+            await run(async () => {
+              const saved = await setAppEnabled(app.id, false);
+              if (saved) {
+                announceUndo({
+                  summary: t("undo.appPaused", { name }),
+                  undo: async () => t((await setAppEnabled(app.id, true)) ? "undo.restored" : "apps.saveFailed"),
+                });
+              }
+              return saved;
+            }, false);
           })(),
       }
     : null;
@@ -275,10 +317,16 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
                   : t("apps.uninstall.descriptionWithComponents", {
                       size: formatBytes(app.size_bytes, i18n.language),
                     }),
+              content: app.id === "creator" ? youtubeNote : undefined,
               confirmLabel: t("apps.uninstall.confirm"),
               destructive: true,
             });
-            if (ok) await run(() => uninstallApp(app.id), false);
+            if (!ok) return;
+            // 收起全部入口并删掉 Lunarca 下载的组件，库里的内容不动（ADR-168 ④）。
+            await run(async () => {
+              const result = await afterYouTube(() => commands.appUninstall(app.id));
+              return result === "cancelled" ? "cancelled" : result.status === "ok";
+            }, false);
           })(),
       }
     : null;
@@ -299,6 +347,7 @@ export function useAppActions(app: AppDto, options: AppActionOptions = {}): AppA
     busy,
     progressLabel,
     notice,
+    launchError,
     failed: notice !== null && notice !== "apps.install.limited",
     justEnabled,
     dismissSetup: () => setJustEnabled(false),

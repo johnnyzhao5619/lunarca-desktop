@@ -11,7 +11,7 @@ import { commands, type SettingSpecDto } from "../../ipc/bindings";
 
 /** 语言码 → i18n 标签 key（common 命名空间）。 */
 export function langLabelKey(code: string): string {
-  return `common:lang.${code}`;
+  return `editor-core:lang.${code}`;
 }
 
 /** 设置规格快照（选项集合是 Rust 编译期常量，一次取用即可，故进程内缓存一份 Promise）。 */

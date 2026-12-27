@@ -59,7 +59,7 @@ pub enum DeviceTier {
     High,
 }
 
-/// 档位 → 推荐 whisper 档（单一来源；首启引导与模型面板共用，PRD-14-010）。
+/// 档位 → 推荐 whisper 档（单一来源，PRD-14-010）。
 ///
 /// > 低配用随包 tiny（零下载、跑得动），其余用 small-q5_1（约 190 MB，量化档以近似精度换
 /// > 小得多的磁盘与内存占用）。
@@ -73,12 +73,12 @@ pub fn recommended_asr_for_tier(tier: DeviceTier) -> &'static ModelEntry {
         .expect("推荐档位 id 必须存在于随包目录（luna-model-catalog 的 bundled.json）")
 }
 
-/// 档位 + 算力落点 → 推荐的本机 whisper 档（首启引导与模型面板共用）。
+/// 档位 + 算力落点 → 推荐的本机 whisper 档。
 ///
 /// **算力在服务端时不按档位推荐，一律给内置 tiny**：那种形态下本机模型的角色是
 /// 「服务端连不上时接管」，不是主力。按档位推等于让一台 32GiB 的机器为一个但愿用不上的
 /// 东西下载 1.6GB —— 而内置 tiny 随包就位、下载量为零，接管期间的字幕足以撑到服务端恢复。
-/// 想要更好的兜底质量，完整设置里的模型面板随时可以另下一档。
+/// 想要更好的兜底质量，「设置 › AI」里随时可以另下一档。
 ///
 /// 反过来，用户选了「完全在本机跑」时按档位推荐**必须保留**：那时本机模型就是主力，
 /// 给他 tiny 等于把产品质量钉死在最低档，而他的机器可能跑得动大得多的模型。
@@ -142,42 +142,6 @@ pub(crate) fn device_policy_translation(
     installed: &[crate::local_engine::EngineModelRef],
 ) -> Option<String> {
     luna_model_catalog::assignment::device_policy_translation(installed)
-}
-
-/// 启动 LLM 就绪核查结论（纯逻辑，可单测；PRD-01 §异常「配置的模型未安装须主动引导，
-/// 不能等到首次生成才失败」）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LlmReadiness {
-    /// 配置的默认模型已安装，可直接生成。
-    Ready,
-    /// 默认模型未安装，但本机已有其他可用模型 → 引导去模型页**切换**。
-    MissingWithAlternatives {
-        /// 当前配置（未安装）的模型标签。
-        configured: String,
-    },
-    /// 本机没有任何已安装模型 → 引导去模型页**下载**。
-    NothingInstalled {
-        /// 当前配置（未安装）的模型标签。
-        configured: String,
-    },
-}
-
-/// 校验配置的默认 LLM 是否在已安装列表中（条目 id 精确匹配；`installed` 来自引擎编排时
-/// 记下的已装清单，不做任何模型名硬编码）。
-#[must_use]
-pub fn assess_llm_readiness(configured: &str, installed: &[String]) -> LlmReadiness {
-    if installed.iter().any(|name| name == configured) {
-        return LlmReadiness::Ready;
-    }
-    if installed.is_empty() {
-        LlmReadiness::NothingInstalled {
-            configured: configured.to_owned(),
-        }
-    } else {
-        LlmReadiness::MissingWithAlternatives {
-            configured: configured.to_owned(),
-        }
-    }
 }
 
 /// 目录条目类型与随包目录的唯一定义在 `luna-model-catalog`（ADR-145 ②）；本模块只消费。
@@ -378,14 +342,6 @@ pub struct ModelEntryDto {
     /// 暂存目录里已下载的部分字节（暂停 / 断网留下的 `.part`）；`None` = 没有断点。
     /// 只对 LunaManaged 直下条目有意义。
     pub partial_bytes: Option<f64>,
-    /// 这一档有没有 CoreML 编码器可装（本构建编入了 CoreML **且**目录里登记了工件）。
-    pub coreml_available: bool,
-    /// 编码器已就位（whisper.cpp 加载时会自动用它跑 encoder）。
-    pub coreml_installed: bool,
-    /// 编码器 zip 体积（可装时才有）。
-    pub coreml_size_bytes: Option<f64>,
-    /// 编码器下载的断点字节（暂停 / 断网留下的 `.part`）。
-    pub coreml_partial_bytes: Option<f64>,
     /// 有可用更新时新版本的下载体积（目录里这一条换了权重）；没有更新为空。更新从不自动发生，
     /// 由用户确认后走同一条安装编排（ADR-145 ④）。
     pub update_size_bytes: Option<f64>,
@@ -426,10 +382,6 @@ fn record_dto(record: &ModelRecord) -> ModelEntryDto {
         device_fit: "unknown".to_owned(),
         assigned_slots: Vec::new(),
         partial_bytes: None,
-        coreml_available: false,
-        coreml_installed: false,
-        coreml_size_bytes: None,
-        coreml_partial_bytes: None,
         update_size_bytes: record.update_size_bytes,
     }
 }
@@ -480,17 +432,6 @@ impl ModelStore {
         if record.managed_by == "LunaManaged" && !record.installed {
             entry.partial_bytes = partial_bytes_in(&install_staging_dir(&self.root, &record.id));
         }
-        // CoreML 伴生工件（ADR-115）：只在本构建编入了 CoreML 时才对外声明"可装"，
-        // 否则 Windows 上会出现一颗永远装不上的按钮。
-        if luna_engine::COREML_COMPILED_IN {
-            if let Some(spec) = coreml_encoder_spec(&record.id) {
-                entry.coreml_available = true;
-                entry.coreml_size_bytes = Some(spec.size_bytes as f64);
-                entry.coreml_installed = coreml_encoder_installed(&self.root, &record.id);
-                entry.coreml_partial_bytes =
-                    partial_bytes_in(&coreml_staging_dir(&self.root, &record.id));
-            }
-        }
         entry
     }
 
@@ -516,7 +457,7 @@ impl ModelStore {
         self.records
             .iter()
             .find(|record| record.id == id)
-            .map(record_dto)
+            .map(|record| self.entry_of(record))
     }
 
     /// 返回 LunaManaged ASR 权重位置。路径只在 Rust 内部解析，绝不进入设置或前端 DTO。
@@ -526,6 +467,16 @@ impl ModelStore {
             .iter()
             .find(|record| record.id == id)
             .and_then(ModelRecord::weight_path)
+    }
+
+    /// 有没有任务正在用这个模型的权重（随包引擎的 GGUF 不在此列，看引擎的在途请求）。
+    #[must_use]
+    pub fn in_use(&self, id: &str) -> bool {
+        self.records
+            .iter()
+            .find(|record| record.id == id)
+            .and_then(|record| record.install_path.as_deref())
+            .is_some_and(luna_engine::model_in_use)
     }
 
     /// 存储占用汇总。
@@ -788,7 +739,7 @@ mod tests {
 
     /// 随包档的物化（PRD-14 §6）：包内那份是母版，模型目录下是它的副本。
     ///
-    /// 这条守的是「零下载即可在引导内完成首个任务」那句承诺的最后一环——不铺，
+    /// 这条守的是「装好就能转写，不用先下载」——不铺，
     /// `ModelRecord::status()` 就把随包档判成 `downloadable`，而界面上只会看到一颗
     /// 「下载」按钮，看不出是接线断了。
     #[test]
@@ -1346,38 +1297,6 @@ mod tests {
         assert_eq!(
             device_policy_translation(&[chat("qwen3.5-0.8b-q8_0-gguf", 800)]),
             None
-        );
-    }
-
-    #[test]
-    fn llm_readiness_ready_when_configured_is_installed() {
-        // gemma4:e4b 模拟用户自行拉取的受限许可模型：不在推荐目录，但已安装即可用
-        //（ADR-005 只限"推荐"，不限"使用"）。
-        let installed = vec!["qwen3:1.7b".to_owned(), "gemma4:e4b".to_owned()];
-        assert_eq!(
-            assess_llm_readiness("qwen3:1.7b", &installed),
-            LlmReadiness::Ready
-        );
-    }
-
-    #[test]
-    fn llm_readiness_guides_switch_when_alternatives_exist() {
-        let installed = vec!["qwen3:1.7b".to_owned()];
-        assert_eq!(
-            assess_llm_readiness("legacy-model:1b", &installed),
-            LlmReadiness::MissingWithAlternatives {
-                configured: "legacy-model:1b".to_owned()
-            }
-        );
-    }
-
-    #[test]
-    fn llm_readiness_guides_download_when_nothing_installed() {
-        assert_eq!(
-            assess_llm_readiness("qwen3:1.7b", &[]),
-            LlmReadiness::NothingInstalled {
-                configured: "qwen3:1.7b".to_owned()
-            }
         );
     }
 }

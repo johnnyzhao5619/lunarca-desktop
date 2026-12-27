@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-/** 「添加内容」里的快捷键只照 Rust 给的画：给了才有一枚键帽，没给的行一枚都没有（ADR-095 ⑤）。 */
+/** 「新建」菜单里的快捷键只照 Rust 给的画：给了才有一枚键帽，没给的行一枚都没有（ADR-095 ⑤）。 */
 
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
@@ -30,7 +30,7 @@ it("只有带快捷键的那一行显示键帽", async () => {
       ],
     },
   });
-  const view = render(withI18n(<AddContentPopover onClose={() => {}} context={{} as CreateActionContext} />));
+  const view = render(withI18n(<AddContentPopover onClose={() => {}} context={{} as CreateActionContext} tools={[]} />));
   await waitFor(() => expect(view.container.querySelectorAll("kbd")).toHaveLength(1));
   const key = view.container.querySelector("kbd");
   expect(key?.textContent).toBe(formatShortcut("cmd_or_ctrl+shift+r"));

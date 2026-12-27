@@ -85,18 +85,17 @@ export function retiredClassUsages(source: string): string[] {
 }
 
 /**
- * 曾经用元素兜底给**带原语类的按钮**写状态属性的五个作用域。
+ * 曾经用元素兜底给**带原语类的按钮**写状态属性的四个作用域。
  *
- * 判据刻意**只锁这五个**，不写成一条通法。「容器 + 裸 `button`」本身没有错——段控、
- * 上下文面板页签、弹窗翻译窗口里的按钮确实没有自己的类，由容器统一出样是合理且唯一的
+ * 判据刻意**只锁这四个**，不写成一条通法。「容器 + 裸 `button`」本身没有错——段控、
+ * 信息面板页签、弹窗翻译窗口里的按钮确实没有自己的类，由容器统一出样是合理且唯一的
  * 定义点。真正的病是**容器内同时住着 `.luna-btn` / `.luna-icon-btn`**：
  * 兜底 (0,1,1) 恒压类原语 (0,1,0)，于是"我明明挂了次要按钮的类"却渲染成另一种东西，
  * 接下来只能靠提特异性夺回（本仓库为此写过三处补丁）。那个条件静态判不出来，硬写成
  * 通法只会得到一个大面积误报的门禁——**一个总在无意义地红的门禁与没有门禁是一回事**。
- * 故此处是**回归锁**：这五个作用域已经清干净，谁也别再往回写。
+ * 故此处是**回归锁**：这四个作用域已经清干净，谁也别再往回写。
  */
 export const REPAIRED_FALLBACK_SCOPES = [
-  ".luna-editor__actions",
   ".luna-rec-hud",
   ".luna-usage__toolbar",
   ".luna-notification-history__actions",
@@ -208,11 +207,11 @@ describe("控件原语 · 只有一个定义点", () => {
 
     expect(fallbackStateSelectors(".luna-rec-hud button:hover { color: red; }")).toHaveLength(1);
     expect(
-      fallbackStateSelectors('.luna-editor__actions button[aria-pressed="true"] { color: red; }'),
+      fallbackStateSelectors('.luna-usage__toolbar button[aria-pressed="true"] { color: red; }'),
     ).toHaveLength(1);
     // 几何重置不在列（容器统一按钮外形是合理的）；作用域外的段控同理放行。
     expect(fallbackStateSelectors(".luna-rec-hud button { border: 0; }")).toEqual([]);
-    expect(fallbackStateSelectors(".luna-editor__mode-toggle button:hover { color: red; }")).toEqual(
+    expect(fallbackStateSelectors(".luna-segmented button:hover { color: red; }")).toEqual(
       [],
     );
   });

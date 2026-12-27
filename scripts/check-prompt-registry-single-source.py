@@ -2,7 +2,7 @@
 """能力提示词唯一事实源守护（ADR-050，TDD-13 §2）。
 
 本批把四能力的系统提示词从三个 crate 里的字面量搬进 `crates/luna-core/prompts/bundled.json`，
-组装点收敛为 `luna_provider::llm_http::build_chat_messages` 一处。**纯纪律守不住这件事**：
+组装点收敛为 `luna_core::chat_wire::build_chat_messages` 一处。**纯纪律守不住这件事**：
 
 - 加一句提示词最省事的写法永远是就地写个字符串——它编译得过、lint 不管、单测照绿；
 - 而它的代价要到很久以后才现形：运营在管理台改了模板，产品只有一半改口，

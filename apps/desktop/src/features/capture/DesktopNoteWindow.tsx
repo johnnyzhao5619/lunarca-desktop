@@ -43,6 +43,7 @@ import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
 import { commands, events, type DesktopNoteDto } from "../../ipc/bindings";
 import { goTo } from "../../lib/navigate";
 import { vaultErrorText } from "../../lib/vault-error";
+import { Loading } from "../../components/ui/Loading";
 
 /**
  * 四个色档（`null` = 默认）。键与 `desktop-note.css` 里那四条 `data-color` 规则同源——
@@ -542,9 +543,7 @@ export function DesktopNoteWindow() {
           </div>
         </div>
       ) : (
-        <p className="luna-sticky__loading" role="status">
-          {t("desktopNote.loading")}
-        </p>
+        <Loading />
       )}
       {/* 右下角的缩放把手。无边框窗在 macOS 上的系统缩放边只有一两个像素宽，真机
           2026-09-09 复验第 3 条：「很难找到改变大小的位置」。给一个看得见、抓得住的角。 */}

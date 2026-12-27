@@ -6,6 +6,8 @@
 
 import type { LineDiff } from "@lunarca/editor-core/DiffView";
 import type { PropertyEdit, PropertyRow, TextChange } from "@lunarca/editor-core/editor-host";
+import type { FloatingMenuScope } from "@lunarca/editor-core/ai-landing";
+import type { FloatingMenuEvent } from "@lunarca/editor-core/floating-menu-state";
 
 /** 账户信息（`session/info`、登录与刷新同一形状，TDD-16 §9）。 */
 export interface WebAccount {
@@ -102,8 +104,58 @@ export type SaveResult =
   | { kind: "merged"; file_id: string; path: string; rev: number; text: string; undo_text: string }
   | { kind: "conflict_copy"; file_id: string; path: string; rev: number; text: string | null; copy: WrittenFile };
 
+/** 一个文件要去的新位置（同一 `file_id` 换路径）。 */
+export interface FileMove {
+  file_id: string;
+  path: string;
+}
+
+/**
+ * 改名 / 移动的结果（TDD-17 §5.4）：`moved` 是搬了几个文件，`relinked` 是改写了几篇里的链接；没成的逐个列出，
+ * 留在 Worker 里等 `relocate_retry`。一个都搬不了（名字被占、只读）时整条命令失败，什么都没变。
+ */
+export interface RelocateResult {
+  moved: number;
+  relinked: number;
+  failed: BatchFailure[];
+}
+
+/** 一批里没做成的一个，以及原因的稳定码。 */
+export interface BatchFailure {
+  file_id: string;
+  path: string;
+  code: string;
+}
+
+/** 一批写入走到哪了：建链接索引（第一次要下载全部正文）→ 搬文件 → 改写链接；或批量删除、撤回删除。 */
+export type BatchStage = "index" | "move" | "relink" | "delete" | "restore";
+
+/** 批量删除的结果：别处刚改过的不删（`changed_elsewhere`，修改优先于删除）。 */
+export interface DeleteManyResult {
+  deleted: string[];
+  /** 其中撤得回来的（PRD-21-023）：别处先删掉的那几个不在里面。 */
+  undoable: Undeletion[];
+  failed: BatchFailure[];
+}
+
 /** 删除的结果（TDD-17 §5.4）：别处在这之后改过它 → 不删（修改优先于删除，ADR-148 ⑤）。 */
-export type DeleteResult = { kind: "deleted"; rev: number } | { kind: "changed_elsewhere"; rev: number };
+export type DeleteResult =
+  /** `last_rev` 是删之前的那一版；这份墓碑不是这次提交的（别处先删了）就没有。 */
+  | { kind: "deleted"; rev: number; last_rev: number | null }
+  | { kind: "changed_elsewhere"; rev: number };
+
+/** 撤回一次删除要的几样：墓碑的 rev、删之前的那一版，和它原来的路径（没撤成时写给人看）。 */
+export interface Undeletion {
+  file_id: string;
+  path: string;
+  rev: number;
+  last_rev: number;
+}
+
+export interface UndeleteManyResult {
+  restored: WrittenFile[];
+  failed: BatchFailure[];
+}
 
 /**
  * 写入状态：`read_only` 是写入闸的原因码，`max_file_bytes` 是单文件上限。容量已满（`sync_quota_exceeded`）
@@ -156,8 +208,35 @@ export interface SealedDrafts {
   data: Uint8Array;
 }
 
+/** 方案与容量：`limit_bytes` 为 `null` = 不限；`used_bytes` 为 `null` = 此刻读不到。 */
+export interface AccountPlan {
+  tier: string;
+  sync_enabled: boolean;
+  used_bytes: number | null;
+  limit_bytes: number | null;
+  max_file_bytes: number | null;
+}
+
+/** 注销之前先说清后果（TDD-16 §9）。 */
+export interface DeletionPreview {
+  deletion: { state: "allowed" } | { state: "blocked"; reason: string };
+  subscription: { state: "none" } | { state: "active"; tier: string };
+  prepaid_micro_credits: number;
+  billing_retention_years: number;
+  voice_bank: { takes: number };
+}
+
+/**
+ * 经槽位装配的闭源模块（语音克隆，ADR-182）的命令与事件：模块以 `declare module` 往这两张表里加，公开树里它们是空的。
+ * Worker 一侧的处理见 `voice-clone-slot.ts`。
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface SlotCommandMap {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface SlotEvents {}
+
 /** 命令 → 参数与结果。新增一条命令就在这里加一行，主线程与 Worker 两端同时受类型约束。 */
-export interface CommandMap {
+export interface CommandMap extends SlotCommandMap {
   restore: { args: Record<string, never>; result: RestoreOutcome };
   info: { args: Record<string, never>; result: { locked: boolean; session: SessionSummary } };
   login_password: { args: { email: string; password: string; keep: boolean }; result: SessionSummary };
@@ -165,6 +244,15 @@ export interface CommandMap {
   signup_start: { args: { email: string; locale: string }; result: null };
   signup_verify: { args: { email: string; code: string }; result: null };
   signup_complete: { args: { password: string; keep: boolean; terms_version: string }; result: SessionSummary };
+  /** 忘记口令：发重设码；核对验证码与注册共用 `signup_verify`，再设新口令并进入。 */
+  password_forgot: { args: { email: string; locale: string }; result: null };
+  password_reset: { args: { password: string; keep: boolean }; result: SessionSummary };
+  /** 登录状态下改口令：先核验现口令；保留这个会话，其余设备退出。 */
+  password_change: { args: { email: string; current: string; next: string }; result: null };
+  account_plan: { args: Record<string, never>; result: AccountPlan };
+  deletion_preview: { args: Record<string, never>; result: DeletionPreview };
+  /** 注销账户：先核验口令。成功后由主线程在本地退出。 */
+  delete_account: { args: { email: string; password: string }; result: null };
   lock: { args: Record<string, never>; result: null };
   unlock_password: { args: { password: string }; result: SessionSummary };
   logout: { args: Record<string, never>; result: null };
@@ -193,14 +281,23 @@ export interface CommandMap {
   resolve_embeds: { args: { note_path: string; targets: string[] }; result: (EmbedHit | null)[] };
   save: { args: SaveArgs; result: SaveResult };
   create: { args: { path: string; text: string }; result: WrittenFile };
-  /** 改名或移动：同一 `file_id` 换路径。 */
-  rename: { args: { file_id: string; path: string }; result: WrittenFile };
+  /** 改名或移动（一个或一批）：同一 `file_id` 换路径，指向它们的链接一并改写。 */
+  relocate: { args: { moves: FileMove[] }; result: RelocateResult };
+  /** 整个文件夹改名或搬走。 */
+  move_folder: { args: { from: string; to: string }; result: RelocateResult };
+  /** 一批文件与文件夹（`file_id` 为空）一起搬进 `dir`。 */
+  move_many: { args: { targets: Array<{ file_id: string | null; path: string; name: string }>; dir: string }; result: RelocateResult };
+  /** 接着做上一次没做完的那几处。 */
+  relocate_retry: { args: Record<string, never>; result: RelocateResult };
+  /** 在原文件旁边复制一份；`suffix` 是本地化的「副本」。 */
+  duplicate: { args: { file_id: string; suffix: string }; result: WrittenFile };
+  /** `rev` 是用户决定删除时看到的那一版。 */
+  delete_many: { args: { files: Array<{ file_id: string; rev: number }> }; result: DeleteManyResult };
   delete: { args: { file_id: string; rev: number }; result: DeleteResult };
   /** 「另存我的这份」：`text` 作为这个文件的冲突副本提交（命名同 `save` 的冲突副本），主文件不动。 */
   save_copy: { args: { file_id: string; text: string; conflict_label: string }; result: WrittenFile };
-  /** 改名后的路径（同目录、原扩展名）与移到某个文件夹后的路径（文件名不变）：规则在 WASM，与桌面同一份。 */
+  /** 改名后的路径（同目录、原扩展名）：规则在 WASM，与桌面同一份。 */
   renamed_path: { args: { path: string; name: string }; result: string };
-  moved_path: { args: { path: string; dir: string }; result: string };
   /** 新建文件夹的路径（`dir` 里名为 `name` 的子文件夹）：名字与路径规则在 WASM。 */
   child_path: { args: { dir: string; name: string }; result: string };
   /** 新笔记的默认路径（与桌面同一套命名）：`dir` 下由正文标题行派生，没有就是 `前缀_时间戳`，重名加序号。 */
@@ -239,9 +336,17 @@ export type WorkerResponse =
  */
 export type WorkerEvent =
   | { event: "vault_changed"; vault_id: string; tree: TreeNode[]; recent: FileSummary[]; changed: string[] }
+  /**
+   * 笔记 AI 一轮生成的流事件（与桌面同一套 `FloatingMenuEvent`，喂进共享归约器）。`model` 随 `started` 到达：
+   * 服务端首帧披露的实际执行模型；`resets_at` 随额度类失败到达：文本 AI 额度最早什么时候恢复（`null` = 不会自己恢复
+   * 或读不到）。
+   */
+  | { event: "ai"; run: number; data: FloatingMenuEvent; model?: string; resets_at?: string | null }
   | { event: "vault_read_only"; vault_id: string; reason: string }
+  | { event: "batch_progress"; stage: BatchStage; done: number; total: number }
   | { event: "session_ended"; reason: string | null }
-  | { event: "session_locked" };
+  | { event: "session_locked" }
+  | SlotEvents[keyof SlotEvents];
 
 export type WorkerMessage = WorkerResponse | WorkerEvent;
 
@@ -344,10 +449,58 @@ export interface FulltextHits {
   truncated: boolean;
 }
 
+/** 一条 wikilink 指向的笔记；`missing` = 还没有这一篇，`path` 是该新建的路径。 */
+export interface LocatedLink {
+  path: string;
+  missing: boolean;
+}
+
+/** 一篇笔记的双向链接（不含附件与它自己）。 */
+export interface NoteLinks {
+  backlinks: FileSummary[];
+  outgoing: FileSummary[];
+}
+
 export interface TagCount {
   tag: string;
   count: number;
   ai_only: boolean;
+}
+
+// ── 笔记 AI（PRD-21-060 / 061 / 062，TDD-17 §5.8） ─────────────────────────────────────────────
+
+/** 网页版的笔记 AI 动作（`luna_core::note_ai::NoteAction` 的线上名）。 */
+export type NoteAiAction =
+  | "summarize"
+  | "translate"
+  | "optimize"
+  | "proofread"
+  | "tone_formal"
+  | "tone_casual"
+  | "tone_concise"
+  | "continue"
+  | "ask";
+
+/** 交给 WASM `note_ai_request` 的输入（`luna_core::note_ai::NoteAiInput`）：取舍、截断与提示词都在 Rust。 */
+export interface NoteAiInput {
+  action: NoteAiAction;
+  scope: FloatingMenuScope;
+  text: string;
+  instruction?: string;
+  /** 选区前后段落的原样切片；带不带、带多少由 Rust 定。 */
+  context?: { before: string; after: string };
+  summary_style?: "bullets" | "paragraph" | "one_line";
+  /** 翻译子菜单点名的目标语言；缺席 = 智能双向。 */
+  target_lang?: string;
+  prefs: {
+    native_lang: string;
+    default_foreign: string;
+    summary_style: "bullets" | "paragraph" | "one_line";
+    summary_lang: string;
+    context_enabled: boolean;
+  };
+  /** 权益 `compute.policy` 原值（账户任务表）：由 Worker 补上，主线程不填。 */
+  compute_policy?: unknown;
 }
 
 /** 数据功能的命令（与上面的命令表合成一张表，两端同样受类型约束）。 */
@@ -359,6 +512,8 @@ export interface CommandMap {
   deleted: { args: { cursor: number | null }; result: DeletedPage };
   /** 恢复删除的文件：以墓碑 rev 为基线、用那一版的条目与块提交同一个 `file_id` 的新版本。 */
   undelete: { args: { file_id: string; rev: number; last_rev: number }; result: WrittenFile };
+  /** 撤回一批删除：逐个恢复，树只报一次变化。 */
+  undelete_many: { args: { files: Undeletion[] }; result: UndeleteManyResult };
   history: { args: { file_id: string }; result: HistoryRev[] };
   history_text: { args: { file_id: string; rev: number }; result: HistoryText };
   /** 恢复为新版本：以那一版的内容（路径不变）提交一个新 rev。 */
@@ -371,4 +526,23 @@ export interface CommandMap {
   search: { args: { query: string }; result: FulltextHits };
   tags: { args: Record<string, never>; result: TagCount[] };
   tag_notes: { args: { tag: string }; result: FileSummary[] };
+  /** 双向链接；索引没建回 `fulltext_not_ready`。 */
+  note_links: { args: { file_id: string }; result: NoteLinks };
+  /** 一段正文里的标签（frontmatter 与 `#标签`）。 */
+  note_tags: { args: { text: string }; result: string[] };
+  /** 点一条 wikilink：指向哪一篇（别名也算，第一次要下载全部正文）。 */
+  locate_wikilink: { args: { note_path: string; target: string }; result: LocatedLink };
+  /** wikilink 的片段（`#标题` / `#^块`）落在正文第几行（1 起）；没有为 `null`。 */
+  fragment_line: { args: { text: string; target: string }; result: number | null };
+  /** 这个账户能不能在网页上用 AI（权益 `compute.cloud_modes`，PRD-21-060）；真正的闸在服务端。 */
+  ai_entitled: { args: Record<string, never>; result: boolean };
+  /** 这篇标了「只在本机处理」吗（与桌面同一条规则，在 WASM）：标了的不给 AI 动作。 */
+  note_local_only: { args: { text: string }; result: boolean };
+  /**
+   * 起一轮笔记 AI：`note` 是整篇正文（Worker 据它再核一次「只在本机处理」，标了回 `note_local_only`）。
+   * 立即回 `run`，流事件随后经 `{ event: "ai", run }` 到达。
+   */
+  ai_run: { args: { input: NoteAiInput; note: string }; result: { run: number } };
+  /** 停止一轮：服务端已受理的就取消（穿透到上游、停止计费），随后到达 `cancelled`。 */
+  ai_cancel: { args: { run: number }; result: null };
 }

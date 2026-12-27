@@ -63,6 +63,30 @@ pub trait LanguageDetector: Send + Sync {
     fn detect(&self, text: &str) -> Detection;
 }
 
+/// 没有检测器时按文字系统粗判源语言：字母里汉字过半且没有假名 → `zh`，拉丁字母过半 → `en`，其余不判。
+///
+/// shortcut: 拉丁字母一律当英文、日文只认得出带假名的；接上真正的检测器（桌面的 lingua）时就不用它。
+#[must_use]
+pub fn script_hint(text: &str) -> Option<Lang> {
+    let (mut letters, mut han, mut kana, mut latin) = (0usize, 0usize, 0usize, 0usize);
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        letters += 1;
+        match c {
+            '\u{3040}'..='\u{30ff}' => kana += 1,
+            '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => han += 1,
+            _ if c.is_ascii_alphabetic() || ('\u{c0}'..='\u{24f}').contains(&c) => latin += 1,
+            _ => {}
+        }
+    }
+    if han * 2 > letters && kana == 0 {
+        Some(Lang::from("zh"))
+    } else if latin * 2 > letters {
+        Some(Lang::from("en"))
+    } else {
+        None
+    }
+}
+
 /// 模板的**目标语言模式**（PRD-01-010）。
 ///
 /// 带 serde：作为 [`crate::preset::PromptPreset`] 的字段随预设持久化（luna-config / Vault）。

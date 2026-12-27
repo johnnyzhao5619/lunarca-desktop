@@ -2,33 +2,33 @@ import { describe, expect, it } from "vitest";
 import { moveRailItemToIndex } from "./rail-layout";
 import type { WorkspaceSpace } from "./workspace-ia";
 
-const order: WorkspaceSpace[] = ["search", "notes", "knowledge", "recordings", "transcripts", "chat"];
+const order: WorkspaceSpace[] = ["teleprompter", "notes", "knowledge", "recordings", "creator", "chat"];
 
 describe("活动栏拖拽落点（PRD-07-003 就地入口）", () => {
   it("插到第 n 个之前；n = 长度即末尾", () => {
     expect(moveRailItemToIndex(order, "chat", 1)).toEqual([
-      "search",
+      "teleprompter",
       "chat",
       "notes",
       "knowledge",
       "recordings",
-      "transcripts",
+      "creator",
     ]);
-    expect(moveRailItemToIndex(order, "search", order.length)).toEqual([
+    expect(moveRailItemToIndex(order, "teleprompter", order.length)).toEqual([
       "notes",
       "knowledge",
       "recordings",
-      "transcripts",
+      "creator",
       "chat",
-      "search",
+      "teleprompter",
     ]);
     // 往后挪：落点下标要扣掉自己让出的那一格。
     expect(moveRailItemToIndex(order, "notes", 4)).toEqual([
-      "search",
+      "teleprompter",
       "knowledge",
       "recordings",
       "notes",
-      "transcripts",
+      "creator",
       "chat",
     ]);
   });

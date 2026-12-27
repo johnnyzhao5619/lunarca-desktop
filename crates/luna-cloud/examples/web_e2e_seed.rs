@@ -15,14 +15,28 @@
 //!   文件与编辑器写出的正文逐字节一致（PRD-21-020）；
 //! - `pull-id <file_id>`：这个文件此刻的头（rev、是不是墓碑、路径）——核对改名 / 移动是同一个文件、删除留下了墓碑。
 //!
+//! 桌面那一端（跑的就是应用里的同步引擎与两个适配器，`src-tauri/src/{cloud_sync,sync_vault_local}.rs`）：
+//! - `desktop-sync <文件夹>`：把这个文件夹与云端库同步到没有新动作为止（第一次自动建绑定，状态库放在
+//!   `<文件夹>.sync/`，跨次调用保留）；
+//! - `desktop-move <文件夹> <旧路径> <新路径>`：在桌面上改名 / 移动（`Vault::move_with_report`，连同链接改写）。
+//!
 //! 运营子命令（经运营接口改这个账户的状态，给「只读」用例造前提）：
 //! - `fill-quota`：给这个账户指派一条同步容量上限 1 字节的配额覆盖（一小时后到期）——它已有的笔记早超过 1 字节，
 //!   之后的写入回 `sync_quota_exceeded`，只含删除的提交照常放行（TDD-16 §9）。
+//! - `reset-code`：运营给这个账户签一枚重设码（开发模式没有邮件出口，忘记口令的用例从这里拿码）。
 //!
-//! `cargo run -p luna-cloud --example web_e2e_seed [-- pull <路径> | pull-id <file_id>]`
+//! `cargo run -p luna-cloud --example web_e2e_seed [-- pull <路径> | pull-id <file_id> | desktop-sync <文件夹>]`
+
+#[allow(dead_code)]
+#[path = "../../../src-tauri/src/cloud_sync.rs"]
+mod cloud_sync;
+#[allow(dead_code)]
+#[path = "../../../src-tauri/src/sync_vault_local.rs"]
+mod sync_vault_local;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -30,6 +44,9 @@ use luna_cloud::account::{AccountServer, CodeSignInDto, PasswordSignInDto, SignI
 use luna_cloud::store::CredentialStore;
 use luna_cloud::sync_client::{Base64Bytes, SyncCreateVault, SyncEnvelopeInput};
 use luna_cloud::{CloudClient, CloudError};
+use luna_sync::engine::{Engine, EngineConfig, RoundReport, MAX_CHUNKS_PER_ENTRY};
+use luna_sync::policy::RecordingsMode;
+use luna_sync::state::{Binding, BindingOwner, SyncState};
 use luna_sync_core::commit;
 use luna_sync_core::crypto::{Cmk, KeyRing};
 use luna_sync_core::manifest::{self, prepare};
@@ -228,6 +245,108 @@ async fn pull_id(wanted: &str) -> Value {
     json!({ "found": true, "file_id": item.file_id, "rev": item.rev, "deleted": item.deleted, "path": path })
 }
 
+/// `desktop-sync <文件夹>`：真的桌面引擎跑到没有新动作为止，回这几轮合计做了什么。
+async fn desktop_sync(folder: &Path) -> Value {
+    let (client, vault_id) = client_from_state();
+    let client = Arc::new(client);
+    let remote_vault_id = uuid::Uuid::parse_str(&vault_id).expect("库 id");
+    let vault = luna_vault::Vault::open(folder).expect("打开库");
+    let local_vault_id = vault.id().to_string();
+    let state_dir = PathBuf::from(format!("{}.sync", folder.display()));
+    std::fs::create_dir_all(&state_dir).expect("状态目录");
+    let mut state = SyncState::open(&state_dir.join("state.sqlite")).expect("状态库");
+    if state.binding().expect("读绑定").is_none() {
+        state
+            .bind(&Binding {
+                remote_vault_id,
+                server_origin: env("LUNARCA_E2E_API"),
+                local_vault_id,
+                created_ms: now_ms(),
+                owner: BindingOwner {
+                    server_bucket: "e2e".into(),
+                    account_id: "e2e".into(),
+                    account_label: "e2e".into(),
+                },
+            })
+            .expect("绑定");
+    }
+    let keys = cloud_sync::managed_keys(&client, remote_vault_id)
+        .await
+        .expect("取托管信封");
+    let ring = KeyRing::new(remote_vault_id, &keys).expect("密钥环");
+    let remote = cloud_sync::CloudRemote::new(client);
+    let local = sync_vault_local::VaultLocal {
+        vault: Arc::new(Mutex::new(Some(vault))),
+        generation: Arc::new(AtomicU64::new(0)),
+        expected_generation: 0,
+        pin_owner: format!("sync-{remote_vault_id}"),
+        hashes: sync_vault_local::HashCache::default(),
+        touched: Mutex::default(),
+        scanned_bytes: Mutex::default(),
+        chunk_dir: state_dir.join("chunks"),
+    };
+    let mut total = RoundReport::default();
+    // 连着两轮没动静才算完：提交时基线过期的留到下一轮，而刚落地的录音在静置期内一直算「留给下一轮」。
+    let mut quiet_rounds = 0;
+    for _ in 0..8 {
+        let engine = Engine {
+            remote: &remote,
+            local: &local,
+            ring: &ring,
+            config: EngineConfig {
+                conflict_label: "冲突副本".into(),
+                today: chrono::Local::now().format("%Y-%m-%d").to_string(),
+                allow_bulk_delete: false,
+                now_ms: now_ms(),
+                max_chunks_per_entry: MAX_CHUNKS_PER_ENTRY,
+                max_file_bytes: None,
+                recordings: RecordingsMode::Full,
+                defer_large: false,
+            },
+        };
+        let round = engine.run_round(&mut state).await.expect("同步一轮");
+        let quiet = round.pushed
+            + round.applied
+            + round.merged
+            + round.conflict_copies
+            + round.deleted_local
+            + round.deleted_remote
+            == 0;
+        quiet_rounds = if quiet { quiet_rounds + 1 } else { 0 };
+        total.pushed += round.pushed;
+        total.applied += round.applied;
+        total.merged += round.merged;
+        total.conflict_copies += round.conflict_copies;
+        total.deleted_local += round.deleted_local;
+        total.deleted_remote += round.deleted_remote;
+        total.held_deletions = round.held_deletions;
+        if quiet_rounds == 2 {
+            return json!({
+                "pushed": total.pushed,
+                "applied": total.applied,
+                "merged": total.merged,
+                "conflict_copies": total.conflict_copies,
+                "deleted_local": total.deleted_local,
+                "deleted_remote": total.deleted_remote,
+                "held_deletions": total.held_deletions.len(),
+            });
+        }
+    }
+    panic!("同步 8 轮还没安静下来：{total:?}");
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// `desktop-move`：桌面上的改名 / 移动，回改写了哪些笔记。
+fn desktop_move(folder: &Path, from: &str, to: &str) -> Value {
+    let vault = luna_vault::Vault::open(folder).expect("打开库");
+    vault.scan().expect("建索引");
+    let receipt = vault.move_with_report(from, to).expect("改名");
+    json!({ "rewritten": receipt.rewritten })
+}
+
 /// `fill-quota`：运营建一条「同步容量 1 字节」的策略（预览 → 带预览凭据提交），再给这个账户指派一小时的覆盖。
 async fn fill_quota() -> Value {
     let api = env("LUNARCA_E2E_API");
@@ -326,6 +445,27 @@ async fn fill_quota() -> Value {
     json!({ "account_id": account, "policy_id": policy_id })
 }
 
+/// `reset-code`：给一个已激活的账户签重设码，回明文码。
+async fn reset_code() -> Value {
+    let api = env("LUNARCA_E2E_API");
+    let http = reqwest::Client::new();
+    let session = admin(&http, &api, &env("LUNARCA_E2E_ADMIN_PASSWORD")).await;
+    let store = FileStore::open(PathBuf::from(env("LUNARCA_E2E_STATE_FILE")));
+    let account = store
+        .get(ACCOUNT_KEY)
+        .ok()
+        .flatten()
+        .expect("凭据文件里没有账户 id：先跑种子");
+    let issued = admin_post(
+        &http,
+        format!("{api}/v1/admin/accounts/{account}/activation-code"),
+        &session,
+        json!({ "reason": "e2e：重设口令" }),
+    )
+    .await;
+    json!({ "code": issued["activation_code"]["code"] })
+}
+
 /// 推上去的文件：笔记（含 frontmatter、双链、图片、Mermaid、数学）、XSS 夹具、附件、录音与一个隐藏文件。
 fn files() -> Vec<(String, Vec<u8>)> {
     let long_line = "长".repeat(12_000);
@@ -366,7 +506,7 @@ fn files() -> Vec<(String, Vec<u8>)> {
     out.push(("录音/会议.m4a".into(), vec![0u8; 4096]));
     // 网页编辑的用例各用一篇（同一个服务端上的用例依次跑，互不干扰）；文件夹名排在已有几个之后。
     for name in [
-        "保存", "合并", "冲突", "离线", "吊销", "改名", "移动", "删除", "封存",
+        "保存", "合并", "冲突", "离线", "吊销", "改名", "移动", "删除", "封存", "AI",
     ] {
         out.push((
             format!("写作/{name}.md"),
@@ -380,7 +520,6 @@ fn files() -> Vec<(String, Vec<u8>)> {
             .as_bytes()
             .to_vec(),
     ));
-    out.push((".luna/bookmarks.json".into(), b"[]".to_vec()));
     out.extend(data_files());
     out
 }
@@ -552,8 +691,15 @@ async fn main() {
         [] => seed().await,
         [cmd, path] if cmd == "pull" => println!("{}", pull(path).await),
         [cmd, id] if cmd == "pull-id" => println!("{}", pull_id(id).await),
+        [cmd, folder] if cmd == "desktop-sync" => {
+            println!("{}", desktop_sync(Path::new(folder)).await);
+        }
+        [cmd, folder, from, to] if cmd == "desktop-move" => {
+            println!("{}", desktop_move(Path::new(folder), from, to));
+        }
         [cmd] if cmd == "fill-quota" => println!("{}", fill_quota().await),
-        _ => panic!("用法：web_e2e_seed [pull <路径> | pull-id <file_id> | fill-quota]"),
+        [cmd] if cmd == "reset-code" => println!("{}", reset_code().await),
+        _ => panic!("用法：web_e2e_seed [pull <路径> | pull-id <file_id> | desktop-sync <文件夹> | desktop-move <文件夹> <旧> <新> | fill-quota | reset-code]"),
     }
 }
 

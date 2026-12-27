@@ -15,8 +15,7 @@ import { DiffView } from "@lunarca/editor-core/DiffView";
 import { useConfirm } from "../../components/ConfirmHost";
 import { commands, type ConflictCopyDto, type LineDiffDto } from "../../ipc/bindings";
 import { vaultErrorText } from "../../lib/vault-error";
-import { useDeleteConsequence } from "../../hooks/use-delete-mode";
-import { afterEditorsSaved } from "./editor-save-guard";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
 
 function noteName(path: string): string {
   return (path.split("/").pop() ?? path).replace(/\.md$/i, "");
@@ -26,18 +25,20 @@ export function ConflictCopyBanner({
   path,
   currentText,
   onOpenPath,
+  onDeleted,
   onStatus,
 }: {
   path: string;
   /** 编辑器里此刻的正文（对比用这一份，未保存的改动也算）。 */
   currentText: () => string;
   onOpenPath?: (path: string) => void;
+  /** 副本进了回收站：外层关掉它的标签。 */
+  onDeleted?: (path: string) => void;
   onStatus: (message: string) => void;
 }) {
   const { t } = useTranslation("editor");
   const { t: tCommon } = useTranslation("common");
   const ask = useConfirm();
-  const consequence = useDeleteConsequence();
   const [copy, setCopy] = useState<ConflictCopyDto | null>(null);
   const [diff, setDiff] = useState<LineDiffDto | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,17 +78,18 @@ export function ConflictCopyBanner({
   }
 
   async function resolve(keepCopy: boolean) {
-    const ok = await ask({
-      title: keepCopy
-        ? t("conflictCopy.keepCopyTitle", { name: noteName(original) })
-        : t("conflictCopy.keepOriginalTitle"),
-      description: keepCopy
-        ? t("conflictCopy.keepCopyDesc", { consequence })
-        : t("conflictCopy.keepOriginalDesc", { consequence }),
-      confirmLabel: keepCopy ? t("conflictCopy.keepCopy") : t("conflictCopy.keepOriginal"),
-      destructive: true,
-    });
-    if (!ok) return;
+    // 保留原文只是把副本移到回收站，不问；替换原文会改掉另一篇的正文，先问一句。
+    if (
+      keepCopy &&
+      !(await ask({
+        title: t("conflictCopy.keepCopyTitle", { name: noteName(original) }),
+        description: t("conflictCopy.keepCopyDesc"),
+        confirmLabel: t("conflictCopy.keepCopy"),
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
     setBusy(true);
     const result = await afterEditorsSaved(
       () => commands.resolveConflictCopy(path, keepCopy),
@@ -99,7 +101,9 @@ export function ConflictCopyBanner({
       return;
     }
     onStatus(keepCopy ? t("conflictCopy.keptCopy") : t("conflictCopy.keptOriginal"));
+    // 先开原文再关副本：反过来的话，当前标签会落到旁边那篇，原文可能把它顶掉。
     onOpenPath?.(result.data);
+    onDeleted?.(path);
   }
 
   return (

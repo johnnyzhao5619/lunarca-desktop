@@ -16,6 +16,7 @@ use crate::error::{Result, VaultError};
 use crate::file_import::is_markdown;
 use crate::vault::{file_mtime_ms, normalize_rel, DeleteMode, Vault};
 use luna_sync_core::hashing::ContentHash;
+use luna_sync_core::path::{in_sync_scope, LUNA_SYNCED_DIR, LUNA_SYNCED_FILE};
 
 /// 参与同步的一个文件。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,27 +25,6 @@ pub struct SyncFile {
     pub rel: String,
     pub size: u64,
     pub modified_ms: Option<i64>,
-}
-
-/// 同步范围里 `.luna/` 下要带上的东西（TDD-12 §10.2 数据范围）：库级设置与随库边车。
-const LUNA_SYNCED_FILE: &str = ".luna/settings.toml";
-const LUNA_SYNCED_DIR: &str = ".luna/sidecars";
-
-/// 同步只碰同步范围内的路径：点开头的路径段一律不碰（`.trash/`、`.obsidian/`、临时文件），
-/// `.luna/` 下只许库级设置与边车。
-fn in_scope(rel: &str) -> bool {
-    // `settings.toml` 要单独判：此前与边车目录共用「截掉目录前缀再查点开头」，按边车目录的
-    // 长度截它得到 `.toml`，于是扫描列进来的文件读时被判越界，整轮中止（2026-10-11 真机）。
-    if rel == LUNA_SYNCED_FILE {
-        return true;
-    }
-    if let Some(rest) = rel.strip_prefix(&format!("{LUNA_SYNCED_DIR}/")) {
-        return !rest
-            .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.'));
-    }
-    !rel.split('/')
-        .any(|part| part.is_empty() || part.starts_with('.'))
 }
 
 fn modified_ms(path: &Path) -> Option<i64> {
@@ -125,7 +105,7 @@ impl Vault {
     /// 读出的字节由引擎按清单里的哈希核对，读到半途被换掉的内容不会被当真。
     pub fn sync_path(&self, rel: &str) -> Result<std::path::PathBuf> {
         let rel = normalize_rel(rel);
-        if !in_scope(&rel) {
+        if !in_sync_scope(&rel) {
             return Err(VaultError::PathEscape(rel.into()));
         }
         self.resolve(&rel)
@@ -303,6 +283,9 @@ impl Vault {
         }
         let _ = self.snapshots.rename_chain(&from, &to);
         if is_markdown(&from) {
+            if is_markdown(&to) {
+                let _ = self.index.relocate_embeddings(&from, &to);
+            }
             let _ = self.index.forget_note(&from);
         }
         if is_markdown(&to) {

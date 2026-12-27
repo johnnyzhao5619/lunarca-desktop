@@ -28,6 +28,12 @@ pub enum DeviceStateKind {
     Tree,
     /// 最近打开的文件（快速切换器空查询，PRD-07-040 ②）。
     Recent,
+    /// 这台设备改过、AI 标签还没打好的笔记（TDD-06 §3.9.3）：路径与失败次数。
+    Untagged,
+    /// 当前空间：新内容存进哪个顶层文件夹（PRD-06-066、ADR-195 ②）。
+    Space,
+    /// 空库的「用来放什么」已经关掉（PRD-06-066）。
+    PurposeAsked,
 }
 
 impl DeviceStateKind {
@@ -36,6 +42,9 @@ impl DeviceStateKind {
             Self::Workspace => "workspace.json",
             Self::Tree => "tree.json",
             Self::Recent => "recent.json",
+            Self::Untagged => "untagged.json",
+            Self::Space => "space.json",
+            Self::PurposeAsked => "purpose-asked.json",
         }
     }
 }

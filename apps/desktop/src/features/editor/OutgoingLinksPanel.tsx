@@ -7,29 +7,19 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type OutgoingLinkDto } from "../../ipc/bindings";
 import { notePathLabel } from "../../lib/note-path";
-import { LinkIcon } from "@lunarca/editor-core/Icon";
-import { EmptyState } from "../../components/ui/EmptyState";
+import { Loading } from "../../components/ui/Loading";
 
 interface OutgoingLinksPanelProps {
-  path: string | null;
-  onOpenPath?: (path: string) => void;
-  showHeading?: boolean;
+  path: string;
+  onOpenPath: (path: string) => void;
 }
 
-export function OutgoingLinksPanel({
-  path,
-  onOpenPath,
-  showHeading = true,
-}: OutgoingLinksPanelProps) {
+export function OutgoingLinksPanel({ path, onOpenPath }: OutgoingLinksPanelProps) {
   const { t } = useTranslation("workspace");
   const [outgoing, setOutgoing] = useState<OutgoingLinkDto[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!path) {
-      setOutgoing([]);
-      return;
-    }
     setLoading(true);
     void commands.listOutgoingLinks(path).then((res) => {
       if (res.status === "ok") {
@@ -41,19 +31,15 @@ export function OutgoingLinksPanel({
     });
   }, [path]);
 
-  if (!path) {
-    return <EmptyState icon={<LinkIcon size={24} />} title={t("panel.noSelection")} />;
-  }
-
   if (loading) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
+    return <Loading />;
   }
 
   return (
-    <div>
-      {showHeading ? <h3>{t("panel.outgoing")}</h3> : null}
+    <section>
+      <h3>{t("panel.outgoing")}</h3>
       {outgoing.length === 0 ? (
-        <EmptyState icon={<LinkIcon size={24} />} title={t("panel.empty")} />
+        <p className="luna-empty">{t("panel.empty")}</p>
       ) : (
         <ul className="luna-panel-link-list">
           {outgoing.map((ref) =>
@@ -63,9 +49,7 @@ export function OutgoingLinksPanel({
                   type="button"
                   className="luna-panel-link-list__item"
                   title={ref.path}
-                  onClick={() => {
-                    if (onOpenPath) onOpenPath(ref.path);
-                  }}
+                  onClick={() => onOpenPath(ref.path)}
                 >
                   <span>{notePathLabel(ref.path)}</span>
                 </button>
@@ -84,6 +68,6 @@ export function OutgoingLinksPanel({
           )}
         </ul>
       )}
-    </div>
+    </section>
   );
 }

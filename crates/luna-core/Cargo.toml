@@ -19,3 +19,7 @@ futures-core.workspace = true
 # 随包能力提示词资源（`prompts/bundled.json`，ADR-050）编译期嵌入、首次取用时解析一次。
 # 它是**数据**而不是代码，故不写成 Rust 字面量——那正是本批要消灭的形态。
 serde_json.workspace = true
+
+[features]
+# 语音克隆专属模块只在私有开发仓（ADR-182）；官方构建开启。
+voice-clone = []

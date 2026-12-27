@@ -70,6 +70,10 @@ describe("真实 Vault 树（ADR-087 ①）", () => {
     expect(code(TREE)).toContain('renderTreeItems(rendered, "")');
   });
 
+  it("展开文件夹的子层是它的落点：拖到行与行之间的缝隙落进这个文件夹，不是根", () => {
+    expect(code(TREE)).toMatch(/<ul className="luna-note-tree__items" role="group" data-drop-id=\{item\.path\}>/);
+  });
+
   it("「隐藏待整理」仍在，且只改变这一次看到什么", () => {
     // PRD-06-052：视图过滤留着，但它不持久化、不移动文件、不生成虚拟根。
     expect(code(TREE)).toContain("hideDraftNodes(tree?.children ?? [])");

@@ -23,7 +23,7 @@ pub(crate) fn desktop_lens_toggle(
     state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
     if !state.desktop_lens_enabled() {
-        return Err("请先在「设置 → 实验室」启用译境。".to_string());
+        return Err("请先在「应用」里安装并启用「屏幕翻译」。".to_string());
     }
     if state.desktop_lens_active() {
         crate::hide_desktop_lens(&app);
@@ -33,7 +33,7 @@ pub(crate) fn desktop_lens_toggle(
     {
         if !crate::platform::macos::permissions::has_screen_capture_access() {
             let _ = crate::platform::macos::permissions::request_screen_capture_access();
-            return Err("需要系统的屏幕录制权限才能启用译境".to_string());
+            return Err("屏幕翻译需要系统的「屏幕录制」权限".to_string());
         }
         crate::show_desktop_lens(&app);
         Ok(true)
@@ -41,7 +41,7 @@ pub(crate) fn desktop_lens_toggle(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, state);
-        Err("当前平台尚未实现译境".to_string())
+        Err("这个系统上还没有屏幕翻译".to_string())
     }
 }
 
@@ -58,7 +58,7 @@ pub(crate) fn desktop_lens_set_editing(app: tauri::AppHandle, editing: bool) -> 
 /// 只为交互手感，落盘以本处为准。
 ///
 /// **退出调整态与写盘成败解耦**：几何存不下（配置目录只读 / 损坏恢复态）不该把用户困在调整
-/// 面板里，故无论成败都退出调整态；失败改由通知如实告知"本次位置不会被记住"，绝不静默——
+/// 面板里，故无论成败都退出调整态——
 /// 前端此后不再重复调用一次退出，退出时机由本命令单点拥有（ADR-003 业务在 Rust）。
 #[tauri::command]
 #[specta::specta]
@@ -94,16 +94,7 @@ pub(crate) fn desktop_lens_save_geometry(
         })
     };
     crate::set_desktop_lens_editing(&app, false);
-    if let Err(error) = persisted {
-        if let Some(center) = app.try_state::<crate::notifications::NotificationCenter>() {
-            center.publish(
-                crate::notifications::NotificationEvent::desktop_lens_geometry_not_saved(),
-                &app,
-            );
-        }
-        return Err(error);
-    }
-    Ok(())
+    persisted
 }
 
 /// 按当前取景范围拍一张：隐藏两块 Lunarca 面板 → 一帧截图 → 进入既有 OCR → 弹窗翻译主干。
@@ -114,11 +105,11 @@ pub(crate) async fn run_desktop_lens_capture(app: tauri::AppHandle) -> Result<()
     use tauri::Manager as _;
     let lens = app
         .get_webview_window(crate::DESKTOP_LENS_WINDOW)
-        .ok_or_else(|| "译境尚未创建".to_string())?;
+        .ok_or_else(|| "屏幕翻译的取景框还没打开".to_string())?;
     // 取景框几何已是逻辑点（见 `show_desktop_lens` 的单位铁律），而 `screencapture -R` 要的
     // 正是全局逻辑点：此处不做任何换算，混合 DPI 下也就无从错位。
     let (position, size) =
-        crate::window_logical_geometry(&lens).ok_or_else(|| "译境几何不可读".to_string())?;
+        crate::window_logical_geometry(&lens).ok_or_else(|| "读不到取景框的位置".to_string())?;
     let _ = lens.hide();
     if let Some(trigger) = app.get_webview_window(crate::DESKTOP_LENS_TRIGGER) {
         let _ = trigger.hide();

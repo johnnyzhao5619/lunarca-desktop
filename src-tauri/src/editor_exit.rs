@@ -185,6 +185,9 @@ pub(crate) fn accepts_new_editor_windows() -> bool {
 }
 
 #[cfg(target_os = "macos")]
+const MENU_BACKUP: &str = "menu_backup";
+
+#[cfg(target_os = "macos")]
 pub(crate) fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let handle = app.handle();
@@ -223,13 +226,33 @@ pub(crate) fn install_menu(app: &tauri::App) -> tauri::Result<()> {
             &quit,
         ],
     )?;
+    let i18n = app.state::<std::sync::Arc<crate::i18n::BackendI18n>>();
+    let route_item = |id: &str, key: &str, fallback: &str| {
+        let label = i18n.translate(key).unwrap_or_else(|| fallback.into());
+        MenuItem::with_id(handle, id, label, true, None::<&str>)
+    };
+    // 「文件」是默认菜单的第二项：备份不值得占设置页。
+    let items = menu.items()?;
+    if let Some(file) = items.get(1).and_then(|item| item.as_submenu()) {
+        file.append(&PredefinedMenuItem::separator(handle)?)?;
+        file.append(&route_item(
+            MENU_BACKUP,
+            "menu:backup",
+            "Export or import settings…",
+        )?)?;
+    }
     // Tauri 默认应用菜单位于首项；原生 quit 直接调用 NSApp terminate，绕过退出回执。
     menu.remove_at(0)?;
     menu.insert(&application, 0)?;
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
-        if event.id.as_ref() == "editor_quit" {
-            app.exit(0);
+        let route = match event.id.as_ref() {
+            "editor_quit" => return app.exit(0),
+            MENU_BACKUP => "tools://backup",
+            _ => return,
+        };
+        if let Err(error) = crate::ipc::open_workspace_route(app.clone(), route.to_owned()) {
+            eprintln!("[menu] 打开 {route} 失败：{error}");
         }
     });
     Ok(())

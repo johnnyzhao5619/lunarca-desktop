@@ -1,7 +1,7 @@
 /**
  * `ipc/bindings` 的**测试替身**：让真实组件在 DOM 测试里跑起来的那一层。
  *
- * **为什么需要它**：批次 4 的核心闭环（「添加内容」可用性、快速开始选取、HUD 会话预设）
+ * **为什么需要它**：批次 4 的核心闭环（「新建」菜单可用性、HUD 会话预设）
  * 全都长在"组件订阅事件 → 重查状态 → 重新渲染"这条线上。而这条线**在源码字符串断言下
  * 完全不可见**：`expect(SOURCE).toContain("events.x.listen")` 只证明那一行还在，证明不了
  * 事件到达时界面真的变了。真机 2026-08-26 的 HUD 落点缺陷就是这么漏出去的——Rust 发了
@@ -21,7 +21,6 @@ import { vi, type Mock } from "vitest";
 
 const registryBindings = await vi.importActual<typeof import("./bindings")>("./bindings");
 export const SETTINGS_PAGES = registryBindings.SETTINGS_PAGES;
-export const SETTINGS_PAGE_DESCRIPTION_INLINE = registryBindings.SETTINGS_PAGE_DESCRIPTION_INLINE;
 export const FIRST_PARTY_APP_IDS = registryBindings.FIRST_PARTY_APP_IDS;
 
 /** 一次命令调用的应答：可以是常量，也可以按入参现算。 */
@@ -29,8 +28,19 @@ type Reply = unknown | ((...args: unknown[]) => unknown);
 
 const replies = new Map<string, Reply>();
 const commandMocks = new Map<string, Mock>();
-const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
-const eventHandles = new Map<string, { listen: Mock }>();
+type Listener = (event: { payload: unknown }) => void;
+/** `window` 为空 = 订阅时没说只听哪个窗口：发给谁的都收得到（与 Tauri 一致）。 */
+const listeners = new Map<string, Set<{ callback: Listener; window?: string }>>();
+type EventDouble = ((target: { label: string }) => { listen: Mock }) & { listen: Mock };
+const eventHandles = new Map<string, EventDouble>();
+
+/** 被测组件所在的窗口（`getCurrentWebviewWindow().label`）。 */
+export function setCurrentWindow(label: string): void {
+  Object.assign(globalThis, {
+    __TAURI_INTERNALS__: { metadata: { currentWindow: { label }, currentWebview: { windowLabel: label, label } } },
+  });
+}
+setCurrentWindow("main");
 
 /**
  * 未登记应答时的默认值。
@@ -58,13 +68,15 @@ export function commandMock(name: string): Mock {
 }
 
 /**
- * 把一个 typed 事件投递给当前所有订阅者。
+ * 把一个 typed 事件投递给当前订阅者。
  *
  * @param name 驼峰事件名（与 `events.<name>` 一致）。
+ * @param window 只发给这个窗口（Rust 的 `emit_to`）；不给就是广播。
  */
-export function emitEvent(name: string, payload: unknown): void {
+export function emitEvent(name: string, payload: unknown, window?: string): void {
   for (const listener of listeners.get(name) ?? []) {
-    listener({ payload });
+    if (window && listener.window && listener.window !== window) continue;
+    listener.callback({ payload });
   }
 }
 
@@ -80,6 +92,7 @@ export function resetBindingsDouble(): void {
     mock.mockClear();
   }
   listeners.clear();
+  setCurrentWindow("main");
 }
 
 /**
@@ -105,24 +118,30 @@ export const commands: Record<string, (...args: unknown[]) => Promise<unknown>> 
   },
 ) as Record<string, (...args: unknown[]) => Promise<unknown>>;
 
-/** `events` 替身：`listen` 返回 `Promise<UnlistenFn>`，与 tauri-specta 生成物同形。 */
-export const events: Record<string, { listen: Mock }> = new Proxy(
+function listenDouble(name: string, window?: string): Mock {
+  return vi.fn((callback: Listener) => {
+    const bucket = listeners.get(name) ?? new Set();
+    const entry = { callback, window };
+    bucket.add(entry);
+    listeners.set(name, bucket);
+    return Promise.resolve(() => bucket.delete(entry));
+  });
+}
+
+/** `events` 替身：`listen` 返回 `Promise<UnlistenFn>`，`events.x(窗口)` 只听那个窗口，与 tauri-specta 生成物同形。 */
+export const events: Record<string, EventDouble> = new Proxy(
   {},
   {
     get(_target, property: string) {
       let handle = eventHandles.get(property);
       if (!handle) {
-        handle = {
-          listen: vi.fn((callback: (event: { payload: unknown }) => void) => {
-            const bucket = listeners.get(property) ?? new Set();
-            bucket.add(callback);
-            listeners.set(property, bucket);
-            return Promise.resolve(() => bucket.delete(callback));
-          }),
-        };
+        handle = Object.assign(
+          (target: { label: string }) => ({ listen: listenDouble(property, target.label) }),
+          { listen: listenDouble(property) },
+        );
         eventHandles.set(property, handle);
       }
       return handle;
     },
   },
-) as Record<string, { listen: Mock }>;
+) as Record<string, EventDouble>;

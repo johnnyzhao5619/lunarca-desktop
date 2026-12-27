@@ -72,7 +72,7 @@ describe("抽屉开合语义（PRD-15-064）", () => {
   it("业务深链到达即关闭并让路——抽屉不该留在原地挡着用户刚要去的地方", () => {
     for (const route of [
       "notes://Notes/示例.md",
-      "settings://ai_services/usage",
+      "queue://history",
       "queue://",
       "graph://Notes/%E7%A4%BA%E4%BE%8B.md",
     ]) {
@@ -105,11 +105,7 @@ describe("抽屉宿主接线（模态行为 / 单一实现 / 挂载层）", () =
     // 两层 `useDialogBehavior` 的 keydown 都挂在 `document` 上，同一元素上的监听不会被
     // `stopPropagation` 拦下。让路的事实由历史面板的 `onDetailOpenChange` 回调提供。
     expect(DRAWER_CODE).toContain("if (detailOpen) {");
-    // 断的是**事实**而不是那一行字面量：状态面到访观测在同一个回调里加了一笔
-    // `markInteracted()`，于是它从 `={setDetailOpen}` 变成了一个小函数。抽屉仍然从这条
-    // 回调拿到详情态——那才是这条用例要守的东西。
-    expect(DRAWER_CODE).toContain("onDetailOpenChange={");
-    expect(DRAWER_CODE).toContain("setDetailOpen(next)");
+    expect(DRAWER_CODE).toContain("onDetailOpenChange={setDetailOpen}");
     expect(HISTORY).toContain("onDetailOpenChange?.(true)");
     expect(HISTORY).toContain("onDetailOpenChange?.(false)");
   });

@@ -45,21 +45,15 @@ export function graphScopeMenuState(
 }
 
 /** 派发定向重扫请求（确认卡由唯一宿主承载，见 `GRAPH_RESCAN_EVENT`）。 */
-export function requestGraphRescan(
-  scope: string | null,
-  /** 确认卡里哪一档是主动作；派发方知道自己为什么要重扫，宿主不该猜。 */
-  emphasis: "gaps" | "force" = "gaps",
-): void {
+export function requestGraphRescan(scope: string | null): void {
   window.dispatchEvent(
-    new CustomEvent<GraphRescanRequestDetail>(GRAPH_RESCAN_EVENT, {
-      detail: { scope, emphasis },
-    }),
+    new CustomEvent<GraphRescanRequestDetail>(GRAPH_RESCAN_EVENT, { detail: { scope } }),
   );
 }
 
 /**
  * 构建子菜单条目。`folder` 为空（Vault 根）返回 `null`——根即全库，那是
- * 总开关（`vault.graph_ai_tags`）与整库重扫入口的语义，不是一条文件夹规则。
+ * 总开关（`knowledge.auto_organize`）与整库重扫入口的语义，不是一条文件夹规则。
  */
 export function graphScopeSubmenu(
   folder: string,

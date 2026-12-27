@@ -15,6 +15,11 @@ describe("noteStem / notePathLabel", () => {
 });
 
 describe("parseNoteRoute", () => {
+  it("`#new` = 刚建出来的一篇，打开就起名；不是结尾的不算", () => {
+    expect(parseNoteRoute("notes://讲稿/提词稿.md#new")).toEqual({ path: "讲稿/提词稿.md", line: null, created: true });
+    expect(parseNoteRoute("notes://讲稿/关于#new的说明.md")).toEqual({ path: "讲稿/关于#new的说明.md", line: null });
+  });
+
   it("解析行锚并保留路径", () => {
     expect(parseNoteRoute("notes://Notes/甲.md#L42")).toEqual({
       path: "Notes/甲.md",

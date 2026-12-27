@@ -22,11 +22,17 @@ afterEach(() => {
   resetBindingsDouble();
 });
 
-function mount(onOpenPath = vi.fn()) {
+function mount(onOpenPath = vi.fn(), onDeleted = vi.fn()) {
   render(
     withI18n(
       <ConfirmHost>
-        <ConflictCopyBanner path={COPY} currentText={() => "副本正文"} onOpenPath={onOpenPath} onStatus={() => {}} />
+        <ConflictCopyBanner
+          path={COPY}
+          currentText={() => "副本正文"}
+          onOpenPath={onOpenPath}
+          onDeleted={onDeleted}
+          onStatus={() => {}}
+        />
       </ConfirmHost>,
     ),
   );
@@ -56,6 +62,34 @@ describe("ConflictCopyBanner", () => {
     await flush();
     expect(commandMock("resolveConflictCopy")).toHaveBeenCalledWith(COPY, true);
     expect(onOpenPath).toHaveBeenCalledWith("项目/周报.md");
+  });
+
+  it("Lunarca 自己留的副本：来源写 Lunarca，同样能对比、保留", async () => {
+    setCommandReply("conflictCopyInfo", ok({ path: COPY, kind: "lunarca", original: "项目/周报.md" }));
+    mount();
+    await flush();
+    expect(screen.getByRole("status").textContent).toContain("这是「周报」的冲突副本（Lunarca 产生）");
+    expect(screen.getByRole("button", { name: "与原文对比" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保留这份" })).toBeTruthy();
+  });
+
+  it("副本进了回收站：先打开原文，再说副本不在了（好关掉它的标签）；没删成两样都不做", async () => {
+    setCommandReply("conflictCopyInfo", ok({ path: COPY, kind: "lunarca", original: "项目/周报.md" }));
+    setCommandReply("resolveConflictCopy", { status: "error", error: "unavailable" });
+    const calls: string[] = [];
+    mount(
+      vi.fn((path: string) => calls.push(`open ${path}`)),
+      vi.fn((path: string) => calls.push(`deleted ${path}`)),
+    );
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "保留原文" }));
+    await flush();
+    expect(calls).toEqual([]);
+
+    setCommandReply("resolveConflictCopy", ok("项目/周报.md"));
+    fireEvent.click(screen.getByRole("button", { name: "保留原文" }));
+    await flush();
+    expect(calls).toEqual(["open 项目/周报.md", `deleted ${COPY}`]);
   });
 
   it("git 冲突标记只提示，不给保留按钮", async () => {

@@ -11,6 +11,7 @@ import { embedTargetsOf } from "@lunarca/editor-core/markdown";
 import { prepareRichContent } from "@lunarca/editor-core/rich-content";
 import { desktopMarkdownHost } from "../../components/markdown/markdown-host";
 import { commands, type EmbedHitDto } from "../../ipc/bindings";
+import { reportCitationOutcome } from "../../lib/app-events";
 import { useAssetGeneration } from "../media/asset-changes";
 import { vaultImageAssetSrc } from "../media/media-src";
 import { openLinkLocation } from "./open-link-location";
@@ -23,8 +24,18 @@ export const desktopReadingVault: ReadingVault = {
     void openWikiLink(notePath, target, { onOpenPath, allowCreate: false, onError: () => {} });
   },
   openVaultLink: (notePath, href, onOpenPath) => {
-    void commands.vaultLinkLocation(notePath, href).then((result) => {
-      if (result.status === "ok" && result.data) openLinkLocation(result.data, onOpenPath);
+    void commands.vaultLinkLocation(notePath, href).then(async (result) => {
+      if (result.status !== "ok") return;
+      if (result.data) {
+        openLinkLocation(result.data, onOpenPath);
+        return;
+      }
+      // 指的不是笔记：是导入时的原文件就交给系统打开。
+      const document = await commands.openLinkedDocument(notePath, href);
+      if (document.status === "ok" && document.data) {
+        const { title, missing } = document.data;
+        reportCitationOutcome({ title, outcome: missing ? "source_missing" : "error" });
+      }
     });
   },
   resolveEmbeds: async (notePath, targets) => {

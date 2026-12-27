@@ -5,14 +5,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   commands,
   events,
-  type ComputeServiceDto,
-  type CoremlPhase,
-  type ModelAssignmentDto,
   type ModelEntryDto,
   type ModelDeletePlanDto,
   type ModelDownloadProgress,
   type ModelInstallPlanDto,
-  type RemoteComputeDto,
   type SettingSpecDto,
   type SettingValueDto,
   type StorageInfoDto,
@@ -102,35 +98,28 @@ export function useSettingSpec(key: string): SettingSpecDto | undefined {
   return spec;
 }
 
+/** 已装 = 已安装或随包。 */
+export function isInstalled(model: ModelEntryDto): boolean {
+  return model.status === "installed" || model.status === "bundled";
+}
+
 export function useModels() {
   const [models, setModels] = useState<ModelEntryDto[]>([]);
-  const [assignments, setAssignments] = useState<ModelAssignmentDto[]>([]);
   const [storage, setStorage] = useState<StorageInfoDto | null>(null);
-  const [services, setServices] = useState<ComputeServiceDto[]>([]);
-  // 计算服务端点是否接管了 LLM——由 Rust 判定并下发（前端不读设置项自行推断，ADR-003）。
-  const [remoteCompute, setRemoteCompute] = useState<RemoteComputeDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [progressById, setProgressById] = useState<Record<string, ModelDownloadProgress>>({});
-  /** CoreML 编码器的安装阶段（`model://coreml-phase`），按模型 id；终态到达即重读清单。 */
-  const [coremlPhaseById, setCoremlPhaseById] = useState<Record<string, CoremlPhase>>({});
 
   const refresh = useCallback(async () => {
     const snapshot = await commands.modelManagementSnapshot();
     if (snapshot.status === "ok") {
       setModels(snapshot.data.models);
-      setAssignments(snapshot.data.assignments);
       setStorage(snapshot.data.storage);
-      setServices(snapshot.data.services);
-      setRemoteCompute(snapshot.data.remote_compute);
       setError(null);
     } else {
       setError(vaultErrorText(snapshot.error));
       setModels([]);
-      setAssignments([]);
       setStorage(null);
-      setServices([]);
-      setRemoteCompute(null);
     }
   }, []);
 
@@ -145,24 +134,6 @@ export function useModels() {
     window.addEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged);
     return () => {
       window.removeEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged);
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    const unlisten = events.modelCoremlPhase.listen((event) => {
-      setCoremlPhaseById((current) => ({ ...current, [event.payload.model_id]: event.payload }));
-      if (
-        event.payload.phase === "ready" ||
-        event.payload.phase === "failed" ||
-        event.payload.phase === "removed"
-      ) {
-        void refresh();
-      }
-    });
-    return () => {
-      void unlisten.then((dispose) => {
-        dispose();
-      });
     };
   }, [refresh]);
 
@@ -247,35 +218,6 @@ export function useModels() {
     return result.data;
   }, [refresh]);
 
-  /** 启用 CoreML 加速（下载编码器 → 解压 → 子进程探针编译；ADR-115）。 */
-  const installCoremlEncoder = useCallback(async (id: string): Promise<boolean> => {
-    setMessage(null);
-    const result = await commands.installCoremlEncoder(id);
-    if (result.status === "error") {
-      setError(vaultErrorText(result.error));
-      return false;
-    }
-    setError(null);
-    setMessage(result.data);
-    return true;
-  }, []);
-
-  /** 停用 CoreML 加速（移除编码器，权重不动）。 */
-  const removeCoremlEncoder = useCallback(
-    async (id: string): Promise<boolean> => {
-      const result = await commands.removeCoremlEncoder(id);
-      if (result.status === "error") {
-        setError(vaultErrorText(result.error));
-        return false;
-      }
-      setError(null);
-      setMessage(null);
-      await refresh();
-      return true;
-    },
-    [refresh],
-  );
-
   /** 暂停一次进行中的下载 / 拉取（PRD-14-020）；进度条的收起由 `paused` 帧驱动。 */
   const pauseInstall = useCallback(async (id: string): Promise<boolean> => {
     const result = await commands.pauseInstallModel(id);
@@ -314,35 +256,12 @@ export function useModels() {
     [refresh],
   );
 
-  const clearAssignment = useCallback(
-    async (slot: string): Promise<boolean> => {
-      const result = await commands.clearModelAssignment(slot);
-      if (result.status === "error") {
-        setError(vaultErrorText(result.error));
-        setMessage(null);
-        return false;
-      }
-      setError(null);
-      setMessage(null);
-      await refresh();
-      notifySettingsChanged();
-      return true;
-    },
-    [refresh],
-  );
-
   return {
     models,
-    assignments,
     storage,
-    services,
-    remoteCompute,
     error,
     message,
     progressById,
-    coremlPhaseById,
-    installCoremlEncoder,
-    removeCoremlEncoder,
     planDelete,
     startDelete,
     planInstall,
@@ -350,7 +269,6 @@ export function useModels() {
     pauseInstall,
     install,
     assign,
-    clearAssignment,
     refresh,
   };
 }

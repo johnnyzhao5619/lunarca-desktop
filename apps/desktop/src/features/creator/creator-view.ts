@@ -11,6 +11,8 @@ import type { ProjectPane } from "./ProjectWorkspace";
 export type CreatorView =
   | { view: "board" }
   | { view: "swipes" }
+  /** 「我的频道」（YouTube，PRD-19-048）。 */
+  | { view: "channel" }
   | { view: "project"; home: string; pane: ProjectPane }
   /** 一篇不属于某个项目的创作笔记（灵感条目）：在创作空间里编辑，不跳去「笔记」。 */
   | { view: "note"; path: string };
@@ -22,6 +24,8 @@ export function creatorViewOf(target: CreatorTarget): CreatorView {
       return { view: "board" };
     case "swipes":
       return { view: "swipes" };
+    case "channel":
+      return { view: "channel" };
     case "project":
       return { view: "project", home: target.home, pane: { tab: target.tab } };
   }
@@ -39,17 +43,5 @@ export function remapCreatorView(view: CreatorView, from: string, to: string): C
       return view.path === from ? { view: "note", path: to } : view;
     default:
       return view;
-  }
-}
-
-/** 侧栏里该高亮哪一项（项目看主页，灵感看它自己）。 */
-export function creatorActivePath(view: CreatorView): string | null {
-  switch (view.view) {
-    case "project":
-      return view.home;
-    case "note":
-      return view.path;
-    default:
-      return null;
   }
 }

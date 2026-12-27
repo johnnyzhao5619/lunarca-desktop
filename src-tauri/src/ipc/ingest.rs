@@ -18,40 +18,11 @@ use luna_core::{
 const TOPIC_GENERATION_OUTPUT_TOKENS: u32 = 2_048;
 const TOPIC_PREVIEW_MAX_SOURCES: usize = 256;
 
-// ── 触发档（PRD-16-024）──────────────────────────────────────────────────────
-
-/// 持续整理档（设置 `knowledge.ingest_mode`，PRD-16-048）。
-///
-/// 与 `distill::DistillMode` 三档结构同构；建议不发通知（PRD-16-004）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IngestMode {
-    /// 关闭：不在后台准备建议；主题页上的「检查可添加内容」等显式动作照常可用。
-    Off,
-    /// 建议：来源变化后在后台准备封存计划，用户在主题页预览、确认后才写入。**不发通知**。
-    Suggest,
-    /// 自动：与建议同样只准备不写入，直到 PRD-16 §4 的人工评测门槛通过（ADR-136 ③）。
-    Auto,
-}
-
-impl IngestMode {
-    fn parse(raw: &str) -> Self {
-        match raw.trim() {
-            "auto" => Self::Auto,
-            "suggest" => Self::Suggest,
-            // 未知取值一律按最保守的档处理——绝不因为读到脏值就替用户跑 LLM 或写库
-            // （与 `DistillMode::parse` 同一条纪律）。
-            _ => Self::Off,
-        }
-    }
-
-    fn current(state: &AppState) -> Self {
-        Self::parse(
-            &state
-                .settings_snapshot()
-                .get_str("knowledge.ingest_mode")
-                .unwrap_or_else(|| "suggest".into()),
-        )
-    }
+/// 自动整理关着：不在后台准备归入建议与主题初稿；主题页上的「检查可添加内容」等显式动作照常可用
+/// （PRD-16-024/048）。「先问我」与「自动」都只准备不写入，直到 PRD-16 §4 的人工评测门槛通过
+/// （ADR-136 ③）。
+fn organize_off(state: &AppState) -> bool {
+    state.settings_snapshot().auto_organize() == luna_config::AutoOrganize::Off
 }
 
 /// 注册表 `ingest` 域的一条**整句指令**；`zh` 显式选 zh-CN 变体（与 `is_zh` 同源，单测可造样本）。
@@ -96,20 +67,22 @@ fn parse_finished_topic_preview(
 pub(crate) async fn prepare_topic_draft(
     app: tauri::AppHandle,
     tag: String,
+    space: Option<String>,
 ) -> Result<super::knowledge_curation::TopicDraftPlanDto, String> {
-    prepare_topic_draft_core(&app, tag).await
+    prepare_topic_draft_core(&app, &tag, space.as_deref()).await
 }
 
-/// 新建主题初稿的来源：这个标签下的正式笔记，本设备授权时加上权威转写，剔除派生重复。
+/// 新建主题初稿的来源：这个空间里这个标签下的正式笔记，本设备授权时加上权威转写，剔除派生重复。
 /// 对话框准备与后台起草（及其「来源没变就不重跑」的指纹）用同一份清单。
 fn draft_source_notes(
     vault: &luna_vault::Vault,
     tag: &str,
+    space: Option<&str>,
     policy: luna_vault::SourcePolicy,
 ) -> luna_vault::Result<Vec<String>> {
-    let mut notes = vault.tag_knowledge_notes(tag)?;
+    let mut notes = vault.tag_knowledge_notes(tag, space)?;
     if policy.transcripts {
-        notes.extend(vault.tag_transcript_sources(tag)?);
+        notes.extend(vault.tag_transcript_sources(tag, space)?);
     }
     Ok(vault.drop_derived_duplicates(notes))
 }
@@ -121,10 +94,10 @@ const MAX_DRAFT_PREPARATIONS: usize = 2;
 /// 初稿、已在排队、或来源自上次准备以来没变的标签都不排。只排、不调模型。
 pub(crate) fn enqueue_topic_draft_preparations(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
-    if IngestMode::current(&state) == IngestMode::Off {
+    if organize_off(&state) {
         return;
     }
-    let tags: Vec<String> = {
+    let topics: Vec<(String, Option<String>)> = {
         let Ok(guard) = state.vault.lock() else {
             return;
         };
@@ -138,24 +111,29 @@ pub(crate) fn enqueue_topic_draft_preparations(app: &tauri::AppHandle) {
             .topic_suggestions(&ignored)
             .unwrap_or_default()
             .into_iter()
-            .map(|suggestion| suggestion.tag)
-            .filter(|tag| vault.ready_topic_draft_for(tag).is_none())
-            .filter(|tag| {
-                draft_source_fingerprint(vault, tag, policy).is_some_and(|fingerprint| {
-                    prepared.get(&tag.to_lowercase()) != Some(&fingerprint)
+            .map(|suggestion| (suggestion.tag, suggestion.space))
+            .filter(|(tag, space)| vault.ready_topic_draft_for(tag, space.as_deref()).is_none())
+            .filter(|(tag, space)| {
+                let space = space.as_deref();
+                draft_source_fingerprint(vault, tag, space, policy).is_some_and(|fingerprint| {
+                    prepared.get(&draft_prepared_key(tag, space)) != Some(&fingerprint)
                 })
             })
             .collect()
     };
     let mut enqueued = false;
-    for tag in tags.into_iter().take(MAX_DRAFT_PREPARATIONS) {
-        if state.processing.has_queued_topic_draft(&tag) {
+    for (tag, space) in topics.into_iter().take(MAX_DRAFT_PREPARATIONS) {
+        if state
+            .processing
+            .has_queued_topic_draft(&tag, space.as_deref())
+        {
             continue;
         }
         state.processing.enqueue(
             crate::processing_queue::ProcTaskKind::PrepareTopicDraft {
                 vault_generation: state.vault_generation(),
                 tag: tag.clone(),
+                space,
             },
             format!("#{tag}"),
         );
@@ -172,12 +150,11 @@ pub(crate) fn enqueue_topic_draft_preparations(app: &tauri::AppHandle) {
 pub(crate) async fn run_background_topic_draft(
     app: &tauri::AppHandle,
     tag: &str,
+    space: Option<&str>,
     vault_generation: u64,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if IngestMode::current(&state) == IngestMode::Off
-        || !state.still_current_vault(vault_generation)
-    {
+    if organize_off(&state) || !state.still_current_vault(vault_generation) {
         return Ok(());
     }
     // 候选判定读索引：等开库那一轮扫描做完（V1b），否则按半截索引判簇。
@@ -185,39 +162,43 @@ pub(crate) async fn run_background_topic_draft(
     let fingerprint = {
         let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        if vault.topic_page_for_tag(tag).map_err(vault_err)?.is_some()
-            || vault.ready_topic_draft_for(tag).is_some()
+        if vault
+            .topic_page_for_tag(tag, space)
+            .map_err(vault_err)?
+            .is_some()
+            || vault.ready_topic_draft_for(tag, space).is_some()
         {
             return Ok(());
         }
         let policy = super::knowledge_curation::source_policy(app, vault);
-        let Some(fingerprint) = draft_source_fingerprint(vault, tag, policy) else {
+        let Some(fingerprint) = draft_source_fingerprint(vault, tag, space, policy) else {
             return Ok(());
         };
-        if load_draft_prepared(vault).get(&tag.to_lowercase()) == Some(&fingerprint) {
+        if load_draft_prepared(vault).get(&draft_prepared_key(tag, space)) == Some(&fingerprint) {
             return Ok(());
         }
         // 走到这里说明这个标签名下已无有效初稿：来源变了的旧封存一并清掉，不留着占盘。
-        vault.discard_topic_drafts_for(tag);
+        vault.discard_topic_drafts_for(tag, space);
         fingerprint
     };
-    prepare_topic_draft_core(app, tag.to_owned()).await?;
+    prepare_topic_draft_core(app, tag, space).await?;
     let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
     if state.still_current_vault(vault_generation) {
         if let Some(vault) = guard.as_ref() {
-            record_draft_prepared(vault, tag, &fingerprint);
+            record_draft_prepared(vault, tag, space, &fingerprint);
         }
     }
     Ok(())
 }
 
-/// 一个标签此刻的初稿来源指纹（路径 + 正文版本，排序后取哈希）；没有来源即 `None`。
+/// 一个空间里一个标签此刻的初稿来源指纹（路径 + 正文版本，排序后取哈希）；没有来源即 `None`。
 fn draft_source_fingerprint(
     vault: &luna_vault::Vault,
     tag: &str,
+    space: Option<&str>,
     policy: luna_vault::SourcePolicy,
 ) -> Option<String> {
-    let mut sources: Vec<String> = draft_source_notes(vault, tag, policy)
+    let mut sources: Vec<String> = draft_source_notes(vault, tag, space, policy)
         .ok()?
         .into_iter()
         .map(|path| {
@@ -234,7 +215,13 @@ fn draft_source_fingerprint(
 
 const DRAFT_PREPARED_FILE: &str = ".luna/sidecars/knowledge-draft-prepared.json";
 
-/// 标签（小写）→ 上次后台起草时交给模型的来源指纹。设备本地派生物：丢了只会重跑一次。
+/// 指纹表里的键：标签（小写）；在某个空间里的是 `工作/#项目`，与「不采用」清单同一种写法。
+fn draft_prepared_key(tag: &str, space: Option<&str>) -> String {
+    let tag = tag.to_lowercase();
+    space.map_or_else(|| tag.clone(), |space| format!("{space}/#{tag}"))
+}
+
+/// 键（[`draft_prepared_key`]）→ 上次后台起草时交给模型的来源指纹。设备本地派生物：丢了只会重跑一次。
 fn load_draft_prepared(vault: &luna_vault::Vault) -> std::collections::BTreeMap<String, String> {
     std::fs::read(vault.root().join(DRAFT_PREPARED_FILE))
         .ok()
@@ -242,9 +229,14 @@ fn load_draft_prepared(vault: &luna_vault::Vault) -> std::collections::BTreeMap<
         .unwrap_or_default()
 }
 
-fn record_draft_prepared(vault: &luna_vault::Vault, tag: &str, fingerprint: &str) {
+fn record_draft_prepared(
+    vault: &luna_vault::Vault,
+    tag: &str,
+    space: Option<&str>,
+    fingerprint: &str,
+) {
     let mut prepared = load_draft_prepared(vault);
-    prepared.insert(tag.to_lowercase(), fingerprint.to_owned());
+    prepared.insert(draft_prepared_key(tag, space), fingerprint.to_owned());
     let path = vault.root().join(DRAFT_PREPARED_FILE);
     if let (Some(dir), Ok(bytes)) = (path.parent(), serde_json::to_vec_pretty(&prepared)) {
         if std::fs::create_dir_all(dir).is_ok() {
@@ -265,31 +257,36 @@ fn evidence_paths(evidence: &[luna_vault::TopicEvidenceInput]) -> Vec<&str> {
 /// 只封存、不建页。
 pub(crate) async fn prepare_topic_draft_core(
     app: &tauri::AppHandle,
-    tag: String,
+    tag: &str,
+    space: Option<&str>,
 ) -> Result<super::knowledge_curation::TopicDraftPlanDto, String> {
     let state = app.state::<AppState>();
     use super::knowledge_curation::TopicDraftPlanDto;
-    let tag = tag.trim().to_owned();
+    let tag = tag.trim();
     if tag.is_empty() {
         return Err(coded_error(app, "TOPIC_NO_SOURCES", "topic-no-sources"));
     }
-    let scope = luna_vault::TopicScope::from_tag(&tag);
+    let scope = luna_vault::TopicScope::from_tag(tag);
     let (generation, target, batch) = {
         let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        // 同一标签只有一页主题：已有就去那一页补充，不另造。
-        if let Some(path) = vault.topic_page_for_tag(&tag).map_err(vault_err)? {
+        // 一个空间里同一标签只有一页主题：已有就去那一页补充，不另造。
+        if let Some(path) = vault.topic_page_for_tag(tag, space).map_err(vault_err)? {
             return Ok(TopicDraftPlanDto::Exists { path });
         }
         let policy = super::knowledge_curation::source_policy(app, vault);
-        let mut notes = draft_source_notes(vault, &tag, policy).map_err(vault_err)?;
+        let mut notes = draft_source_notes(vault, tag, space, policy).map_err(vault_err)?;
         if notes.is_empty() {
             return Ok(TopicDraftPlanDto::NoCandidates);
         }
         let beyond = notes.len().saturating_sub(TOPIC_PREVIEW_MAX_SOURCES);
         notes.truncate(TOPIC_PREVIEW_MAX_SOURCES);
-        let dir = super::knowledge_product_dir(&state.settings_snapshot());
-        let stem = tag.rsplit('/').next().unwrap_or(&tag);
+        let dir = super::spaces::knowledge_dir_in(
+            &state.settings_snapshot(),
+            &vault.spaces().map_err(vault_err)?,
+            space,
+        );
+        let stem = tag.rsplit('/').next().unwrap_or(tag);
         let target = super::distill::unique_note_path_in(vault, &dir, stem);
         let mut batch = vault.topic_evidence(&notes, policy).map_err(vault_err)?;
         if beyond > 0 {
@@ -372,7 +369,7 @@ pub(crate) async fn prepare_topic_draft_core(
     }
     match vault.seal_topic_draft(
         &target,
-        &tag,
+        tag,
         scope,
         &batch.evidence,
         &generated,
@@ -507,12 +504,15 @@ pub(crate) async fn prepare_topic_ingest_plan(
 
 /// 这一篇来源变化后，把它作为候选的新格式主题各排一件「准备整理建议」（PRD-16-048「建议」档）。
 ///
+/// 主题页、地图等产物不是候选来源，它们的维护写回牵动不到任何主题，不会递归触发综合；执行体
+/// 按候选组指纹判重，正文没变就安静结束、不调模型。
+///
 /// 档位为「关」时不排；同一页已有**尚未开始**的准备任务时不重复排（它开跑时自会读到这次变化），
 /// 正在执行的那件读的是旧现场，不算数。只入队、不等待：候选判定、候选组指纹与是否已有待确认
 /// 计划在任务执行那一刻再核（排队期间来源可能又变了）。
 pub(crate) fn enqueue_topic_preparations(app: &tauri::AppHandle, source_rel: &str) {
     let state = app.state::<AppState>();
-    if IngestMode::current(&state) == IngestMode::Off {
+    if organize_off(&state) {
         return;
     }
     let topics = {
@@ -547,74 +547,6 @@ pub(crate) fn enqueue_topic_preparations(app: &tauri::AppHandle, source_rel: &st
     enqueue_topic_draft_preparations(app);
 }
 
-/// 普通保存/外部编辑后，一篇来源要安静这么久才算「改完了」（TDD-06 §3.9.3 `SourceRevisionChanged`）。
-///
-/// 编辑器边打边存，每一存都排模型会把「逐键调模型」换成「逐停顿调模型」；安静期内的连续
-/// 保存合并成最后一次，只按最新正文准备。
-const SOURCE_REVISION_SETTLE: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// 逐来源的去抖槽：同一篇只认最后一次，不同篇互不作废（与知识地图的单例槽不同——
-/// 那里刷新的是同一份产物，这里每篇来源牵动的主题各不相同）。
-#[derive(Default)]
-struct SourceRevisionSlots {
-    next: std::sync::atomic::AtomicU64,
-    latest: std::sync::Mutex<std::collections::HashMap<String, u64>>,
-}
-
-impl SourceRevisionSlots {
-    fn bump(&self, source_rel: &str) -> u64 {
-        let revision = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        if let Ok(mut latest) = self.latest.lock() {
-            latest.insert(source_rel.to_owned(), revision);
-        }
-        revision
-    }
-
-    /// 这一拍仍是该来源的最后一次时取走槽位并返回 true；期间又保存过则让给后来那次。
-    fn settle(&self, source_rel: &str, revision: u64) -> bool {
-        let Ok(mut latest) = self.latest.lock() else {
-            return false;
-        };
-        if latest.get(source_rel) != Some(&revision) {
-            return false;
-        }
-        latest.remove(source_rel);
-        true
-    }
-}
-
-static SOURCE_REVISIONS: std::sync::LazyLock<SourceRevisionSlots> =
-    std::sync::LazyLock::new(SourceRevisionSlots::default);
-
-/// 一篇来源的正文经用户保存或外部编辑确认变化后调用：去抖满 [`SOURCE_REVISION_SETTLE`]
-/// 才把它牵动的主题交给 [`enqueue_topic_preparations`]。
-///
-/// 不是 `KnowledgeCreated`：不跑标签/嵌入/地图那条生命周期。主题页、地图等产物不是候选来源，
-/// 它们的维护写回走到这里也牵动不到任何主题，不会递归触发综合；只改文件头（如 AI 标签写回）
-/// 时正文指纹不变，执行体按候选组指纹安静结束、不调模型。切库后到点的旧拍直接作废。
-pub(crate) fn schedule_source_revision(app: &tauri::AppHandle, source_rel: &str) {
-    let state = app.state::<AppState>();
-    if IngestMode::current(&state) == IngestMode::Off {
-        return;
-    }
-    let revision = SOURCE_REVISIONS.bump(source_rel);
-    let generation = state.vault_generation();
-    let app = app.clone();
-    let source_rel = source_rel.to_owned();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(SOURCE_REVISION_SETTLE).await;
-        if !SOURCE_REVISIONS.settle(&source_rel, revision)
-            || !app.state::<AppState>().still_current_vault(generation)
-        {
-            return;
-        }
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            enqueue_topic_preparations(&app, &source_rel);
-        })
-        .await;
-    });
-}
-
 /// `PrepareTopicPlan` 的执行体：维护就绪、没有待确认的有效计划、候选里还有没交给模型看过的
 /// 版本时，才走与手动检查同一条准备链；否则安静结束。准备出的计划留在盘上，用户打开这一页时
 /// 由现场查询接回——不发通知（PRD-16-048）。「看过」由准备链在拿到模型结果后记下；引擎不可用
@@ -625,7 +557,7 @@ pub(crate) async fn run_background_topic_prepare(
     vault_generation: u64,
 ) -> Result<Option<String>, String> {
     let state = app.state::<AppState>();
-    if IngestMode::current(&state) == IngestMode::Off {
+    if organize_off(&state) {
         return Ok(Some(topic_rel.to_owned()));
     }
     // 候选与证据读索引：等开库那一轮扫描做完（V1b），否则按半截索引准备建议。
@@ -867,41 +799,21 @@ pub(crate) async fn prepare_topic_plan_core(
     ))
 }
 
-/// 忽略一条主题页建议（PRD-16-004：✕ 即对该对象永久安静）。
+/// 忽略一条主题页建议（PRD-16-004：✕ 即对该对象永久安静）；`space` 原样回传建议上的那个。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn ignore_topic_suggestion(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     tag: String,
-    suggestion_token: String,
+    space: Option<String>,
 ) -> Result<(), String> {
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    vault.ignore_topic_suggestion(&tag).map_err(vault_err)?;
+    vault
+        .ignore_topic_suggestion(&tag, space.as_deref())
+        .map_err(vault_err)?;
     // 不要这条建议，后台备好的初稿也一并丢掉（不留半成品）。
-    vault.discard_topic_drafts_for(&tag);
-    super::knowledge::record_suggestion_metric(
-        &app,
-        &vault.root().display().to_string(),
-        &suggestion_token,
-        luna_metrics::SuggestionEvent::Dismissed,
-        None,
-    );
-    let root = vault.root().display().to_string();
-    let _ = app
-        .try_state::<crate::metrics::LocalKnowledgeMetrics>()
-        .and_then(|metrics| {
-            let grant = metrics.begin()?;
-            metrics.with_store(grant, |store| {
-                store.topic_censored(
-                    &root,
-                    &tag,
-                    luna_metrics::CohortCensor::Dismissed,
-                    chrono::Utc::now().timestamp_millis(),
-                )
-            })
-        });
+    vault.discard_topic_drafts_for(&tag, space.as_deref());
     Ok(())
 }
 
@@ -921,11 +833,13 @@ pub(crate) async fn topic_fork_note(
     topic_rel: String,
 ) -> Result<String, String> {
     let (fork_rel, restored) = {
-        let settings = state.settings_snapshot();
-        let dir = super::note_type_dir(&settings, luna_vault::NoteType::Note);
         let zh = super::knowledge::is_zh(&app);
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+        let dir = super::note_type_dir(
+            &state.landing_settings_for(vault, &[&topic_rel]),
+            luna_vault::NoteType::Note,
+        );
         let doc = vault.read(&topic_rel).map_err(vault_err)?;
         let ownership = luna_vault::ownership_of(&doc.content);
         if ownership == luna_vault::TopicOwnership::NotTopic {
@@ -1100,7 +1014,10 @@ mod tests {
             .and_then(|rest| rest.split("\n}\n").next())
             .unwrap();
         assert!(policy.contains("transcript_source_state("));
-        assert!(!policy.contains("IngestMode"), "来源范围不得随档位变化");
+        assert!(
+            !policy.contains("organize_off") && !policy.contains("auto_organize"),
+            "来源范围不得随档位变化"
+        );
         let source = include_str!("ingest.rs");
         let background = source
             .split("pub(crate) async fn run_background_topic_prepare(")
@@ -1116,7 +1033,7 @@ mod tests {
         }
     }
 
-    /// 后台准备接现有基础（K3）：档位为「关」即暂停——触发、入队、执行三处都先看档位，
+    /// 后台准备接现有基础（K3）：档位为「关」即暂停——入队、执行两处都先看档位，
     /// 已排队的到点安静结束；执行失败（引擎不可用等）不记「看过」，下次触发可重试；
     /// 同一页只合并一件尚未开始的准备，多篇来源同时变化也只排一件，不成洪峰。
     #[test]
@@ -1131,12 +1048,11 @@ mod tests {
                 .to_owned()
         };
         for marker in [
-            "pub(crate) fn schedule_source_revision(",
             "pub(crate) fn enqueue_topic_preparations(",
             "pub(crate) async fn run_background_topic_prepare(",
         ] {
             assert!(
-                body(marker).contains("IngestMode::current(&state) == IngestMode::Off"),
+                body(marker).contains("organize_off(&state)"),
                 "{marker} 没有先看档位"
             );
         }
@@ -1171,23 +1087,8 @@ mod tests {
         assert!(body("pub(crate) fn enqueue_topic_preparations(").contains("has_queued("));
     }
 
-    #[test]
-    fn source_revisions_settle_only_the_last_save_per_source() {
-        let slots = SourceRevisionSlots::default();
-        let first = slots.bump("Notes/A.md");
-        let second = slots.bump("Notes/A.md");
-        let other = slots.bump("Notes/B.md");
-        assert!(
-            !slots.settle("Notes/A.md", first),
-            "期间又保存过：让给后来那次"
-        );
-        assert!(slots.settle("Notes/B.md", other), "别的来源不被作废");
-        assert!(slots.settle("Notes/A.md", second));
-        assert!(!slots.settle("Notes/A.md", second), "同一拍只落地一次");
-    }
-
     /// 每种写入都进同一条派生更新（PRD-16-064）：编辑器保存、外部编辑、捕获框新建、语音速记与
-    /// AI 提炼写回都调 `refresh_derived_after_write`，它再喂来源版本槽。
+    /// AI 提炼写回都调 `refresh_derived_after_write`，它再交给共用的安静期（`quiet`）。
     #[test]
     fn every_write_path_feeds_the_same_derived_refresh() {
         let body_of = |source: &str, marker: &str| -> String {
@@ -1200,13 +1101,7 @@ mod tests {
         };
         let notes = include_str!("notes.rs");
         let refresh = body_of(notes, "pub(crate) fn refresh_derived_after_write(");
-        for step in [
-            "spawn_graph_tag_refresh(app, path)",
-            "embed::spawn_embed_if_configured(app, path)",
-            "schedule_source_revision(app, path)",
-        ] {
-            assert!(refresh.contains(step), "派生更新少了一步：{step}");
-        }
+        assert!(refresh.contains("quiet::schedule(app, path)"));
         assert!(body_of(notes, "pub(crate) fn broadcast_note_write(")
             .contains("refresh_derived_after_write(app, path)"));
         assert!(body_of(notes, "pub(crate) fn capture_text_note(")
@@ -1359,13 +1254,13 @@ mod tests {
             "pub(crate) async fn run_background_topic_draft(",
         ] {
             assert!(
-                body(marker).contains("IngestMode::current(&state) == IngestMode::Off"),
+                body(marker).contains("organize_off(&state)"),
                 "{marker} 没有先看档位"
             );
         }
         let run = body("pub(crate) async fn run_background_topic_draft(");
         let prepared = run
-            .find("prepare_topic_draft_core(app, tag.to_owned()).await?")
+            .find("prepare_topic_draft_core(app, tag, space).await?")
             .unwrap();
         let recorded = run.find("record_draft_prepared(").unwrap();
         assert!(prepared < recorded, "看过只在拿到结果之后记");
@@ -1374,12 +1269,40 @@ mod tests {
             .contains("enqueue_topic_draft_preparations(app)"));
     }
 
+    /// 后台起草按空间各看各的来源、各记各的「看过」；没分空间时记法照旧。
+    #[test]
+    fn background_drafts_look_at_one_space_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = luna_vault::Vault::open(dir.path()).unwrap();
+        for folder in ["工作", "个人", "资料"] {
+            let body = format!("---\ntags: [项目]\n---\n# {folder}\n\n{folder}的进展。\n");
+            vault
+                .write(&format!("{folder}/{folder}.md"), &body)
+                .unwrap();
+        }
+        vault.set_space("工作", true).unwrap();
+        vault.set_space("个人", true).unwrap();
+        let policy = luna_vault::SourcePolicy::FORMAL_ONLY;
+        let notes = |space| draft_source_notes(&vault, "项目", space, policy).unwrap();
+        assert_eq!(notes(Some("工作")), ["工作/工作.md"]);
+        assert_eq!(notes(Some("个人")), ["个人/个人.md"]);
+        assert_eq!(notes(None), ["资料/资料.md"]);
+        let print = |space| draft_source_fingerprint(&vault, "项目", space, policy).unwrap();
+        assert_ne!(print(Some("工作")), print(Some("个人")));
+
+        record_draft_prepared(&vault, "Topic", None, "甲");
+        record_draft_prepared(&vault, "Topic", Some("工作"), "乙");
+        let prepared = load_draft_prepared(&vault);
+        assert_eq!(prepared.get("topic").map(String::as_str), Some("甲"));
+        assert_eq!(prepared.get("工作/#topic").map(String::as_str), Some("乙"));
+    }
+
     #[test]
     fn draft_source_fingerprint_follows_the_source_versions() {
         let dir = tempfile::tempdir().unwrap();
         let vault = luna_vault::Vault::open(dir.path()).unwrap();
         let policy = luna_vault::SourcePolicy::FORMAL_ONLY;
-        assert_eq!(draft_source_fingerprint(&vault, "项目", policy), None);
+        assert_eq!(draft_source_fingerprint(&vault, "项目", None, policy), None);
         for name in ["一", "二", "三"] {
             vault
                 .write(
@@ -1388,9 +1311,9 @@ mod tests {
                 )
                 .unwrap();
         }
-        let first = draft_source_fingerprint(&vault, "项目", policy).unwrap();
+        let first = draft_source_fingerprint(&vault, "项目", None, policy).unwrap();
         assert_eq!(
-            draft_source_fingerprint(&vault, "项目", policy),
+            draft_source_fingerprint(&vault, "项目", None, policy),
             Some(first.clone())
         );
         vault
@@ -1400,21 +1323,8 @@ mod tests {
             )
             .unwrap();
         assert_ne!(
-            draft_source_fingerprint(&vault, "项目", policy),
+            draft_source_fingerprint(&vault, "项目", None, policy),
             Some(first)
         );
-    }
-
-    /// 归入档三档解析（PRD-16-024）：脏值一律取最保守档，中档键名刻意不是 `prompt`。
-    #[test]
-    fn ingest_mode_parses_three_levels_and_defaults_to_off_on_garbage() {
-        assert_eq!(IngestMode::parse("auto"), IngestMode::Auto);
-        assert_eq!(IngestMode::parse("suggest"), IngestMode::Suggest);
-        assert_eq!(IngestMode::parse("off"), IngestMode::Off);
-        // 绝不因为读到脏值就替用户跑 LLM 或往知识库里写东西。
-        assert_eq!(IngestMode::parse("whatever"), IngestMode::Off);
-        // 蒸馏的中档叫 `prompt`，整理的中档叫 `suggest`——两者的呈现刻意不同
-        // （前者骑通知、后者只在主题页就地预览），同名会让读代码的人以为它们一样。
-        assert_eq!(IngestMode::parse("prompt"), IngestMode::Off);
     }
 }

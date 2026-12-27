@@ -848,6 +848,220 @@ pub fn prompter_blocks(content: &str) -> Vec<PrompterBlock> {
     walk_prompter(content).0
 }
 
+/// 正文里的一行在提词器上是什么样；不上提词器的（空行、标题、嵌入行、只剩记号的空项）为 `None`。
+fn prompter_line(line: &str) -> Option<PrompterLine> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || is_embed_line(trimmed) {
+        return None;
+    }
+    // 动作提示行（ADR-176 ⑦）：整行不念，照样占一行（录制标记、跟读的行号都按它数）。
+    if let Some(label) = cue_label(trimmed) {
+        return Some(PrompterLine {
+            text: String::new(),
+            marker: None,
+            spans: vec![PrompterSpan::Text(label.to_owned())],
+            pauses: 0,
+            cue: true,
+        });
+    }
+    let trimmed = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .unwrap_or(trimmed)
+        .trim_start();
+    let (marker, text) = match DELIVERY_MARKERS
+        .iter()
+        .find(|marker| trimmed.starts_with(*marker))
+    {
+        Some(marker) => (
+            Some(marker.trim_matches(['[', ']']).to_owned()),
+            trimmed[marker.len()..].trim(),
+        ),
+        None => (None, trimmed),
+    };
+    if text.is_empty() && marker.is_none() {
+        return None;
+    }
+    let (spoken, spans, pauses) = parse_cues(text);
+    Some(PrompterLine {
+        text: spoken,
+        marker,
+        spans,
+        pauses,
+        cue: false,
+    })
+}
+
+/// 配音要念的一段（ADR-162 ③，PRD-19-047）。`Debug` 不露文字。
+#[derive(Clone, PartialEq, Eq)]
+pub struct NarrationPassage {
+    /// 所在段的段名；开场为 `None`。
+    pub heading: Option<String>,
+    /// 第一行的行号（1 起，含 frontmatter，与 [`ScriptSection::line`] 同一口径）。
+    pub line: u32,
+    /// 标了 `[出镜]` / `[CAM]`；没有标记算口播。
+    pub on_camera: bool,
+    /// 要念的文字，在停顿记号处切开（片与片之间停 [`PAUSE_MILLIS`]）。没有字的片留着占位，至少一片有字。
+    pub pieces: Vec<String>,
+    /// 紧跟在这一段后面的 `broll` 代码块里的文字。
+    pub broll: Vec<String>,
+}
+
+impl std::fmt::Debug for NarrationPassage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = |text: &String| text.chars().count();
+        f.debug_struct("NarrationPassage")
+            .field("line", &self.line)
+            .field("on_camera", &self.on_camera)
+            .field("pieces", &self.pieces.iter().map(count).collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+/// 从脚本全文取出配音要念的段：空行、代码块、标题隔开算一段，中途换了形式标记从那一行另起一段；一个
+/// 字母、数字或汉字都没有的段不要。认行与提词器共用一套（[`prompter_line`]），链接只留文字。
+#[must_use]
+pub fn narration_passages(content: &str) -> Vec<NarrationPassage> {
+    let body = body_of(content);
+    let offset = content[..content.len() - body.len()].matches('\n').count();
+    let mut passages: Vec<NarrationPassage> = Vec::new();
+    let mut heading: Option<String> = None;
+    let mut heading_lines: Vec<u32> = Vec::new();
+    // 下一行接着上一段念。
+    let mut open = false;
+    let mut scanner = LineScanner::default();
+    for (index, line) in body.lines().enumerate() {
+        let line_no = u32::try_from(offset + index + 1).unwrap_or(u32::MAX);
+        match scanner.classify(line) {
+            LineKind::Retake => continue,
+            LineKind::Heading2(text) => {
+                heading = Some(text.to_owned());
+                heading_lines.push(line_no);
+                open = false;
+                continue;
+            }
+            LineKind::Fenced | LineKind::FenceOpen { .. } => {
+                open = false;
+                continue;
+            }
+            LineKind::Other => {}
+        }
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            open = false;
+            continue;
+        }
+        let Some(shown) = prompter_line(line).filter(|shown| !shown.cue) else {
+            continue;
+        };
+        let on_camera = shown
+            .marker
+            .as_deref()
+            .map(|marker| matches!(marker, "出镜" | "CAM"));
+        let goes_on = open
+            && passages
+                .last()
+                .is_some_and(|last| on_camera.is_none_or(|on_camera| on_camera == last.on_camera));
+        if !goes_on {
+            passages.push(NarrationPassage {
+                heading: heading.clone(),
+                line: line_no,
+                on_camera: on_camera.unwrap_or(false),
+                pieces: vec![String::new()],
+                broll: Vec::new(),
+            });
+        }
+        open = true;
+        let Some(pieces) = passages.last_mut().map(|last| &mut last.pieces) else {
+            continue;
+        };
+        if let Some(piece) = pieces.last_mut() {
+            piece.push('\n');
+        }
+        for span in shown.spans {
+            match span {
+                PrompterSpan::Text(text) | PrompterSpan::Emphasis(text) => {
+                    if let Some(piece) = pieces.last_mut() {
+                        piece.push_str(&text);
+                    }
+                }
+                PrompterSpan::Pause => pieces.push(String::new()),
+                PrompterSpan::Note(_) => {}
+            }
+        }
+    }
+    for piece in passages.iter_mut().flat_map(|p| &mut p.pieces) {
+        *piece = without_links(piece)
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    passages.retain(|p| {
+        p.pieces
+            .iter()
+            .any(|piece| piece.chars().any(char::is_alphanumeric))
+    });
+    let section_of = |line: u32| heading_lines.partition_point(|at| *at < line);
+    for shot in broll_shots(content) {
+        if let Some(before) = passages
+            .iter_mut()
+            .rfind(|p| p.line < shot.line)
+            .filter(|p| section_of(p.line) == section_of(shot.line))
+        {
+            before.broll.push(shot.text);
+        }
+    }
+    passages
+}
+
+/// 链接只留要念的字：`[文字](地址)` 留文字，`[[笔记|别名]]` 留别名（没有别名留笔记名），图片、嵌入与
+/// 裸链接整个去掉。
+fn without_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let image = rest.starts_with("![");
+        let link = &rest[usize::from(image)..];
+        if let Some((inner, after)) = link
+            .strip_prefix("[[")
+            .and_then(|inner| inner.split_once("]]"))
+        {
+            let said = inner.split_once('|').map_or_else(
+                || {
+                    let note = inner.split('#').next().unwrap_or(inner);
+                    note.rsplit('/').next().unwrap_or(note)
+                },
+                |(_, alias)| alias,
+            );
+            if !image {
+                out.push_str(said);
+            }
+            rest = after;
+            continue;
+        }
+        let labelled = link.strip_prefix('[').and_then(|inner| {
+            let (label, after) = inner.split_once("](")?;
+            let (_, after) = after.split_once(')')?;
+            (!label.contains(['[', ']', '\n'])).then_some((label, after))
+        });
+        if let Some((label, after)) = labelled {
+            if !image {
+                out.push_str(label);
+            }
+            rest = after;
+            continue;
+        }
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            rest = rest.trim_start_matches(|c: char| c.is_ascii_graphic());
+            continue;
+        }
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
 /// [`prompter_blocks`] 的本体，顺带记下每一行在源文件里的结束位置。
 fn walk_prompter(content: &str) -> (Vec<PrompterBlock>, Vec<SourcedLine>) {
     let mut blocks: Vec<PrompterBlock> = Vec::new();
@@ -877,56 +1091,14 @@ fn walk_prompter(content: &str) -> (Vec<PrompterBlock>, Vec<SourcedLine>) {
                 }
             }
             LineKind::Other => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') || is_embed_line(trimmed) {
-                    continue;
-                }
-                // 动作提示行（ADR-176 ⑦）：整行不念，照样占一行（录制标记、跟读的行号都按它数）。
-                if let Some(label) = cue_label(trimmed) {
-                    sourced.push(SourcedLine {
-                        block: blocks.len(),
-                        line: current.lines.len(),
-                        end: at,
-                    });
-                    current.lines.push(PrompterLine {
-                        text: String::new(),
-                        marker: None,
-                        spans: vec![PrompterSpan::Text(label.to_owned())],
-                        pauses: 0,
-                        cue: true,
-                    });
-                    continue;
-                }
-                let trimmed = trimmed
-                    .strip_prefix("- ")
-                    .or_else(|| trimmed.strip_prefix("* "))
-                    .unwrap_or(trimmed)
-                    .trim_start();
-                let (marker, text) = match DELIVERY_MARKERS
-                    .iter()
-                    .find(|marker| trimmed.starts_with(*marker))
-                {
-                    Some(marker) => (
-                        Some(marker.trim_matches(['[', ']']).to_owned()),
-                        trimmed[marker.len()..].trim(),
-                    ),
-                    None => (None, trimmed),
-                };
-                if !text.is_empty() || marker.is_some() {
+                if let Some(shown) = prompter_line(line) {
                     // 有字的段一定会进 `blocks`，所以它的下标就是此刻已收下的段数。
                     sourced.push(SourcedLine {
                         block: blocks.len(),
                         line: current.lines.len(),
                         end: at,
                     });
-                    let (spoken, spans, pauses) = parse_cues(text);
-                    current.lines.push(PrompterLine {
-                        text: spoken,
-                        marker,
-                        spans,
-                        pauses,
-                        cue: false,
-                    });
+                    current.lines.push(shown);
                 }
             }
         }
@@ -1100,6 +1272,93 @@ pub fn section_body(content: &str, heading: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(content: &str) -> Vec<(u32, bool, Vec<String>)> {
+        narration_passages(content)
+            .into_iter()
+            .map(|p| (p.line, p.on_camera, p.pieces))
+            .collect()
+    }
+
+    fn one(text: &str) -> Vec<String> {
+        vec![text.to_owned()]
+    }
+
+    /// 配音要念的段（PRD-19-047）：空行、代码块、标题隔开，中途换形式另起一段，没标记算口播。
+    #[test]
+    fn narration_splits_on_blank_lines_code_blocks_headings_and_a_change_of_marker() {
+        let content = "---\ntitle: 虚构\n---\n开场白。\n第二行。\n\n## 一\n\n[口播] 甲。\n接着念。\n[出镜] 乙。\n还是乙。\n[VO] 丙。\n```broll\n一只猫\n```\n丁。\n### 小标题\n- 戊。\n> [!cue] 举起产品\n* 己。\n\n> [!retake] 重来 ×2\n\n![[研究#^q-1]]\n";
+        assert_eq!(
+            said(content),
+            [
+                (4, false, one("开场白。\n第二行。")),
+                (9, false, one("甲。\n接着念。")),
+                (11, true, one("乙。\n还是乙。")),
+                (13, false, one("丙。")),
+                (17, false, one("丁。")),
+                (19, false, one("戊。\n己。")),
+            ]
+        );
+        let passages = narration_passages(content);
+        assert_eq!(passages[0].heading, None);
+        assert_eq!(passages[5].heading.as_deref(), Some("一"));
+    }
+
+    /// 停顿记号把一段切成几片；注释、强调的星号、链接地址不念；没有一个字的段不要。
+    #[test]
+    fn narration_cuts_at_pauses_and_leaves_out_what_is_not_spoken() {
+        assert_eq!(
+            said("大家好 // 我是**小明**。 [停顿]\n%% 笑 %% 今天 [pause] …… // 聊聊\n"),
+            [(
+                1,
+                false,
+                ["大家好", "我是小明。", "今天", "……", "聊聊"]
+                    .map(String::from)
+                    .to_vec()
+            )],
+            "停顿处切开，只有标点的那一片留着占位"
+        );
+        assert_eq!(
+            said("先停 //\n"),
+            [(1, false, vec!["先停".into(), String::new()])]
+        );
+        assert_eq!(
+            said("看[**官网** 首页](https://example.com/a)，或 https://example.com/b 。也见 [[笔记/研究|C# 研究]] 和 [[笔记/大纲#一]]。![图](a.png)\n"),
+            [(1, false, one("看官网 首页，或 。也见 C# 研究 和 大纲。"))]
+        );
+        assert_eq!(
+            said("---\n\n//\n\n……\n\n[出镜]\n\nhttps://example.com\n"),
+            []
+        );
+    }
+
+    /// 与提词器用同一套识别：没有链接时，念的就是提词器上要念的字。
+    #[test]
+    fn narration_says_what_the_prompter_shows() {
+        let content = "开场 // 一句。\n\n## 一\n[出镜] - 甲 **乙**\n- 丙 %% 别念 %% 丁\n\n## 二\n\n```\n代码\n```\n[CAM] end\n";
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let shown: Vec<String> = prompter_blocks(content)
+            .iter()
+            .flat_map(|block| &block.lines)
+            .map(|line| line.text.clone())
+            .collect();
+        let read: Vec<String> = narration_passages(content)
+            .iter()
+            .map(|p| p.pieces.join(" "))
+            .collect();
+        assert_eq!(words(&read.join(" ")), words(&shown.join(" ")));
+    }
+
+    /// 画面说明跟着紧挨在它前面的那一段；隔了标题就不算。
+    #[test]
+    fn a_shot_belongs_to_the_passage_right_before_it() {
+        let content = "## 一\n```broll\n孤零零\n```\n甲。\n```broll\n猫\n```\n\n```broll done\n狗\n跑\n```\n乙。\n## 二\n```broll\n没收尾";
+        let shots: Vec<Vec<String>> = narration_passages(content)
+            .into_iter()
+            .map(|p| p.broll)
+            .collect();
+        assert_eq!(shots, [vec!["猫".to_owned(), "狗\n跑".to_owned()], vec![]]);
+    }
 
     #[test]
     fn retake_notes_point_at_the_line_above_and_skip_code_blocks() {

@@ -303,6 +303,28 @@ impl NotificationHistoryStore {
             CREATE INDEX IF NOT EXISTS idx_notification_history_page
                 ON notification_history(created_at_ms DESC, id DESC);",
         )
+        .map_err(map_sqlite)?;
+        // 并掉的种类改挂到现行名下，不再发的种类连同旧记录一起清掉：否则翻历史只看得到兜底句。
+        let (cases, merged): (String, Vec<String>) = crate::notifications::MERGED_KINDS
+            .iter()
+            .map(|(old, new)| {
+                (
+                    format!(" WHEN 'notifications:{old}' THEN 'notifications:{new}'"),
+                    format!("'notifications:{old}'"),
+                )
+            })
+            .unzip();
+        let dropped = crate::notifications::DROPPED_KINDS
+            .iter()
+            .map(|kind| format!("'notifications:{kind}'"))
+            .collect::<Vec<_>>();
+        conn.execute_batch(&format!(
+            "UPDATE notification_history SET i18n_key = CASE i18n_key{cases} END
+             WHERE i18n_key IN ({});
+             DELETE FROM notification_history WHERE i18n_key IN ({});",
+            merged.join(","),
+            dropped.join(",")
+        ))
         .map_err(map_sqlite)
     }
 
@@ -348,10 +370,6 @@ pub fn merged_usage_summary(
                 summary.tokens_out += vault_summary.tokens_out;
                 summary.audio_seconds += vault_summary.audio_seconds;
                 summary.est_cost_minor += vault_summary.est_cost_minor;
-                summary.local_audio_seconds += vault_summary.local_audio_seconds;
-                summary.local_tokens += vault_summary.local_tokens;
-                summary.server_audio_seconds += vault_summary.server_audio_seconds;
-                summary.server_tokens += vault_summary.server_tokens;
                 summary.truncated += vault_summary.truncated;
             }
         }
@@ -417,6 +435,50 @@ impl UsageSink for AppUsageSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 并掉的种类不丢记录、换到现行名下；不再发的种类清掉；重开一次不再变。
+    #[test]
+    fn retired_kinds_are_renamed_or_cleared_when_the_store_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage-device.sqlite");
+        let store = NotificationHistoryStore::open(&path).unwrap();
+        for (id, kind) in [
+            ("a", "transcribe_fetched_distill"),
+            ("b", "signed_in"),
+            ("c", "strict_local_blocked"),
+        ] {
+            store
+                .append(&NotificationHistoryRecord {
+                    id: id.into(),
+                    class: "info".into(),
+                    severity: "info".into(),
+                    channels: vec![],
+                    target: None,
+                    i18n_key: format!("notifications:{kind}"),
+                    params: Default::default(),
+                    created_at_ms: now_ms(),
+                    read: false,
+                })
+                .unwrap();
+        }
+        for _ in 0..2 {
+            let mut kinds: Vec<_> = NotificationHistoryStore::open(&path)
+                .unwrap()
+                .list(10, None)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.i18n_key)
+                .collect();
+            kinds.sort();
+            assert_eq!(
+                kinds,
+                [
+                    "notifications:strict_local_blocked",
+                    "notifications:transcript_ready"
+                ]
+            );
+        }
+    }
     use luna_core::{Capability, Job, JobKind, Lang, ProviderId, TextRef, Timestamp, Usage};
 
     fn record(origin: JobOrigin) -> UsageRecord {

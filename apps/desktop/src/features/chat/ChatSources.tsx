@@ -20,20 +20,25 @@ import {
   type SemanticState,
 } from "../../ipc/bindings";
 import { BookOpenIcon, ChevronDownIcon, CloseIcon } from "@lunarca/editor-core/Icon";
+import { SpaceBadge } from "../../components/ui/SpaceBadge";
 import type { ReaskOverrides } from "./use-chat-session";
 
 /** 检索透明行发起的重答：记忆那一项由消息行补上（见 `reaskBase`）。 */
 export type RetrievalReask = Omit<ReaskOverrides, "excludedMemory">;
 import { reportCitationOutcome, type CitationOutcomeDetail } from "../../lib/app-events";
 import { goTo } from "../../lib/navigate";
+import { onePerNote } from "../../lib/one-per-note";
+import { toolRoute } from "../../lib/tool-routes";
 
 interface ChatSourcesProps {
   /** 本轮检索的透明信息（`null` = 本轮未检索）。 */
   retrieval: RetrievalInfoDto | null;
   /** 回答实际引用的出处（终局后才有）。 */
   cited: RetrievalSourceDto[];
-  /** 改变检索范围后重答（透明行的三个动作共用同一份覆盖快照）。 */
+  /** 改变检索范围后重答（透明行的几个动作共用同一份覆盖快照）。 */
   onReask: (overrides: RetrievalReask) => void;
+  /** 能给「在整个库里找」：只有最后一条能重答；限定了空间、又没找到时才出现（PRD-06-066）。 */
+  canSearchAll?: boolean;
   /** 打开一条出处。由消息行统一持有（角标与芯片共用同一条路径与同一份失效提示，
    *  两处各存一份 stale 状态会让同一次失效被提示两遍）。 */
   onOpen: (source: RetrievalSourceDto) => void;
@@ -70,12 +75,11 @@ export function chatSourcesLayout(
 
 /**
  * 语义状态码 → 透明行提示的 i18n 键（码由 Rust 判定，这里只是码到文案的对照表）。
- * `ready` 与 `disabled` 不提示：前者正常，后者是用户自己关的。用完整 `Record`：
+ * `ready` 不提示。用完整 `Record`：
  * Rust 加了新码而这里没跟上时，类型检查当场红。
  */
 const SEMANTIC_NOTICE: Record<SemanticState, string | null> = {
   ready: null,
-  disabled: null,
   building: "sources.semantic.building",
   no_vectors: "sources.semantic.no_vectors",
   no_model: "sources.semantic.unavailable",
@@ -90,7 +94,7 @@ export function semanticNoticeKey(state: SemanticState): string | null {
   return SEMANTIC_NOTICE[state];
 }
 
-export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSourcesProps) {
+export function ChatSources({ retrieval, cited, onReask, canSearchAll, onOpen, busy }: ChatSourcesProps) {
   const { t } = useTranslation("chat");
   const [expanded, setExpanded] = useState(false);
   const layout = chatSourcesLayout(retrieval, cited);
@@ -113,11 +117,15 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
     semantic,
     failed,
     withheld_local_only: withheldLocalOnly,
+    space,
+    entire_library: entireLibrary,
   } = retrieval;
   const semanticNotice = semanticNoticeKey(semantic);
   const empty = sources.length === 0;
-  /** 本轮的覆盖快照——三个控件各自只改其中一项，其余原样带上（见 `ReaskOverrides`）。 */
-  const overrides: RetrievalReask = { includeChat, excludeDrafts, excluded };
+  /** 没找到：一篇都没检索到，或答完了一篇都没引用（引用要答完才有）。 */
+  const nothingFound = empty || (!busy && cited.length === 0);
+  /** 本轮的覆盖快照——各个控件只改其中一项，其余原样带上（见 `ReaskOverrides`）。 */
+  const overrides: RetrievalReask = { includeChat, excludeDrafts, excluded, entireLibrary };
 
   return (
     <div className="luna-chat-sources">
@@ -128,14 +136,25 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
         >
+          <SpaceBadge space={space} />
           <BookOpenIcon size={12} />
           <span>
             {empty
               ? t("sources.none", { scanned })
-              : t("sources.summary", { scanned, cited: cited.length })}
+              : t("sources.summary", { scanned, cited: onePerNote(cited).length })}
           </span>
           <ChevronDownIcon size={12} data-open={expanded || undefined} />
         </button>
+        {nothingFound && space !== null && canSearchAll ? (
+          <button
+            type="button"
+            className="luna-chat-sources__flag luna-chat-sources__flag-action"
+            disabled={busy}
+            onClick={() => onReask({ ...overrides, entireLibrary: true })}
+          >
+            {t("space.searchAll")}
+          </button>
+        ) : null}
         {truncated ? (
           <span className="luna-chat-sources__flag">{t("sources.truncated")}</span>
         ) : null}
@@ -143,13 +162,13 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
         {withheldLocalOnly ? (
           <span className="luna-chat-sources__flag">{t("sources.localOnly")}</span>
         ) : null}
-        {/* 语义那一半没参与时说清是哪一种，并给到处理它的设置页（PRD-16-029）。 */}
+        {/* 语义那一半没参与时说清是哪一种，点开就地处理（PRD-16-029）。 */}
         {semanticNotice ? (
           <button
             type="button"
             className="luna-chat-sources__flag luna-chat-sources__flag-action"
             title={t("sources.semantic.open")}
-            onClick={() => goTo("settings://notes")}
+            onClick={() => goTo(toolRoute("semantic"))}
           >
             {t(semanticNotice)}
           </button>
@@ -159,10 +178,10 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
       {expanded ? (
         <div className="luna-chat-sources__panel">
           {empty ? (
-            <p className="luna-chat-sources__empty">{t("sources.emptyHint")}</p>
+            <p className="luna-empty">{t("sources.emptyHint")}</p>
           ) : (
             <ul className="luna-chat-sources__candidates">
-              {sources.map((source) => (
+              {onePerNote(sources).map((source) => (
                 <li key={source.path}>
                   <span className="luna-chat-sources__candidate-title" title={source.path}>
                     {source.title}
@@ -187,16 +206,21 @@ export function ChatSources({ retrieval, cited, onReask, onOpen, busy }: ChatSou
               ))}
             </ul>
           )}
-          <label className="luna-chat-sources__option">
-            <input
-              type="checkbox"
-              checked={includeChat}
-              disabled={busy}
-              onChange={(event) => onReask({ ...overrides, includeChat: event.target.checked })}
-            />
-            <span>{t("sources.includeChat")}</span>
-          </label>
-          <p className="luna-chat-sources__hint">{t("sources.includeChatHint")}</p>
+          {/* 对话记录不属于任何空间：只在一个空间里找时开了也找不到它们。 */}
+          {space === null ? (
+            <>
+              <label className="luna-chat-sources__option">
+                <input
+                  type="checkbox"
+                  checked={includeChat}
+                  disabled={busy}
+                  onChange={(event) => onReask({ ...overrides, includeChat: event.target.checked })}
+                />
+                <span>{t("sources.includeChat")}</span>
+              </label>
+              <p className="luna-chat-sources__hint">{t("sources.includeChatHint")}</p>
+            </>
+          ) : null}
           {/* 「排除记录并重答」（PRD-16-041）：与上一个开关同为**透明行上的口径翻转**，
               方向相反——一个把默认排除的对话临时请进来，一个把默认参与的记录整组请出去。
               两者都只对**这一次查询**有效、都不改设置，故形态刻意一致。
@@ -234,6 +258,13 @@ export function sourceHoverTitle(source: RetrievalSourceDto, t: Translate): stri
   return source.draft ? t("sources.draftSnippet", { snippet: source.snippet }) : source.snippet;
 }
 
+/** 出处的读法：出自 PDF 的带页码（PRD-16-005），芯片与角标共用。 */
+function sourceLabel(source: RetrievalSourceDto, t: Translate): string {
+  return source.page === null
+    ? source.title
+    : t("sources.titlePage", { title: source.title, page: source.page });
+}
+
 /** 出处芯片行。会话运行期与归档重载共用同一实现（两处各写一份必然漂移）。 */
 function CitedRow({
   cited,
@@ -253,11 +284,15 @@ function CitedRow({
           type="button"
           className="luna-chat-sources__chip"
           title={sourceHoverTitle(source, t)}
-          aria-label={t("sources.open", { index: source.index, title: source.title })}
+          aria-label={t("sources.open", { index: source.index, title: sourceLabel(source, t) })}
           onClick={() => onOpen(source)}
         >
           <span className="luna-chat-sources__chip-index">{source.index}</span>
           <span className="luna-chat-sources__chip-title">{source.title}</span>
+          {/* 页码单独一格：标题太长被省略时它还在。 */}
+          {source.page !== null ? (
+            <span className="luna-chat-sources__material">{t("sources.page", { page: source.page })}</span>
+          ) : null}
           {/* 资料/知识必须一眼可辨（2026-07-29 真机第一轮）：一篇转写与它的蒸馏纪要
               标题前缀相同，芯片截断后看起来是**同一篇出现两次**。判定来自 Rust 的
               `source_material`（ADR-024 的分层，前端不自己判断"哪几种算资料"）。 */}
@@ -317,7 +352,7 @@ export function citationTextRenderer(
           title={sourceHoverTitle(source, t)}
           aria-label={t(source.draft ? "sources.markerDraft" : "sources.marker", {
             index: source.index,
-            title: source.title,
+            title: sourceLabel(source, t),
           })}
           onClick={() => onOpen(source)}
         >

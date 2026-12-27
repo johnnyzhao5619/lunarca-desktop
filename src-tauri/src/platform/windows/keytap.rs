@@ -109,12 +109,10 @@ impl KeyTapMachine {
             Some(id) => {
                 // 3. 其它手势的半程作废：Ctrl+C、Ctrl+V、Ctrl+C 不是一次双击 Ctrl+C。
                 self.detectors.retain(|other, _| *other == id);
-                if self
-                    .detectors
-                    .entry(id)
-                    .or_default()
-                    .record(now_ms, config.window_ms())
-                {
+                if self.detectors.entry(id).or_default().record(
+                    now_ms,
+                    crate::platform::DOUBLE_TAP_WINDOW.as_millis() as u64,
+                ) {
                     out.double_tap = Some(id);
                 }
             }

@@ -27,6 +27,7 @@ pub struct OrphanRemovalDto {
     /// 列出来之后又被引用上了：没动。
     pub kept: Vec<String>,
     pub failed: Vec<VaultActionFailureDto>,
+    pub undo: super::vault_files::DeletionUndoDto,
 }
 
 /// 列出库里没有任何笔记引用的文件（含回收站里的笔记与版本快照的引用，PRD-06-012 ②）。
@@ -48,7 +49,7 @@ pub(crate) fn orphan_assets(state: tauri::State<'_, AppState>) -> Result<OrphanR
     Ok(OrphanReportDto { items, total_bytes })
 }
 
-/// 移走勾选的孤儿：按当前删除策略（与删除笔记同一条路，可还原）；Rust 在这一刻重判，
+/// 移走勾选的孤儿：进回收站（与删除笔记同一条路，可撤销）；Rust 在这一刻重判，
 /// 列出之后被引用上的原样留下。整批只广播一次。
 #[tauri::command]
 #[specta::specta]
@@ -57,13 +58,10 @@ pub(crate) fn remove_orphan_assets(
     state: tauri::State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<OrphanRemovalDto, String> {
-    let mode = vault_delete_mode_from_settings(&state.settings_snapshot());
     let removal = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        vault
-            .remove_orphan_assets(&paths, mode)
-            .map_err(vault_err)?
+        vault.remove_orphan_assets(&paths).map_err(vault_err)?
     };
     emit_vault_changes(
         &app,
@@ -80,5 +78,9 @@ pub(crate) fn remove_orphan_assets(
                 error: vault_err(error),
             })
             .collect(),
+        undo: super::vault_files::DeletionUndoDto {
+            trash_ids: removal.trash_ids,
+            ..Default::default()
+        },
     })
 }

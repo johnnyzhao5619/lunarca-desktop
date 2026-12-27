@@ -10,6 +10,14 @@
   padding: var(--space-4);
 }
 
+/* 启动中的转圈：居中、放大、轨道走边框色，看得见。 */
+.luna-web-auth .luna-floating-menu__spinner {
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
+  border-color: var(--color-border-default);
+  border-block-start-color: var(--color-accent);
+}
+
 .luna-web-auth__card {
   display: flex;
   flex-direction: column;
@@ -94,18 +102,14 @@
   overflow-wrap: anywhere;
 }
 
+/* 语言下拉按内容宽，不撑满一行（账户页那一栏是纵向 flex）。 */
 .luna-web-language {
-  inline-size: auto;
+  align-self: flex-start;
 }
 
-.luna-web-auth__switch {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-accent);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
+.luna-web-auth__forgot {
+  align-self: flex-start;
+  font-size: var(--font-size-sm);
 }
 
 .luna-web-auth__policies {

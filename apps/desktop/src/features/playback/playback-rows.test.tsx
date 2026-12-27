@@ -58,6 +58,7 @@ it("双击合并出来的行会展开成原始段，保存按那一段的起止"
       speaker_names: {},
       speakers: [],
       next_speaker_id: "speaker:1",
+      transcript: "ready",
       source_url: null,
     },
   });

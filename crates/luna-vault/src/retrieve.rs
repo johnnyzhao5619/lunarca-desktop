@@ -42,15 +42,22 @@ pub const MAX_SCORE_TERMS: usize = 32;
 pub const CANDIDATES_PER_TERM: usize = 40;
 /// 全部探测词合并后的候选上限（= 需要读盘的篇数天花板）。
 pub const MAX_CANDIDATES: usize = 160;
-/// 参与上下文的笔记数上限（默认；一次给模型太多篇会稀释每篇的篇幅）。
-pub const DEFAULT_MAX_NOTES: usize = 6;
+/// 参与上下文的笔记数上限（默认）。总量由字数预算管，这里只防一次铺得太散；由 `evals/` 的知识库
+/// 问答评测定：6 篇时跨笔记的题常漏掉其中一篇。
+pub const DEFAULT_MAX_NOTES: usize = 10;
 /// 全部摘录的字符预算（默认）。刻意保守——本地引擎上下文窗小，
 /// 且摘录挤掉的是用户自己的对话历史。
 pub const DEFAULT_CHAR_BUDGET: usize = 6_000;
-/// 摘录窗在命中行上下各取几行。
-const PASSAGE_CONTEXT_LINES: usize = 2;
-/// 单段摘录的字符上限。
+/// 单段摘录的字符上限；预算小时按 [`passage_limit`] 收窄。
 const MAX_PASSAGE_CHARS: usize = 1_200;
+/// 再小就读不出意思了。
+const MIN_PASSAGE_CHARS: usize = 240;
+/// 按页切开的摘录，每段的段头大约占多少字：页短时段头比正文还长，装箱要算上。
+const PAGE_HEADING_CHARS: usize = 40;
+/// 同一篇最多给几段。
+const MAX_PASSAGES_PER_NOTE: usize = 3;
+/// 同一篇里第二、三段的命中分至少要有最高那行的这个比例，否则只是顺带提到。
+const SECONDARY_HIT_FLOOR: f64 = 0.5;
 /// 锚点前后文各取多少字符（够消歧即可，存长了徒增漂移面）。
 const ANCHOR_CONTEXT_CHARS: usize = 48;
 /// 出处芯片 hover 预览的字符上限。
@@ -174,36 +181,110 @@ pub fn question_terms(question: &str) -> QueryTerms {
     QueryTerms { probe, score }
 }
 
-/// 追问时给上一条用户消息留的探测名额。
-pub const FOLLOW_UP_PROBES: usize = 3;
+/// 问数量、大小、时间的字：「有多大」「什么时候」里没有要找的东西，不算实词。
+const CJK_MEASURE_CHARS: &str = "多少几大小长短远近久谁时候";
 
-/// 追问检索（所有者裁决 2026-12-08 ⑥：确定性拼接「本轮 + 上一条用户消息」，不做 LLM 改写）。
-///
-/// 「那它什么时候上线？」里「它」指的是什么，只有上一问里有。本轮的词排在前面并且占住
-/// 大部分名额，上一条只补 [`FOLLOW_UP_PROBES`] 个探测词，计分词在 [`MAX_SCORE_TERMS`] 之内补齐。
-/// shortcut: 上一条的词与本轮同权计分，话题一换，上一话题的笔记也可能进摘录；
-/// 真机看到串题再给追加词降权（要改 `score_note` 的入参）。
-#[must_use]
-pub fn question_terms_with_context(question: &str, previous: Option<&str>) -> QueryTerms {
-    let mut terms = question_terms(question);
-    let Some(previous) = previous else {
-        return terms;
-    };
-    let earlier = question_terms(previous);
-    terms.probe.truncate(MAX_PROBE_TERMS - FOLLOW_UP_PROBES);
-    for term in earlier.probe {
-        if terms.probe.len() >= MAX_PROBE_TERMS {
-            break;
-        }
-        push_unique(&mut terms.probe, term);
-    }
-    for term in earlier.score {
-        if terms.score.len() >= MAX_SCORE_TERMS {
-            break;
-        }
-        push_unique(&mut terms.score, term);
-    }
+/// 一句话里能拿去找笔记的实词。「为什么？」「它有多大？」里没有，要找的东西在上一问里。
+pub(crate) fn content_terms(text: &str) -> Vec<String> {
+    let mut terms = question_terms(text).score;
+    terms.retain(|term| {
+        !term.chars().any(is_cjk)
+            || term.chars().collect::<Vec<_>>().windows(2).any(|pair| {
+                pair.iter().all(|c| {
+                    is_cjk(*c)
+                        && !CJK_FUNCTION_CHARS.contains(*c)
+                        && !CJK_MEASURE_CHARS.contains(*c)
+                })
+            })
+    });
     terms
+}
+
+/// 这句话里有没有实词。
+#[must_use]
+pub fn has_content_words(question: &str) -> bool {
+    !content_terms(question).is_empty()
+}
+
+/// 追问找资料用的问句，关键词与语义两路同一句（ADR-026 ⑤：确定性拼接，不做 LLM 改写）：本轮没有
+/// 实词时才拼上一条用户消息。`earlier` = 前面的用户消息，近的在前。
+#[must_use]
+pub fn retrieval_query(question: &str, earlier: &[String]) -> String {
+    match earlier.first() {
+        Some(previous) if !has_content_words(question) => format!("{question}\n{previous}"),
+        _ => question.to_owned(),
+    }
+}
+
+/// 问的是好几处而不是正在聊的那一处。
+/// shortcut: 只认这些说法，认不出时追问留在原处；真机常见别的说法再补。
+const ACROSS_WORDS: &[&str] = &[
+    "哪个项目",
+    "哪些项目",
+    "几个项目",
+    "各项目",
+    "各个",
+    "每个",
+    "所有",
+    "全部",
+    "其他",
+    "其它",
+    "别的",
+    "across",
+    "every",
+    "each",
+    "other",
+    "projects",
+];
+
+/// 这句问的是不是好几处（「哪个项目的预算最高」）。
+#[must_use]
+pub fn asks_across(question: &str) -> bool {
+    let question = question.to_lowercase();
+    ACROSS_WORDS.iter().any(|word| question.contains(word))
+}
+
+/// 名字或正文里出现了几个词（`words` 已小写）。
+pub(crate) fn words_in(words: &[String], text: &str) -> usize {
+    let text = text.to_lowercase();
+    words.iter().filter(|word| text.contains(*word)).count()
+}
+
+/// 一句话点了哪些地方的名：名字里有它的实词的文件夹，连同篇名含同一个词的笔记（主题页常在别处）；
+/// 没点到文件夹就取篇名对上最多的那几篇。只装着子文件夹的（「项目」）不算一个地方。
+pub(crate) fn named_places(text: &str, paths: &[&str]) -> Vec<RetrieveScope> {
+    let terms = content_terms(text);
+    let folders: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .filter_map(|path| Some(path.rsplit_once('/')?.0))
+        .collect();
+    let mut places = Vec::new();
+    let mut matched: Vec<String> = Vec::new();
+    for dir in folders {
+        let name = dir.rsplit('/').next().unwrap_or(dir).to_lowercase();
+        let known = matched.len();
+        matched.extend(terms.iter().filter(|term| name.contains(*term)).cloned());
+        if matched.len() > known {
+            places.push(RetrieveScope::Folder(dir.to_owned()));
+        }
+    }
+    let by_folder = !places.is_empty();
+    let words = if by_folder { &matched } else { &terms };
+    let titled: Vec<(usize, &str)> = paths
+        .iter()
+        .filter(|path| !by_folder || !in_scope(path, &[], &places))
+        .map(|path| {
+            (
+                words_in(words, &luna_sync_core::links::title_of(path)),
+                *path,
+            )
+        })
+        .collect();
+    let most = titled.iter().map(|(hits, _)| *hits).max().unwrap_or(0);
+    let enough = if by_folder { 1 } else { most.max(1) };
+    let notes = titled.into_iter().filter(|(hits, _)| *hits >= enough);
+    places.extend(notes.map(|(_, path)| RetrieveScope::Note(path.to_owned())));
+    places
 }
 
 /// 一个 n-gram 里有几个功能字（三字窗按它排序：越少越可能落在一个实词里）。
@@ -309,6 +390,13 @@ impl AnchorHit {
     }
 }
 
+/// 笔记的日期（`YYYY-MM-DD`）。录音、速记等记了创建时间；手写的笔记没有，只知道最后改动日。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PassageDate {
+    Created(String),
+    Edited(String),
+}
+
 /// 一段摘录（= 一条出处）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Passage {
@@ -321,8 +409,16 @@ pub struct Passage {
     /// 这条出处**来自记录**吗（ADR-086 / PRD-16-041）：引用标注与透明行分组的事实来源。
     /// 判定在 Rust（[`crate::NoteStage`]），前端只渲染。
     pub draft: bool,
+    /// 摘录所在的小节（`["预算", "推广"]`）；给的是整篇，或就从小节标题开始时为空。
+    pub section: Vec<String>,
+    /// 出自 PDF 时，这一段在第几页：一段只属于一页（ADR-164 ⑧）。
+    pub page: Option<u32>,
+    /// 这篇的日期（命令层写进段头，模型据此分辨先后）。
+    pub date: Option<PassageDate>,
     /// 摘录正文（已剥时间码、已去脚手架行）。
     pub text: String,
+    /// 主题页摘录里带上的原句出自哪些笔记。
+    pub quoted: Vec<String>,
     /// 复合锚。
     pub anchor: Anchor,
     /// 相关度（越大越相关）。
@@ -330,6 +426,30 @@ pub struct Passage {
 }
 
 impl Passage {
+    /// 排名阶段只知道「哪一篇、多相关」；摘录等入选之后再取（[`note_passages`]）。
+    #[must_use]
+    pub fn ranked(
+        path: &str,
+        title: &str,
+        note_type: NoteType,
+        stage: NoteStage,
+        score: f64,
+    ) -> Self {
+        Self {
+            path: path.to_owned(),
+            title: title.to_owned(),
+            note_type: note_type.key().to_owned(),
+            draft: stage.is_draft(),
+            section: Vec::new(),
+            page: None,
+            date: None,
+            text: String::new(),
+            quoted: Vec::new(),
+            anchor: Anchor::default(),
+            score,
+        }
+    }
+
     /// hover 预览用的短摘要。
     #[must_use]
     pub fn snippet(&self) -> String {
@@ -389,6 +509,11 @@ pub struct RetrieveOptions {
     /// 本次 `@` 提及框定的范围（空 = 全库，PRD-16-009）。多条取**并集**——
     /// `@工作 @项目 X` 读作"在这两处里找"，取交集会让第二次提及把结果清空。
     pub scope: Vec<RetrieveScope>,
+    /// 只在这个空间（库顶层的一个文件夹）里找（ADR-195 ⑦）；`None` = 不分空间。用 `@` 另定了
+    /// 范围时由调用方给 `None`。
+    pub space: Option<String>,
+    /// 这段对话里点过名、不在 `space` 里的笔记：照样参与，追问才接得上。
+    pub carried: Vec<String>,
     /// **已算好的**语义命中（按相似度降序，ADR-027 / PRD-16-028）。
     ///
     /// 由调用方（命令层）先跑一次嵌入 + 内存余弦得到——`luna-vault` 不认识 Provider，
@@ -401,8 +526,8 @@ pub struct RetrieveOptions {
     /// 主题页里出处已失效的声明在摘录中的行内说明（K4）；空即不加注。文案随界面语言，
     /// 由命令层给——`luna-vault` 不认识 i18n。
     pub claim_notices: ClaimNotices,
-    /// 对话里的上一条用户消息（追问检索，[`question_terms_with_context`]）；`None` = 单问。
-    pub follow_up: Option<String>,
+    /// 对话里前面的用户消息，近的在前（追问检索，[`retrieval_query`]）；空 = 单问。
+    pub earlier: Vec<String>,
     /// 逐条检索记忆页「人与项目」节（ADR-185）；记忆总开关关掉时调用方给 `false`。
     pub memory: bool,
     /// 结果会离开本机：标了「只在本机处理」的笔记与由它派生的内容一概不进结果（ADR-042 ①）。
@@ -428,6 +553,16 @@ impl ClaimNotices {
     }
 }
 
+impl RetrieveOptions {
+    /// 这一篇能不能参与：在限定的空间里，或者对话里已经点过它的名。
+    #[must_use]
+    pub fn in_space(&self, path: &str) -> bool {
+        self.space.as_deref().is_none_or(|space| {
+            crate::graph::scope_covers(space, path) || self.carried.iter().any(|note| note == path)
+        })
+    }
+}
+
 impl Default for RetrieveOptions {
     fn default() -> Self {
         Self {
@@ -437,56 +572,15 @@ impl Default for RetrieveOptions {
             exclude_drafts: false,
             excluded: Vec::new(),
             scope: Vec::new(),
+            space: None,
+            carried: Vec::new(),
             semantic: Vec::new(),
             claim_notices: ClaimNotices::default(),
-            follow_up: None,
+            earlier: Vec::new(),
             memory: false,
             skip_local_only: false,
         }
     }
-}
-
-/// 按**行号**抽一段摘录（语义命中专用，ADR-027）。
-///
-/// 为什么必须有这一条路径：[`score_note`] 是**词命中驱动**的——一个词都没命中就返回
-/// `None`。而语义检索存在的全部理由正是「找到那些字面上一个词都没命中的笔记」（S16 实测
-/// 三条跨语言查询字面命中率为 0）。若语义命中仍要过 `score_note` 才能拿到摘录，它们会被
-/// 系统性地丢在最后一步——检索做了，结果一条也进不了上下文。
-///
-/// `line`（1-based，相对整篇文件）来自分片的 `line_start`：那是分块时记下的真实原文行号。
-#[must_use]
-pub fn passage_at_line(
-    path: &str,
-    title: &str,
-    note_type: NoteType,
-    stage: NoteStage,
-    content: &str,
-    line: u32,
-    score: f32,
-) -> Option<Passage> {
-    let body = body_of(content);
-    let base_line = crate::frontmatter::body_base_line(content);
-    let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
-    // 文件行 → 正文行下标；越界即钳回正文范围（笔记在建库之后被改短是常态）。
-    let idx = (line as usize)
-        .saturating_sub(base_line + 1)
-        .min(lines.len().saturating_sub(1));
-    // 命中的是从这一行起的整片（目标长度就是摘录上限），往下给满，不只给片头。
-    let text = passage_window(&lines, idx, lines.len());
-    if text.trim().is_empty() {
-        return None;
-    }
-    Some(Passage {
-        path: path.to_string(),
-        title: title.to_string(),
-        note_type: note_type.key().to_string(),
-        draft: stage.is_draft(),
-        text,
-        anchor: capture_anchor(&lines, idx, base_line, body),
-        // 余弦（0–1）与关键词的 bm25 式累加分不可比，故这里**只作同路内排序**用；
-        // 跨路的次序由 RRF 按排名决定（见 `crate::semantic`），不靠这个数。
-        score: f64::from(score) * stage_weight(stage),
-    })
 }
 
 /// 某篇笔记是否落在 `@` 框定的范围内（PRD-16-009，判定在 Rust——前端只搬运提及）。
@@ -562,29 +656,6 @@ fn stage_weight(stage: NoteStage) -> f64 {
 /// 标题命中的加权（标题是作者亲手写的主题声明，比正文任一处都更有信号）。
 const TITLE_HIT_WEIGHT: f64 = 3.0;
 
-/// 给一篇笔记打分并抽取最佳摘录。返回 `None` = 一个计分词都没命中。
-///
-/// `content` 是**此刻磁盘上的完整文件内容**（含 frontmatter），行号据此计算。
-#[must_use]
-pub fn score_note(
-    path: &str,
-    title: &str,
-    note_type: NoteType,
-    stage: NoteStage,
-    content: &str,
-    terms: &[String],
-) -> Option<Passage> {
-    score_note_with(
-        path,
-        title,
-        note_type,
-        stage,
-        content,
-        terms,
-        &TermStats::neutral(terms.len()),
-    )
-}
-
 /// BM25 参数（业界通行默认值）。
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
@@ -632,6 +703,17 @@ impl TermStats {
         Self { idf, avg_len }
     }
 
+    /// `name`（已转小写）里出现过的词不再计分。
+    fn ignoring(&self, terms: &[String], name: &str) -> Self {
+        let mut stats = self.clone();
+        for (idf, term) in stats.idf.iter_mut().zip(terms) {
+            if name.contains(&term.to_lowercase()) {
+                *idf = 0.0;
+            }
+        }
+        stats
+    }
+
     fn weight(&self, index: usize, term: &str) -> f64 {
         term_weight(term) * self.idf.get(index).copied().unwrap_or(1.0)
     }
@@ -653,25 +735,22 @@ impl TermStats {
     }
 }
 
-/// [`score_note`] 的检索版：整篇分数按 [`TermStats`] 算 BM25。
+/// 给一篇笔记打分（BM25 + 标题加权 + 成熟度降权）；`None` = 一个计分词都没命中。
 ///
 /// 此前整篇分 = 各行命中分之和，篇幅越长分越高：两字词探测把满篇「项目」「预算」的长周报
 /// 带进候选后，它们稳压专讲这件事的短笔记（万篇合成库复现，评审 2026-12-08）。改为业界通行
-/// 的 BM25：候选里篇篇都有的词 idf 趋零，词频饱和，按篇长归一。最佳行仍逐行挑，行内权重
-/// 也乘 idf，于是摘录落在讲得最具体的那一行。
+/// 的 BM25：候选里篇篇都有的词 idf 趋零，词频饱和，按篇长归一。
+///
+/// `content` 是**此刻磁盘上的完整文件内容**（含 frontmatter）。
 #[must_use]
-pub fn score_note_with(
-    path: &str,
+pub fn note_score(
     title: &str,
-    note_type: NoteType,
     stage: NoteStage,
     content: &str,
     terms: &[String],
     stats: &TermStats,
-) -> Option<Passage> {
+) -> Option<f64> {
     let body = body_of(content);
-    let base_line = crate::frontmatter::body_base_line(content);
-
     let title_lower = title.to_lowercase();
     let mut score = 0.0f64;
     for (i, term) in terms.iter().enumerate() {
@@ -679,55 +758,410 @@ pub fn score_note_with(
             score += TITLE_HIT_WEIGHT * stats.weight(i, term);
         }
     }
-
-    // 逐行计分：每行的分 = 命中词权重之和；摘录以最高分行为中心。
     let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
-    let mut line_scores = vec![0.0f64; lines.len()];
+    let (line_scores, tf) = line_hits(&lines, terms, stats);
+    score += stats.bm25(terms, &tf, body.chars().count());
+    (score > 0.0 || line_scores.iter().any(|s| *s > 0.0)).then(|| score * stage_weight(stage))
+}
+
+/// 逐行命中分（= 命中词权重之和）与各词的总词频。
+fn line_hits(lines: &[&str], terms: &[String], stats: &TermStats) -> (Vec<f64>, Vec<usize>) {
     let mut tf = vec![0usize; terms.len()];
-    let mut any_hit = false;
-    for (idx, line) in lines.iter().enumerate() {
-        let searchable = SearchableLine::new(line, false);
-        let mut line_score = 0.0;
-        for (i, term) in terms.iter().enumerate() {
-            let hits = searchable.find_all(term).count();
-            if hits > 0 {
-                tf[i] += hits;
-                // 同一行内重复命中收益递减：一行说十遍不比说一遍更相关。
-                line_score += stats.weight(i, term) * (1.0 + (hits as f64 - 1.0) * 0.25);
+    let scores = lines
+        .iter()
+        .map(|line| {
+            let searchable = SearchableLine::new(line, false);
+            let mut score = 0.0;
+            for (i, term) in terms.iter().enumerate() {
+                let hits = searchable.find_all(term).count();
+                if hits > 0 {
+                    tf[i] += hits;
+                    // 同一行内重复命中收益递减：一行说十遍不比说一遍更相关。
+                    score += stats.weight(i, term) * (1.0 + (hits as f64 - 1.0) * 0.25);
+                }
+            }
+            score
+        })
+        .collect();
+    (scores, tf)
+}
+
+/// 单段摘录的上限跟着总预算收窄：4K 窗的本机模型也得放得下四五段，不能让一篇占满。
+#[must_use]
+pub fn passage_limit(char_budget: usize) -> usize {
+    (char_budget / 5).clamp(MIN_PASSAGE_CHARS, MAX_PASSAGE_CHARS)
+}
+
+/// 一篇里要给模型看的一段：正文行下标 `[start, end)`，`focus` 是锚点钉住的那一行。
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    start: usize,
+    end: usize,
+    focus: usize,
+}
+
+/// 从一篇已入选的笔记里取摘录，最相关的在前。
+///
+/// 整篇不超过 `limit` 就整篇给；否则以命中处为中心取所在小节，小节太长再往两头各取一截，
+/// 同一篇至多 [`MAX_PASSAGES_PER_NOTE`] 段，挨着的并成一段。命中处有两个来源：计分词所在的行，
+/// 与 `semantic_lines`（语义命中分片的起始行，相对整篇文件）——后者存在的理由正是找到
+/// 字面上一个词都没命中的笔记，不能再拿词命中去卡它。两者都没有时从正文开头给起。
+#[must_use]
+pub fn note_passages(
+    seed: &Passage,
+    content: &str,
+    terms: &[String],
+    stats: &TermStats,
+    semantic_lines: &[u32],
+    limit: usize,
+) -> Vec<Passage> {
+    let body = body_of(content);
+    let base_line = crate::frontmatter::body_base_line(content);
+    let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
+    let ranked_by = |stats: &TermStats| {
+        let (scores, _) = line_hits(&lines, terms, stats);
+        let mut ranked: Vec<usize> = (0..lines.len()).filter(|i| scores[*i] > 0.0).collect();
+        ranked.sort_by(|a, b| {
+            scores[*b]
+                .partial_cmp(&scores[*a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let best = ranked.first().map_or(0.0, |i| scores[*i]);
+        ranked.retain(|i| scores[*i] >= best * SECONDARY_HIT_FLOOR);
+        ranked
+    };
+    // 篇名里的词说的是哪一篇，不是哪一段：先按其余的词排，整句都算的排在后面补位。只看整句的话，
+    // 「某项目的滞纳金怎么定」里项目名占了大半个问题，开头的标题行总是赢，讲滞纳金的那一节进不来。
+    let heading = lines.iter().find_map(|line| parse_heading(line));
+    let name = format!(
+        "{}\n{}",
+        seed.title,
+        heading.map_or(String::new(), |(_, text)| text)
+    );
+    let mut ranked = ranked_by(&stats.ignoring(terms, &name.to_lowercase()));
+    ranked.extend(ranked_by(stats));
+    // 分片行号来自建索引那一刻；笔记之后被改短是常态，钳回正文范围。
+    let semantic: Vec<usize> = semantic_lines
+        .iter()
+        .map(|line| {
+            (*line as usize)
+                .saturating_sub(base_line + 1)
+                .min(lines.len().saturating_sub(1))
+        })
+        .collect();
+    let first = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);
+
+    let mut windows: Vec<Window> = Vec::new();
+    if readable(&lines).chars().count() <= limit {
+        let focus = ranked
+            .first()
+            .or(semantic.first())
+            .copied()
+            .unwrap_or(first);
+        windows.push(Window {
+            start: 0,
+            end: lines.len(),
+            focus,
+        });
+    } else {
+        let rounds = ranked.len().max(semantic.len()).max(1);
+        let hits = (0..rounds).flat_map(|i| {
+            [
+                ranked.get(i).map(|line| (*line, false)),
+                semantic.get(i).map(|line| (*line, true)),
+            ]
+        });
+        let mut hits: Vec<(usize, bool)> = hits.flatten().collect();
+        if hits.is_empty() {
+            hits.push((first, true));
+        }
+        for (line, downward) in hits {
+            if windows.len() >= MAX_PASSAGES_PER_NOTE {
+                break;
+            }
+            if windows.iter().any(|w| (w.start..w.end).contains(&line)) {
+                continue;
+            }
+            let window = window_around(&lines, line, downward, limit, &windows);
+            // 紧挨着的两段合起来仍放得下就并成一段：断成两条出处只会让读的人多跳一次。
+            let near = windows.iter_mut().find(|w| {
+                (w.end == window.start || window.end == w.start)
+                    && readable(&lines[w.start.min(window.start)..w.end.max(window.end)])
+                        .chars()
+                        .count()
+                        <= limit
+            });
+            match near {
+                Some(near) => {
+                    near.start = near.start.min(window.start);
+                    near.end = near.end.max(window.end);
+                }
+                None => windows.push(window),
             }
         }
-        if line_score > 0.0 {
-            any_hit = true;
+    }
+    let paged = is_pdf(content);
+    windows
+        .into_iter()
+        .flat_map(|window| by_page(&lines, window, paged))
+        .filter_map(|part| passage_of(seed, &lines, part, base_line, body, terms, limit))
+        .collect()
+}
+
+/// 导入自 PDF 的文档笔记：只有它的 `#page=` 行是页标，别的笔记里那是用户自己写的链接。
+fn is_pdf(content: &str) -> bool {
+    crate::read_luna(content)
+        .original
+        .is_some_and(|original| original.format == "pdf")
+}
+
+/// 把一截按页标切成每页一截：一条出处只说得出一个页码。含命中行的那页在前；只有标题或没有字的不要。
+/// 没有页标就原样一截。
+fn by_page(lines: &[&str], window: Window, paged: bool) -> Vec<(Option<u32>, Window)> {
+    // 每页从页标的下一行开始；页标之前是标题与导入提示，不属于哪一页。
+    let mut pages = vec![(None, 0)];
+    if paged {
+        pages.extend((0..window.end).filter_map(|line| {
+            let page = crate::quote::page_mark(lines[line])?;
+            Some((Some(page), line + 1))
+        }));
+    }
+    if pages.len() == 1 {
+        return vec![(None, window)];
+    }
+    let is_text =
+        |line: &usize| !lines[*line].trim().is_empty() && parse_heading(lines[*line]).is_none();
+    let mut parts = Vec::new();
+    for (at, (page, first)) in pages.iter().enumerate() {
+        let next = pages.get(at + 1).map_or(window.end, |(_, next)| next - 1);
+        let (start, end) = (window.start.max(*first), window.end.min(next));
+        let Some(opening) = (start..end).find(is_text) else {
+            continue;
+        };
+        let hit = (first.saturating_sub(1)..next).contains(&window.focus);
+        let focus = if hit && is_text(&window.focus) && window.focus >= start {
+            window.focus
+        } else {
+            opening
+        };
+        let part = (*page, Window { start, end, focus });
+        if hit {
+            parts.insert(0, part);
+        } else {
+            parts.push(part);
         }
-        line_scores[idx] = line_score;
     }
-    score += stats.bm25(terms, &tf, body.chars().count());
-    if !any_hit && score <= 0.0 {
-        return None;
-    }
+    parts
+}
 
-    let best = line_scores
+/// 点名的那一篇（PRD-16-009）：放得下就给全文，放不下给标题提纲加最相关的几节；问题里没有
+/// 可找的词（「总结这篇」）时各节开头平均分。
+#[must_use]
+pub fn named_note_passages(
+    seed: &Passage,
+    content: &str,
+    terms: &[String],
+    stats: &TermStats,
+    semantic_lines: &[u32],
+    budget: usize,
+) -> Vec<Passage> {
+    let body = body_of(content);
+    let base_line = crate::frontmatter::body_base_line(content);
+    let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
+    if readable(&lines).chars().count() <= budget {
+        return note_passages(seed, content, terms, stats, semantic_lines, budget);
+    }
+    let mut out = Vec::new();
+    let headings: Vec<usize> = (0..lines.len())
+        .filter(|i| parse_heading(lines[*i]).is_some())
+        .collect();
+    if headings.len() > 1 {
+        let outline: Vec<&str> = headings.iter().map(|i| lines[*i].trim()).collect();
+        out.push(Passage {
+            text: truncate_chars(&outline.join("\n"), budget / 5),
+            anchor: capture_anchor(&lines, headings[0], base_line, body),
+            ..seed.clone()
+        });
+    }
+    let outlined = out.len();
+    let limit = passage_limit(budget);
+    if !semantic_lines.is_empty() || line_hits(&lines, terms, stats).1.iter().any(|n| *n > 0) {
+        out.extend(note_passages(
+            seed,
+            content,
+            terms,
+            stats,
+            semantic_lines,
+            limit,
+        ));
+    }
+    // 余下的地方铺开：先保证最上层的每一节都有一截（一节里塞了几十条日记，也不能把别的节挤掉），
+    // 多出来的名额再从其余分片里隔着取。
+    let used: usize = out.iter().map(|p| p.text.chars().count()).sum();
+    let room = budget.saturating_sub(used);
+    let level = |i: &usize| parse_heading(lines[*i]).map(|(level, _)| level);
+    let mut sections: Vec<usize> = (1..=6)
+        .map(|top| {
+            headings
+                .iter()
+                .copied()
+                .filter(|i| level(i) == Some(top))
+                .collect()
+        })
+        .find(|at: &Vec<usize>| at.len() > 1)
+        .unwrap_or_default();
+    let opening = sections.first().copied().unwrap_or(0);
+    let rest: Vec<usize> = crate::chunk::chunk_note(content, crate::chunk::BGE_M3_CHUNK_POLICY)
         .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
+        .map(|chunk| (chunk.line_start as usize).saturating_sub(base_line + 1))
+        .map(|line| line.min(lines.len() - 1))
+        .filter(|line| *line >= opening && !sections.contains(line))
+        .collect();
+    if lines[..opening]
+        .iter()
+        .any(|line| !line.trim().is_empty() && parse_heading(line).is_none())
+    {
+        sections.insert(0, 0);
+    }
+    let slots = (room / MIN_PASSAGE_CHARS).min(sections.len() + rest.len());
+    let mut starts = spread(&sections, slots);
+    starts.extend(spread(&rest, slots - starts.len()));
+    starts.sort_unstable();
+    let taken = out.len();
+    let paged = is_pdf(content);
+    for start in starts {
+        let each = (room / slots).min(limit);
+        let window = window_around(&lines, start, true, each, &[]);
+        let parts = by_page(&lines, window, paged).into_iter();
+        for passage in
+            parts.filter_map(|part| passage_of(seed, &lines, part, base_line, body, terms, each))
+        {
+            // 开头几十字一样才算已经给过：只比标题行，几节同名的「讨论」会被当成一节。
+            let head: String = passage.text.chars().take(40).collect();
+            if !out[outlined..taken].iter().any(|p| p.text.contains(&head)) {
+                out.push(passage);
+            }
+        }
+    }
+    out
+}
 
-    let text = passage_window(&lines, best, best + PASSAGE_CONTEXT_LINES + 1);
-    if text.trim().is_empty() {
+/// 从 `items` 里隔着取至多 `count` 个，保持先后。
+fn spread(items: &[usize], count: usize) -> Vec<usize> {
+    let count = count.min(items.len());
+    (0..count).map(|i| items[i * items.len() / count]).collect()
+}
+
+/// 命中行所在的小节；小节比 `limit` 长就从命中行往外取，`downward` = 只往下（分片从这行开始）。
+/// 不越过已经取走的段。
+fn window_around(
+    lines: &[&str],
+    focus: usize,
+    downward: bool,
+    limit: usize,
+    taken: &[Window],
+) -> Window {
+    let floor = taken
+        .iter()
+        .filter(|w| w.end <= focus)
+        .map(|w| w.end)
+        .max()
+        .unwrap_or(0);
+    let ceil = taken
+        .iter()
+        .filter(|w| w.start > focus)
+        .map(|w| w.start)
+        .min()
+        .unwrap_or(lines.len());
+    let heading = |i: &usize| parse_heading(lines[*i]).is_some();
+    let section_start = (floor..=focus).rev().find(heading).unwrap_or(floor);
+    // 命中的是一行光秃秃的标题时，一直取到它下面有正文的那一节为止。
+    let text_from = (section_start..ceil)
+        .find(|i| !lines[*i].trim().is_empty() && !heading(i))
+        .unwrap_or(ceil);
+    let section_end = (text_from.max(focus) + 1..ceil)
+        .find(heading)
+        .unwrap_or(ceil);
+    let size = |start: usize, end: usize| readable(&lines[start..end]).chars().count();
+    if size(section_start, section_end) <= limit {
+        return Window {
+            start: section_start,
+            end: section_end,
+            focus,
+        };
+    }
+    // 标题下面那一段再长也要带上（由调用方截断）：只给一行标题等于没给。
+    let mut start = focus;
+    let mut end = if heading(&focus) {
+        (text_from + 1).min(section_end)
+    } else {
+        focus + 1
+    };
+    loop {
+        let down = end < section_end && size(start, end + 1) <= limit;
+        if down {
+            end += 1;
+        }
+        let up = !downward && start > section_start && size(start - 1, end) <= limit;
+        if up {
+            start -= 1;
+        }
+        if !down && !up {
+            return Window { start, end, focus };
+        }
+    }
+}
+
+fn passage_of(
+    seed: &Passage,
+    lines: &[&str],
+    (page, window): (Option<u32>, Window),
+    base_line: usize,
+    body: &str,
+    terms: &[String],
+    limit: usize,
+) -> Option<Passage> {
+    let text = readable(&lines[window.start..window.end]);
+    if text.is_empty() {
         return None;
     }
-    let anchor = capture_anchor(&lines, best, base_line, body);
-
+    // 从标题行开始的段自己就写着小节名，段头只补它的上级。
+    let first = (window.start..window.end).find(|i| !lines[*i].trim().is_empty());
+    let mut section = heading_path_at(lines, window.start);
+    if window.start == 0 {
+        section.clear();
+    } else if first.is_some_and(|i| parse_heading(lines[i]).is_some()) {
+        section = heading_path_at(lines, first.unwrap_or(window.start));
+        section.pop();
+    }
+    section.retain(|heading| heading != &seed.title);
     Some(Passage {
-        path: path.to_string(),
-        title: title.to_string(),
-        note_type: note_type.key().to_string(),
-        draft: stage.is_draft(),
-        text,
-        anchor,
-        score: score * stage_weight(stage),
+        section,
+        page,
+        text: clip_around_hit(&text, terms, limit),
+        anchor: capture_anchor(lines, window.focus, base_line, body),
+        ..seed.clone()
     })
+}
+
+/// 一行就超长（口述的速记常常整篇一段）时，取命中词前后那一截，而不是永远只给开头。
+fn clip_around_hit(text: &str, terms: &[String], limit: usize) -> String {
+    let total = text.chars().count();
+    if total <= limit {
+        return text.to_owned();
+    }
+    let hit = terms
+        .iter()
+        .filter_map(|term| text.find(term.as_str()))
+        .next()
+        .map_or(0, |at| text[..at].chars().count());
+    let start = hit.saturating_sub(limit / 3).min(total - limit);
+    let cut: String = text.chars().skip(start).take(limit).collect();
+    if start == 0 {
+        format!("{cut}…")
+    } else {
+        format!("…{cut}…")
+    }
 }
 
 /// 词权重：长词更具体故更值钱（一个廉价但有效的 IDF 代理——库内词频统计要多扫一遍库，
@@ -741,29 +1175,28 @@ fn strip_cr(line: &str) -> &str {
     line.strip_suffix('\r').unwrap_or(line)
 }
 
-/// 从命中行往上几行取到 `end`（不含），跳过脚手架行与前导空行；返回可读的摘录文本，长度有上限。
+/// 给模型读的文本：跳过脚手架行、声明块的边界注释与前导空行，剥掉时间码。
 ///
 /// 摘录**是给人读的**，锚点**是给跳转用的**——两者刻意解耦（见 [`capture_anchor`]）：
 /// 摘录可以从上文的标题开始（读起来有语境），锚点却必须钉在命中那一行。
-fn passage_window(lines: &[&str], center: usize, end: usize) -> String {
-    let start = center.saturating_sub(PASSAGE_CONTEXT_LINES);
+fn readable(lines: &[&str]) -> String {
     let mut out = String::new();
-    let mut seen = false;
-    for line in lines.iter().take(end).skip(start) {
-        if luna_sync_core::scaffold::is_scaffold_line(line) {
+    for line in lines {
+        let trimmed = line.trim();
+        if luna_sync_core::scaffold::is_scaffold_line(line)
+            || trimmed.starts_with("<!-- luna:claim:")
+            || trimmed == "<!-- /luna:claim -->"
+        {
             continue;
         }
         let cleaned = strip_timecodes(line);
-        if cleaned.trim().is_empty() && !seen {
+        if cleaned.trim().is_empty() && (out.is_empty() || out.ends_with("\n\n")) {
             continue;
         }
-        if seen {
-            out.push('\n');
-        }
-        seen = true;
         out.push_str(cleaned.trim_end());
+        out.push('\n');
     }
-    truncate_chars(out.trim(), MAX_PASSAGE_CHARS)
+    out.trim().to_owned()
 }
 
 /// 剥掉行内时间码标记（与索引侧 `clean_for_fts` 同源判定，两处一个口径）。
@@ -782,12 +1215,42 @@ fn strip_timecodes(line: &str) -> String {
     out
 }
 
+impl Anchor {
+    /// 这篇的正文是否还是取锚点那时的样子。
+    #[must_use]
+    pub fn is_current(&self, content: &str) -> bool {
+        self.source_hash == body_hash(body_of(content))
+    }
+}
+
+fn body_hash(body: &str) -> String {
+    luna_sync_core::hashing::ContentHash::of(body.as_bytes()).to_string()
+}
+
+/// 按行号（1-based，相对整篇文件）取锚点；行号越界时钳回正文范围。
+pub(crate) fn anchor_at_line(content: &str, line: u32) -> Anchor {
+    let body = body_of(content);
+    let base_line = crate::frontmatter::body_base_line(content);
+    let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
+    let focus = (line as usize)
+        .saturating_sub(base_line + 1)
+        .min(lines.len() - 1);
+    capture_anchor(&lines, focus, base_line, body)
+}
+
 /// 捕获复合锚：标题路径 + 引文 ± 前后文 + 行提示。
 ///
 /// **引文取的是命中行，不是摘录首行**。初版取摘录首行，于是命中点上方恰好是标题时，
 /// 引文会变成 `# 标题` 这种三五个字符的短串——短到过不了 [`MIN_QUOTE_CHARS`] 的模糊匹配
 /// 门槛，锚点当场退化成「只知道在哪一节」。锚点要钉在**最有内容的那一行**才立得住。
-fn capture_anchor(lines: &[&str], focus: usize, base_line: usize, body: &str) -> Anchor {
+///
+/// 命中行就是小节标题时（语义命中落在分片开头），往下取这一节的第一行正文。
+fn capture_anchor(lines: &[&str], hit: usize, base_line: usize, body: &str) -> Anchor {
+    let heading = |line: &str| parse_heading(line).is_some();
+    let focus = (hit..lines.len())
+        .find(|i| !lines[*i].trim().is_empty() && (*i != hit || !heading(lines[*i])))
+        .filter(|i| !heading(lines[*i]))
+        .unwrap_or(hit);
     let quote = strip_timecodes(lines.get(focus).copied().unwrap_or_default())
         .trim()
         .to_string();
@@ -810,9 +1273,7 @@ fn capture_anchor(lines: &[&str], focus: usize, base_line: usize, body: &str) ->
         prefix,
         suffix,
         line_hint: (base_line + focus + 1) as u32,
-        source_hash: luna_sync_core::hashing::ContentHash::of(body.as_bytes())
-            .as_str()
-            .to_owned(),
+        source_hash: body_hash(body),
     }
 }
 
@@ -849,6 +1310,9 @@ fn parse_heading(line: &str) -> Option<(usize, String)> {
 pub fn resolve_anchor(content: &str, anchor: &Anchor) -> AnchorHit {
     let body = body_of(content);
     let base_line = crate::frontmatter::body_base_line(content);
+    if anchor.source_hash == body_hash(body) {
+        return AnchorHit::Exact(anchor.line_hint); // 整篇没动过，再短的引文也还在原处
+    }
     let lines: Vec<&str> = body.split('\n').map(strip_cr).collect();
 
     let quote = anchor.quote.trim();
@@ -912,32 +1376,33 @@ fn context_match_score(lines: &[&str], idx: usize, anchor: &Anchor) -> u8 {
     score
 }
 
-/// 按预算装箱：相关度降序取，直到篇数或字符预算触顶。
-///
-/// 一篇笔记只入选一段（最相关的那段）——同一篇给两段会挤掉另一篇的位置，
-/// 而「出处覆盖几篇」比「某一篇给几段」更能支撑判断。
+/// 按预算装箱。`notes` 已按相关度排好，每篇一组、组内最相关的在前：先让每篇各进一段，再依次补
+/// 第二、第三段——「出处覆盖几篇」先于「某一篇给几段」。放不下的跳过，后面更短的仍有机会；
+/// 一段都放不下时也要给第一段（给不出上下文的「检索成功」是自欺）。
+/// 产出按笔记归拢、篇内按原文先后排，读起来是连着的。
 #[must_use]
-pub fn pack_passages(mut passages: Vec<Passage>, options: &RetrieveOptions) -> Vec<Passage> {
-    passages.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    let mut out = Vec::new();
+pub fn pack_passages(notes: Vec<Vec<Passage>>, char_budget: usize) -> Vec<Passage> {
+    let mut kept: Vec<Vec<Passage>> = vec![Vec::new(); notes.len()];
     let mut used = 0usize;
-    for passage in passages {
-        if out.len() >= options.max_notes {
-            break;
+    let rounds = notes.iter().map(Vec::len).max().unwrap_or(0);
+    for round in 0..rounds {
+        for (note, group) in notes.iter().zip(&mut kept) {
+            let Some(passage) = note.get(round) else {
+                continue;
+            };
+            let heading = passage.page.map_or(0, |_| PAGE_HEADING_CHARS);
+            let cost = passage.text.chars().count() + heading;
+            if used > 0 && used + cost > char_budget {
+                continue;
+            }
+            used += cost;
+            group.push(passage.clone());
         }
-        let cost = passage.text.chars().count();
-        if used + cost > options.char_budget && !out.is_empty() {
-            break;
-        }
-        used += cost;
-        out.push(passage);
     }
-    out
+    for group in &mut kept {
+        group.sort_by_key(|p| p.anchor.line_hint);
+    }
+    kept.into_iter().flatten().collect()
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -960,6 +1425,34 @@ fn tail_chars(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn score_note_with(
+        path: &str,
+        title: &str,
+        note_type: NoteType,
+        stage: NoteStage,
+        content: &str,
+        terms: &[String],
+        stats: &TermStats,
+    ) -> Option<Passage> {
+        let score = note_score(title, stage, content, terms, stats)?;
+        let seed = Passage::ranked(path, title, note_type, stage, score);
+        note_passages(&seed, content, terms, stats, &[], MAX_PASSAGE_CHARS)
+            .into_iter()
+            .next()
+    }
+
+    fn score_note(
+        path: &str,
+        title: &str,
+        note_type: NoteType,
+        stage: NoteStage,
+        content: &str,
+        terms: &[String],
+    ) -> Option<Passage> {
+        let stats = TermStats::neutral(terms.len());
+        score_note_with(path, title, note_type, stage, content, terms, &stats)
+    }
 
     /// `@` 范围判定的边界（PRD-16-009）：文件夹**认目录不认前缀**，标签认子标签。
     #[test]
@@ -1033,8 +1526,8 @@ mod tests {
     #[test]
     fn follow_up_keeps_the_current_turn_first_and_borrows_the_previous_subject() {
         let current = question_terms("那它什么时候上线");
-        let merged =
-            question_terms_with_context("那它什么时候上线", Some("北极星项目的预算是多少"));
+        let earlier = ["北极星项目的预算是多少".to_owned()];
+        let merged = question_terms(&retrieval_query("那它什么时候上线", &earlier));
         assert!(merged.probe.len() <= MAX_PROBE_TERMS);
         assert_eq!(merged.probe[0], current.probe[0], "本轮的词排在前面");
         assert!(
@@ -1044,8 +1537,7 @@ mod tests {
         );
         assert!(merged.score.iter().any(|t| t.contains("北极")));
         // 单问不受影响。
-        let single = question_terms_with_context("那它什么时候上线", None);
-        assert_eq!((single.probe, single.score), (current.probe, current.score));
+        assert_eq!(retrieval_query("那它什么时候上线", &[]), "那它什么时候上线");
     }
 
     #[test]
@@ -1442,57 +1934,342 @@ mod tests {
         ));
     }
 
-    fn passage_of(path: &str, score: f64, chars: usize) -> Passage {
+    fn passage_with(path: &str, chars: usize) -> Passage {
         Passage {
-            path: path.to_string(),
-            title: path.to_string(),
-            note_type: "note".to_string(),
-            draft: false,
             text: "内".repeat(chars),
-            anchor: Anchor::default(),
-            score,
+            ..Passage::ranked(path, path, NoteType::Note, NoteStage::Knowledge, 1.0)
+        }
+    }
+
+    /// 幻灯片导出的 PDF 一页只有几个字：段头也占地方，不能切成上百段把材料撑到几倍大。
+    #[test]
+    fn many_tiny_pages_stay_within_the_budget() {
+        let pages: Vec<Passage> = (1..=200)
+            .map(|page| Passage {
+                page: Some(page),
+                ..passage_with("a.md", 10)
+            })
+            .collect();
+        let kept = pack_passages(vec![pages], 1_000);
+        assert_eq!(kept.len(), 1_000 / (10 + PAGE_HEADING_CHARS));
+    }
+
+    #[test]
+    fn packing_covers_more_notes_before_adding_second_passages() {
+        let notes = vec![
+            vec![passage_with("a.md", 40), passage_with("a.md", 40)],
+            vec![passage_with("b.md", 40)],
+        ];
+        let paths = |budget| -> Vec<String> {
+            pack_passages(notes.clone(), budget)
+                .into_iter()
+                .map(|p| p.path)
+                .collect()
+        };
+        assert_eq!(paths(80), ["a.md", "b.md"], "先铺开篇数，再补第二段");
+        assert_eq!(paths(120), ["a.md", "a.md", "b.md"], "同一篇的段归在一起");
+        // 单段就超预算时也要给一段——给不出上下文的"检索成功"是自欺。
+        assert_eq!(paths(5), ["a.md"]);
+    }
+
+    fn passages(content: &str, terms: &[&str], semantic: &[u32], limit: usize) -> Vec<Passage> {
+        let terms: Vec<String> = terms.iter().map(|t| (*t).to_owned()).collect();
+        let seed = Passage::ranked(
+            "a.md",
+            "立项说明",
+            NoteType::Note,
+            NoteStage::Knowledge,
+            1.0,
+        );
+        note_passages(
+            &seed,
+            content,
+            &terms,
+            &TermStats::neutral(terms.len()),
+            semantic,
+            limit,
+        )
+    }
+
+    #[test]
+    fn a_short_note_is_given_whole_and_a_long_one_by_section() {
+        let content = "# 立项说明\n\n## 预算\n\n总预算 48 万，分三块：\n\n- 开发 30 万\n- 设计 8 万\n- 推广 10 万\n\n## 分工\n\n- 开发：陆沉\n";
+        let whole = passages(content, &["预算"], &[], 1_200);
+        assert_eq!(whole.len(), 1);
+        assert!(whole[0].text.contains("推广 10 万") && whole[0].text.contains("陆沉"));
+        assert!(whole[0].section.is_empty(), "给的是整篇，不挂小节名");
+
+        // 放不下整篇：给命中的那一整节，不再只给命中行上下两行。
+        let long = format!("{content}\n## 背景\n\n{}\n", "说明。".repeat(200));
+        let cut = passages(&long, &["预算"], &[], 300);
+        assert_eq!(cut.len(), 1);
+        assert!(cut[0].text.contains("推广 10 万"), "{}", cut[0].text);
+        assert!(!cut[0].text.contains("陆沉"));
+    }
+
+    #[test]
+    fn one_note_can_answer_from_several_places() {
+        let filler = "闲聊几句。\n".repeat(80);
+        let content = format!("我是卢晴，由我对接。\n{filler}三月底前交付。\n{filler}");
+        let found = passages(&content, &["对接", "交付"], &[], 300);
+        let text: String = found.iter().map(|p| p.text.as_str()).collect();
+        assert!(text.contains("卢晴") && text.contains("三月底前交付"));
+        assert!(found.len() <= MAX_PASSAGES_PER_NOTE);
+        // 语义命中的那一处一个词都没对上，也照样给。
+        let found = passages(&content, &["对接"], &[82], 300);
+        assert!(found.iter().any(|p| p.text.contains("三月底前交付")));
+    }
+
+    #[test]
+    fn a_single_long_line_is_cut_around_the_hit() {
+        let content = format!("{}押金两个月{}", "前面。".repeat(300), "后面。".repeat(300));
+        let found = passages(&content, &["押金"], &[], 300);
+        assert!(found[0].text.contains("押金两个月"));
+        assert!(found[0].text.chars().count() <= 302);
+    }
+
+    #[test]
+    fn a_named_note_is_given_whole_or_as_outline_plus_spread() {
+        let seed = Passage::ranked("a.md", "a", NoteType::Note, NoteStage::Knowledge, 1.0);
+        let section =
+            |n: usize| format!("## 第 {n} 节\n\n第 {n} 节的内容。{}\n\n", "字".repeat(700));
+        let content: String = (1..=8).map(section).collect();
+        let stats = TermStats::neutral(0);
+        let whole = named_note_passages(&seed, &content, &[], &stats, &[], 8_000);
+        assert_eq!(whole.len(), 1);
+        assert!(whole[0].text.contains("第 8 节的内容"));
+
+        let spread = named_note_passages(&seed, &content, &[], &stats, &[], 3_000);
+        assert!(spread[0].text.contains("第 1 节") && spread[0].text.contains("第 8 节"));
+        let text: String = spread[1..].iter().map(|p| p.text.as_str()).collect();
+        assert!(
+            text.contains("第 1 节的内容") && text.contains("第 8 节的内容"),
+            "{:?}",
+            spread
+                .iter()
+                .map(|p| p.text.chars().take(24).collect::<String>())
+                .collect::<Vec<_>>()
+        );
+        let total: usize = spread.iter().map(|p| p.text.chars().count()).sum();
+        assert!(total <= 3_100, "{total}");
+    }
+
+    /// 导入的 PDF：每页一行页标。`format` 换成别的就是一篇写了同样链接的普通笔记。
+    fn paged_note(format: &str, pages: &[&str]) -> String {
+        let body: String = (1..)
+            .zip(pages)
+            .map(|(n, text)| format!("[第 {n} 页](assets/a%20b.pdf#page={n})\n\n{text}\n\n"))
+            .collect();
+        format!("---\nluna:\n  type: document\n  original:\n    path: assets/a b.pdf\n    sha256: x\n    format: {format}\n---\n# 年度报告\n\n{body}")
+    }
+
+    /// 每段的页码、锚点与正文说的是同一页，页标行不进正文。
+    fn assert_pages_agree(content: &str, found: &[Passage]) {
+        for passage in found {
+            let line = passage.anchor.line_hint;
+            assert_eq!(
+                passage.page,
+                crate::quote::page_at_line(content, line),
+                "{passage:#?}"
+            );
+            assert_eq!(
+                resolve_anchor(content, &passage.anchor),
+                AnchorHit::Exact(line)
+            );
+            assert!(!passage.text.contains("#page="), "{}", passage.text);
         }
     }
 
     #[test]
-    fn pack_respects_note_and_char_budgets() {
-        let options = RetrieveOptions {
-            max_notes: 2,
-            char_budget: 100,
-            ..RetrieveOptions::default()
-        };
-        let packed = pack_passages(
-            vec![
-                passage_of("c.md", 1.0, 10),
-                passage_of("a.md", 3.0, 10),
-                passage_of("b.md", 2.0, 10),
-            ],
-            &options,
+    fn a_pdf_excerpt_belongs_to_one_page() {
+        let pages = [
+            "营收三百万。",
+            "",
+            "成本两百万，\n其中房租占一半。",
+            "明年开两家店。",
+        ];
+        let content = paged_note("pdf", &pages);
+        let found = passages(&content, &["房租"], &[], 2_000);
+        // 问到的那一页在前；只有标题的开头、没有字的页都不单独成段。
+        assert_eq!(
+            found.iter().map(|p| p.page).collect::<Vec<_>>(),
+            [Some(3), Some(1), Some(4)]
         );
-        assert_eq!(packed.len(), 2, "篇数上限");
-        assert_eq!(packed[0].path, "a.md", "按相关度降序");
-        assert_eq!(packed[1].path, "b.md");
+        assert_eq!(found[0].text, pages[2]);
+        assert_eq!(found[0].anchor.quote, "其中房租占一半。");
+        assert_eq!(found[1].text, pages[0]);
+        assert_eq!(found[2].text, pages[3]);
+        assert_pages_agree(&content, &found);
 
-        let budget = RetrieveOptions {
-            max_notes: 10,
-            char_budget: 25,
-            ..RetrieveOptions::default()
+        // 语义命中的分片从页标那一行开始：算那一页的。
+        let marker = content.lines().position(|l| l.contains("#page=4")).unwrap();
+        let line = u32::try_from(marker + 1).unwrap();
+        let found = passages(&content, &[], &[line], 2_000);
+        assert_eq!(found[0].page, Some(4));
+        assert_eq!(found[0].anchor.quote, pages[3]);
+
+        // 别的格式、手写的同样链接都不算页标：整篇一段，一个字不动。
+        let plain = passages(&paged_note("docx", &pages), &["房租"], &[], 2_000);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].page, None);
+        assert!(plain[0].text.contains("[第 3 页](assets/a%20b.pdf#page=3)"));
+        // 页标被删光的 PDF 照旧整篇一段。
+        let unmarked = content.replace("[第", "第");
+        let found = passages(&unmarked, &["房租"], &[], 2_000);
+        assert_eq!((found.len(), found[0].page), (1, None));
+    }
+
+    /// 长 PDF：从一页中间取的一截知道自己在第几页，跨页的那一截分成两段；点名整篇时铺开的每一段也是。
+    #[test]
+    fn long_pdf_excerpts_know_their_page() {
+        let page = |n: usize| {
+            let line = |k: usize| format!("第 {n} 页第 {k} 行，{}\n", "字".repeat(60));
+            (1..=12).map(line).collect::<String>()
         };
-        let packed = pack_passages(
-            vec![passage_of("a.md", 3.0, 20), passage_of("b.md", 2.0, 20)],
-            &budget,
+        let mut pages: Vec<String> = (1..=9).map(page).collect();
+        pages[6] = pages[6].replace("第 6 行", "押金两个月");
+        let refs: Vec<&str> = pages.iter().map(|text| text.trim()).collect();
+        let content = paged_note("pdf", &refs);
+        let found = passages(&content, &["押金"], &[], 1_200);
+        assert_eq!(found[0].page, Some(7));
+        assert!(found[0].text.contains("押金两个月"));
+        assert_pages_agree(&content, &found);
+
+        let seed = Passage::ranked("a.md", "a", NoteType::Document, NoteStage::Knowledge, 1.0);
+        let stats = TermStats::neutral(0);
+        let spread = named_note_passages(&seed, &content, &[], &stats, &[], 3_000);
+        assert_pages_agree(&content, &spread);
+        let seen: std::collections::BTreeSet<_> = spread.iter().map(|p| p.page).collect();
+        assert!(seen.len() >= 4, "{seen:?}");
+        for passage in &spread {
+            let n = passage.page.unwrap();
+            let others = (1..=9).filter(|other| *other != n);
+            for other in others {
+                assert!(!passage.text.contains(&format!("第 {other} 页第")));
+            }
+        }
+    }
+
+    /// 语义命中落在分片开头，常常正好是小节标题。标题太短，匹配不了引文：笔记一个字没动，
+    /// 点出处却说「原句已改动」。
+    #[test]
+    fn an_anchor_on_a_heading_line_quotes_the_text_below_it() {
+        let content = "# 总记录\n\n## 滞纳金\n\n讨论后改成暂停预约七天。\n\n## 设备\n\n两把。\n";
+        let anchor = anchor_at_line(content, 3);
+        assert_eq!(anchor.quote, "讨论后改成暂停预约七天。");
+        assert_eq!(anchor.heading_path, ["总记录", "滞纳金"]);
+        assert_eq!(resolve_anchor(content, &anchor), AnchorHit::Exact(5));
+        let edited = content.replace("# 总记录\n", "# 总记录\n\n新加一行。\n");
+        assert_eq!(resolve_anchor(&edited, &anchor), AnchorHit::Moved(7));
+        // 只有短句的小节：整篇没动过就是原句还在，动过才退回小节标题。
+        let short = anchor_at_line(content, 7);
+        assert_eq!(resolve_anchor(content, &short), AnchorHit::Exact(9));
+        assert_eq!(resolve_anchor(&edited, &short), AnchorHit::Heading(9));
+    }
+
+    /// 问题里带着项目全名时，笔记开头那行标题命中的词最多。它说的是哪一篇，不是哪一段：
+    /// 真正在问的那一节再短也要进来。
+    #[test]
+    fn the_note_name_in_a_question_does_not_drown_the_section_asked_about() {
+        let filler = |n: usize| format!("## 第 {n} 节\n\n{}\n\n", "别的事情。".repeat(60));
+        let content = format!(
+            "# 灯塔借阅小程序 总记录\n\n{}## 滞纳金\n\n改成暂停预约 10 天。\n\n{}",
+            (1..=4).map(filler).collect::<String>(),
+            (5..=8).map(filler).collect::<String>(),
         );
-        assert_eq!(packed.len(), 1, "字符预算触顶即停");
+        let terms = question_terms("灯塔借阅小程序的滞纳金最后怎么定的？").score;
+        let others = ["灯塔的近况。", "另一个小程序。"];
+        let stats = TermStats::from_notes(&terms, &[&content, others[0], others[1]]);
+        let seed = Passage::ranked(
+            "项目/灯塔总记录.md",
+            "灯塔总记录",
+            NoteType::Note,
+            NoteStage::Knowledge,
+            1.0,
+        );
+        let found = note_passages(&seed, &content, &terms, &stats, &[], 1_200);
+        assert!(found[0].text.contains("改成暂停预约 10 天"), "{found:#?}");
+
+        // 整个问题就是篇名时，照旧从标题给起。
+        let terms = question_terms("灯塔借阅小程序").score;
+        let stats = TermStats::neutral(terms.len());
+        let found = note_passages(&seed, &content, &terms, &stats, &[], 1_200);
+        assert!(found[0].text.starts_with("# 灯塔借阅小程序"));
+    }
+
+    /// 某一节塞了几十条日记，也不能把别的节挤出去；标题前的开场白照样要有。
+    #[test]
+    fn every_top_level_section_of_a_named_note_gets_a_share() {
+        let seed = Passage::ranked("a.md", "a", NoteType::Note, NoteStage::Knowledge, 1.0);
+        let section = |n: usize| format!("## 讨论\n\n第 {n} 节的结论。{}\n\n", "字".repeat(200));
+        let diary: String = (1..=30)
+            .map(|n| format!("### {n} 日\n\n第 {n} 天的记录。{}\n\n", "字".repeat(80)))
+            .collect();
+        let content = format!(
+            "# 总记录\n\n开场白在这里。\n\n{}## 日志\n\n{diary}{}",
+            (1..=5).map(section).collect::<String>(),
+            (6..=7).map(section).collect::<String>(),
+        );
+        let stats = TermStats::neutral(0);
+        let found = named_note_passages(&seed, &content, &[], &stats, &[], 4_000);
+        let text: String = found[1..].iter().map(|p| p.text.as_str()).collect();
+        assert!(text.contains("开场白在这里"), "{text}");
+        for n in 1..=7 {
+            assert!(
+                text.contains(&format!("第 {n} 节的结论")),
+                "第 {n} 节：{text}"
+            );
+        }
+        assert!(
+            text.matches("天的记录").count() > 1,
+            "余下的名额仍铺进长的那一节"
+        );
+        assert!(text.chars().count() <= 4_100);
     }
 
     #[test]
-    fn pack_always_keeps_at_least_one_passage() {
-        // 单段就超预算时也要给一段——给不出上下文的"检索成功"是自欺。
-        let options = RetrieveOptions {
-            char_budget: 5,
-            ..RetrieveOptions::default()
-        };
-        let packed = pack_passages(vec![passage_of("a.md", 1.0, 500)], &options);
-        assert_eq!(packed.len(), 1);
+    fn only_questions_without_content_words_borrow_the_previous_one() {
+        for vague in ["为什么？", "它有多大？", "那是几个？", "Why is that?"] {
+            assert!(!has_content_words(vague), "{vague}");
+        }
+        for concrete in [
+            "那设计占多少？",
+            "押金呢？",
+            "沈砚呢？",
+            "What about pricing?",
+        ] {
+            assert!(has_content_words(concrete), "{concrete}");
+        }
+        let earlier = ["咖啡角选了哪处铺面？".to_owned()];
+        assert_eq!(
+            retrieval_query("那设计占多少？", &earlier),
+            "那设计占多少？"
+        );
+        assert!(retrieval_query("它有多大？", &earlier).contains("铺面"));
+    }
+
+    #[test]
+    fn places_are_named_by_folder_or_title() {
+        let paths = [
+            "项目/青苔/立项说明.md",
+            "项目/青苔/访谈/李槐.md",
+            "项目/渡口官网/周会.md",
+            "主题/青苔浇水.md",
+            "会议/澄江文旅客户会议.md",
+            "会议/茶山试验.md",
+        ];
+        let folder = |dir: &str| RetrieveScope::Folder(dir.into());
+        let note = |path: &str| RetrieveScope::Note(path.into());
+        // 「项目」下面没有直接放笔记，不算一个地方；主题页跟着同一个名字走。
+        assert_eq!(
+            named_places("青苔项目的推广预算是多少？", &paths),
+            [folder("项目/青苔"), note("主题/青苔浇水.md")]
+        );
+        assert_eq!(
+            named_places("澄江文旅主要谈了什么？", &paths),
+            [note("会议/澄江文旅客户会议.md")]
+        );
+        assert!(named_places("第七天留存呢？", &paths).is_empty());
+        assert!(named_places("为什么？", &paths).is_empty());
     }
 }

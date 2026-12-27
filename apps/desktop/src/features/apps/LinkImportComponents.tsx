@@ -2,7 +2,7 @@
  * 「从链接导入」应用的组件（ADR-167 ⑤，PRD-19-045 / PRD-05-007）：应用详情页「组件」一节。
  *
  * 收纳这个应用依赖的**进程外第三方可执行程序**：yt-dlp（下载网络视频，必需）、JS 运行时（yt-dlp
- * 解站点取流挑战所需，推荐）、ffmpeg（合并高清音视频流，可选）。它们原先住在设置「外部工具」页；
+ * 解站点取流挑战所需，推荐）、ffmpeg（合并高清音视频流，可选）。
  * 2026-10-20 起应用可以带组件，工具的状态、安装、更新与卸载只在这里说（设置中心不再有那一页）。
  *
  * **几件工具的待遇不同，且理由要摆在界面上**：
@@ -54,7 +54,7 @@ import { vaultErrorText } from "../../lib/vault-error";
 /** yt-dlp 手动路径覆盖的设置键（内部键，只在这里改，ADR-167 ⑤）。 */
 const TOOL_PATH_KEY = "transcribe.fetch_tool_path";
 
-export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }) {
+export function LinkImportComponents() {
   const { t } = useTranslation("settings");
   const { t: tTranscribe } = useTranslation("transcribe");
   const { t: tCommon } = useTranslation("common");
@@ -263,9 +263,6 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
   return (
     // 应用详情页「组件」一节：标题由宿主给，面板**不写**第二遍。
     <section className="luna-settings-panel" aria-label={t("tools.title")}>
-      {/* 管辖边界不是"这一节叫什么"的复述，而是一条用户问得出、别处没写的事实：
-          列表里显示「可用」的那个 ffmpeg 可能是 Homebrew 装的，Lunarca 不会去动它。 */}
-      {advancedMode ? <p className="luna-settings-panel__hint">{t("tools.managed_scope")}</p> : null}
       {/* 面板级动作栏：全应用唯一的一颗「重新检测」（不是页头——无标题、无说明）。 */}
       <div className="luna-settings-tools__bar">
         <button
@@ -290,7 +287,7 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
           <div className="luna-settings-tools__item-main">
             <div className="luna-settings-tools__item-head">
               <strong>{t("tools.yt_dlp_label")}
-                {advancedMode && managed ? (
+                {managed ? (
                   <HelpDetails summary={t("tools.yt_dlp_label")}>
                     <p>{t("tools.update_hint")}</p>
                   </HelpDetails>
@@ -307,17 +304,7 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
             {ytState === "missing" ? <InlineDetails summary={t("tools.manual_install")}>
               <InstallGuide guide={guideFor?.("yt_dlp") ?? null} />
             </InlineDetails> : null}
-            {advancedMode && status?.version !== null && status?.version !== undefined && (
-              <p className="luna-settings-tools__item-meta">
-                {t("tools.version", { version: status.version })}
-              </p>
-            )}
-            {advancedMode && status?.tool_path !== null && status?.tool_path !== undefined && (
-              <p className="luna-settings-tools__item-meta" title={status.tool_path}>
-                {status.tool_path}
-              </p>
-            )}
-            {advancedMode && overridePath !== "" && (
+            {overridePath !== "" && (
               <p className="luna-settings-tools__item-meta" title={overridePath}>
                 {t("tools.override_path", { path: overridePath })}
               </p>
@@ -385,7 +372,7 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
                 <span>{t("tools.update_to", { version: update?.latest_version ?? "" })}</span>
               </button>
             )}
-            {advancedMode && ytPrimary === "checkUpdate" && (
+            {ytPrimary === "checkUpdate" && (
               <button
                 type="button"
                 className="luna-btn luna-btn--secondary"
@@ -418,12 +405,12 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
                 {tCommon("action.cancel")}
               </button>
             )}
-            {advancedMode ? <HudActionMenu
+            <HudActionMenu
               label={t("tools.more_actions", { tool: t("tools.yt_dlp_label") })}
               items={ytMenuItems}
               align="end"
               side="bottom"
-            /> : null}
+            />
           </div>
         </li>
 
@@ -448,11 +435,6 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
                 <InstallGuide guide={guideFor?.("ffmpeg") ?? null} />
               </InlineDetails>
             </> : null}
-            {status?.ffmpeg_path !== null && status?.ffmpeg_path !== undefined ? (
-              advancedMode ? <p className="luna-settings-tools__item-meta" title={status.ffmpeg_path}>
-                {status.ffmpeg_path}
-              </p> : null
-            ) : null}
           </div>
         </li>
 
@@ -479,11 +461,6 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
                 <InstallGuide guide={guideFor?.("js_runtime") ?? null} />
               </InlineDetails>
             </> : null}
-            {advancedMode && status?.using_managed_js === true && status.managed_js_version !== null ? (
-              <p className="luna-settings-tools__item-meta">
-                {t("tools.version", { version: status.managed_js_version })}
-              </p>
-            ) : null}
             {jsUpdate !== null ? (
               <p className="luna-settings-tools__item-meta">
                 {jsUpdate.update_available
@@ -491,20 +468,12 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
                   : t("tools.up_to_date", { version: jsUpdate.latest_version })}
               </p>
             ) : null}
-            {status?.js_runtime_path !== null && status?.js_runtime_path !== undefined ? (
-              advancedMode ? <p className="luna-settings-tools__item-meta" title={status.js_runtime_path}>
-                {status.js_runtime_path}
-              </p> : null
-            ) : (
-              <>
-                {/* 计划里确实有它时才说"跟着 yt-dlp 一起装"——计划由 Rust 按本机情况给，
-                    不再是一句恒定的承诺。 */}
-                {ytState !== "ready" &&
-                  toolchain.plan?.components.some((part) => part.tool === "js_runtime") === true && (
-                    <p className="luna-settings-tools__item-meta">{t("tools.js_runtime_in_plan")}</p>
-                  )}
-              </>
-            )}
+            {/* 计划里确实有它时才说"跟着 yt-dlp 一起装"——计划由 Rust 按本机情况给。 */}
+            {(status?.js_runtime_path ?? null) === null &&
+              ytState !== "ready" &&
+              toolchain.plan?.components.some((part) => part.tool === "js_runtime") === true && (
+                <p className="luna-settings-tools__item-meta">{t("tools.js_runtime_in_plan")}</p>
+              )}
             {/* 合并安装里运行时那一半没成：yt-dlp 已经能用，故这不是整块失败，但必须说出口。 */}
             {jsRuntimeError !== null && (
               <p className="luna-settings-tools__error" role="alert">
@@ -545,7 +514,7 @@ export function LinkImportComponents({ advancedMode }: { advancedMode: boolean }
               </button>
             )}
             {/* 卸载只对受管那份出现（约 77 MB，装得上就必须删得掉）；用户自己装的绝不去动。 */}
-            {advancedMode && status?.using_managed_js === true && (
+            {status?.using_managed_js === true && (
               <HudActionMenu
                 label={t("tools.more_actions", { tool: t("tools.js_runtime_label") })}
                 items={[

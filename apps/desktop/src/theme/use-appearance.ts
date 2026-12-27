@@ -9,7 +9,6 @@ import {
   applyBodyWidth,
   applyInstalledThemeCss,
   applyTheme,
-  resolveDensity,
   type ThemeMode,
 } from "./theme";
 
@@ -19,10 +18,6 @@ function strOf(value: SettingValueDto | undefined, fallback: string): string {
 
 function boolOf(value: SettingValueDto | undefined, fallback: boolean): boolean {
   return value?.kind === "bool" ? value.value : fallback;
-}
-
-function intOf(value: SettingValueDto | undefined, fallback: number): number {
-  return value?.kind === "int" ? value.value : fallback;
 }
 
 /**
@@ -70,10 +65,9 @@ export function useAppearance(initial: SettingSpecDto[] | null, standalone = fal
       const language = resolveSupportedLanguage(strOf(byKey.get("appearance.language"), "system"));
       const reduceMotion = boolOf(byKey.get("appearance.reduce_motion"), false);
       const highContrast = boolOf(byKey.get("appearance.high_contrast"), false);
-      const fontScale = intOf(byKey.get("appearance.font_scale"), 100) / 100;
-      const density = resolveDensity(strOf(byKey.get("appearance.density"), "compact"));
+      const uiSize = strOf(byKey.get("appearance.ui_size"), "standard");
 
-      const options = { mode, family, reduceMotion, highContrast, fontScale, density };
+      const options = { mode, family, reduceMotion, highContrast, uiSize };
       applyTheme(options);
       applyBodyWidth(strOf(byKey.get("editor.body_width"), "medium"));
       document.documentElement.lang = language;

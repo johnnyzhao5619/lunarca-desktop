@@ -29,7 +29,7 @@ beforeEach(() => {
   setCommandReply("listSettings", { status: "ok", data: [] });
   setCommandReply("modelManagementSnapshot", {
     status: "ok",
-    data: { models: [], assignments: [], storage: null, services: [], remote_compute: null },
+    data: { models: [], storage: null },
   });
 });
 
@@ -37,7 +37,6 @@ function voiceState(extra: Record<string, unknown>) {
   return {
     status: "idle",
     landing_mode: "inject",
-    input_mode: "hold",
     auto_refine: true,
     translate_enabled: false,
     translate_target_lang: "en",

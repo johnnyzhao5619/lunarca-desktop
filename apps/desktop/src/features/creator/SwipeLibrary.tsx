@@ -6,7 +6,7 @@
  * 草稿，这里只渲染与发命令（ADR-003）。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
@@ -14,12 +14,15 @@ import {
   type SwipeLibraryDto,
   type SwipeProposalDto,
 } from "../../ipc/bindings";
+import { AiGate } from "../../components/AiGate";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { BookmarkIcon, CloseIcon } from "@lunarca/editor-core/Icon";
+import { BookmarkIcon, CloseIcon, EllipsisIcon } from "@lunarca/editor-core/Icon";
 import { IconButton } from "../../components/ui/IconButton";
+import { useAiGap } from "../../hooks/use-ai-gap";
 import { useVaultReload } from "../../hooks/use-vault-reload";
 import { vaultErrorText } from "../../lib/vault-error";
-import { CreatorPageHeader, PageLoading, PageNotice, usePageNotice } from "./CreatorPage";
+import { CreatorPageHeader, PageNotice, usePageNotice } from "./CreatorPage";
+import { Loading } from "../../components/ui/Loading";
 
 /** 提案草稿：类名可改、条目可挪出。 */
 interface DraftGroup {
@@ -45,9 +48,11 @@ export interface SwipeLibraryProps {
   onBack: () => void;
   onOpenNote: (path: string) => void;
   onCreateSwipe: () => void;
+  /** 一条灵感的笔记菜单（右键或「···」，宿主组装）。 */
+  onSwipeMenu: (event: ReactMouseEvent, path: string) => void;
 }
 
-export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibraryProps) {
+export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe, onSwipeMenu }: SwipeLibraryProps) {
   const { t } = useTranslation("workspace");
   const [library, setLibrary] = useState<SwipeLibraryDto | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -55,6 +60,7 @@ export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibrary
   const { notice, fail, tell, clear } = usePageNotice();
   const [loadFailed, setLoadFailed] = useState(false);
   const requestRef = useRef(0);
+  const aiGap = useAiGap();
 
   const load = () => {
     const request = ++requestRef.current;
@@ -132,10 +138,20 @@ export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibrary
     );
 
   const item = (entry: SwipeItemDto) => (
-    <button type="button" className="luna-creator-page__item" title={entry.path} onClick={() => onOpenNote(entry.path)}>
-      <span className="luna-creator-page__item-title">{entry.title}</span>
-      {entry.why ? <span className="luna-creator-page__item-meta">{entry.why}</span> : null}
-    </button>
+    <li key={entry.path} className="luna-creator-page__menu-row" onContextMenu={(event) => onSwipeMenu(event, entry.path)}>
+      <button type="button" className="luna-creator-page__item" title={entry.path} onClick={() => onOpenNote(entry.path)}>
+        <span className="luna-creator-page__item-title">{entry.title}</span>
+        {entry.why ? <span className="luna-creator-page__item-meta">{entry.why}</span> : null}
+      </button>
+      <IconButton
+        className="luna-creator-page__row-more"
+        density="sm"
+        label={t("creator.swipeLibrary.more", { name: entry.title })}
+        icon={<EllipsisIcon size={14} />}
+        aria-haspopup="menu"
+        onClick={(event) => onSwipeMenu(event, entry.path)}
+      />
+    </li>
   );
 
   return (
@@ -143,16 +159,18 @@ export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibrary
       <CreatorPageHeader
         crumb={{ label: t("nav.creator"), onClick: onBack }}
         title={t("creator.swipeLibrary.title")}
-        status={library ? t("creator.swipeLibrary.count", { count: library.total }) : null}
+        status={library && library.total > 0 ? t("creator.swipeLibrary.count", { count: library.total }) : null}
         secondary={
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary"
-            disabled={busy || draft !== null}
-            onClick={() => void suggest()}
-          >
-            {t(busy && !draft ? "creator.swipeLibrary.suggesting" : "creator.swipeLibrary.suggest")}
-          </button>
+          library && library.total > 0 && !aiGap ? (
+            <button
+              type="button"
+              className="luna-btn luna-btn--secondary"
+              disabled={busy || draft !== null || library.missing_to_group > 0}
+              onClick={() => void suggest()}
+            >
+              {t(busy && !draft ? "creator.swipeLibrary.suggesting" : "creator.swipeLibrary.suggest")}
+            </button>
+          ) : null
         }
         primary={
           <button type="button" className="luna-btn luna-btn--primary" onClick={onCreateSwipe}>
@@ -163,6 +181,15 @@ export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibrary
       <PageNotice notice={notice} onDismiss={clear} />
 
       <div className="luna-creator-page__body">
+        {aiGap && library && library.total > 0 && !draft ? (
+          <AiGate gap={aiGap} what={t("creator.swipeLibrary.suggest")} primary={false} />
+        ) : null}
+
+        {!aiGap && library && library.total > 0 && library.missing_to_group > 0 ? (
+          <p className="luna-creator-page__hint">
+            {t("creator.swipeLibrary.needMore", { count: library.missing_to_group })}
+          </p>
+        ) : null}
 
         {draft ? (
           <section className="luna-creator-page__section" aria-labelledby="swipe-proposal">
@@ -206,7 +233,7 @@ export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibrary
           </section>
         ) : null}
 
-        {library === null && !loadFailed ? <PageLoading /> : null}
+        {library === null && !loadFailed ? <Loading /> : null}
         {library && library.total === 0 ? (
           <EmptyState
             icon={<BookmarkIcon size={24} />}
@@ -220,9 +247,7 @@ export function SwipeLibrary({ onBack, onOpenNote, onCreateSwipe }: SwipeLibrary
             <section key={id} className="luna-creator-page__section" aria-labelledby={id}>
               <h2 id={id}>{group.name ?? t("creator.swipeLibrary.loose")}</h2>
               <ul className="luna-creator-page__list">
-                {group.items.map((entry) => (
-                  <li key={entry.path}>{item(entry)}</li>
-                ))}
+                {group.items.map(item)}
               </ul>
             </section>
           );

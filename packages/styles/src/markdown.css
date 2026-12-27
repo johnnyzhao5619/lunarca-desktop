@@ -97,24 +97,21 @@
   margin-block-end: var(--space-0);
 }
 
-/* 有序编号自绘（CSS 计数器 + 同一个悬挂盒配方），原生 marker 一并关掉——于是编号与
-   无序字形拿到同一组颜色/字重 Token，两种列表在同一篇里视觉权重相等。
-   用计数器而不是 `::marker`：`::marker` 的 `content` 覆盖在 WKWebView 上被静默丢弃
-   （见下方无序 marker 段的同一条），而 `counter-reset` / `counter-increment` /
-   `content: counter()` 是 CSS 2.1 能力，全引擎（含 WebKit）自始支持。
-   每层 `ol` 各自 `counter-reset`，嵌套编号逐层从 1 开始（同浏览器默认）。 */
+/* 有序编号自绘（同一个悬挂盒配方），原生 marker 一并关掉——于是编号与无序字形拿到同一组
+   颜色/字重 Token，两种列表在同一篇里视觉权重相等。
+   号数照每一项的 `value` 显示、不由样式自己数：自己数的话每个列表都从 1 开始，写着「3.」
+   却单独成列表的段落会显示成「1.」。`content: attr()` 是 CSS 2.1 能力，全引擎支持；
+   `::marker` 的 `content` 覆盖在 WKWebView 上被静默丢弃（见下方无序 marker 段的同一条）。 */
 .luna-markdown ol {
   list-style: none;
-  counter-reset: luna-md-ol;
 }
 
 .luna-markdown ol > li {
   position: relative;
-  counter-increment: luna-md-ol;
 }
 
 .luna-markdown ol > li::before {
-  content: counter(luna-md-ol) ".";
+  content: attr(value) ".";
   position: absolute;
   inset-inline-start: calc(-1 * var(--editor-list-indent));
   inline-size: var(--editor-list-indent);
@@ -183,7 +180,6 @@
   inset-inline-start: calc(var(--editor-list-marker-gap) - var(--editor-list-indent));
   inset-block-start: calc((var(--line-height-base) * 1em - 1em) / 2);
   margin: var(--space-0);
-  accent-color: var(--color-accent);
   pointer-events: none;
 }
 

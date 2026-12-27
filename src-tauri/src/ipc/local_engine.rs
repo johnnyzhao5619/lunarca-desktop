@@ -96,7 +96,7 @@ pub(crate) struct LocalEngineStatusDto {
     pub state: LocalEngineState,
     /// 重启中时：已连续失败次数。
     pub failures: u32,
-    /// 最近一次故障类别。
+    /// 最近一次故障类别；引擎又就绪就清掉。
     pub last_failure: Option<LocalEngineFailure>,
     /// 进了引擎的模型（按加载优先级）。
     pub models: Vec<LocalEngineModelDto>,

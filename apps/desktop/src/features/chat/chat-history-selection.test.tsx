@@ -17,7 +17,7 @@ vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { ContextMenuHost } from "../../components/ContextMenuHost";
 import { PromptHost } from "../../components/PromptHost";
-import { withI18n } from "../../i18n/i18n-test-fixture";
+import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { ChatHistoryList } from "./ChatHistoryList";
 import { useNoteSelection } from "../workspace/use-note-selection";
 import type { ChatHistoryEntryDto } from "../../ipc/bindings";
@@ -32,7 +32,7 @@ const deleted: string[][] = [];
 /** 右键菜单收到的那一批（菜单本身由宿主装配，这里只钉"作用对象是谁"）。 */
 const menuTargets: string[][] = [];
 
-function Harness({ total = ENTRIES.length }: { total?: number } = {}) {
+function Harness() {
   const [active, setActive] = useState<string | null>("Chats/一.md");
   const [rows, setRows] = useState<readonly string[]>([]);
   const selection = useNoteSelection({ current: active, visible: rows });
@@ -40,7 +40,6 @@ function Harness({ total = ENTRIES.length }: { total?: number } = {}) {
     <ChatHistoryList
       entries={ENTRIES}
       loadState={{ loading: false, failed: false, exhausted: true }}
-      total={total}
       activePath={active}
       canOpenInNotes={false}
       onNewChat={() => {}}
@@ -53,7 +52,7 @@ function Harness({ total = ENTRIES.length }: { total?: number } = {}) {
   );
 }
 
-function mount(total?: number) {
+function mount() {
   deleted.length = 0;
   menuTargets.length = 0;
   cleanup();
@@ -61,7 +60,7 @@ function mount(total?: number) {
     withI18n(
       <ContextMenuHost>
         <PromptHost>
-          <Harness total={total} />
+          <Harness />
         </PromptHost>
       </ContextMenuHost>,
     ),
@@ -100,11 +99,11 @@ function row(title: string): HTMLElement {
 }
 
 describe("AI 对话历史清单", () => {
-  it("页头徽标报的是全库总数，不是这一页有几行", () => {
-    // 真机 2026-09-09 复盘：Rust 那头写死 100 条 top-N，而徽标写的是 `entries.length`——
-    // 第 101 场对话既不在列表里，那个数字也从此停在 100。徽标承诺的是"一共有几场"。
-    mount(137);
-    expect(screen.getByText("137")).toBeDefined();
+  it("页头与其余清单同一个样子：标题加一颗新建图标，没有计数，也没有实色大按钮", () => {
+    mount();
+    expect(screen.getByRole("heading", { level: 1 })).toBeDefined();
+    expect(screen.getByRole("button", { name: t("chat:action.new") })).toBeDefined();
+    expect(document.querySelector(".luna-count-badge, .luna-btn--primary")).toBeNull();
   });
 });
 
@@ -148,7 +147,7 @@ describe("AI 对话历史的多选", () => {
 
   it("行内删除按钮交的是一批而不是一条（与右键菜单同一条通道）", () => {
     mount();
-    fireEvent.click(screen.getAllByRole("button", { name: "删除会话" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "删除对话" })[0]);
     expect(deleted).toEqual([["Chats/一.md"]]);
   });
 });

@@ -263,6 +263,27 @@ describe("别处改了", () => {
     expect(h.view.state.doc.toString()).toBe("第一段\n\n第二段本方");
   });
 
+  it("在别处被删了：没改过字也能点一下恢复；别处自己又恢复了，提示跟着收走", async () => {
+    const h = harness();
+    h.replies.head = [null, null, { rev: 5, path: "甲.md" }];
+    h.replies.save = [{ kind: "saved", file_id: "f", path: "甲.md", rev: 5 }];
+    void h.session.checkRemote();
+    await h.settleAll();
+    expect(h.session.getSnapshot().gone).toBe(true);
+    void h.session.restore();
+    expect(h.session.getSnapshot().status.kind).toBe("saving");
+    await h.settleAll();
+    expect(h.saves()).toMatchObject([{ file_id: "f", base_rev: 3, text: "第一段\n\n第二段" }]);
+    expect(h.session.getSnapshot()).toMatchObject({ gone: false, status: { kind: "saved" } });
+
+    void h.session.checkRemote();
+    await h.settleAll();
+    expect(h.session.getSnapshot().gone).toBe(true);
+    void h.session.checkRemote();
+    await h.settleAll();
+    expect(h.session.getSnapshot().gone).toBe(false);
+  });
+
   it("另存我的这份：本方内容交给 save_copy，这一篇换成别处的版本", async () => {
     const h = harness();
     h.replies.save_copy = [{ file_id: "c", path: "甲 (冲突 网页 2026-11-06).md", rev: 1 }];

@@ -763,7 +763,6 @@
   margin: var(--space-0);
   margin-inline-end: var(--space-0-5);
   vertical-align: text-top;
-  accent-color: var(--color-accent);
   cursor: pointer;
 }
 

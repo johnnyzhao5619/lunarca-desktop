@@ -17,7 +17,7 @@
  * （`apps://<id>/components`），由那个应用自己的组件面板承载（`AppComponents`）。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -36,13 +36,13 @@ import { ChevronRightIcon } from "@lunarca/editor-core/Icon";
 import { Tabs } from "../../components/ui/Tabs";
 import { InlineDetails } from "../../components/ui/InlineDetails";
 import { checkAppUpdates, refreshApps, useApps } from "../../hooks/use-apps";
-import { useBoolSetting } from "../../hooks/use-bool-setting";
 import { useTemplateMarket } from "../../hooks/use-template-market";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { goTo } from "../../lib/navigate";
 import { useThemeLibrary } from "../../theme/use-theme-library";
 import { APPS_TABS, appComponentsRoute, appsRouteOf, appsTabRoute, type AppsTab } from "./apps-route";
 import { appUi } from "./app-registry";
+import { AppSettings } from "./AppSettings";
 import { InstalledTemplatePacks } from "./InstalledTemplatePacks";
 import { InstalledThemes, installedThemeCounts } from "./InstalledThemes";
 import { TemplatesTab } from "./TemplatesTab";
@@ -60,9 +60,9 @@ function AppIcon({ id }: { id: string }) {
 }
 
 /** 应用的组件面板（`APP_UI`）；没有组件的应用不渲染。 */
-function AppComponents({ id, advancedMode }: { id: string; advancedMode: boolean }) {
+function AppComponents({ id }: { id: string }) {
   const Panel = appUi(id)?.Components;
-  return Panel ? <Panel advancedMode={advancedMode} /> : null;
+  return Panel ? <Panel /> : null;
 }
 
 /** 严格本地拦下联网时的稳定错误码（与抓取同一个，`luna_fetch::FetchError::StrictLocalBlocked`）。 */
@@ -96,6 +96,27 @@ function AppStatus({ app }: { app: AppDto }) {
 /** 操作结果的提示（行内与详情页同一种写法）。 */
 function ActionNotice({ actions }: { actions: AppActions }) {
   const { t } = useTranslation("workspace");
+  const { launchError } = actions;
+  const alertRef = useRef<HTMLDivElement>(null);
+  // 最后一行的提示会落在窗口底边外：出现时滚进来。
+  useEffect(() => alertRef.current?.scrollIntoView({ block: "nearest" }), [launchError]);
+  if (launchError !== null) {
+    const { permission } = launchError;
+    return (
+      <div ref={alertRef} className="luna-apps__error luna-apps__launch-error" role="alert">
+        <span>{launchError.message}</span>
+        {permission ? (
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={() => void commands.openPermissionSettings(permission)}
+          >
+            {t(`onboarding:permission_recovery.${permission}.settings`)}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
   if (actions.notice === null) return null;
   return (
     <p className={actions.failed ? "luna-apps__error" : "luna-apps__note"} role={actions.failed ? "alert" : "status"}>
@@ -114,7 +135,7 @@ function AppRow({ app, showVersion }: { app: AppDto; showVersion: boolean }) {
     onEnabled: hasSetup(app.id) ? () => goTo(`apps://${app.id}`) : undefined,
   });
   const meta = [
-    app.store_copy.requires_subscription ? t("apps.meta.subscription") : null,
+    app.store_copy.invite_only ? t("apps.meta.invite_only") : null,
     showVersion ? t("apps.meta.version", { version: app.version }) : null,
     app.size_bytes !== null ? t("apps.meta.size", { size: formatBytes(app.size_bytes, i18n.language) }) : null,
   ].filter((part): part is string => part !== null);
@@ -410,9 +431,13 @@ function AppDetail({ app }: { app: AppDto }) {
                 </li>
               ))}
             </ul>
+            {app.enabled ? <AppSettings app={app.id} /> : null}
             <section className="luna-apps__section" aria-labelledby="luna-apps-about">
               <h2 id="luna-apps-about">{t("apps.about.title")}</h2>
-              <p className="luna-apps__description">{t(`apps.${app.id}.description`)}</p>
+              <p className="luna-apps__description">
+                {app.store_copy.invite_only ? t("apps.inviteOnlyLead") : null}
+                {t(`apps.${app.id}.description`)}
+              </p>
               <InlineDetails summary={t("apps.about.where")}>
                 <ul className="luna-apps__facts">
                   {app.contributions.map((kind) => (
@@ -451,12 +476,12 @@ function AppInfo({ app }: { app: AppDto }) {
     <aside className="luna-apps__info" aria-label={t("apps.info.label")}>
       <FactRow label={t("apps.info.version")} value={app.version} />
       <FactRow label={t("apps.info.size")} value={size} />
-      {app.store_copy.requires_subscription ? (
-        <FactRow label={t("apps.info.price")} value={t("apps.meta.subscription")} />
+      {app.store_copy.invite_only ? (
+        <FactRow label={t("apps.info.access")} value={t("apps.meta.invite_only")} />
       ) : null}
       <FactRow label={t("apps.info.developer")} value={app.developer} />
       <FactRow label={t("apps.info.license")} value={app.license ?? t("apps.info.licenseProprietary")} />
-      <FactRow label={t("apps.info.platforms")} value={t("apps.info.platformsValue")} />
+      <FactRow label={t("apps.info.platforms")} value={t([`apps.${app.id}.platforms`, "apps.info.platformsValue"])} />
       {app.components.length > 0 ? (
         <button type="button" className="luna-apps__info-link" onClick={() => goTo(appComponentsRoute(app.id))}>
           {t("apps.components.title")}
@@ -486,12 +511,10 @@ function Crumbs({ trail }: { trail: readonly { label: string; route: string }[] 
 
 /**
  * 「开源组件与许可证」（ADR-168 ⑤）：应用要用到的第三方程序逐件写明——许可证、来源、在用的是
- * 哪一份、版本与位置；下面是那个应用自己的组件面板（逐件安装、更新、卸载与自行安装引导，改路径
- * 只在高级模式出现）。默认视图（详情页）不出现这些。
+ * 哪一份、版本与位置；下面是那个应用自己的组件面板（逐件安装、更新、卸载、改路径与自行安装引导）。默认视图（详情页）不出现这些。
  */
 function AppComponentsPage({ app }: { app: AppDto }) {
   const { t } = useTranslation("workspace");
-  const advancedMode = useBoolSetting("settings.advanced_mode", false);
   const name = t(`apps.${app.id}.name`);
   return (
     <section className="luna-apps" aria-labelledby="luna-apps-components-title">
@@ -530,7 +553,7 @@ function AppComponentsPage({ app }: { app: AppDto }) {
         <h2 id="luna-apps-components-manage">{t("apps.components.manage")}</h2>
         {app.installed ? (
           // 安装、修复、卸载也可能由详情页完成：状态一变就重挂面板，让它重新取一次工具状态。
-          <AppComponents key={app.state} id={app.id} advancedMode={advancedMode} />
+          <AppComponents key={app.state} id={app.id} />
         ) : (
           // 没装的应用不在这里逐件装组件：装组件是「安装」这一件事的一部分，入口只有一个。
           <p className="luna-apps__note">{t("apps.components.installFirst", { name })}</p>

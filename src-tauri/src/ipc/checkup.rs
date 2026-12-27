@@ -49,8 +49,6 @@ const HALT_AFTER_CONSECUTIVE_FAILURES: u32 = 3;
 const REPORT_CARDS_PER_KIND: usize = 20;
 /// 近重复检测一次最多取几对（阈值 0.93 之上的对数在正常库里是个位数；上限只是防御）。
 const NEAR_DUPLICATE_LIMIT: usize = 50;
-/// 周期提醒的间隔（天）。默认关；开着时也只在**打开库**这个自然时机看一眼。
-const REMINDER_INTERVAL_DAYS: i64 = 14;
 
 // ── DTO ─────────────────────────────────────────────────────────────────────
 
@@ -73,9 +71,6 @@ pub(crate) struct CheckupFindingDto {
     pub count: u32,
     /// 这条能不能被 ✕（积压卡不能——它会自己消失，判定在 Rust）。
     pub ignorable: bool,
-    /// 这条是不是**流水线积压**：知识库脉搏已把它放在主位，故启动概览的体检一行
-    /// **不数它**（否则同一件事在同一屏说两遍）。判定在 Rust，前端只按结果过滤。
-    pub backlog: bool,
     /// 「修复经预览」走哪条既有流程；`None` = 这一类没有确定性修复，只给「打开」。
     pub fix: Option<String>,
     /// 卡上指认的记忆条目（出处已删除 / 长期没用到各一条，重复 / 冲突各两条）：「移入历史」「合并」
@@ -201,7 +196,6 @@ impl From<luna_vault::Finding> for CheckupFindingDto {
             reason: f.reason,
             count: f.count,
             ignorable: f.kind.ignorable(),
-            backlog: f.kind.is_backlog(),
             fix: fix_for(f.kind).map(str::to_owned),
             memory_items,
         }
@@ -232,12 +226,9 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) async fn checkup_report(
     state: tauri::State<'_, AppState>,
 ) -> Result<CheckupReportDto, String> {
-    // AI 标签总开关（`vault.graph_ai_tags`）：关着时不报「还没有标签」——那是用户明确
-    // 不要这个能力（判定在 Rust；Vault 层读不到设置，故在这里读了传进去）。
-    let ai_tags_enabled = state
-        .settings_snapshot()
-        .get_bool("vault.graph_ai_tags")
-        .unwrap_or(true);
+    // 自动整理关着时不报「还没有标签」——那是用户明确不要这个能力（Vault 层读不到设置，
+    // 故在这里读了传进去）。
+    let ai_tags_enabled = state.settings_snapshot().auto_organize().tags();
     let (findings, ran_at, memory_rows) = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -340,9 +331,6 @@ pub(crate) async fn checkup_ignore(
 pub(crate) async fn checkup_preflight(
     state: tauri::State<'_, AppState>,
 ) -> Result<CheckupPreflightDto, String> {
-    // 深度体检会同步消费既有矩阵；先在异步边界核实运行时 digest，避免 fresh launch 把
-    // “尚未探测”误报成“语义未就绪”。
-    let _ = super::embed::prepare_embedding_identity(&state).await;
     let claims = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -371,7 +359,6 @@ pub(crate) async fn checkup_deep_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<u32, String> {
-    let _ = super::embed::prepare_embedding_identity(&state).await;
     let claims = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -803,73 +790,20 @@ fn notify_outcome(app: &tauri::AppHandle, progress: &CheckupProgress) {
     let event = if progress.halted {
         // 与关系标签重扫同一条纪律（ADR-059 ③）：文案指向真实落点，不写死本机引擎。
         let location = super::current_chat_compute_location(app, &app.state::<AppState>());
-        crate::notifications::NotificationEvent::failure("knowledge_checkup_halted", target)
-            .executed_at(location)
+        crate::notifications::NotificationEvent::failure(
+            crate::notifications::NotificationKind::BackgroundHalted,
+            target,
+        )
+        .executed_at(location)
     } else {
         crate::notifications::NotificationEvent::completion(
-            "knowledge_checkup_done",
+            crate::notifications::NotificationKind::BackgroundDone,
             target,
             crate::notifications::PrivatePayload::new(String::new()),
         )
+        .in_context("checkup")
     };
     nc.publish(event, app);
-}
-
-// ── 周期提醒（`PRD-16-032`：默认关，只提醒、绝不静默自动跑）────────────────────
-
-/// 一天的毫秒数。
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// 打开库之后看一眼要不要提醒做体检。
-///
-/// **只发通知，绝不代跑**：本地引擎是共享资源，抢占它去做用户没要求的事是越界
-/// （`PRD-16-032` 的明文裁决）。默认关，故绝大多数用户永远不会遇到这条路径。
-pub(crate) fn maybe_remind(app: &tauri::AppHandle) {
-    let state = app.state::<AppState>();
-    if !state
-        .settings_snapshot()
-        .get_bool("knowledge.checkup_reminder")
-        .unwrap_or(false)
-    {
-        return;
-    }
-    let Ok(guard) = state.vault.lock() else {
-        return;
-    };
-    let Some(vault) = guard.as_ref() else {
-        return;
-    };
-    let Ok(mut checkup_state) = vault.checkup_state() else {
-        return;
-    };
-    let now = now_ms();
-    let interval = REMINDER_INTERVAL_DAYS * DAY_MS;
-    // 从未跑过（`0`）→ 该提醒（这正是最该提醒的情形）。
-    if checkup_state.last_run_ms > 0 && now - checkup_state.last_run_ms < interval {
-        return;
-    }
-    // 提醒本身也按间隔节流：只看"上次体检"的话，到期后**每一次启动**都会响一遍——
-    // 用户不跑体检就天天被念叨，那正是提醒变成骚扰的机制。
-    if checkup_state.last_reminded_ms > 0 && now - checkup_state.last_reminded_ms < interval {
-        return;
-    }
-    let Some(nc) = app.try_state::<crate::notifications::NotificationCenter>() else {
-        return;
-    };
-    checkup_state.last_reminded_ms = now;
-    // 先记下再发：发了却没记上会在下次启动重复打扰，而记了没发只是这一轮安静
-    // （下一个间隔照常提醒）——两种失败模式里选安静的那个。
-    if vault.set_checkup_state(checkup_state).is_err() {
-        return;
-    }
-    nc.publish(
-        crate::notifications::NotificationEvent::completion(
-            "knowledge_checkup_due",
-            crate::notifications::NotificationTarget::Route("checkup://".to_owned()),
-            crate::notifications::PrivatePayload::new(String::new()),
-        ),
-        app,
-    );
 }
 
 #[cfg(test)]

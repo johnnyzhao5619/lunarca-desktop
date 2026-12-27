@@ -9,7 +9,7 @@
  * - `root`：活动栏（工作区根每渲染一次它就渲染一次——它不 memo，props 每次都是新的）；
  * - `editor` / `playback`：主区内容（编辑器、回放视图）。
  *
- * 每条广播都同时断言**叶子确实更新了**（底栏 / 顶栏那一颗的文字或角标变了），否则「没重
+ * 每条广播都同时断言**叶子确实更新了**（底栏那一颗的文字或角标变了），否则「没重
  * 渲染」可能只是「订阅断了」。
  *
  * 对话流式回答同理（D1）：会话由工作区根持有（主侧栏历史与主区对话共用一份），一个 token
@@ -84,6 +84,7 @@ beforeEach(() => {
   probe.editor = 0;
   probe.playback = 0;
   setCommandReply("processingQueueSnapshot", []);
+  setCommandReply("quickSwitcher", { status: "ok", data: { entries: [], recent: [] } });
   setCommandReply("listSettings", { status: "ok", data: [] });
   setCommandReply("treeViewState", { status: "ok", data: { sort: "name", expanded: [] } });
   setCommandReply("conflictCopies", { status: "ok", data: [] });
@@ -91,6 +92,7 @@ beforeEach(() => {
   for (const name of ["chatAttach", "listDraftNotes", "chatHistoryList"]) {
     setCommandReply(name, unavailable);
   }
+  setCommandReply("listRecordings", { status: "ok", data: { items: [], elsewhere: 0 } });
   for (const name of ["search", "bookmarks"]) {
     setCommandReply(name, { status: "ok", data: [] });
   }
@@ -101,6 +103,7 @@ beforeEach(() => {
   setCommandReply("recordingState", recording("idle"));
   // 录音空间的分组：归档目录与其下的子目录。
   setCommandReply("noteTypeArchiveDir", { status: "ok", data: "Recordings" });
+  setCommandReply("noteTypeDirsElsewhere", []);
   setCommandReply("vaultListDirs", { status: "ok", data: [] });
   // 对话页的取数：本机目录、执行路径、角色预设。
   setCommandReply("listModels", { status: "ok", data: [] });
@@ -137,6 +140,7 @@ function vault(overrides: Partial<VaultSyncDto> = {}): VaultSyncDto {
     local_bytes: 2048,
     cloud_bytes: null,
     bound_account: null,
+    sync_drive: null,
     ...overrides,
   };
 }
@@ -165,8 +169,8 @@ function running(id: string, noteRel: string, done: number): ProcTaskDto {
     queue: null,
     held: null,
     restored: false,
-    notify_in_background: null,
     asr_model_fallback: false,
+    folder_import: null,
   } as ProcTaskDto;
 }
 
@@ -206,7 +210,6 @@ async function mountWorkspace(enter: () => void) {
             null,
             createElement(WorkspaceApp, {
               initialVault: { open: true, root: "/v", missing_root: null, missing_in_cloud: false },
-              launchOverview: false,
             }),
           ),
         ),
@@ -231,42 +234,25 @@ function snapshot(content: () => number) {
   return { root: probe.root, content: content() };
 }
 
-describe.each(SURFACES)("高频广播只重渲染底栏 / 顶栏那一颗（$name）", ({ content, enter }) => {
-  it("资源占用：一拍只换 CPU 那颗按钮，工作区根与主区不动", async () => {
-    const view = await mountWorkspace(enter);
-    const before = snapshot(content);
-    const button = () =>
-      view.container.querySelector<HTMLButtonElement>(".luna-workspace__statusbar-res");
-
-    act(() => emitEvent("resourceUsage", { cpu_percent: 12.3, gpu_percent: null }));
-    expect(button()?.getAttribute("aria-label")).toBe(t("workspace:statusbar.resourceLabel", { cpu: 12 }));
-    act(() => emitEvent("resourceUsage", { cpu_percent: 40.2, gpu_percent: 7.6 }));
-    expect(button()?.getAttribute("aria-label")).toBe(
-      t("workspace:statusbar.resourceLabelGpu", { cpu: 40, gpu: 8 }),
-    );
-    expect(snapshot(content)).toEqual(before);
-  });
-
-  it("同步总览：一轮里只有每库细节在变（字节、完成时刻）时谁都不动；该说的话变了只换底栏那颗", async () => {
+describe.each(SURFACES)("高频广播只重渲染底栏那一颗（$name）", ({ content, enter }) => {
+  it("同步总览：一轮里只有每库细节在变时谁都不动；有事要处理才在底栏出现那一颗", async () => {
     const view = await mountWorkspace(enter);
     const label = () =>
       view.container.querySelector(".luna-workspace__statusbar-sync-btn")?.textContent ?? null;
 
     act(() => emitEvent("syncStatus", overview([vault()])));
-    expect(label()).toBe(t("workspace:statusbar.sync.synced"));
+    expect(label()).toBeNull();
     const before = snapshot(content);
 
-    // 同一句「已同步」：底栏取的那一位、文件树取的「开没开同步」都没变。
     act(() => emitEvent("syncStatus", overview([vault({ local_bytes: 4096, last_synced_ms: 2 })])));
-    act(() => emitEvent("syncStatus", overview([vault({ cloud_bytes: 9000, last_synced_ms: 3 })])));
-    expect(label()).toBe(t("workspace:statusbar.sync.synced"));
-    // 换一句话：底栏那颗换字，根与主区照样不动。
     act(() => emitEvent("syncStatus", overview([vault({ phase: "syncing" })])));
-    expect(label()).toBe(t("workspace:statusbar.sync.syncing"));
+    expect(label()).toBeNull();
+    act(() => emitEvent("syncStatus", overview([vault({ conflict_copies: 2 })])));
+    expect(label()).toBe(t("workspace:statusbar.sync.conflicts", { count: 2 }));
     expect(snapshot(content)).toEqual(before);
   });
 
-  it("处理队列：进度一拍一推不动根与主区，顶栏入口的角标照常跟", async () => {
+  it("处理队列：进度一拍一推不动根与主区，底栏入口的角标照常跟", async () => {
     const view = await mountWorkspace(enter);
     const badge = () =>
       view.container.querySelector(".luna-proc-queue-btn__badge")?.textContent ?? null;
@@ -305,16 +291,11 @@ describe.each(SURFACES)("高频广播只重渲染底栏 / 顶栏那一颗（$nam
 });
 
 describe("工作区根仍跟着它真正要的那几位走", () => {
-  it("录音状态转移、队列从闲到忙会渲染根（选择器不是把订阅掐断了）", async () => {
+  it("录音状态转移会渲染根（选择器不是把订阅掐断了）", async () => {
     await mountWorkspace(() => {});
     const rootBefore = probe.root;
     act(() => emitEvent("recordingStateChanged", recording("recording")));
     expect(probe.root).toBeGreaterThan(rootBefore);
-
-    await waitFor(() => expect(probe.root).toBeGreaterThan(0));
-    const afterRecording = probe.root;
-    act(() => emitEvent("processingQueue", { items: [running("a", "Notes/x.md", 10)] }));
-    expect(probe.root).toBeGreaterThan(afterRecording);
   });
 });
 

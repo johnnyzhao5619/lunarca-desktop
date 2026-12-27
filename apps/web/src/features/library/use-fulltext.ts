@@ -20,28 +20,39 @@ export interface Fulltext {
   cancel(): void;
 }
 
-export function useFulltext(client: WorkerClient): Fulltext {
+/** 换了库（`vaultId`）就重新问：索引跟着库走。 */
+export function useFulltext(client: WorkerClient, vaultId: string | null): Fulltext {
   const [state, setState] = useState<FulltextState>(NONE);
   const [problem, setProblem] = useState<Fulltext["problem"]>(null);
 
   useEffect(() => {
+    setState(NONE);
+    setProblem(null);
+    if (vaultId === null) return;
     let active = true;
-    void client.call("fulltext_state", {}).then(
-      (next) => {
-        if (active) setState(next);
-      },
-      () => {},
-    );
+    const read = () =>
+      void client.call("fulltext_state", {}).then(
+        (next) => {
+          if (active) setState(next);
+        },
+        () => {},
+      );
+    read();
+    // 改名与移动也会建这份索引（要知道哪些笔记链接到它）：建好了这里就能直接用。
+    const stop = client.onEvent((event) => {
+      if (event.event === "batch_progress" && event.done === 0 && event.stage !== "delete") read();
+    });
     return () => {
       active = false;
+      stop();
     };
-  }, [client]);
+  }, [client, vaultId]);
 
   useEffect(() => {
     if (state.state !== "building") return;
     const timer = window.setInterval(() => {
       void client.call("fulltext_state", {}).then(
-        (next) => setState((current) => (current.state === "building" && next.state === "building" ? next : current)),
+        (next) => setState((current) => (current.state === "building" ? next : current)),
         () => {},
       );
     }, PROGRESS_POLL_MS);

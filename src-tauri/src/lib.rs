@@ -23,11 +23,13 @@ mod device_state;
 /// 说话人细分 Provider（sherpa-onnx，跨平台，ADR-020）。
 pub mod diarize_provider;
 pub mod fetch_tool;
+pub mod folder_import;
 mod hardware;
 pub mod i18n;
 mod ipc;
 mod silero_vad;
 pub mod sync_service;
+pub mod sync_vault_local;
 // 门禁模块：只在测试期编译。放在 src/ 而非 src/ipc/，故它自己的违规样本
 // 结构性地落在扫描面之外——守护不该扫到自己。
 mod boot_appearance;
@@ -40,26 +42,22 @@ mod local_engine;
 mod local_load;
 mod log_redact;
 mod media_server;
-mod metrics;
-mod metrics_authorization;
 pub mod model_import;
 pub mod model_store;
-mod model_target;
 pub mod notifications;
 /// macOS Vision OCR Provider（截屏翻译 OCR 环节走单一 AI 主干，ADR-001）。仅 macOS 编译。
 #[cfg(target_os = "macos")]
 pub mod ocr_provider;
-pub mod onboarding_funnel;
 /// 转写 / 翻译 / 说话人细分的**执行核心**（导入首转 + 二次转写 + 二次翻译 + 细分四路共用）。
 pub mod pipeline;
 pub mod platform;
 pub mod popup;
 pub mod processing_queue;
 pub mod recording;
-pub mod resource_monitor;
 pub mod screenshot;
 mod secrets;
 pub mod startup;
+mod transcript_text;
 pub mod tts;
 pub mod usage;
 mod vault_lists;
@@ -68,7 +66,6 @@ mod vault_location;
 pub mod voice_clone;
 pub mod voice_input;
 pub mod whisper_backend;
-mod workspace_metrics;
 
 pub use assembly::AppAssembly;
 pub use ipc::builder;
@@ -158,7 +155,7 @@ pub(crate) fn retitle_hud_windows(app: &tauri::AppHandle) {
         (
             "popup-translate",
             "window-title-popup-translate",
-            "Lunarca 弹窗翻译",
+            "Lunarca 翻译窗",
         ),
         (
             "voice-input-hud",
@@ -182,12 +179,12 @@ pub(crate) fn retitle_hud_windows(app: &tauri::AppHandle) {
         (
             DESKTOP_LENS_WINDOW,
             "window-title-desktop-lens",
-            "Lunarca 译境",
+            "Lunarca 屏幕翻译",
         ),
         (
             DESKTOP_LENS_TRIGGER,
             "window-title-desktop-lens-trigger",
-            "Lunarca 译境控制",
+            "Lunarca 屏幕翻译控制",
         ),
     ];
     for (label, key, fallback) in TITLES {
@@ -258,6 +255,8 @@ enum GlobalShortcutAction {
     VoiceInput,
     TextQuickNote,
     PopupTranslate,
+    /// 划词翻译的备用键（[`POPUP_TRANSLATE_FALLBACK_KEY`]）：只打开输入态空窗。
+    PopupTranslateFallback,
     ScreenshotTranslate,
     DesktopLensToggle,
     DesktopLensCapture,
@@ -354,7 +353,7 @@ fn voice_clone_stop_active(app: &tauri::AppHandle) -> bool {
 
 /// 会议分身的本场此刻在不在进行。
 #[cfg(feature = "voice-clone")]
-fn voice_clone_twin_active(app: &tauri::AppHandle) -> bool {
+pub(crate) fn voice_clone_twin_active(app: &tauri::AppHandle) -> bool {
     use tauri::Manager as _;
     app.try_state::<voice_clone::VoiceCloneRuntime>()
         .is_some_and(|runtime| runtime.twin_active())
@@ -367,12 +366,73 @@ fn voice_clone_stop_active(_app: &tauri::AppHandle) -> bool {
 }
 
 #[cfg(not(feature = "voice-clone"))]
-fn voice_clone_twin_active(_app: &tauri::AppHandle) -> bool {
+pub(crate) fn voice_clone_twin_active(_app: &tauri::AppHandle) -> bool {
     false
 }
 
-/// 浮窗开合或遥控模式改了：重注册全局键（录快捷键期间不动）。
-pub(crate) fn refresh_teleprompter_shortcuts(app: &tauri::AppHandle) {
+/// 「开会」录上了：把会议分身开出来；开不出来时录音照常，原因在它的浮窗里（PRD-24-012）。应用停用了
+/// 就只剩录音。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn open_meeting_twin(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    let enabled = luna_config::apps::is_enabled(
+        &app.state::<ipc::AppState>().settings_snapshot(),
+        voice_clone::APP_ID,
+    );
+    if !enabled {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        voice_clone::lease_cache::refresh_if_stale(&app).await;
+        let ready = calendar::schedule::twin_ready(&app, &app.state::<ipc::AppState>());
+        if let Some(controller) = app.try_state::<voice_clone::twin_runtime::TwinController>() {
+            controller.open_for_meeting(&app, ready);
+        }
+    });
+}
+
+#[cfg(not(feature = "voice-clone"))]
+pub(crate) fn open_meeting_twin(_app: &tauri::AppHandle) {}
+
+/// 占麦的录音开始了：正在生成的配音让路（不等它停好）。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn stop_voice_dubbing(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    if let Some(dubbing) = app.try_state::<voice_clone::dubbing_runtime::DubbingController>() {
+        dubbing.halt_soon();
+    }
+}
+
+#[cfg(not(feature = "voice-clone"))]
+pub(crate) fn stop_voice_dubbing(_app: &tauri::AppHandle) {}
+
+/// 录音按用户的意思（或到点）停了：会议分身跟着结束。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn end_meeting_twin(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    if let Some(controller) = app.try_state::<voice_clone::twin_runtime::TwinController>() {
+        controller.on_recording_stopped();
+    }
+}
+
+#[cfg(not(feature = "voice-clone"))]
+pub(crate) fn end_meeting_twin(_app: &tauri::AppHandle) {}
+
+/// 录音真正收场了：页面上「开会并录音」的写法要跟着变。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn refresh_meeting_twin(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    if let Some(controller) = app.try_state::<voice_clone::twin_runtime::TwinController>() {
+        controller.on_recording_over();
+    }
+}
+
+#[cfg(not(feature = "voice-clone"))]
+pub(crate) fn refresh_meeting_twin(_app: &tauri::AppHandle) {}
+
+/// 提词器浮窗开合、遥控模式改了、按键监听起停：重注册全局键（录快捷键期间不动）。
+pub(crate) fn refresh_global_shortcuts(app: &tauri::AppHandle) {
     if !GLOBAL_SHORTCUTS_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
         register_global_shortcuts(app);
     }
@@ -480,16 +540,6 @@ pub fn is_global_shortcut_setting(key: &str) -> bool {
     GLOBAL_SHORTCUT_SETTINGS.iter().any(|(k, _)| *k == key)
 }
 
-/// 双击手势附加设置键（时间窗全局共用，PRD-09 §2.6）。绑定键本身
-/// （`GLOBAL_SHORTCUT_SETTINGS`）改动也会重建手势表（见 ipc set/reset 钩子）。
-const DOUBLE_TAP_EXTRA_SETTINGS: &[&str] = &["shortcuts.double_tap_window_ms"];
-
-/// 某设置键是否影响双击手势表（改它需热应用到 [`platform::DoubleTapConfig`]）。
-#[must_use]
-pub fn is_double_tap_setting(key: &str) -> bool {
-    DOUBLE_TAP_EXTRA_SETTINGS.contains(&key)
-}
-
 /// **保留编辑组合**（`Cmd/Ctrl+{C,V,X,A,Z}`）判定——转出配置层的单一实现。
 ///
 /// 普通模式注册这些键会劫持系统复制/粘贴，故只允许双击模式；校验（`set_setting`）、
@@ -540,11 +590,6 @@ pub fn apply_double_tap_settings(app: &tauri::AppHandle) {
         }
     }
     config.set_bindings(bindings);
-    config.set_window_ms(
-        settings
-            .get_int("shortcuts.double_tap_window_ms")
-            .unwrap_or(0),
-    );
 }
 
 /// 当前生效的全局快捷键绑定（设置驱动，运行期可重建）。与 `AppState` 同级 `manage`。
@@ -598,6 +643,39 @@ fn parse_shortcut(spec: &str) -> Option<tauri_plugin_global_shortcut::Shortcut> 
         return None;
     }
     tauri_plugin_global_shortcut::Shortcut::try_from(accel.as_str()).ok()
+}
+
+/// 双击手势用不了时，划词翻译自动改用的普通全局键（PRD-01-002、TDD-05 §1.3 / §3）。**不是设置项**：
+/// 应用自己启停，生效时显示在快捷键那一行。
+pub(crate) const POPUP_TRANSLATE_FALLBACK_KEY: &str = "ctrl+alt+t";
+
+/// 此刻该不该给划词翻译备用键：绑的是双击手势、按键监听没跑起来，且这个键没被自己别的绑定占着。
+fn popup_translate_fallback(
+    binding: &str,
+    tap: KeyTapStatus,
+    other_bindings: &[String],
+) -> Option<tauri_plugin_global_shortcut::Shortcut> {
+    if !binding.trim().starts_with(platform::DOUBLE_TAP_PREFIX) || !tap.gestures_down() {
+        return None;
+    }
+    let key = parse_shortcut(POPUP_TRANSLATE_FALLBACK_KEY)?;
+    let taken = other_bindings
+        .iter()
+        .any(|spec| parse_shortcut(spec) == Some(key));
+    (!taken).then_some(key)
+}
+
+/// 划词翻译的备用键此刻生效着没有（快捷键诊断据此显示）。
+pub(crate) fn popup_translate_fallback_active(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager as _;
+    app.try_state::<GlobalShortcutBindings>()
+        .is_some_and(|slot| {
+            slot.0.lock().is_ok_and(|bindings| {
+                bindings
+                    .iter()
+                    .any(|(_, action)| *action == GlobalShortcutAction::PopupTranslateFallback)
+            })
+        })
 }
 
 /// 从当前设置（含注册表默认回退）注册全部全局快捷键，并刷新 [`GlobalShortcutBindings`]。
@@ -698,6 +776,26 @@ fn register_global_shortcuts(app: &tauri::AppHandle) {
         }
     }
 
+    let others: Vec<String> = luna_config::shortcut::shortcut_keys()
+        .filter_map(|key| settings.get_str(key))
+        .collect();
+    let popup_binding = settings
+        .get_str("shortcuts.popup_translate")
+        .unwrap_or_default();
+    if let Some(shortcut) = popup_translate_fallback(&popup_binding, key_tap_status(app), &others) {
+        match gs.register(shortcut) {
+            Ok(()) => {
+                eprintln!(
+                    "[shortcut] 双击手势用不了，划词翻译改用备用键 {POPUP_TRANSLATE_FALLBACK_KEY}"
+                );
+                bindings.push((shortcut, GlobalShortcutAction::PopupTranslateFallback));
+            }
+            Err(e) => {
+                eprintln!("[shortcut] 备用键 {POPUP_TRANSLATE_FALLBACK_KEY} 注册失败：{e}");
+            }
+        }
+    }
+
     if let Some(slot) = app.try_state::<ShortcutRegistrationStatus>() {
         if let Ok(mut guard) = slot.0.lock() {
             *guard = failures;
@@ -709,6 +807,8 @@ fn register_global_shortcuts(app: &tauri::AppHandle) {
             *guard = bindings;
         }
     }
+    // 托盘菜单每项标着快捷键：改键、备用键顶上来，跟着换。
+    refresh_tray_menu(app);
 }
 
 /// 改键后重注册全局快捷键（`set_setting`/`reset_setting` 命令在改 `shortcuts.*` 全局键后调用）。
@@ -765,24 +865,16 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
             // Windows（ADR-163 ②）：热键带上选区，没有选区才开输入模式空窗。
             #[cfg(target_os = "windows")]
             tauri::async_runtime::spawn(run_hotkey_selection_capture(app.clone()));
-            // 热键路径（PRD-01-002/006）→ 输入模式空窗。ESC 走 CGEventTap，非全局热键。
+            // 热键路径（PRD-01-006）→ 输入模式空窗。ESC 走 CGEventTap，非全局热键。
             #[cfg(not(target_os = "windows"))]
-            {
-                let app = app.clone();
-                let _ = app.clone().run_on_main_thread(move || {
-                    if let Some(state) = app.try_state::<ipc::AppState>() {
-                        if let Ok(mut session) = state.popup().lock() {
-                            session.set_empty_input();
-                        }
-                    }
-                    show_popup_panel(&app);
-                });
-            }
+            show_empty_popup(app);
         }
+        // 备用键在哪个平台都只开空窗：不合成复制、不读剪贴板（PRD-01-002 / 027）。
+        GlobalShortcutAction::PopupTranslateFallback => show_empty_popup(app),
         GlobalShortcutAction::ScreenshotTranslate => {
             // 截屏翻译（PRD-01-007）：框选/OCR/会话/显示全流程在 screenshot 模块编排（tokio 任务，
             // 不阻塞热键回调；内部窗口操作自行派主线程）。
-            tauri::async_runtime::spawn(screenshot::run_screenshot_translate(app.clone()));
+            tauri::async_runtime::spawn(screenshot::run_screenshot_translate(app.clone(), false));
         }
         GlobalShortcutAction::DesktopLensToggle => {
             let app = app.clone();
@@ -831,7 +923,7 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
             // （快捷对话）的语义，混进来会让同一次按键有两种结果。
             let app = app.clone();
             let _ = app.clone().run_on_main_thread(move || {
-                show_text_quick_note_panel(&app, "shortcut");
+                show_text_quick_note_panel(&app);
             });
         }
         GlobalShortcutAction::QuickChat => {
@@ -840,18 +932,7 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
             let app = app.clone();
             #[cfg(target_os = "macos")]
             {
-                let capture_enabled = app
-                    .try_state::<ipc::AppState>()
-                    .map(|state| {
-                        state
-                            .settings_snapshot()
-                            .get_bool("chat.capture_selection")
-                            .unwrap_or(true)
-                    })
-                    .unwrap_or(false);
-                if capture_enabled {
-                    tauri::async_runtime::spawn(run_quick_chat_selection_capture(app.clone()));
-                }
+                tauri::async_runtime::spawn(run_quick_chat_selection_capture(app.clone()));
             }
             let _ = app.clone().run_on_main_thread(move || {
                 show_quick_chat_panel(&app);
@@ -941,6 +1022,20 @@ fn dispatch_shortcut_action(app: &tauri::AppHandle, action: GlobalShortcutAction
     }
 }
 
+/// 打开弹窗翻译的输入模式空窗（PRD-01-006）。
+fn show_empty_popup(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        if let Some(state) = app.try_state::<ipc::AppState>() {
+            if let Ok(mut session) = state.popup().lock() {
+                session.set_empty_input();
+            }
+        }
+        show_popup_panel(&app);
+    });
+}
+
 /// 「送进提词器」要送的文字（ADR-176 ⑨，PRD-20-021）：前台选中的文字优先（辅助功能接口直读，
 /// 不模拟复制、不动剪贴板）；读不到（没授权、没选中，或 Google Docs 这类画布渲染的页面）就取
 /// 剪贴板里的文字。文字不写日志。
@@ -997,21 +1092,13 @@ fn lookup_shortcut_action(
 pub fn export_bindings() -> Result<(), Box<dyn std::error::Error>> {
     ipc::builder().export(specta_typescript::Typescript::default(), BINDINGS_PATH)?;
     let mut source = std::fs::read_to_string(BINDINGS_PATH)?;
-    let pages: Vec<_> = luna_config::registry::SETTINGS_PAGES
+    let pages: Vec<_> = luna_config::SETTINGS_PAGES
         .iter()
         .map(|page| page.as_str())
         .collect();
     source.push_str(&format!(
         "\nexport const SETTINGS_PAGES = {} as const;\n",
         serde_json::to_string(&pages)?
-    ));
-    let descriptions: std::collections::BTreeMap<_, _> = luna_config::registry::SETTINGS_PAGES
-        .iter()
-        .map(|page| (page.as_str(), page.description_inline()))
-        .collect();
-    source.push_str(&format!(
-        "\nexport const SETTINGS_PAGE_DESCRIPTION_INLINE = {} as const;\n",
-        serde_json::to_string(&descriptions)?
     ));
     // 一方应用的 id（ADR-169 ⑧）：前端的应用注册表以它为键（`Record<AppId, …>`），少一个、多一个
     // 都是编译错误；散在各处的应用 id 字面量也都标成 `AppId`。
@@ -1063,6 +1150,8 @@ pub fn run() {
     // 探针子进程必须在构造 Context **之前**短路退出（保持与历史单体 run() 完全相同的
     // 执行顺序）；`run_with` 内部还会再查一次以覆盖外部调用方——探针命中即 exit，二查幂等。
     whisper_backend::run_probe_if_requested();
+    #[cfg(target_os = "macos")]
+    platform::macos::permissions::run_system_audio_probe_if_requested();
     run_with(tauri::generate_context!(), default_assembly());
 }
 
@@ -1120,7 +1209,10 @@ pub fn default_assembly() -> AppAssembly {
         // 又取过一次权益：语音克隆按账户存下验过的租约、没有就删旧的（ADR-186 ①）。不重装、不广播。
         if change == luna_cloud::account::AccountChange::Lease {
             #[cfg(feature = "voice-clone")]
-            voice_clone::lease_cache::on_lease(app);
+            {
+                voice_clone::lease_cache::on_lease(app);
+                ipc::voice_clone_recheck_recording(app);
+            }
             return;
         }
         // 账户页删了一条声音：重取列表即删掉它的本机副本（TDD-18 §6.10）。不重装、不广播。
@@ -1175,13 +1267,10 @@ pub fn default_assembly() -> AppAssembly {
         if logged_in && previous != 2 {
             cloud::spawn_catalog_refresh_on_sign_in(app);
         }
-        // 刚登录完成（应用内口令或浏览器批准）：把应用亮回前台并确认一次（Slack / GitHub Desktop
+        // 刚登录完成（应用内口令或浏览器批准）：把应用亮回前台（Slack / GitHub Desktop
         // 同一做法），否则走浏览器的用户停在「可以关闭本页了」上，不知道客户端已经继续了。
         if logged_in && previous == 1 {
             show_main_window(app);
-            if let Some(center) = app.try_state::<notifications::NotificationCenter>() {
-                center.publish(notifications::NotificationEvent::signed_in(), app);
-            }
         }
     });
     // 会话被动失效（refresh 被拒 / 设备被撤销）：与主动登出走同一条重装，再多一条
@@ -1364,6 +1453,8 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
     // 进程外 Metal 探针子进程入口：若本进程由 `resolve_backend` spawn 而来，则在此试跑
     // Metal 并 `exit`，绝不进入下方 GUI 初始化（TDD-03 §4）。
     whisper_backend::run_probe_if_requested();
+    #[cfg(target_os = "macos")]
+    platform::macos::permissions::run_system_audio_probe_if_requested();
 
     // 应用标识迁移（ADR-030，TDD-13 §5）：任何插件或窗口碰到数据目录之前，把旧标识下的目录改名到
     // 新标识下。逐个父目录独立判断；失败只记日志，旧数据原样留着（新目录为空等于全新安装）。
@@ -1477,12 +1568,6 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                 startup::StartupTimeline::new(startup_origin, app.path().app_data_dir().ok());
             timeline.mark(startup::StartupMilestone::SetupBegin);
             app.manage(timeline);
-            // 首启引导的本机记录（PRD-14 §1 的度量落点）：与启动时间线同一个设备级目录、
-            // 同一条纪律——只记步骤与时刻，默认离线、不上报。跨启动续写，因为引导本来就
-            // 可能分几次走完。
-            app.manage(onboarding_funnel::OnboardingFunnel::new(
-                app.path().app_data_dir().ok(),
-            ));
             // 「应用在跑」的标记（ADR-141 ④）：托管到退出，CLI 据此拒绝 `luna vault index`。
             // 拿不到（另一个实例或正在跑的 `luna vault index` 占着）照常启动。
             if let Some(lock) = app
@@ -1518,9 +1603,10 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                 if let Some(center) = app.try_state::<notifications::NotificationCenter>() {
                     center.publish(
                         notifications::NotificationEvent::info_at(
-                            "identifier_migrated",
+                            notifications::NotificationKind::PermissionMissing,
                             notifications::NotificationTarget::Settings("privacy".into()),
-                        ),
+                        )
+                        .in_context("migrated"),
                         app.handle(),
                     );
                 }
@@ -1576,33 +1662,6 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                     .allow_directory(&vault_root, true)?;
             }
             let resume_queue = state.has_pending_processing();
-            // Phase 11 is independent of Vault storage. It is intentionally managed alongside the
-            // app state before IPC becomes reachable, so a missing Keychain produces zero capture.
-            let metrics_dir = app.path().app_data_dir()?;
-            let metrics_enabled = state
-                .settings_snapshot()
-                .get_bool("privacy.local_knowledge_metrics")
-                .unwrap_or(false);
-            let app_for_metrics_status = app.handle().clone();
-            // 工作区观测：**默认关闭**，且关着时连库文件都不建（TDD-12 §2.1）。
-            // 它不需要钥匙串——库里只有计数，没有任何可关联值要保护。
-            app.manage(workspace_metrics::LocalWorkspaceMetrics::new(
-                metrics_dir.clone(),
-                state
-                    .settings_snapshot()
-                    .get_bool("privacy.local_workspace_metrics")
-                    .unwrap_or(false),
-            ));
-            // 本机保险箱（TDD-12 §2）：云插件 setup 已先以同一目录装上，这里取回同一份。
-            let secret_vault = secrets::attach(&app.path().app_config_dir()?);
-            app.manage(metrics::LocalKnowledgeMetrics::deferred(
-                metrics_dir,
-                secret_vault,
-                metrics_enabled,
-                std::sync::Arc::new(move |_| {
-                    ipc::emit_local_knowledge_metrics_availability_changed(&app_for_metrics_status);
-                }),
-            ));
             // 语音克隆的训练、试听与会议分身控制器及锁屏监听（TDD-18 §6.3–6.8）。
             #[cfg(feature = "voice-clone")]
             voice_clone::setup::manage_controllers(app, &state);
@@ -1643,6 +1702,10 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             calendar::install_reminders(app);
             // 记忆条目的重复与冲突（ADR-185 ⑩ D4）：后台常驻，条目变了且接着电源才用本机模型判一轮。
             ipc::start_memory_pair_watch(app.handle().clone());
+            // 知识库自己跟上改动（TDD-06 §3.9.3）：静下来或每小时核对一次全库。
+            ipc::start_upkeep_watch(app.handle().clone());
+            // YouTube 频道（ADR-196）：没连接时不联网；启动时与每满一天清一次到期的数字。
+            ipc::install_youtube(app.handle());
             // 运行方式（PRD-10-008）：启动按设置投影一次，之后随设置副作用热切换。
             if let Some(state) = app.try_state::<ipc::AppState>() {
                 ipc::apply_compute_mode(&state);
@@ -1670,12 +1733,12 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             // **但这次读绝不能占住 setup（真机白屏坐实，2026-08-24）**：重签名后的构建
             // （每次 `codesign` 的 ad-hoc 签名都不同）读到 ACL 失配的条目时，macOS 弹出
             // 钥匙串授权框并**阻塞调用线程直到用户作答**——此前这段跑在 setup 主线程上，
-            // 事件循环卡死在 `did_finish_launching`：窗口已建但 IPC 永不处理，`onboardingState`
+            // 事件循环卡死在 `did_finish_launching`：窗口已建但 IPC 永不处理，`appBootstrap`
             // 永不返回，首帧永远是白屏；用户没注意到（或挪开了）那个系统框，看到的就是
             // 「启动只剩一个白屏」。主密钥读失败的静默期防的是**失败之后**的弹窗风暴，
             // 防不了第一次读的阻塞——此前此处的注释把两件事混为一谈。
             //
-            // 修法与下面 metrics 激活同一条纪律：可能等待系统授权的阻塞 I/O 一律不占 setup。
+            // 修法：可能等待系统授权的阻塞 I/O 一律不占 setup。
             // 装配挪到阻塞线程池上后台执行；完成前各 Provider 停留在构造期默认（本机档），
             // 与「会话变更时经 SessionObserver 重装配」走的本就是同一条随时可重入的路径。
             {
@@ -1686,18 +1749,19 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                     cloud::reconfigure_cloud_stack(&app, &state);
                     // 已在新版本登录过（上次清理没来得及做完）：把旧钥匙串条目清掉。
                     secrets::spawn_legacy_cleanup(&app);
+                    if let (Ok(dir), Some(vault)) =
+                        (app.path().app_data_dir(), secrets::installed())
+                    {
+                        secrets::remove_retired_metrics(&dir, &vault);
+                    }
+                    ipc::resume_interrupted_coreml(&app);
                 });
             }
-            // Keychain 访问可能等待系统授权或解锁，SQLite 打开也是阻塞 I/O；二者都不能
-            // 占住 Tauri setup。后台激活完成后再建立 baseline，并用专用事件通知已打开的
-            // 设置页刷新。生命周期锁保证它不会与“重试/清除/禁用”交错。
-            ipc::activate_local_knowledge_metrics(app.handle(), metrics_enabled);
             // 任何会通过 AppHandle 取 AppState 的后台任务，都必须在 manage 之后启动。
             // Tokio 调度没有「当前闭包先执行完」的保证；提前 spawn 会在冷启动或退出竞态中
             // 触发 `state() called before manage()`，直接破坏跨启动度量与处理队列续跑。
             // 随包转写档物化（PRD-14 §6）：包内那份是母版，启动时铺一份到模型目录，
-            // 此后权重与 .app 再无关系。它是「零下载即可在引导内完成首个任务」的全部
-            // 依据——不铺，引导第一屏承诺的那件事在断网新装上就是空话。
+            // 此后权重与 .app 再无关系。不铺，断网新装上就转写不了。
             //
             // 放在阻塞线程上：一次约 31 MB 的复制不该占住 setup 的首帧预算（同上面
             // 那条「可能阻塞的 I/O 一律不占 setup」的纪律）。铺完发一条 `setup://changed`，
@@ -1710,13 +1774,10 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                         return;
                     };
                     let models_root = app.state::<ipc::AppState>().models_root(&app);
-                    match model_store::materialize_bundled_asr(&resource_dir, &models_root) {
-                        Ok(true) => {
-                            use tauri_specta::Event as _;
-                            let _ = ipc::SetupStatusChanged {}.emit(&app);
-                        }
-                        Ok(false) => {}
-                        Err(error) => eprintln!("[models] 随包转写档物化失败：{error}"),
+                    if let Err(error) =
+                        model_store::materialize_bundled_asr(&resource_dir, &models_root)
+                    {
+                        eprintln!("[models] 随包转写档物化失败：{error}");
                     }
                 });
             }
@@ -1751,7 +1812,7 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             // F1 弹窗翻译（PRD-01 / ADR-015）：
             //   ① 预热 popup-translate 窗口并在 show 前转为非激活 NSPanel；
             //   ② 启动双击 Cmd+C 观测，命中即在前台显示该非激活弹窗；
-            //   ③ 注册 Cmd+Shift+T 备用入口，便于无辅助功能授权时验证 NSPanel。
+            //   ③ 双击用不了时自动启用备用键（`POPUP_TRANSLATE_FALLBACK_KEY`）。
             setup_voice_input_panel(app)?;
             #[cfg(target_os = "macos")]
             setup_screenshot_overlay_panels(app)?;
@@ -1787,7 +1848,7 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             setup_teleprompter_panel(app)?;
             #[cfg(feature = "voice-clone")]
             voice_clone::panel::setup(app)?;
-            // 全局快捷键：**设置驱动**注册（语音输入 / 快捷对话 / 录音切换 / 弹窗备用键），
+            // 全局快捷键：**设置驱动**注册（语音输入 / 快捷对话 / 录音切换等），
             // 键位事实源 = `luna-config` 注册表/用户设置（默认 TDD-05 §3）；改键即经
             // `set_setting`→`reregister_global_shortcuts` 重注册（PRD-09-001），不再硬编码。
             app.manage(GlobalShortcutBindings::default());
@@ -1821,8 +1882,6 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
                 app.manage(KeyTapService::default());
                 ensure_key_tap(app.handle());
             }
-            // 状态栏系统资源监控（CPU/GPU 占用，PRD-04-033）：周期采样低频 typed event。
-            resource_monitor::start(app.handle().clone());
 
             // 启动即广播一条低频 typed event（演示 event 往返；GUI 真机可见）。
             use tauri_specta::Event as _;
@@ -1835,7 +1894,7 @@ pub fn run_with(context: tauri::Context, assembly: AppAssembly) {
             for hook in extra_setup {
                 hook(app.handle())?;
             }
-            // 应用更新（PRD-09-051）：待装版本的暂存，与启动后的那一次检查（按 `update.policy`、严格本地）。
+            // 应用更新（PRD-09-051）：待装版本的暂存，与启动后的那一次检查（按「自动检查更新」、严格本地）。
             app.manage(ipc::PendingRelease::default());
             ipc::spawn_release_startup_check(app.handle().clone());
             app.state::<startup::StartupTimeline>()
@@ -1969,33 +2028,121 @@ fn setup_tray_icon(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 托盘菜单一行的名字与右侧快捷键（PRD-09-003）：双击手势没法放进右侧那一格，写进名字里。
+fn tray_label(
+    i18n: &i18n::BackendI18n,
+    title: String,
+    binding: Option<&str>,
+) -> (String, Option<String>) {
+    let Some((spec, parsed)) = binding.and_then(|spec| {
+        let parsed = luna_config::shortcut::parse_binding(spec).ok()?;
+        Some((spec, parsed))
+    }) else {
+        return (title, None);
+    };
+    if !parsed.double_tap {
+        return (title, Some(normalize_to_accelerator(spec)));
+    }
+    let combo = parsed.combo;
+    let key = combo.key.to_uppercase();
+    let mut keys = String::new();
+    let marks = if cfg!(target_os = "macos") {
+        [
+            (combo.alt, "⌥"),
+            (combo.shift, "⇧"),
+            (combo.cmd_or_ctrl, "⌘"),
+        ]
+    } else {
+        [
+            (combo.cmd_or_ctrl, "Ctrl+"),
+            (combo.alt, "Alt+"),
+            (combo.shift, "Shift+"),
+        ]
+    };
+    for (_, mark) in marks.iter().filter(|(held, _)| *held) {
+        keys.push_str(mark);
+    }
+    keys.push_str(&key);
+    let named = i18n
+        .translate_args(
+            "tray:double_tap",
+            &[("name", title.clone()), ("keys", keys.clone())],
+        )
+        .unwrap_or_else(|| format!("{title} ({keys} ×2)"));
+    (named, None)
+}
+
 /// 构造托盘菜单（快捷启动各功能 + 退出）。id 与 [`handle_tray_menu`] 分派一一对应。
 fn tray_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::Manager as _;
-    let item = |id: &str, key: &str, fallback: &str| -> tauri::Result<MenuItem<tauri::Wry>> {
-        let title = app
-            .state::<std::sync::Arc<i18n::BackendI18n>>()
-            .translate(key)
-            .unwrap_or_else(|| fallback.to_owned());
-        MenuItem::with_id(app, id, title, true, None::<&str>)
+    let i18n = app.state::<std::sync::Arc<i18n::BackendI18n>>();
+    let named = |id: &str, key: &str, fallback: &str, binding: Option<&str>| {
+        let title = i18n.translate(key).unwrap_or_else(|| fallback.to_owned());
+        let (title, accelerator) = tray_label(&i18n, title, binding);
+        MenuItem::with_id(app, id, title, true, accelerator)
+    };
+    let item = |id: &str, key: &str, fallback: &str| named(id, key, fallback, None);
+    let settings = app
+        .try_state::<ipc::AppState>()
+        .map(|state| state.settings_snapshot());
+    // 按得动的那个键（PRD-09-003）。双击手势用不了时，翻译窗标的是顶上来的备用键。
+    let bound = |id: &str, key: &str, fallback: &str, setting: &str| {
+        let binding =
+            if setting == "shortcuts.popup_translate" && popup_translate_fallback_active(app) {
+                Some(POPUP_TRANSLATE_FALLBACK_KEY.to_owned())
+            } else {
+                settings.as_ref().and_then(|s| s.get_str(setting))
+            };
+        named(id, key, fallback, binding.as_deref())
     };
     let menu = Menu::with_items(
         app,
         &[
             &item("tray_show_main", "tray:show_main", "打开 Lunarca 主窗口")?,
             &PredefinedMenuItem::separator(app)?,
-            &item("tray_text_quick_note", "tray:text_quick_note", "文字速记")?,
-            &item("tray_voice_input", "tray:voice_input", "语音输入")?,
-            &item("tray_popup_translate", "tray:popup_translate", "弹窗翻译")?,
-            &item(
+            &bound(
+                "tray_text_quick_note",
+                "tray:text_quick_note",
+                "文字速记",
+                "shortcuts.text_quick_note",
+            )?,
+            &bound(
+                "tray_voice_input",
+                "tray:voice_input",
+                "语音输入",
+                "shortcuts.voice_input",
+            )?,
+            &bound(
+                "tray_popup_translate",
+                "tray:popup_translate",
+                "翻译窗",
+                "shortcuts.popup_translate",
+            )?,
+            &bound(
                 "tray_screenshot_translate",
                 "tray:screenshot_translate",
                 "截屏翻译",
+                "shortcuts.screenshot_translate",
             )?,
-            &item("tray_quick_chat", "tray:quick_chat", "AI 对话")?,
-            &item("tray_recording", "tray:recording", "开始录音")?,
-            &item("tray_live_caption", "tray:live_caption", "实时字幕")?,
+            &bound(
+                "tray_quick_chat",
+                "tray:quick_chat",
+                "AI 对话",
+                "shortcuts.quick_chat",
+            )?,
+            &bound(
+                "tray_recording",
+                "tray:recording",
+                "开始录音",
+                "shortcuts.recording_toggle",
+            )?,
+            &bound(
+                "tray_live_caption",
+                "tray:live_caption",
+                "实时字幕",
+                "shortcuts.live_caption",
+            )?,
         ],
     )?;
     if app
@@ -2030,7 +2177,7 @@ fn handle_tray_menu(app: &tauri::AppHandle, id: &str) {
             // （TDD-07 §2.3：内部快捷键/菜单不得绕过它直接改运行态）。
             show_voice_hud_from_rust(app, ipc::VoiceInputHudPresetDto::Current);
         }
-        "tray_text_quick_note" => show_text_quick_note_panel(app, "tray"),
+        "tray_text_quick_note" => show_text_quick_note_panel(app),
         "tray_popup_translate" => {
             if let Some(state) = app.try_state::<ipc::AppState>() {
                 if let Ok(mut session) = state.popup().lock() {
@@ -2040,11 +2187,11 @@ fn handle_tray_menu(app: &tauri::AppHandle, id: &str) {
             show_popup_panel(app);
         }
         "tray_screenshot_translate" => {
-            tauri::async_runtime::spawn(screenshot::run_screenshot_translate(app.clone()));
+            tauri::async_runtime::spawn(screenshot::run_screenshot_translate(app.clone(), false));
         }
         "tray_quick_chat" => show_quick_chat_panel(app),
         "tray_recording" => {
-            let _ = ipc::recording::recording_show_hud(app.clone());
+            let _ = ipc::recording::recording_show_hud(app.clone(), false);
         }
         "tray_live_caption" => {
             show_live_caption(app);
@@ -2072,34 +2219,26 @@ fn setup_main_window(app: &mut tauri::App) -> tauri::Result<()> {
         .find(|window| window.label == "main")
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
-    let boot = {
-        let state = app.state::<ipc::AppState>();
-        let registry = ipc::themes::load_theme_registry(app.handle());
-        boot_appearance::BootAppearance::from_settings_and_registry(
-            &state.settings_snapshot(),
-            &registry,
-        )
-    };
+    let boot = current_appearance(app.handle());
     let main: WebviewWindow = WebviewWindowBuilder::from_config(app, &config)?
         .visible(false)
         .initialization_script(boot.script())
         .build()?;
 
-    // 底色：显式选了明暗就听它的；跟随系统时问窗口此刻的系统主题。
-    let dark = boot
-        .explicit_dark()
-        .unwrap_or_else(|| matches!(main.theme(), Ok(tauri::Theme::Dark)));
-    let _ = main.set_background_color(Some(boot_appearance::canvas_color(&boot, dark)));
+    paint_canvas(&main, &boot);
 
     // 关闭语义：**隐藏到后台，不退出**（应用常驻后台 + 托盘/全局热键持续可用）。
     // 拦截红叉 CloseRequested → prevent_close + hide；经托盘左键单击或 Dock 图标
     // 点击（RunEvent::Reopen，见 run 尾部）再唤起。
     let main_for_close = main.clone();
-    main.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    main.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = main_for_close.hide();
         }
+        // 跟随系统时，系统自己切了明暗。
+        tauri::WindowEvent::ThemeChanged(_) => repaint_main_canvas(main_for_close.app_handle()),
+        _ => {}
     });
 
     #[cfg(feature = "voice-clone")]
@@ -2134,6 +2273,31 @@ fn setup_main_window(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 此刻的外观设置 + 解析出的主题。
+fn current_appearance(app: &tauri::AppHandle) -> boot_appearance::BootAppearance {
+    use tauri::Manager as _;
+    boot_appearance::BootAppearance::from_settings_and_registry(
+        &app.state::<ipc::AppState>().settings_snapshot(),
+        &ipc::themes::load_theme_registry(app),
+    )
+}
+
+/// 铺窗口底色：显式选了明暗就听它的；跟随系统时问窗口此刻的系统主题。
+fn paint_canvas(main: &tauri::WebviewWindow, boot: &boot_appearance::BootAppearance) {
+    let dark = boot
+        .explicit_dark()
+        .unwrap_or_else(|| matches!(main.theme(), Ok(tauri::Theme::Dark)));
+    let _ = main.set_background_color(Some(boot_appearance::canvas_color(boot, dark)));
+}
+
+/// 换了明暗或主题后重铺主窗底色：系统标题栏透出的就是它，不重铺标题栏会留着换之前的颜色。
+pub(crate) fn repaint_main_canvas(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    if let Some(main) = app.get_webview_window("main") {
+        paint_canvas(&main, &current_appearance(app));
+    }
+}
+
 /// 唤起主窗口（托盘左键 / 菜单「打开主窗口」共用；首帧到达时亦经此亮出）。
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     use tauri::Manager as _;
@@ -2161,7 +2325,19 @@ fn load_device_settings(app: &tauri::App) -> (luna_config::Settings, ipc::Settin
         );
     };
     let path = dir.join(DEVICE_CONFIG_FILENAME);
-    let (settings, outcome) = Settings::load_path(&path);
+    // 六合一里只有标签开关跟着库走：在哪个登记过的库里关过，升级后的第一次启动就是「关」。
+    // 先于加载看，因为回写之后旧键就没有了；下面每一条会回写的分支都带上这个结果。
+    let tags_were_off = luna_config::has_retired_keys(&path)
+        && luna_vault::registry::VaultRegistry::new(Some(dir.clone()))
+            .list()
+            .iter()
+            .any(|vault| {
+                luna_config::vault_tags_turned_off(&vault.path.join(".luna/settings.toml"))
+            });
+    let (mut settings, outcome) = Settings::load_path(&path);
+    if tags_were_off {
+        settings.set(Settings::AUTO_ORGANIZE_KEY, "off");
+    }
     match outcome {
         LoadOutcome::Loaded => {
             eprintln!("[config] 已加载设备级配置：{}", path.display());
@@ -2211,7 +2387,7 @@ fn load_device_settings(app: &tauri::App) -> (luna_config::Settings, ipc::Settin
         LoadOutcome::Recovered(reason) => {
             // 结构性损坏（TOML 语法错 / 未来版本）。原文件**留档**而非原地保留：
             // 曾经的做法是"不覆盖原文件 + 禁止一切写入"，结果整个应用变成不可配置——
-            // 首次引导连 Vault 都写不进去，新用户第一次打开就卡死在引导里（2026-07-26 真机）。
+            // 首次启动连笔记库都选不了，新用户第一次打开就卡死（2026-07-26 真机）。
             // 改为：把损坏文件改名留档（用户仍可取回内容），配置照常可写。
             let archived = archive_corrupt_config(&path);
             eprintln!(
@@ -2528,7 +2704,7 @@ fn setup_popup_panel(app: &mut tauri::App) -> tauri::Result<()> {
             .title(hud_window_title(
                 &*app,
                 "window-title-popup-translate",
-                "Lunarca 弹窗翻译",
+                "Lunarca 翻译窗",
             ))
             .inner_size(
                 POPUP_TRANSLATE_HUD_GEOMETRY.initial_width,
@@ -2621,51 +2797,6 @@ fn setup_voice_input_panel(app: &mut tauri::App) -> tauri::Result<()> {
         Err(e) => eprintln!("[F2] 取 voice-input-hud ns_window 失败：{e}（无法转面板）"),
     }
     Ok(())
-}
-
-/// 随包引擎首轮编排之后的默认对话模型核查：槽位指向的模型没装 → 发通知引导去模型页
-/// 切换 / 下载（PRD-01 §异常「主动引导，不等首次生成才失败」）。判定纯逻辑在
-/// [`model_store::assess_llm_readiness`]；已装清单取引擎编排时记下的那份（专用翻译模型不算
-/// 对话模型）。
-///
-/// 算力在服务端时**不核查、不发通知**：对话在服务端跑，本机装没装与它无关——此前无条件
-/// 核查让「连了服务端、本机一个模型都没装」这个完全正常的形态每次启动都弹一条去下载。
-pub(crate) async fn check_llm_readiness(app: &tauri::AppHandle) {
-    use tauri::Manager as _;
-    let state = app.state::<ipc::AppState>();
-    if ipc::current_chat_compute_location(app, &state).is_server() {
-        return;
-    }
-    let settings = state.settings_snapshot();
-    let configured = state
-        .effective_assignment(&settings, "default_llm")
-        .unwrap_or_default();
-    let installed = state
-        .engine_models_snapshot()
-        .into_iter()
-        .filter(|m| m.kind == local_engine::EngineModelKind::Chat && !m.translation_only)
-        .map(|m| m.id)
-        .collect::<Vec<_>>();
-    // 通知里给人看的是模型名，不是条目 id。
-    let store = model_store::ModelStore::load(state.models_root(app));
-    let label = |id: &str| store.entry(id).map_or_else(|| id.to_owned(), |e| e.name);
-    let event = match model_store::assess_llm_readiness(&configured, &installed) {
-        model_store::LlmReadiness::Ready => return,
-        model_store::LlmReadiness::MissingWithAlternatives { configured } => {
-            // 条目 id 非用户内容，可入日志（TDD-12 脱敏纪律不受影响）。
-            eprintln!(
-                "[engine] 默认对话模型 {configured} 未安装（本机有其他可用模型），已通知引导切换"
-            );
-            notifications::NotificationEvent::llm_default_model_missing(&label(&configured))
-        }
-        model_store::LlmReadiness::NothingInstalled { configured } => {
-            eprintln!("[engine] 本机没有已安装的对话模型（配置 {configured}），已通知引导下载");
-            notifications::NotificationEvent::llm_no_models_installed()
-        }
-    };
-    if let Some(center) = app.try_state::<notifications::NotificationCenter>() {
-        center.publish(event, app);
-    }
 }
 
 /// 截屏框选层窗口标签前缀：**每个显示器一面板**，标签 = 前缀 + 显示器序号
@@ -2766,7 +2897,7 @@ fn setup_desktop_lens_panels(app: &mut tauri::App) -> tauri::Result<()> {
     .title(hud_window_title(
         app,
         "window-title-desktop-lens",
-        "Lunarca 译境",
+        "Lunarca 屏幕翻译",
     ))
     .inner_size(560.0, 320.0)
     .decorations(false)
@@ -2791,7 +2922,7 @@ fn setup_desktop_lens_panels(app: &mut tauri::App) -> tauri::Result<()> {
     .title(hud_window_title(
         app,
         "window-title-desktop-lens-trigger",
-        "Lunarca 译境控制",
+        "Lunarca 屏幕翻译控制",
     ))
     // 逻辑点，须恰好容下 `.luna-desktop-lens-trigger` 的 border-box（CSS 侧同口径注释）：
     //   宽 = 2×border(1) + 2×padding(4) + 3×键(28) + 3×gap(4) + 分隔(1 + 2×2) = 111 → 112
@@ -3166,11 +3297,7 @@ fn setup_text_quick_note_panel(app: &mut tauri::App) -> tauri::Result<()> {
 }
 
 /// 显示文字速记面板并把输入焦点交给前端的捕获框（PRD-06-058 B″）。
-///
-/// `origin` 是入口面（`shortcut` / `tray`），随焦点桥一次带过去——指标要分得清这两条
-/// 路径各自的到达率，混记成同一个数就等于没测（PRD-07-070）。不另起事件通道：一次
-/// `eval` 已经在做「叫醒它」这件事，第二条通道只会多一处可能失步的状态。
-pub(crate) fn show_text_quick_note_panel(app: &tauri::AppHandle, origin: &str) {
+pub(crate) fn show_text_quick_note_panel(app: &tauri::AppHandle) {
     use tauri::Manager as _;
     let Some(win) = app.get_webview_window(TEXT_QUICK_NOTE_WINDOW) else {
         eprintln!("[quick-note] text-quick-note 窗口不存在，无法响应入口。");
@@ -3184,10 +3311,7 @@ pub(crate) fn show_text_quick_note_panel(app: &tauri::AppHandle, origin: &str) {
         eprintln!("[quick-note] 面板 show 失败：{e}");
         return;
     }
-    // origin 只有两个字面量、且都由本文件给出，故直接内插；它不是用户输入。
-    if let Err(e) = win.eval(format!(
-        "window.__lunaShowQuickNote && window.__lunaShowQuickNote('{origin}')"
-    )) {
+    if let Err(e) = win.eval("window.__lunaShowQuickNote && window.__lunaShowQuickNote()") {
         eprintln!("[quick-note] 焦点桥调用失败：{e}");
     }
 }
@@ -3425,7 +3549,7 @@ pub(crate) fn show_teleprompter(app: &tauri::AppHandle) -> bool {
     let shown = win.show().is_ok();
     // 浮窗按键随浮窗显示注册（ADR-176 ⑥）。
     TELEPROMPTER_VISIBLE.store(shown, std::sync::atomic::Ordering::SeqCst);
-    refresh_teleprompter_shortcuts(app);
+    refresh_global_shortcuts(app);
     // 常驻面板只挂载一次：换脚本时请它重读（与桌面便签的 `__lunaReload*` 同一做法）。
     let _ = win.eval("window.__lunaReloadTeleprompter?.()");
     shown
@@ -3508,7 +3632,7 @@ pub(crate) fn hide_teleprompter(app: &tauri::AppHandle) {
     }
     // 收起即把浮窗按键还给别的应用（ADR-176 ⑥）。
     TELEPROMPTER_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
-    refresh_teleprompter_shortcuts(app);
+    refresh_global_shortcuts(app);
 }
 
 /// 切换录音 HUD 显示/隐藏（Cmd+Shift+R 热键响应）。
@@ -3518,35 +3642,25 @@ pub(crate) fn toggle_recording_hud(app: &tauri::AppHandle) {
     run_recording_hud_hotkey(app, "toggle");
 }
 
-/// 把一条全局热键命令交给录音 HUD 执行（`toggle` / `bookmark`）。
+/// 把一条命令交给录音 HUD 执行（全局热键的 `toggle` / `bookmark`、应用内的 `start`）。
 ///
-/// HUD 是常驻的非激活面板：热键先确保它可见、重播一次权威快照，再 eval 前端钩子
-/// `__lunaRecordingHotkey`。开始/停止、打点及其反馈都由 HUD 那一份实现承担，Rust 不另写一遍。
+/// HUD 是常驻的非激活面板：先把它显示出来，再 eval 前端钩子 `__lunaRecordingHotkey`。开始/停止、打点及其反馈都由 HUD 那一份实现承担，Rust 不另写一遍。
 /// 录音中绝不用热键隐藏 HUD（TDD-05 §5.3），停止归档后由前端自隐藏。
-fn run_recording_hud_hotkey(app: &tauri::AppHandle, command: &str) {
+pub(crate) fn run_recording_hud_hotkey(app: &tauri::AppHandle, command: &str) -> bool {
     use tauri::Manager as _;
-    let Some(win) = app.get_webview_window("recording-hud") else {
-        eprintln!("[F4] recording-hud 窗口不存在，无法响应热键。");
-        return;
-    };
-    if !win.is_visible().unwrap_or(false) {
-        position_panel_near_cursor(&win);
-        if let Err(e) = win.show() {
-            eprintln!("[F4] recording-hud show 失败：{e}");
-        }
-    }
-    ipc::recording::broadcast_recording_state(app);
+    let shown = show_recording_hud(app);
     let script =
         format!("window.__lunaRecordingHotkey && window.__lunaRecordingHotkey('{command}')");
-    if let Err(e) = win.eval(&script) {
-        eprintln!("[F4] recording-hud {command} 桥调用失败：{e}");
+    let ran = app
+        .get_webview_window("recording-hud")
+        .is_some_and(|win| win.eval(&script).is_ok());
+    if !shown || !ran {
+        eprintln!("[F4] recording-hud 执行 {command} 失败（显示 {shown}，调用 {ran}）。");
     }
+    shown && ran
 }
 
 /// 显示录音 HUD 常驻面板（纯窗口动作，不切换录音状态）。
-///
-/// 应用内「开始录音」入口用：与热键路径共用同一非激活 NSPanel（ADR-015），
-/// 只 show 不 eval toggle——开始/停止由用户在 HUD 内决定。
 pub(crate) fn show_recording_hud(app: &tauri::AppHandle) -> bool {
     use tauri::Manager as _;
     if let Some(win) = app.get_webview_window("recording-hud") {
@@ -3554,7 +3668,7 @@ pub(crate) fn show_recording_hud(app: &tauri::AppHandle) -> bool {
             position_panel_near_cursor(&win);
         }
         let shown = win.show().is_ok();
-        // 显示即重播权威快照（H2，同 `toggle_recording_hud`）。
+        // 显示即重播权威快照（H2）。
         ipc::recording::broadcast_recording_state(app);
         shown
     } else {
@@ -4031,7 +4145,7 @@ fn position_caption_window(win: &tauri::WebviewWindow, bottom_divisor: i32) {
 /// 低频轮询辅助功能 trust（`AXIsProcessTrusted` 廉价、不弹框）；已授予→被撤销时经
 /// [`permissions::detect_revocation`] 判定，并把脱敏的 `permission_revoked` 事件直接投递
 /// `NotificationCenter` 路由 banner + 系统横幅。把"用户莫名发现双击失灵"提前为"主动告知 +
-/// 引导备用热键"（PRD-15-020）。
+/// 引导备用键"（PRD-15-020）。
 ///
 /// ⚠ 实际撤销→降级的端到端行为只能真机验（系统设置里关掉授权后观察日志/降级）。
 #[cfg(target_os = "macos")]
@@ -4100,6 +4214,13 @@ pub(crate) enum KeyTapStatus {
     Failed,
 }
 
+impl KeyTapStatus {
+    /// 本平台有双击手势、此刻却用不了（没权限或没起来）。
+    const fn gestures_down(self) -> bool {
+        matches!(self, Self::AccessibilityMissing | Self::Failed)
+    }
+}
+
 /// 让按键观测与当前辅助功能授权对齐，返回对齐后的状态。幂等、可反复调用：启动、权限
 /// 轮询发现变化、设置页拉诊断时都走这一个入口，用户授权后无需重启。
 ///
@@ -4112,9 +4233,26 @@ pub(crate) fn ensure_key_tap(app: &tauri::AppHandle) -> KeyTapStatus {
     let Some(service) = app.try_state::<KeyTapService>() else {
         return KeyTapStatus::Failed;
     };
-    let Ok(mut inner) = service.0.lock() else {
-        return KeyTapStatus::Failed;
+    let (before, after) = {
+        let Ok(mut inner) = service.0.lock() else {
+            return KeyTapStatus::Failed;
+        };
+        (inner.status, align_key_tap(app, &mut inner))
     };
+    // 手势能不能用变了：划词翻译的备用键随之启停。锁已放开（重注册要读这里的状态），且回主线程做
+    // ——设置命令的重注册也在主线程，两边不会交错。
+    if before.gestures_down() != after.gestures_down() {
+        let app = app.clone();
+        let _ = app
+            .clone()
+            .run_on_main_thread(move || refresh_global_shortcuts(&app));
+    }
+    after
+}
+
+/// [`ensure_key_tap`] 锁内的那一半：建 / 停 tap 并记下状态。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn align_key_tap(app: &tauri::AppHandle, inner: &mut KeyTapInner) -> KeyTapStatus {
     #[cfg(target_os = "macos")]
     if !platform::macos::is_process_trusted() {
         inner.handle = None;
@@ -4140,6 +4278,20 @@ pub(crate) fn ensure_key_tap(app: &tauri::AppHandle) -> KeyTapStatus {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn ensure_key_tap(_app: &tauri::AppHandle) -> KeyTapStatus {
+    KeyTapStatus::Unsupported
+}
+
+/// 按键监听此刻的状态（只读）；还没起过（启动早期）为 `Unsupported`。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn key_tap_status(app: &tauri::AppHandle) -> KeyTapStatus {
+    use tauri::Manager as _;
+    app.try_state::<KeyTapService>()
+        .and_then(|service| service.0.lock().ok().map(|inner| inner.status))
+        .unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn key_tap_status(_app: &tauri::AppHandle) -> KeyTapStatus {
     KeyTapStatus::Unsupported
 }
 
@@ -4387,7 +4539,11 @@ async fn run_quick_chat_selection_capture(app: tauri::AppHandle) {
         return;
     };
     if let Some(state) = app.try_state::<ipc::AppState>() {
-        state.offer_chat_prefill(&app, text);
+        let prefill = ipc::chat::ChatPrefillDto {
+            context: Some(text),
+            ..Default::default()
+        };
+        state.offer_chat_prefill(&app, prefill);
     }
 }
 
@@ -4633,6 +4789,29 @@ mod tests {
         );
     }
 
+    /// 菜单栏每一项标的是用户此刻绑的键：没绑就不标，双击手势写进名字（PRD-09-003）。
+    #[test]
+    fn the_tray_names_the_key_each_row_answers_to() {
+        let i18n = crate::i18n::BackendI18n::new("zh-CN");
+        let label = |binding| super::tray_label(&i18n, "翻译窗".to_owned(), binding);
+        assert_eq!(label(None), ("翻译窗".to_owned(), None));
+        assert_eq!(label(Some(" ")), ("翻译窗".to_owned(), None));
+        assert_eq!(label(Some("不是快捷键")), ("翻译窗".to_owned(), None));
+        assert_eq!(
+            label(Some("cmd_or_ctrl+shift+v")),
+            ("翻译窗".to_owned(), Some("CmdOrCtrl+Shift+V".to_owned()))
+        );
+        let keys = if cfg!(target_os = "macos") {
+            "⌥⌘C"
+        } else {
+            "Ctrl+Alt+C"
+        };
+        assert_eq!(
+            label(Some("double_tap:cmd_or_ctrl+alt+c")),
+            (format!("翻译窗（连按两次 {keys}）"), None)
+        );
+    }
+
     /// 注册表里声明为全局的快捷键与动作表一一对应。
     ///
     /// 漏掉一项就是一个可录、能保存、却什么都不注册也没有诊断的设置。
@@ -4671,6 +4850,45 @@ mod tests {
             unregistrable,
             Vec::<&str>::new(),
             "录制器能产出、这边却注册不上的名字——用户会得到一个按下去没反应的键"
+        );
+    }
+
+    /// 划词翻译的备用键（PRD-01-002）：只在双击手势用不了时有，不抢自己别的绑定占着的键。
+    #[test]
+    fn popup_translate_gets_a_plain_key_only_while_the_double_tap_cannot_work() {
+        use super::{popup_translate_fallback, KeyTapStatus, POPUP_TRANSLATE_FALLBACK_KEY};
+        const GESTURE: &str = "double_tap:cmd_or_ctrl+c";
+        let key = parse_shortcut(POPUP_TRANSLATE_FALLBACK_KEY);
+        assert_eq!(
+            key,
+            Some(Shortcut::new(
+                Some(Modifiers::CONTROL | Modifiers::ALT),
+                Code::KeyT
+            ))
+        );
+        for tap in [KeyTapStatus::AccessibilityMissing, KeyTapStatus::Failed] {
+            assert_eq!(popup_translate_fallback(GESTURE, tap, &[]), key, "{tap:?}");
+        }
+        // 监听在跑、或还没起过（启动早期）：不要备用键。
+        for tap in [KeyTapStatus::Running, KeyTapStatus::Unsupported] {
+            assert_eq!(popup_translate_fallback(GESTURE, tap, &[]), None, "{tap:?}");
+        }
+        // 用户自己绑了普通键、或干脆没绑：那就是他要的，不另加。
+        for binding in ["alt+d", ""] {
+            assert_eq!(
+                popup_translate_fallback(binding, KeyTapStatus::AccessibilityMissing, &[]),
+                None,
+                "{binding:?}"
+            );
+        }
+        // 键已被自己别的绑定占着（写法不同也算）：不抢。
+        assert_eq!(
+            popup_translate_fallback(
+                GESTURE,
+                KeyTapStatus::AccessibilityMissing,
+                &["cmd_or_ctrl+shift+v".into(), "alt+control+t".into()]
+            ),
+            None
         );
     }
 

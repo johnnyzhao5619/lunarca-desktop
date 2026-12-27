@@ -1,6 +1,6 @@
 /**
  * 「应用 › 模板」里的「模板包」一节（ADR-169 ⑤ ⑦，PRD-18-024）：装上的模板包、它们带来的东西与它们
- * 会做的事，以及**只在高级模式下出现**的「从文件导入…」。
+ * 会做的事，以及「从文件导入…」。
  *
  * 判定都在 Rust：选文件并预览（`pick_template_pack`：解析、逐项校验、推导能力，不写任何东西），
  * 确认后安装（`install_template_pack`：再读一次同一个文件，sha256 对得上才装）。确认框写明「未经
@@ -182,11 +182,9 @@ function PackItems({ pack, onCopied }: { pack: TemplatePackDto; onCopied: () => 
 
 export function TemplatePacksSection({
   packs,
-  advancedMode,
   onChanged,
 }: {
   packs: readonly TemplatePackDto[];
-  advancedMode: boolean;
   /** 装上或卸掉之后：重取这一页的全部清单。 */
   onChanged: () => void;
 }) {
@@ -194,9 +192,6 @@ export function TemplatePacksSection({
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<PackNotice | null>(null);
-
-  // 没开高级模式、也没装过模板包：这一节不出现（从文件导入模板包只在高级模式下开放，PRD-18-024）。
-  if (!advancedMode && packs.length === 0) return null;
 
   const importFromFile = async () => {
     setBusy(true);
@@ -247,16 +242,15 @@ export function TemplatePacksSection({
     <section className="luna-apps__section" aria-labelledby="luna-apps-templates-packs">
       <div className="luna-apps__updates">
         <h2 id="luna-apps-templates-packs">{t("apps.templates.packs.title")}</h2>
-        {advancedMode ? (
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary"
-            disabled={busy}
-            onClick={() => void importFromFile()}
-          >
-            {busy ? t("apps.templates.packs.importing") : t("apps.templates.packs.importFromFile")}
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="luna-btn luna-btn--secondary"
+          disabled={busy}
+          onClick={() => void importFromFile()}
+        >
+          {busy && <span className="luna-spinner" aria-hidden="true" />}
+          {t("apps.templates.packs.importFromFile")}
+        </button>
       </div>
       {notice !== null ? (
         <p className={failed ? "luna-apps__error" : "luna-apps__note"} role={failed ? "alert" : "status"}>

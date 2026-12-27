@@ -5,15 +5,15 @@
   },
   "sound_check": {
     "prepare_microphone": "Set up microphone",
-    "microphone_before_meeting": "Allow microphone access in the audio check before your meeting.",
-    "system_before_meeting": "Check computer audio before your meeting. Until then, you can start with the microphone.",
-    "system_unsupported": "Computer audio is unavailable on this device. You can still record with your microphone.",
+    "microphone_before_meeting": "Allow microphone access before your meeting.",
+    "system_before_meeting": "Test computer audio before the meeting. If there's no time, use the microphone.",
+    "system_unsupported": "Computer audio is unavailable on this computer. You can still record with your microphone.",
     "start_microphone_only": "Record mic only",
     "recording_microphone_only": "Microphone only. With headphones, the other side of the call may be missing.",
-    "system_test_hint": "Play sound in another app before testing. If macOS asks for access or to reopen Lunarca, finish here and test again before the meeting.",
+    "system_test_hint": "Play sound in another app first. If macOS asks for access or to reopen Lunarca, finish that before the meeting.",
     "system_settings": "Open system audio settings",
     "title": "Check audio before a meeting",
-    "description": "Test the sources you plan to use. The check measures audio levels without saving or transcribing audio.",
+    "description": "Checks the level only. No audio is saved.",
     "microphone": "Test my microphone",
     "system": "Test computer audio",
     "listening_microphone": "Listening. Say a few words.",
@@ -21,8 +21,8 @@
     "stop": "Stop test",
     "result": {
       "signal": "Sound detected",
-      "no_signal": "No clear signal. Check your device and permissions or play some audio and try again.",
-      "unavailable": "This source is unavailable. Check system permissions and device settings.",
+      "no_signal": "No sound detected. Check the device and permissions, or play something and try again.",
+      "unavailable": "This sound source isn't available. Check system permissions and the device.",
       "busy": "Audio capture is in progress. Stop it and try again.",
       "cancelled": "Sound check ended."
     }
@@ -37,48 +37,45 @@
     "error": "Error",
     "saved": "Recording saved"
   },
-  "degraded": {
-    "yellow": "High load — live captions trimmed to stay smooth; full text after stop",
-    "orange": "High load — live captions trimmed to stay smooth; full text after stop",
-    "red": "Load too high — recording only for now; realtime resumes as load eases, full transcript after stop",
-    "window_drop": "Some live text skipped under load — audio fully saved, auto-completed after stop",
-    "admission_wait": "Live transcription is still waiting for a local slot — recording and audio saving are unaffected; a second pass can fill in the text"
-  },
-  "transcribe_reconnecting": "Connection unstable — reconnecting to the server; recording and local audio are unaffected",
-  "transcribe_stopped": {
-    "generic": "Live captions stopped; recording continues — audio is saved in full and will be transcribed again after you stop",
-    "quota_exhausted": "Cloud transcription quota is used up; live captions stopped. Recording continues and will be transcribed after you stop",
-    "account_frozen": "Your account is read-only, so server transcription stopped. Recording continues and will be transcribed after you stop",
-    "account_erasing": "Your account is being deleted, so server transcription is paused. Recording continues and the audio is saved locally",
-    "spend_cap_reached": "You've reached the monthly prepaid spending cap you set, so cloud transcription stopped. Recording continues and will be transcribed after you stop",
-    "rate_limited": "The transcription service is temporarily rate-limiting requests; live captions stopped. Recording continues and will be transcribed after you stop",
-    "sign_in_required": "Your session expired, so server transcription stopped. Recording continues and will be transcribed after you stop",
-    "strict_local_blocked": "Switched to local-only, so server transcription stopped. Recording continues and will be transcribed locally after you stop",
-    "provider_unavailable": "Can't reach the transcription service; live captions stopped. Recording continues and will be transcribed after you stop",
-    "model_missing": "The transcription model isn't available; live captions stopped. Recording continues and will be transcribed after you stop",
-    "timeout": "Transcription timed out; live captions stopped. Recording continues and will be transcribed after you stop",
-    "local_session_busy": "The local realtime session slots are busy, so live captions never started. Recording continues — a second pass will transcribe it after you stop.",
-    "free_quota_withheld": "This account can't receive free quota right now, so cloud transcription stopped. Recording continues and will be transcribed after you stop"
-  },
-  "translate_stopped": {
-    "generic": "Live translation stopped; transcription and recording continue — the second pass after you stop will fill in the full bilingual text",
-    "model_missing": "The translation model isn't available, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "resource_exhausted": "Not enough memory for the translation model, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "sign_in_required": "Your session expired, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "quota_exhausted": "Cloud translation quota is used up, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "account_frozen": "Your account is read-only, so server translation and live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "account_erasing": "Your account is being deleted, so server translation and live translation are paused. Transcription continues",
-    "spend_cap_reached": "You've reached the monthly prepaid spending cap you set, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "capability_not_allowed": "Your organization hasn't enabled translation on the server and no on-device translation model is available, so live translation stopped. Transcription and recording continue",
-    "permission_denied": "A required permission is missing, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "strict_local_blocked": "Switched to local-only with no local translation model available, so live translation stopped. Transcription continues",
-    "route_lane_empty": "The server has no realtime translation configured, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "server_misconfigured": "This server deployment is misconfigured, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text",
-    "free_quota_withheld": "This account can't receive free quota right now, so live translation stopped. Transcription continues and the second pass will fill in the bilingual text"
+  "banner": {
+    "captions_stopped": "Live captions stopped. Still recording",
+    "translation_stopped": "Live translation stopped. Still recording",
+    "captions_slow": "Live captions are slow. Still recording",
+    "why": "Why",
+    "catchesUp": "The recording is transcribed again after you stop.",
+    "reason": {
+      "generic": "The service gave no reason.",
+      "quota_exhausted": "Cloud quota is used up.",
+      "account_frozen": "Your account is read-only.",
+      "account_erasing": "Your account is being deleted.",
+      "spend_cap_reached": "You reached the monthly prepaid cap you set.",
+      "rate_limited": "The service is busy.",
+      "sign_in_required": "Your session expired.",
+      "strict_local_blocked": "Strict local is on, so the cloud is off.",
+      "provider_unavailable": "Can’t reach the service.",
+      "model_missing": "The model it needs isn’t available.",
+      "timeout": "The service timed out.",
+      "local_session_busy": "Live captions on this computer are in use elsewhere.",
+      "free_quota_withheld": "This account can’t receive free quota right now.",
+      "resource_exhausted": "Not enough memory for the translation model.",
+      "capability_not_allowed": "Your organization hasn’t enabled this, and there is no local model.",
+      "permission_denied": "A required permission is missing.",
+      "route_lane_empty": "The server has no live translation set up.",
+      "server_misconfigured": "The server is misconfigured.",
+      "reconnecting": "Unstable network. Reconnecting.",
+      "high_rtf": "This computer is busy. It resumes when the load drops.",
+      "window_drop": "This computer is busy, so some text was skipped.",
+      "admission_wait": "Waiting for a slot on this computer."
+    },
+    "recovery": {
+      "download_model": "Download model"
+    },
+    "resumes": "Translation picks up once it’s ready.",
+    "notThisSession": "It can’t resume in this session."
   },
   "action": {
     "start": "$t(common:hud.action.start) recording",
-    "stop": "$t(common:hud.action.stop)",
+    "stop": "$t(common:hud.action.stop) recording",
     "pause": "Pause",
     "resume": "Resume",
     "bookmark": "Bookmark",
@@ -90,7 +87,7 @@
     "openRecording": "Open"
   },
   "bookmark": {
-    "added": "Bookmarked at {{time}}",
+    "added": "Bookmark added at {{time}}",
     "failed": "Bookmark wasn't saved",
     "notePlaceholder": "Add a note, Enter to save",
     "noteLabel": "Bookmark note",
@@ -99,54 +96,44 @@
   "option": {
     "device": "Microphone",
     "deviceDefault": "System default",
-    "transcribe": "Live transcript",
-    "translate": "Live translation",
-    "translateTarget": "Target language",
-    "translateNeedsTranscribe": "Enable live transcription first",
+    "transcribe": "Live captions",
     "separateTranslation": "Translation window",
     "separateTranslationHint": "Show translation in a separate large-type window; this panel shows the source only",
-    "language": "Language",
-    "transcribeLang": "Transcription language",
-    "dualAuto": "Each track detects its language independently",
-    "captureSource": "Source"
+    "transcribeLang": "Spoken language",
+    "dualAuto": "Each detects its own language",
+    "captureSource": "Sound source",
+    "translateTo": "Translate into",
+    "noTranslation": "Don't translate"
   },
   "settings": {
-    "title": "Recording settings",
-    "show": "Settings",
-    "hide": "Hide settings",
     "summary": "{{source}} · {{processing}}",
     "recordOnly": "Recording only",
-    "transcribeAndTranslate": "Live transcript and translation"
+    "transcribeAndTranslate": "Live captions and translation"
   },
   "label": {
-    "source": "Transcript",
-    "translation": "Translation",
-    "translationDetached": "Translation · window",
-    "translationDetachedHint": "Translation is shown in a separate window"
+    "translationDetached": "Translation · window"
   },
   "panel": {
     "transcriptEmpty": "Start recording and captions appear here.",
     "waitingForSpeech": "Waiting for speech…"
   },
   "aria": {
-    "status": "Status: {{status}}",
     "elapsed": "Elapsed: {{time}}",
     "controls": "Recording controls",
-    "options": "Recording options",
     "settings": "Recording settings",
     "transcript": "Live captions",
-    "uplink": "Audio is leaving this device for transcription",
-    "uplink_named": "Audio is leaving this device; transcribed by “{{name}}”",
-    "uplink_idle": "Audio will leave this device for transcription when you speak",
+    "uplink": "Audio is leaving this computer for transcription",
+    "uplink_named": "Audio is leaving this computer; transcribed by “{{name}}”",
+    "uplink_idle": "Audio will leave this computer for transcription when you speak",
     "uplink_idle_named": "When you speak, audio will be transcribed by “{{name}}”"
   },
   "error": {
     "microphone_permission": "Check microphone access before recording.",
-    "system_audio_preparation": "Check computer audio first, or start with the microphone in the recording panel.",
+    "system_audio_preparation": "Check computer audio first, or start with the microphone only.",
     "note_create_failed": "Failed to create note",
     "start_failed": "Failed to start recording",
     "stop_failed": "Failed to stop recording",
-    "capture_failed": "Capture failed, check microphone",
+    "capture_failed": "No sound captured. Check your microphone",
     "archive_failed": "Archive failed, audio preserved",
     "state_lock": "Recording state unavailable",
     "control_failed": "The change didn't take effect"

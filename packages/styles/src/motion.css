@@ -1,0 +1,10 @@
+/*
+ * 共享动画（TDD-17 §5.8）：桌面与网页都用、又不属于任何一个 feature 的关键帧住在这里，两个入口各导入一次。
+ *
+ * 转圈（不定量的小图标级等待）：处理队列、编辑器与 AI 面板（`ai-panel.css` 的 `__spinner`）共用。
+ */
+@keyframes luna-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

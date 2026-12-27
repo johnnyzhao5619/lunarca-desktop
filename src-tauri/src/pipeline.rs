@@ -30,8 +30,9 @@ use luna_jobqueue::{
 use luna_vault::Vault;
 
 use crate::recording::{drain_job_segments, drain_job_segments_with_executor};
+use crate::transcript_text::TranscriptText;
 use luna_core::cancel::TaskCancel;
-use luna_core::glossary::{apply_glossary_to_segments, glossary_initial_prompt, GlossaryEntry};
+use luna_core::glossary::{glossary_initial_prompt, GlossaryEntry};
 
 /// 骑跨切开触发线（TDD-03 §10.3）：**次强**簇的重叠占段长比例达此值才值得按词切开——
 /// 低于此为句尾/句首蹭到邻簇的正常抖动，切开只会产生碎段。
@@ -254,6 +255,39 @@ pub struct RetranscribePart {
     pub dual_track: bool,
 }
 
+/// 把对方每一段的起点挪到真正出声处：模型常把一句话前面的静音算进这一段，对方隔很久才开口时，
+/// 这句会排到你前面说的话之前。电脑没出声时系统轨是数字静音，出声处可以准确定位；
+/// 整段都没声音的不动（时间戳本身不准，不据此删字）。
+fn skip_leading_silence(segs: &mut [Segment], pcm: &luna_core::PcmBuffer) {
+    /// −60 dBFS：低于它人耳听不到，有损编码留下的残噪也在其下。
+    const AUDIBLE: f32 = 1e-3;
+    const FRAMES_PER_SEC: usize = 10;
+    let frame = pcm.sample_rate as usize / FRAMES_PER_SEC;
+    let at = |t: Duration| {
+        ((t.as_secs_f64() * f64::from(pcm.sample_rate)) as usize).min(pcm.samples.len())
+    };
+    for seg in segs {
+        let from = at(seg.start);
+        let heard: Vec<bool> = pcm.samples[from..at(seg.end).max(from)]
+            .chunks(frame)
+            .map(|c| c.iter().any(|x| x.abs() > AUDIBLE))
+            .collect();
+        // 段首常压着上一句拖过来的一小截尾音：接下来一秒里出声不到一半的不算开口。
+        let steady = (0..heard.len()).find(|&i| {
+            let next = heard[i..].iter().take(FRAMES_PER_SEC);
+            heard[i] && next.filter(|h| **h).count() * 2 >= FRAMES_PER_SEC
+        });
+        let Some(lead) = steady.or_else(|| heard.iter().position(|h| *h)) else {
+            continue;
+        };
+        seg.start += Duration::from_secs(lead as u64) / FRAMES_PER_SEC as u32;
+        for word in seg.words.iter_mut().flatten() {
+            word.start = word.start.max(seg.start);
+            word.end = word.end.max(word.start);
+        }
+    }
+}
+
 /// 解码 + 转写单个媒体文件 → 段（**分片本地 0-based 时钟**，调用方再加偏移）。
 ///
 /// 解码在阻塞线程池（symphonia CPU 密集，绝不占用 async worker）；转写经 JobQueue 定向到批量档。
@@ -311,6 +345,7 @@ async fn transcribe_file(
         for s in &mut remote {
             s.speaker = Some("remote".into());
         }
+        skip_leading_silence(&mut remote, &diar_input);
         // 嵌入按会话语言选档（TDD-03 §10.2）：与转写 lang_hint 同源。
         match diarize_pcm(queue, diar_input, lang, local_only, cancel).await {
             Ok(diar) if !diar.is_empty() => {
@@ -425,7 +460,7 @@ async fn transcribe_pcm_on(
     let mut job = Job::new(
         JobKind::Transcribe {
             audio: AudioRef::Pcm(pcm),
-            lang_hint: lang,
+            lang_hint: lang.clone(),
             // 术语表注入（PRD-05-003 / PRD-01-017）：让 whisper 倾向识别出正确的专有名词。
             // 与实时录音同一合成函数（`luna_core::glossary`），离线路径此前恒为 None——
             // 用户维护的词典对导入与二次转写完全不生效。
@@ -442,8 +477,10 @@ async fn transcribe_pcm_on(
     let handle = queue.submit(job);
     cancel.arm(handle.cancel_token());
     let (segments, executor) = drain_job_segments_with_executor(handle, on_queue).await?;
-    // ASR 后 canonical 化兜底：模型没听对也能纠回规范形（长词优先，保留时间戳）。
-    Ok((apply_glossary_to_segments(segments, glossary), executor))
+    // 统一字形 + 词典 canonical 化兜底（长词优先，保留时间戳）。
+    let lang = lang.as_ref().map(Lang::as_str);
+    let segments = TranscriptText::for_this_user().segments(segments, lang, glossary);
+    Ok((segments, executor))
 }
 
 /// 段序列**权威写回**（正文哨兵块 + 边车 + 标记一致）——阻塞线程池持 Vault 锁改写。
@@ -610,6 +647,38 @@ mod tests {
             confidence: None,
             words: None,
         }
+    }
+
+    #[test]
+    fn the_other_side_starts_where_the_sound_does() {
+        // 真机实测（2026-12-23）：两句分别在 12.7 s 与 19.95 s 开口，模型给出 0–15 s 与 15–22 s，
+        // 第二段开头还压着上一句的尾音；30–37 s 是凭空多出的一段，没有声音。
+        let mut samples = vec![0.0; 16_000 * 37];
+        samples[12_700 * 16..15_350 * 16].fill(0.1);
+        samples[19_950 * 16..22_400 * 16].fill(0.1);
+        samples[25_000 * 16..25_300 * 16].fill(0.1);
+        let pcm = luna_core::PcmBuffer {
+            sample_rate: 16_000,
+            channels: 1,
+            samples,
+        };
+        let mut segs = vec![
+            seg(0, 15_000, Some("remote")),
+            seg(15_000, 22_000, Some("remote")),
+            seg(23_000, 26_000, Some("remote")),
+            seg(30_000, 40_000, Some("remote")),
+        ];
+        segs[0].words = Some(vec![luna_core::WordTiming {
+            text: "请问".into(),
+            start: Duration::ZERO,
+            end: Duration::from_secs(13),
+        }]);
+        skip_leading_silence(&mut segs, &pcm);
+        let starts: Vec<_> = segs.iter().map(|s| s.start.as_millis()).collect();
+        assert_eq!(starts, [12_700, 19_900, 25_000, 30_000], "短答照样算开口");
+        assert_eq!(segs[0].end, Duration::from_secs(15));
+        let word = &segs[0].words.as_ref().unwrap()[0];
+        assert_eq!(word.start, Duration::from_millis(12_700));
     }
 
     // ── 说话人细分归属（TDD-03 §10.3：重叠时长最大原则）────────────────────────

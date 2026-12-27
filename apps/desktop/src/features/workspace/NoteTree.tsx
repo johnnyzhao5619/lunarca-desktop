@@ -17,10 +17,10 @@ import { useTranslation } from "react-i18next";
 import { noteTypeLabelKey } from "../../lib/note-type";
 import { commands, type NoteTreeDto, type TreeSortDto } from "../../ipc/bindings";
 import {
-  BookmarkIcon,
   ChevronRightIcon,
   CloudUploadIcon,
   DownloadIcon,
+  EllipsisIcon,
   FileIcon,
   FileTextIcon,
   FilmIcon,
@@ -34,41 +34,45 @@ import {
   PlusIcon,
   SortIcon,
   TemplateIcon,
-  TrashIcon,
 } from "@lunarca/editor-core/Icon";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { useConfirm } from "../../components/ConfirmHost";
 import { useContextMenu } from "../../components/ContextMenuHost";
-import { useDeleteConsequence } from "../../hooks/use-delete-mode";
 import { buildMenu, separator, type ContextMenuEntry } from "../../lib/context-menu";
-import { deleteNotesWithConfirm, useNoteMenu } from "./note-menu";
+import { useSettingSpec } from "../settings/use-settings";
+import { useNoteMenu } from "./note-menu";
 import {
   ancestorDirsOf,
   containsDraft,
-  countEntries,
   dirChoices,
   hideDraftNodes,
   visibleRowPaths,
 } from "./note-tree-view";
+import { importReportText } from "./import-report";
 import { useNoteSelection } from "./use-note-selection";
 import { useDownloadPercent, useSyncCloudOnly, type DownloadProgress } from "./use-sync-cloud-only";
 import { useTreeViewState } from "./use-tree-view-state";
 import { noteStem } from "../../lib/note-path";
+import { DROPPED_WAYS, wayKey } from "./dropped-documents";
 import { distillFolderAction } from "../distill/distill-actions";
 import { classifyAssetTarget } from "@lunarca/editor-core/asset-kind";
 // 同层显示顺序与网页版共用一份（PRD-21-011）。
 import { sortTreeChildren } from "@lunarca/editor-core/tree-sort";
 import { graphScopeSubmenu } from "../knowledge/graph-scope-menu";
-import { BookmarksSection, useVaultBookmarks } from "./BookmarksSection";
+import { bookmarkEntry, useVaultBookmarks } from "../editor/note-file-entries";
+import { BookmarksSection } from "./BookmarksSection";
 import { useGraphTagExclusions } from "../knowledge/use-graph-tag-exclusions";
-import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "../../lib/pointer-drag";
+import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "@lunarca/editor-core/pointer-drag";
 import { dropOnEditor, editorSurfaceAt, markEditorDropTarget } from "../../lib/editor-file-drop";
 import { TREE_FILE_DROP_EVENT, type TreeFileDrop } from "../../lib/tree-file-drop";
 import { SHOW_DRAFTS_EVENT } from "../../lib/app-events";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
-import { afterEditorsSaved } from "../editor/editor-save-guard";
-import { announceRelocation } from "../../lib/app-events";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
+import { announceRelocation, deleteNotes } from "../undo/undo-receipt";
 import { vaultErrorText } from "../../lib/vault-error";
+import { useStrictLocal } from "../../hooks/use-compute-status";
+import { useNewSpace } from "../../hooks/use-new-space";
+import { useVaultSpaces } from "../../hooks/use-vault-spaces";
+import { Loading } from "../../components/ui/Loading";
 
 /**
  * 文件节点类型图标（Obsidian 对标：图片/音视频/文档各显其类，PRD-06-007）。
@@ -225,6 +229,10 @@ export interface NoteTreeProps {
   onOpenInSplit?: (path: string) => void;
   /** 在独立窗口打开（右键菜单，PRD-07-036 弹出窗口）。 */
   onOpenInWindow?: (path: string) => void;
+  /** 往这个文件夹里导入（右键菜单，PRD-06-065）。 */
+  onImport?: (folder: string, kind: "files" | "folder" | "web") => void;
+  /** 标题下面那行「速记」（PRD-07-066）。 */
+  quickNotes?: ReactNode;
 }
 
 export function NoteTree({
@@ -238,19 +246,26 @@ export function NoteTree({
   onDeleted,
   onOpenInSplit,
   onOpenInWindow,
+  onImport,
+  quickNotes,
 }: NoteTreeProps) {
   const { t } = useTranslation("workspace");
   const { t: tCommon } = useTranslation("common");
+  const strictLocal = useStrictLocal();
   /** 删除确认卡里那句「删了之后会怎样」——按当前删除策略取，不再硬写「可从回收站还原」。 */
-  const deleteConsequence = useDeleteConsequence();
-  const ask = useConfirm();
   /** 文件夹右键「AI 关系标签 ▸」的排除清单（PRD-06-035c）。 */
   const tagExclusions = useGraphTagExclusions();
   const bookmarks = useVaultBookmarks();
+  const spaces = useVaultSpaces();
+  const newSpace = useNewSpace(spaces.add);
   // 排序与展开是设备状态：重启后还原（PRD-06-006、ADR-140）。
   const { expandedDirs, setExpandedDirs, sortMode, setSortMode } = useTreeViewState();
   // 官方同步里只在云端的文件（ADR-156）：按需下载 / 释放本机空间 / 下载进度。
   const cloudOnly = useSyncCloudOnly(onStatus);
+  const dropped = useSettingSpec("vault.dropped_documents")?.current_value;
+  const droppedDocuments = dropped?.kind === "str" ? dropped.value : "ask";
+  const hiddenFiles = useSettingSpec("vault.show_hidden_files")?.current_value;
+  const showHiddenFiles = hiddenFiles?.kind === "bool" && hiddenFiles.value;
   // 同步盘留下的冲突副本（TDD-06 §4.1 ①）：判定在 Rust，树每次刷新跟着重取，行上打一枚标记。
   const [conflictCopies, setConflictCopies] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
@@ -305,9 +320,6 @@ export function NoteTree({
       }
     },
   });
-  /** 树头件数：此刻可见的文件数（跟着「隐藏待整理」走——三个数字里有一个不跟着开关走，
-      用户会以为过滤没生效）。 */
-  const noteCount = useMemo(() => countEntries(rendered), [rendered]);
   const contextMenu = useContextMenu();
   const noteMenu = useNoteMenu();
 
@@ -351,7 +363,8 @@ export function NoteTree({
   //
   // **不再切什么模式**：树只有一棵真实的（ADR-087 ①），待整理内容一直在场，
   // 关掉过滤即可看见。除此之外什么都不做——整理与否是用户的判断（PRD-06-053）。
-  // 从系统拖进来的文件（W5a，`lib/tree-file-drop.ts`）：复制进落点文件夹。收不收、叫什么名字
+  // 从系统拖进来的文件（W5a，`lib/tree-file-drop.ts`）：复制进落点文件夹。能转成笔记的文档到不了
+  // 这里，它们先问怎么办（`dropped-documents.tsx`）。收不收、叫什么名字
   // 全由 Rust 判，这里只展开那个文件夹、只进来一个就打开它、如实报结果。
   const treeRef = useRef<HTMLElement | null>(null);
   const importDroppedRef = useRef<(drop: TreeFileDrop) => Promise<void>>(async () => {});
@@ -361,23 +374,14 @@ export function NoteTree({
       onStatus(vaultErrorText(result.error));
       return;
     }
-    const { imported, skipped } = result.data;
+    const { imported } = result.data;
     if (imported.length > 0 && folder !== "") {
       setExpandedDirs((current) => new Set(current).add(folder));
     }
     if (imported.length === 1) {
       onSelect(imported[0]);
     }
-    if (skipped.length === 0) {
-      onStatus(t("tree.imported", { count: imported.length }));
-      return;
-    }
-    const first = { name: skipped[0].name, reason: t(`tree.importSkipped.${skipped[0].reason}`) };
-    onStatus(
-      imported.length === 0
-        ? t("tree.importedNone", { count: skipped.length, ...first })
-        : t("tree.importedPartly", { count: imported.length, skipped: skipped.length, ...first }),
-    );
+    onStatus(importReportText(result.data));
   };
   useEffect(() => {
     const element = treeRef.current;
@@ -457,36 +461,16 @@ export function NoteTree({
     setEditDraft(noteStem(path));
   }
 
-  /** 顶栏删除：作用于**选中的这一批**（单选时就是那一个）。 */
+  /** 删除键：作用于**选中的这一批**（单选时就是那一个）。 */
   async function deleteSelection() {
     const paths = selection.ordered;
     if (paths.length === 0) {
       return;
     }
-    const only = paths.length === 1 ? findTreeNode(rendered, paths[0]) : null;
-    await deleteNotesWithConfirm({
-      paths,
-      confirm:
-        only === null
-          ? {
-              title: tCommon("menu.deleteSelectedTitle", { count: paths.length }),
-              description: deleteConsequence,
-              confirmLabel: tCommon("action.delete"),
-            }
-          : {
-              title: only.is_dir
-                ? t("main.deleteFolderTitle", { path: only.path })
-                : t("main.deleteNoteTitle"),
-              description: deleteConsequence,
-              confirmLabel: tCommon("action.delete"),
-            },
-      ask,
-      onDeleted: (deleted) => deleted.forEach(afterDeleted),
-      onError: reportError,
-    });
+    (await deleteNotes(paths, onStatus)).forEach(afterDeleted);
   }
 
-  /** 删除成功后的收尾（关标签、清选中）——工具栏与右键菜单共用。 */
+  /** 删除成功后的收尾（关标签、清选中）——删除键与右键菜单共用。 */
   function afterDeleted(path: string) {
     onDeleted?.(path);
     if (selectedPath && (selectedPath === path || selectedPath.startsWith(`${path}/`))) {
@@ -535,16 +519,17 @@ export function NoteTree({
     };
   }
 
-  /** 「添加书签 / 移除书签」（PRD-06-006，V5b）：文件与文件夹都可以。 */
-  function bookmarkEntry(path: string): ContextMenuEntry {
-    const bookmarked = bookmarks.isBookmarked(path);
+  /** 「设为空间 / 取消空间」（PRD-06-066）：空间就是顶层文件夹，别的层级没有这一项。 */
+  function spaceEntry(node: NoteTreeDto): ContextMenuEntry {
+    if (!tree?.children.some((child) => child.path === node.path)) return null;
+    const on = spaces.state.spaces.includes(node.path);
     return {
       kind: "action",
-      id: "toggleBookmark",
-      label: bookmarked ? t("bookmarks.remove") : t("bookmarks.add"),
-      icon: <BookmarkIcon size={13} />,
+      id: "toggleSpace",
+      label: on ? t("spaces.unmake") : t("spaces.make"),
+      icon: <FolderIcon size={13} />,
       onSelect: () => {
-        void bookmarks.setBookmarked(path, !bookmarked).then((error) => {
+        void spaces.setSpace(node.path, !on).then((error) => {
           if (error !== null) {
             onStatus(vaultErrorText(error));
           }
@@ -605,11 +590,39 @@ export function NoteTree({
                 icon: <FolderPlusIcon size={13} />,
                 onSelect: () => startCreate(node.path, "create-folder"),
               },
+              !batch && onImport && {
+                kind: "submenu",
+                id: "import",
+                label: t("create.importMaterial"),
+                icon: <DownloadIcon size={13} />,
+                items: [
+                  {
+                    kind: "action",
+                    id: "importFiles",
+                    label: t("folderImport.fileEntry"),
+                    onSelect: () => onImport(node.path, "files"),
+                  },
+                  {
+                    kind: "action",
+                    id: "importFolder",
+                    label: t("folderImport.entry"),
+                    onSelect: () => onImport(node.path, "folder"),
+                  },
+                  {
+                    kind: "action",
+                    id: "importWeb",
+                    label: t("folderImport.webEntry"),
+                    disabled: strictLocal,
+                    onSelect: () => onImport(node.path, "web"),
+                  },
+                ],
+              },
               separator("graphTags"),
               // AI 关系标签范围（PRD-06-035c）：停用/定向重扫，与功能清单同一构建器。
               graphScopeSubmenu(node.path, tagExclusions, t, onStatus),
+              batch ? null : spaceEntry(node),
               excludeEntry(node),
-              bookmarkEntry(node.path),
+              bookmarkEntry(bookmarks, node.path, t, onStatus),
               // 批量整理成知识笔记（PRD-06-044/051）：与上一条同类（对此文件夹的 AI
               // 批量动作）。真机反馈"未看到批量入口"——用户最自然的路径正是在文件树里
               // 右键资料区的 Recordings/，此前入口只挂在四条功能清单的文件夹上。
@@ -620,7 +633,7 @@ export function NoteTree({
               // 「速记」查询投影里按真实 paths 选择（PRD-06-047）。
               distillFolderAction(node.path, t),
             ]
-          : [bookmarkEntry(node.path), excludeEntry(node), ...syncEntries(node)],
+          : [bookmarkEntry(bookmarks, node.path, t, onStatus), excludeEntry(node), ...syncEntries(node)],
         openInNewTab: node.is_dir ? undefined : () => onSelect(node.path, { newTab: true }),
         // 创建副本 / 用默认应用打开（V5a）：只对文件。副本建好就打开它（Finder / Obsidian 同样
         // 把焦点交给新的那一份），按常驻打开——这是明确意图。
@@ -647,13 +660,6 @@ export function NoteTree({
         rename: { inline: () => startRename(node.path) },
         exportText: !node.is_dir,
         remove: {
-          confirm: {
-            title: node.is_dir
-              ? t("main.deleteFolderTitle", { path: node.path })
-              : t("main.deleteNoteTitle"),
-            description: deleteConsequence,
-            confirmLabel: tCommon("action.delete"),
-          },
           onDeleted: (deleted) => deleted.forEach(afterDeleted),
         },
         onStatus: onStatus,
@@ -689,8 +695,8 @@ export function NoteTree({
     return [];
   }
 
-  /** 空白处（= Vault 根）：只给"在这里新建 / 整棵树的操作"，不给针对某一节点的动作。 */
-  function openRootMenu(event: ReactMouseEvent) {
+  /** 页头「⋯」与空白处右键（= Vault 根）是同一张菜单：在这里新建、怎么排、整棵树的操作，不给针对某一节点的动作。 */
+  function openTreeMenu(event: ReactMouseEvent) {
     contextMenu.open(
       event,
       buildMenu([
@@ -710,10 +716,61 @@ export function NoteTree({
         },
         {
           kind: "action",
+          id: "addSpace",
+          label: t("spaces.add"),
+          icon: <FolderIcon size={13} />,
+          onSelect: () => void newSpace(),
+        },
+        {
+          kind: "action",
           id: "newFromTemplate",
           label: t("template.title"),
-          icon: <FileIcon size={13} />,
+          icon: <TemplateIcon size={13} />,
           onSelect: onOpenTemplatePicker,
+        },
+        separator("view"),
+        {
+          kind: "submenu",
+          id: "sort",
+          label: t("tree.sortLabel"),
+          icon: <SortIcon size={13} />,
+          items: TREE_SORT_MODES.map((option) => ({
+            kind: "action" as const,
+            id: `sort-${option}`,
+            label: t(`tree.sort.${option}`),
+            checked: sortMode === option,
+            onSelect: () => setSortMode(option),
+          })),
+        },
+        // 「隐藏待整理」（PRD-06-052）：没有可隐藏的笔记就不列。
+        draftsInView && {
+          kind: "action",
+          id: "hideDrafts",
+          label: t("tree.hideDrafts"),
+          checked: hideDrafts,
+          onSelect: () => setHideDrafts((value) => !value),
+        },
+        // 树按新值重取由 `settings://changed` 驱动（WorkspaceApp）。
+        {
+          kind: "action",
+          id: "showHiddenFiles",
+          label: t("settings:vault.show_hidden_files"),
+          checked: showHiddenFiles,
+          onSelect: () =>
+            void commands.setSetting("vault.show_hidden_files", { kind: "bool", value: !showHiddenFiles }),
+        },
+        {
+          kind: "submenu",
+          id: "droppedDocuments",
+          label: t("settings:vault.dropped_documents"),
+          icon: <DownloadIcon size={13} />,
+          items: DROPPED_WAYS.map((way) => ({
+            kind: "action" as const,
+            id: `dropped-${way}`,
+            label: t(wayKey(way)),
+            checked: droppedDocuments === way,
+            onSelect: () => void commands.setSetting("vault.dropped_documents", { kind: "str", value: way }),
+          })),
         },
         separator("tree"),
         {
@@ -738,23 +795,6 @@ export function NoteTree({
         },
       ]),
       // 背景菜单作用于整棵树，没有"某一行"可高亮。
-      { highlight: null },
-    );
-  }
-
-  /** 排序菜单：三档口径，勾选态即当前口径（与回收站同一套菜单语言，PRD-07-059）。 */
-  function openSortMenu(event: ReactMouseEvent) {
-    contextMenu.open(
-      event,
-      buildMenu(
-        TREE_SORT_MODES.map((option) => ({
-          kind: "action" as const,
-          id: `sort-${option}`,
-          label: t(`tree.sort.${option}`),
-          checked: sortMode === option,
-          onSelect: () => setSortMode(option),
-        })),
-      ),
       { highlight: null },
     );
   }
@@ -843,7 +883,7 @@ export function NoteTree({
   }
 
   // 树内移动走**指针事件**而非 HTML5 DnD——后者与 Tauri 的 OS 文件拖放互斥
-  // （见 `lib/pointer-drag.ts` 的取舍说明，PRD-05-001）。
+  // （见 `@lunarca/editor-core/pointer-drag` 的取舍说明，PRD-05-001）。
   const drag = usePointerDrag<readonly string[]>((sourcePaths, targetDir) => {
     // **松手与高亮同一判据**：不合法时高亮本来就没亮，此处再放行等于让用户看着
     // 一个"放不进去"的落点却真的把命令发出去。整批仍由 Rust 权威复验（前端这一份是
@@ -1067,7 +1107,8 @@ export function NoteTree({
               )}
               {item.is_dir &&
               (expanded || (editing && editing.kind !== "rename" && editing.path === item.path)) ? (
-                <ul className="luna-note-tree__items" role="group">
+                // 子层本身也是落点：拖到展开文件夹里行与行之间的缝隙 = 落进这个文件夹，不是根。
+                <ul className="luna-note-tree__items" role="group" data-drop-id={item.path}>
                   {renderTreeItems(item.children, item.path)}
                 </ul>
               ) : null}
@@ -1120,77 +1161,27 @@ export function NoteTree({
     <section
       ref={treeRef}
       className="luna-note-tree"
+      data-drop-scope
       data-drop-target={dropTarget === rootTarget || undefined}
-      onContextMenu={openRootMenu}
+      onContextMenu={openTreeMenu}
       data-drop-id={rootTarget}
     >
-      {/* 名字由主侧栏的二级分区导航给（ADR-087 ①）——面板再写一遍就是同一事实在同一屏
-          出现两次（PRD-07-065）。这里只留「有多少」与「能做什么」。 */}
+      {/* 与其余清单同一个页头：标题、新建、「⋯」（PRD-07-071 ⑦）。 */}
       <header className="luna-note-tree__header luna-sidebar-header">
         <div className="luna-sidebar-header__title">
-          <span className="luna-count-badge">{noteCount}</span>
-        </div>
-        {/* 图标按钮一律 `title` + `aria-label` 双写：`title` 是鼠标的提示，读屏取的是
-            可访问名——此前六颗全靠 `title`，其中「从模板新建」还把字母 T 套在
-            `aria-hidden` 里，于是那颗按钮在读屏下**根本没有名字**。 */}
-        <div className="luna-note-tree__actions">
-          <IconButton
-            label={t("main.createNote")}
-            icon={<PlusIcon size={14} />}
-            onClick={onCreateNote}
-          />
-          <IconButton
-            label={t("tree.newFolder")}
-            icon={<FolderPlusIcon size={14} />}
-            onClick={() => startCreate(rootTarget, "create-folder")}
-          />
-          <IconButton
-            label={t("template.title")}
-            icon={<TemplateIcon size={14} />}
-            onClick={onOpenTemplatePicker}
-          />
-          <IconButton
-            label={t("tree.sortLabel")}
-            icon={<SortIcon size={14} />}
-            aria-haspopup="menu"
-            onClick={openSortMenu}
-          />
-          {/* 「隐藏记录」（PRD-06-052）：只在这一片真有记录态笔记时出现——一个没有可
-              隐藏对象的开关只是占位的噪音（同段头「只在两段同时在场时才贴标签」）。
-              `aria-pressed` 表达按下态（仓库裁决 D5），`label` 随态改写以便读屏念出
-              此刻按下去会发生什么。 */}
-          {draftsInView && (
+          <h1>{t("nav.notes")}</h1>
+          <div className="luna-sidebar-header__actions">
+            <IconButton label={t("main.createNote")} icon={<PlusIcon size={14} />} onClick={onCreateNote} />
             <IconButton
-              label={hideDrafts ? t("tree.showDrafts") : t("tree.hideDrafts")}
-              icon={<FilterIcon size={14} />}
-              aria-pressed={hideDrafts}
-              onClick={() => setHideDrafts((value) => !value)}
+              label={tCommon("action.more")}
+              icon={<EllipsisIcon size={14} />}
+              aria-haspopup="menu"
+              onClick={openTreeMenu}
             />
-          )}
-          <IconButton
-            label={t("main.collapseAll")}
-            icon={<FoldIcon size={14} />}
-            onClick={() => setExpandedDirs(new Set())}
-          />
-          {/* 删除作用于**选中的那个节点**，故它是不是目录只能问树里的那个节点。此前用
-              「路径不以 .md 结尾就当目录」猜——选中一张图片附件（`assets/x.png`）会弹出
-              删除文件夹的确认文案，而用户要删的是一个文件。选中项已不在树里（刚被外部
-              删掉、或还没加载）时按钮不可用：拿不到事实就不动手。 */}
-          <IconButton
-            tone="danger"
-            disabled={selection.ordered.length === 0}
-            // 多选时按钮说的是**这一批**：写着「删除笔记」却删掉五个对象，是在动手前
-            // 少说了一句最要紧的话。
-            label={
-              selection.multiple
-                ? tCommon("menu.deleteSelected", { count: selection.ordered.length })
-                : t("main.deleteNote")
-            }
-            icon={<TrashIcon size={14} />}
-            onClick={() => void deleteSelection()}
-          />
+          </div>
         </div>
       </header>
+      {quickNotes}
       {/* 书签（V5b）：在树的上方，点笔记与树里单击同一种打开方式；点文件夹在树里定位并展开。 */}
       <BookmarksSection
         bookmarks={bookmarks}
@@ -1209,7 +1200,7 @@ export function NoteTree({
           ) : tree === null ? (
             /* 尚在加载 ≠ 库是空的：两者此前共用「暂无 Markdown 笔记」，于是每次打开
                应用的第一帧都在说一句当时还不知道真假的话。 */
-            <p className="luna-empty">{tCommon("status.loading")}</p>
+            <Loading />
           ) : hideDrafts ? (
             /* **被过滤空 ≠ 库是空的**（PRD-07 §3.4 的四类空态）：开着「隐藏待整理」
                时说「暂无 Markdown 笔记」并递上「新建笔记」，是在用户明明有笔记的时候

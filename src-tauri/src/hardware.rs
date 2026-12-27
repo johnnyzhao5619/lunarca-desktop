@@ -1,47 +1,24 @@
 //! 设备算力检测与档位划分（PRD-14-010/011，TDD-04 §4）。
 //!
-//! 职责：采集芯片/内存/核心数/系统版本（`sysinfo`），按内存划分设备档位，并给出
-//! 推荐的 whisper 档 + 对话模型（随包目录条目 id；映射单一来源在 [`crate::model_store`]）。
-//! 档位推导为纯逻辑、headless 可单测；首启引导据此防止低配设备下载跑不动的大模型。
-//!
-//! 隐私：仅设备级硬件元数据（芯片型号/内存量级），绝不含任何用户内容或可识别序列号。
-
-use serde::{Deserialize, Serialize};
-use specta::Type;
+//! 职责：按物理内存划分设备档位，并给出推荐的 whisper 档 + 对话模型（随包目录条目 id；映射单一
+//! 来源在 [`crate::model_store`]）。档位推导为纯逻辑、headless 可单测；AI 页据此标出「推荐」与
+//! 「内存不够」，防止低配设备下载跑不动的大模型。
 
 use crate::cloud::ComputeLocation;
 use crate::model_store::{recommended_asr_for, recommended_llm_for, DeviceTier};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// 设备算力摘要（命令响应；首启引导「硬件检测」步骤渲染）。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct HardwareSummaryDto {
-    /// 芯片/CPU 型号（如 "Apple M3"）。
-    pub chip: String,
-    /// CPU 架构（如 "arm64"）。
-    pub arch: String,
-    /// 逻辑核心数。
-    pub logical_cores: u32,
+/// 这台机器的内存与推荐模型。
+#[derive(Debug, Clone)]
+pub struct HardwareSummary {
     /// 物理内存字节数（f64 供 JS number 消费，字节数远不及 2^53）。
     pub memory_bytes: f64,
-    /// 操作系统与版本（如 "macOS 15.5"）。
-    pub os: String,
-    /// 推导出的设备档位。
-    pub tier: DeviceTier,
-    /// 推荐的 LunaManaged whisper 模型 id（用于生成模型安装计划）。
-    pub recommended_asr_model_id: String,
-    /// 推荐 whisper 档展示名。
-    pub recommended_asr_model_name: String,
-    /// 推荐 whisper 档下载体积（字节，下载前披露，PRD-14-020）。
-    pub recommended_asr_size_bytes: f64,
+    /// 推荐的 LunaManaged whisper 模型 id。
+    pub recommended_asr_model_id: &'static str,
     /// 推荐的对话模型（随包目录条目 id，如 `qwen3.5-2b-q8_0-gguf`）。服务端形态恒为最小兜底档，完全本机
     /// 形态才按设备性能推荐主力档。
     pub recommended_llm_model: String,
-    /// 服务端形态下预选的两个本机小模型（目录条目 id）：最小的专用翻译模型 + 默认嵌入模型。
-    /// 它们在「自动」下承担短的翻译、措辞与向量（ADR-187 ⑨）。完全本机形态为空——
-    /// 那条路按档位推荐主力模型。
-    pub recommended_short_task_models: Vec<String>,
 }
 
 /// 按物理内存划分设备档位（纯逻辑，PRD-14-010）。
@@ -64,9 +41,7 @@ pub fn derive_tier(memory_bytes: u64) -> DeviceTier {
 /// 免得为一个枚举值把芯片型号、核数、系统版本全采一遍。
 #[must_use]
 pub fn probe_tier() -> DeviceTier {
-    // 进程级缓存：内存总量在一次运行里不会变，而 `setup_status` 每次窗口重新获得焦点都要
-    // 问一遍档位（用户去系统设置授完权切回来就是一次）。采样本身不贵，但它是一次系统调用，
-    // 而它的答案在这台机器上从开机起就定死了。
+    // 进程级缓存：内存总量在一次运行里不会变，而问它的地方不少。
     static TIER: std::sync::OnceLock<DeviceTier> = std::sync::OnceLock::new();
     *TIER.get_or_init(|| {
         let mut sys = sysinfo::System::new();
@@ -75,47 +50,21 @@ pub fn probe_tier() -> DeviceTier {
     })
 }
 
-/// 采集本机硬件摘要，并给出**这一种算力落点下**的本机模型推荐。
+/// 采集本机内存，并给出**这一种算力落点下**的本机模型推荐。
 ///
 /// 推荐吃 `location` 而不是只吃档位：算力在服务端时本机模型只是断线兜底，推荐档
 /// 因此完全不同（见 [`recommended_asr_for`]）。此前这里只看硬件，于是一台连着服务端的
-/// 高配机器仍被引导下载 1.6GB 的大档——为一个但愿用不上的兜底。
+/// 高配机器仍被推荐下载 1.6GB 的大档——为一个但愿用不上的兜底。
 #[must_use]
-pub fn probe(location: ComputeLocation, second_pass: Option<&[String]>) -> HardwareSummaryDto {
+pub fn probe(location: ComputeLocation, second_pass: Option<&[String]>) -> HardwareSummary {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
-    sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
-
     let memory_bytes = sys.total_memory();
     let tier = derive_tier(memory_bytes);
-    let asr = recommended_asr_for(tier, location);
-    let chip = sys
-        .cpus()
-        .first()
-        .map(|cpu| cpu.brand().trim().to_owned())
-        .filter(|brand| !brand.is_empty())
-        .unwrap_or_else(sysinfo::System::cpu_arch);
-
-    HardwareSummaryDto {
-        chip,
-        arch: sysinfo::System::cpu_arch(),
-        logical_cores: u32::try_from(sys.cpus().len()).unwrap_or(0),
+    HardwareSummary {
         memory_bytes: memory_bytes as f64,
-        os: sysinfo::System::long_os_version()
-            .unwrap_or_else(|| sysinfo::System::name().unwrap_or_default()),
-        tier,
-        recommended_asr_model_id: asr.id.to_owned(),
-        recommended_asr_model_name: asr.name.to_owned(),
-        recommended_asr_size_bytes: asr.weights.size_bytes as f64,
+        recommended_asr_model_id: &recommended_asr_for(tier, location).id,
         recommended_llm_model: recommended_llm_for(tier, location, second_pass),
-        recommended_short_task_models: if location.is_server() {
-            vec![
-                crate::model_store::RECOMMENDED_TRANSLATION.to_owned(),
-                crate::model_store::RECOMMENDED_EMBED.to_owned(),
-            ]
-        } else {
-            Vec::new()
-        },
     }
 }
 
@@ -152,17 +101,17 @@ mod tests {
         assert!(summary.memory_bytes > 0.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let memory_bytes = summary.memory_bytes as u64;
-        assert_eq!(summary.tier, derive_tier(memory_bytes));
+        let tier = derive_tier(memory_bytes);
+        assert_eq!(tier, probe_tier());
         assert_eq!(
             summary.recommended_asr_model_id,
-            recommended_asr_for(summary.tier, ComputeLocation::OnDevice).id
+            recommended_asr_for(tier, ComputeLocation::OnDevice).id
         );
         assert!(!summary.recommended_llm_model.is_empty());
-        assert_eq!(summary.tier, probe_tier());
     }
 
     /// 算力在服务端时推荐必须落到**内置 tiny**（下载量为零）——本机模型此时只是
-    /// 断线兜底。这条断言拦的是「高配机器连着服务端，却被引导下载 1.6GB 大档」。
+    /// 断线兜底。这条断言拦的是「高配机器连着服务端，却被推荐下载 1.6GB 大档」。
     #[test]
     fn server_compute_recommends_the_bundled_fallback_not_a_big_download() {
         for location in [
@@ -185,7 +134,7 @@ mod tests {
             let summary = probe(location, None);
             assert_eq!(
                 summary.recommended_asr_model_id,
-                crate::model_store::recommended_asr_for_tier(summary.tier).id,
+                crate::model_store::recommended_asr_for_tier(probe_tier()).id,
                 "{location:?} 下应按设备档位推荐"
             );
             assert!(!summary.recommended_llm_model.is_empty());
@@ -204,14 +153,6 @@ mod tests {
                 crate::model_store::recommended_llm_for_tier(DeviceTier::Low),
                 "{location:?} 下必须只推荐最小本机兜底"
             );
-            // 预选的是最小的专用翻译模型与默认嵌入模型（ADR-187 ⑨），与设备档位无关。
-            assert_eq!(
-                probe(location, None).recommended_short_task_models,
-                ["hy-mt3-1.8b-q4_k_m-gguf", "bge-m3-q8_0-gguf"],
-            );
         }
-        assert!(probe(ComputeLocation::OnDevice, None)
-            .recommended_short_task_models
-            .is_empty());
     }
 }

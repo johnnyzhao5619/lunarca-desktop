@@ -165,9 +165,9 @@ describe("删除之后会怎样", () => {
     expect(screen.queryByText(t("cloud:delete.blocked.last_org_owner"))).toBeNull();
   });
 
-  it("在取：说正在读取", () => {
+  it("在取：只有转圈，不写字", () => {
     render(withI18n(<DeletionConsequences preview={{ state: "loading" }} />));
-    expect(screen.getByText(t("cloud:delete.preview_loading"))).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(t("common:status.loading"));
   });
 
   it("声线清理：未开始且没有声线时不出现", () => {
@@ -340,7 +340,7 @@ describe("账户页接线", () => {
     setCommandReply("accountDeletionPreview", () => new Promise(() => undefined));
     renderPanel();
     await openDeletion();
-    await screen.findByText(t("cloud:delete.preview_loading"));
+    await waitFor(() => expect(commandMock("accountDeletionPreview")).toHaveBeenCalledTimes(1));
     expect(confirmButton().disabled).toBe(true);
   });
 
@@ -353,7 +353,7 @@ describe("账户页接线", () => {
     renderPanel();
     await openDeletion();
     await screen.findByText(
-      "你是组织里唯一的所有者，组织还有其他成员。请先把所有者转给其他成员，或请管理员处理后再删除账户。",
+      "你是组织唯一的所有者。请先把所有者转给其他成员，或联系管理员。",
     );
     expect(confirmButton().disabled).toBe(true);
     fireEvent.click(confirmButton());
@@ -400,7 +400,6 @@ describe("文案", () => {
         expect(bundle.export[key], `缺 export.${key}`).toBeTypeOf("string");
       }
       for (const key of [
-        "preview_loading",
         "preview_failed",
         "consequence_subscription",
         "consequence_credits",

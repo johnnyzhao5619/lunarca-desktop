@@ -3,9 +3,39 @@
   --web-auth-card-max-inline: 26rem;
   --web-sidebar-inline: 18rem;
   --web-sidebar-min-inline: 14rem;
+  /* 侧栏能拖到多宽；默认宽度是上面那条（拖出来的宽度盖在 `.luna-web-body` 上）。 */
+  --web-sidebar-max-inline: 30rem;
+  --web-drag-ghost-max-inline: 15rem;
   --web-account-max-inline: 40rem;
+  /* 账户页一行里名字那一列至少这么宽：再窄控件就折到下一行。 */
+  --web-account-label-min-inline: 12rem;
   --web-dialog-max-inline: 30rem;
+  --web-vault-card-max-inline: 28rem;
+  /* 触屏上能点的最小尺寸（行、图标按钮）。 */
+  --web-touch-target: 2.5rem;
+  --web-dialog-list-max-block: 16rem;
+  --web-toast-progress-inline: 6rem;
+  /* 快速打开钉在视口上部：结果多少变了，搜索框不跟着上下跳。 */
+  --web-quick-open-offset: 12vh;
   --web-editor-min-block: 16rem;
   --web-compare-max-block: 24rem;
+  --web-info-inline: 16rem;
+  --web-info-max-block: 70vh;
+  --web-ai-inline: 22rem;
   --web-menu-min-inline: 12rem;
+  --web-header-block: 2.75rem;
+  /* 笔记大标题比正文一级标题再大一档：一眼看出它是这一页的名字，不是正文里的一节。 */
+  --web-note-title-font-size: calc(var(--editor-h1-font-size) * 1.25);
+  /* 贴顶的格式工具条那一行有多高（一颗小控件 + 上下各一格）：本篇信息与 AI 面板贴在它下面。 */
+  --web-note-tools-block: calc(var(--web-tool-size) + 2 * var(--space-1));
+  /* 格式工具条上一颗按钮的边长：桌面一格 control-height-sm，触屏至少能点的尺寸。 */
+  --web-tool-size: var(--control-height-sm);
+  /* 文件树每深一层缩进多少：对齐上一层文件夹箭头的中线，缩进参考线就画在这里。 */
+  --web-tree-indent: calc(var(--space-2) + var(--space-0-5));
+}
+
+@media (pointer: coarse) {
+  :root {
+    --web-tool-size: var(--web-touch-target);
+  }
 }

@@ -1,7 +1,7 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CloseIcon, SearchIcon } from "@lunarca/editor-core/Icon";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 export interface QueryBoxProps {
   value: string;

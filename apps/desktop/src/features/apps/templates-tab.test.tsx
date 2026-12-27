@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /**
  * 「应用 › 模板」（ADR-168 ⑦ / ADR-169 ⑤ ⑦，离线先行）：笔记模板是 Rust 模板注册表的投影（内置、模板包
- * 带来的、库里的），整理模板含模板包带来的，装上的模板包一节只在高级模式下能导入。钉住：「用它新建」走
+ * 带来的、库里的），整理模板含模板包带来的，装上的模板包一节能从文件导入。钉住：「用它新建」走
  * 既有命令、建好就打开那篇；没有自己的模板时说清楚怎么加；整理模板的增删改仍在原来的管理框；导入先看
  * 确认框（未经审核 + 它会做的事），确认后凭预览时的 sha256 安装，取消什么都不装。
  */
@@ -75,16 +75,8 @@ function show() {
   return render(withI18n(<ConfirmHost><TemplatesTab /></ConfirmHost>));
 }
 
-function advanced(on: boolean) {
-  setCommandReply("listSettings", {
-    status: "ok",
-    data: [{ key: "settings.advanced_mode", current_value: { kind: "bool", value: on } }],
-  });
-}
-
 beforeEach(() => {
   resetBindingsDouble();
-  advanced(false);
   setCommandReply("noteTemplates", [builtin("note"), builtin("quick-note"), mine("周报")]);
   setCommandReply("distillUserTemplates", {
     status: "ok",
@@ -108,7 +100,7 @@ describe("「应用 › 模板」", () => {
     show();
     fireEvent.click(await useButton(t("workspace:template.note")));
     await waitFor(() => expect(commandMock("createNote")).toHaveBeenCalledWith("note"));
-    await waitFor(() => expect(routes.list).toEqual(["notes://笔记/新笔记.md"]));
+    await waitFor(() => expect(routes.list).toEqual(["notes://笔记/新笔记.md#new"]));
     routes.stop();
   });
 
@@ -161,15 +153,13 @@ describe("「应用 › 模板」", () => {
     expect(await screen.findByRole("heading", { name: t("workspace:distill.manageTemplates") })).toBeTruthy();
   });
 
-  it("没开高级模式就没有「从文件导入…」，也不出现空的模板包一节", async () => {
+  it("没装模板包时只给「从文件导入…」，不出现空的列表", async () => {
     show();
     await screen.findByText("访谈纪要");
-    expect(screen.queryByRole("button", { name: t("workspace:apps.templates.packs.importFromFile") })).toBeNull();
-    expect(screen.queryByRole("heading", { name: t("workspace:apps.templates.packs.title") })).toBeNull();
+    expect(screen.getByRole("button", { name: t("workspace:apps.templates.packs.importFromFile") })).toBeTruthy();
   });
 
-  it("高级模式下导入：确认框写明未经审核与它会做的事，确认后凭预览的 sha256 安装；取消什么都不装", async () => {
-    advanced(true);
+  it("导入：确认框写明未经审核与它会做的事，确认后凭预览的 sha256 安装；取消什么都不装", async () => {
     setCommandReply("pickTemplatePack", {
       status: "ok",
       data: { path: "/tmp/kit.zip", sha256: "ab".repeat(32), pack: PACK, installed_version: null },
@@ -198,7 +188,6 @@ describe("「应用 › 模板」", () => {
   });
 
   it("导入失败各有各的话；卸载先确认、按 id 卸", async () => {
-    advanced(true);
     setCommandReply("templatePacks", [PACK]);
     setCommandReply("pickTemplatePack", { status: "error", error: "TEMPLATE_PACK_INCOMPATIBLE: needs >=2" });
     setCommandReply("uninstallTemplatePack", { status: "ok", data: null });

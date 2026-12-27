@@ -10,12 +10,12 @@
  *
  * **文字捕获按需展开，不常驻**（2026-10-08 修订，PRD-06-058 B）：此前侧栏常驻一个输入框，
  * 主区又是一块能直接写的新速记画布——同屏两个争夺注意的输入区，右边还要用一句"想随手记
- * 就用左上角的框"去解释另一个。现在主区画布是默认的写字处；侧栏只留「快速捕获」这一个
- * 动作，点它（或命令面板 / 「添加内容」/ 文字速记入口）才展开 `CaptureInput`，且同屏只挂
+ * 就用左上角的框"去解释另一个。现在主区画布是默认的写字处；侧栏只留「文字速记」这一个
+ * 动作，点它（或命令面板 / 「新建」/ 文字速记入口）才展开 `CaptureInput`，且同屏只挂
  * 一个。两种键盘语义不混：这里回车即存、⌘/Ctrl+回车存并打开、Shift+回车换行；正文画布
  * 的回车仍是换行。
  *
- * 收起只在**框里没字**时发生（Esc 或「收起」）：有字时收起会静默丢掉用户仅有的那一份。
+ * 收起只在**框里没字**时发生（Esc 或再点一次铅笔）：有字时收起会静默丢掉用户仅有的那一份。
  *
  * 文字框本体不住在这里：键盘契约与提交按钮归 `CaptureInput`，那份实现同时服务全局文字
  * 速记面板（PRD-06-058 B″）。本组件只负责这一格的编排、展开与焦点交接。
@@ -23,7 +23,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { CloseIcon, MicIcon, PencilIcon } from "@lunarca/editor-core/Icon";
+import { MicIcon, PencilIcon } from "@lunarca/editor-core/Icon";
 import { IconButton } from "../../components/ui/IconButton";
 import { CaptureStartButton } from "../../components/ui/CaptureStartButton";
 import { CaptureInput } from "./CaptureInput";
@@ -44,7 +44,7 @@ export interface CaptureBoxProps {
    */
   voiceShortcut: string;
   /**
-   * 「展开文字捕获并聚焦」的请求序号（宿主每次 +1）。命令面板 / 「添加内容」/ 文字速记
+   * 「展开文字捕获并聚焦」的请求序号（宿主每次 +1）。命令面板 / 「新建」/ 文字速记
    * 入口都走它——用户已经站在「速记」时再点一次，组件不会重挂载，`autoFocus` 不会再触发，
    * 故聚焦必须由这条显式请求驱动。`0` = 从未请求。
    */
@@ -97,14 +97,24 @@ export function CaptureBox({
       {/* 主动作：语音。这一格里唯一一颗实色主按钮（PRD-07-067 ②）。
           形态与接线都走 `CaptureStartButton`——录音 / 转写 / 对话 / 速记四条采集侧栏的
           主按钮是同一种东西，包括那枚快捷键提示。 */}
-      <CaptureStartButton
-        icon={<MicIcon size={16} />}
-        label={t("capture.startVoiceInput")}
-        shortcut={voiceShortcut}
-        onClick={onVoiceCapture}
-      />
-      {open ? (
-        <div className="luna-inbox__capture-text" onKeyDown={onKeyDown}>
+      <div className="luna-inbox__capture-row">
+        <CaptureStartButton
+          icon={<MicIcon size={16} />}
+          label={t("capture.startVoiceInput")}
+          shortcut={voiceShortcut}
+          onClick={onVoiceCapture}
+        />
+        <IconButton
+          ref={toggleRef}
+          label={open ? t("draft.captureCollapse") : t("draft.captureOpen")}
+          icon={<PencilIcon size={16} />}
+          aria-expanded={open}
+          disabled={open && hasText}
+          onClick={() => (open ? collapse() : setOpen(true))}
+        />
+      </div>
+      {open && (
+        <div onKeyDown={onKeyDown}>
           <CaptureInput
             onCapture={onCapture}
             hintId={HINT_ID}
@@ -112,29 +122,7 @@ export function CaptureBox({
             autoFocus
             onValueChange={(value) => setHasText(value.trim() !== "")}
           />
-          <IconButton
-            className="luna-inbox__capture-close"
-            label={t("draft.captureCollapse")}
-            icon={<CloseIcon size={12} />}
-            density="sm"
-            disabled={hasText}
-            onClick={collapse}
-          />
         </div>
-      ) : (
-        <button
-          ref={toggleRef}
-          type="button"
-          className="luna-btn luna-btn--secondary luna-inbox__capture-toggle"
-          aria-expanded={false}
-          onClick={() => {
-            setOpen(true);
-            window.requestAnimationFrame(() => inputRef.current?.focus());
-          }}
-        >
-          <PencilIcon size={14} />
-          <span>{t("draft.captureOpen")}</span>
-        </button>
       )}
     </div>
   );

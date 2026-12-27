@@ -4,17 +4,19 @@
 //! - AI 标签：`JobKind::ExtractTags` 走单一 AI 主干（ADR-001，路由 `Capability::Custom`
 //!   命中 LLM Provider）；结果整体替换 `luna.ai_tags`（用户顶层 `tags` 只读不写，
 //!   PRD-06-032），`luna.ai_tags_src` 记生成时正文指纹做幂等门控。
-//! - 三触发同一核心（DRY）：① `write_note` 保存后自动（设置 `vault.graph_ai_tags`
+//! - 三触发同一核心（DRY）：① `write_note` 保存后自动（自动整理没关
 //!   门控 + 指纹去抖）；② 编辑器手动入口 `note_graph_tags`（强制重生成）；
 //!   ③ 二次转写完成后自动（正文被权威改写，指纹变化自然触发）。
 //! - 脱敏纪律（TDD-12）：日志只含路径/错误码，绝不含笔记正文或 LLM 输出。
 
 use super::*;
+use crate::device_state::DeviceStateKind;
 use crate::processing_queue::HoldReason;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// 喂给 LLM 的笔记文本上限（字符）。超长按字符边界截断——标签提炼对开头的标题/
-/// 主题信息最敏感，尾部截断可接受（与悬浮菜单 `FLOATING_MENU_INPUT_MAX_CHARS` 同口径值）。
+/// 主题信息最敏感，尾部截断可接受（与悬浮菜单 `luna_core::note_ai::INPUT_MAX_CHARS` 同口径值）。
 const GRAPH_TAGS_INPUT_MAX_CHARS: usize = 12_000;
 /// 词表注入上限：把库内最常用标签提供给 LLM 复用，收敛词汇、提升图谱连通性。
 const GRAPH_TAGS_VOCAB_LIMIT: usize = 40;
@@ -264,8 +266,13 @@ fn extract_tags_instruction(vocabulary: &[String], zh: bool) -> luna_core::Instr
 }
 
 /// 去掉 LLM 输出中的 `<think>…</think>` 推理块（小模型常见），避免其内部括号干扰
-/// JSON 数组定位。未闭合的 think 块丢弃其后全部内容（推理未完成即无正式输出）。
+/// JSON 数组定位。未闭合的 think 块丢弃其后全部内容（推理未完成即无正式输出）；
+/// 只剩收尾标签的（开头那个由对话模板替模型写了），它前面的都是推理。
 pub(crate) fn strip_think_blocks(raw: &str) -> String {
+    let raw = match raw.find("</think>") {
+        Some(end) if !raw[..end].contains("<think>") => &raw[end + "</think>".len()..],
+        _ => raw,
+    };
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(start) = rest.find("<think>") {
@@ -388,11 +395,13 @@ pub(crate) async fn generate_and_apply(
     note_rel: &str,
     mode: TagRefreshMode,
 ) -> Result<Vec<String>, String> {
+    let generation = app.state::<AppState>().vault_generation();
     let first = generate_and_apply_once(app, note_rel, mode).await;
     if matches!(&first, Err(code) if is_busy_code(code)) {
         // 没拿到名额的出口：旗标已在核心里置上，补跑归持有名额的那一次负责。
         return first;
     }
+    let mut latest = first.as_ref().map(|_| ()).map_err(Clone::clone);
     loop {
         let rerun = app
             .state::<AppState>()
@@ -404,11 +413,24 @@ pub(crate) async fn generate_and_apply(
         if !rerun {
             break;
         }
-        if let Err(code) = generate_and_apply_once(app, note_rel, TagRefreshMode::Auto).await {
+        latest = generate_and_apply_once(app, note_rel, TagRefreshMode::Auto)
+            .await
+            .map(|_| ());
+        if let Err(code) = &latest {
             if !is_busy_code(code.as_str()) {
                 eprintln!("[graph-tags] 合并补跑失败：{code}");
             }
         }
+    }
+    let state = app.state::<AppState>();
+    if state.still_current_vault(generation) {
+        let auto = mode == TagRefreshMode::Auto;
+        record_tag_outcome(
+            &state,
+            note_rel,
+            auto,
+            latest.as_ref().map(|_| ()).map_err(String::as_str),
+        );
     }
     first
 }
@@ -631,21 +653,174 @@ async fn run_extract_job(
     Ok(tags)
 }
 
+/// 还没打好标签的笔记，各已失败几次。
+type Untagged = BTreeMap<String, u8>;
+
+/// 记下或划掉（`None`）一篇「标签还没打好」（TDD-06 §3.9.3）。存在这台设备上、按库分开，不随库
+/// 同步。没变就不写盘：编辑时每次自动保存都会来一次。
+pub(crate) fn set_untagged(state: &AppState, note_rel: &str, failures: Option<u8>) {
+    let Some(id) = open_vault_id(state) else {
+        return;
+    };
+    if untagged_notes(state).get(note_rel).copied() == failures {
+        return;
+    }
+    let _ = state
+        .device_state
+        .update::<Untagged>(id, DeviceStateKind::Untagged, |notes| match failures {
+            Some(failures) => {
+                notes.insert(note_rel.to_owned(), failures);
+            }
+            None => {
+                notes.remove(note_rel);
+            }
+        });
+}
+
+/// 改名、移动之后，欠着标签的那几篇跟到新路径。
+pub(crate) fn follow_untagged(state: &AppState, moved: &[MovedPathDto]) {
+    let Some(id) = open_vault_id(state) else {
+        return;
+    };
+    if untagged_notes(state)
+        .keys()
+        .all(|rel| moved_path(rel, moved) == *rel)
+    {
+        return;
+    }
+    let _ = state
+        .device_state
+        .update::<Untagged>(id, DeviceStateKind::Untagged, |notes| {
+            *notes = std::mem::take(notes)
+                .into_iter()
+                .map(|(rel, failures)| (moved_path(&rel, moved), failures))
+                .collect();
+        });
+}
+
+/// 当前库里标签还没打好的那几篇。
+fn untagged_notes(state: &AppState) -> Untagged {
+    open_vault_id(state)
+        .and_then(|id| state.device_state.read(id, DeviceStateKind::Untagged))
+        .unwrap_or_default()
+}
+
+pub(crate) fn open_vault_id(state: &AppState) -> Option<luna_vault::VaultId> {
+    Some(state.vault.lock().ok()?.as_ref()?.id())
+}
+
+/// 同一篇失败这么多次就不再自动补打，下次保存重新算。
+const TAG_ATTEMPTS: u8 = 3;
+
+/// 模型此刻用不了、缓过来就能打，与是哪一篇无关：不算这篇失败，后面的也先别试。没装模型、没配置
+/// 不在此列：那不是等一会儿的事，不攒着等将来一次打完。
+fn model_out_of_reach(code: &str) -> bool {
+    matches!(
+        code.strip_prefix("GRAPH_TAGS_JOB: "),
+        Some(
+            "PROVIDER_UNAVAILABLE"
+                | "SIGN_IN_REQUIRED"
+                | "RESOURCE_EXHAUSTED"
+                | "QUOTA_EXHAUSTED"
+                | "SPEND_CAP_REACHED"
+                | "FREE_QUOTA_WITHHELD"
+                | "ACCOUNT_FROZEN"
+                | "RATE_LIMITED"
+                | "QUEUE_EXPIRED"
+                | "LOCAL_SESSION_BUSY"
+                | "SERVER_MISCONFIGURED"
+        )
+    )
+}
+
+/// 一次打标签结束后更新待办。只认自动触发的失败：全库重扫与手动各有自己的结果提示，历史笔记也
+/// 不该因此变成自动补打。
+fn record_tag_outcome(state: &AppState, note_rel: &str, auto: bool, outcome: Result<(), &str>) {
+    match outcome {
+        Err(code) if !auto || is_busy_code(code) => {}
+        Err(code) => {
+            let before = untagged_notes(state).get(note_rel).copied().unwrap_or(0);
+            let failures = before + u8::from(!model_out_of_reach(code));
+            let retry = failures < TAG_ATTEMPTS && !luna_core::error::rerun_charges_again(code);
+            set_untagged(state, note_rel, retry.then_some(failures));
+        }
+        Ok(()) => {
+            // 打的时候正文又改了就没有写回，这一篇还欠着。
+            let current = state.vault.lock().ok().and_then(|guard| {
+                let vault = guard.as_ref()?;
+                let tagged = vault.read(note_rel).ok()?.meta.ai_tags_src?;
+                Some(vault.body_fingerprint(note_rel)? == tagged)
+            });
+            if current == Some(true) {
+                set_untagged(state, note_rel, None);
+            }
+        }
+    }
+}
+
+/// 扫描收尾处调用：没打好标签的一篇一篇接着打；模型此刻用不了就停，等下一次核对。
+pub(crate) fn resume_untagged(app: &tauri::AppHandle) {
+    /// 正在给哪个库补打（库代际加一，0 = 没有）：切了库，新库不必等旧库那一轮收尾。
+    static RUNNING_FOR: AtomicU64 = AtomicU64::new(0);
+    let state = app.state::<AppState>();
+    let generation = state.vault_generation();
+    let run = generation + 1;
+    let notes = untagged_notes(&state);
+    if notes.is_empty()
+        || super::upkeep::waits_for_power(notes.len())
+        || RUNNING_FOR.swap(run, Ordering::SeqCst) == run
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for note_rel in notes.into_keys() {
+            let state = app.state::<AppState>();
+            if !state.still_current_vault(generation) {
+                break;
+            }
+            // 还在改的等它自己安静下来；额度用完时跳过，不挡住后面只在本机处理的。
+            let no_quota = super::processing::hold_facts(&app).tagging == Some(HoldReason::Quota);
+            if super::quiet::is_waiting(&note_rel)
+                || (no_quota && !routed_locally(&state, &[&note_rel]))
+            {
+                continue;
+            }
+            // 向量算在服务端的不自动补整库，上次没等到安静期的这几篇在这里接上；算在本机的
+            // 由全库补建管。
+            if super::embed::embeds_on_server(&state) {
+                let _ = super::embed::embed_if_configured(&app, &note_rel).await;
+            }
+            if !refresh_graph_tags(&app, &note_rel).await {
+                break;
+            }
+        }
+        let _ = RUNNING_FOR.compare_exchange(run, 0, Ordering::SeqCst, Ordering::SeqCst);
+    });
+}
+
 /// 等着打标签的（库代际，笔记）。
 static WAITING_TAGS: std::sync::Mutex<std::collections::BTreeSet<(u64, String)>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// 自动触发入口（保存 / 二次转写完成，DRY 单一函数）：设置 `vault.graph_ai_tags` 门控 +
+/// 自动触发入口（保存 / 二次转写完成，DRY 单一函数）：自动整理关着就不打 +
 /// 排除文件夹判据（PRD-06-035c，与重扫候选筛选共用 `luna_vault::is_tag_excluded`），
 /// 后台生成，失败只留脱敏日志（错误码，无正文）不打扰用户。
 pub(crate) fn spawn_graph_tag_refresh(app: &tauri::AppHandle, note_rel: &str) {
+    let app = app.clone();
+    let note_rel = note_rel.to_owned();
+    tauri::async_runtime::spawn(async move {
+        refresh_graph_tags(&app, &note_rel).await;
+    });
+}
+
+/// [`spawn_graph_tag_refresh`] 的可等待形态。返回 false = 模型此刻用不了，别接着打下一篇。
+async fn refresh_graph_tags(app: &tauri::AppHandle, note_rel: &str) -> bool {
     let state = app.state::<AppState>();
-    let enabled = state
-        .settings_snapshot()
-        .get_bool("vault.graph_ai_tags")
-        .unwrap_or(true);
-    if !enabled || !note_rel.ends_with(".md") {
-        return;
+    if !state.settings_snapshot().auto_organize().tags() || !note_rel.ends_with(".md") {
+        // 关着时轮到的直接划掉：重新打开后不回补（TDD-06 §3.9.3）。
+        set_untagged(&state, note_rel, None);
+        return true;
     }
     // 两道并集判据（ADR-024 / ADR-086）：白名单答「哪类内容值得打标」（`note` 且非记录态
     // ——判据本体在 `NoteStage::allows_auto_ai_tags`，与重扫盘点共用同一个函数），
@@ -668,7 +843,8 @@ pub(crate) fn spawn_graph_tag_refresh(app: &tauri::AppHandle, note_rel: &str) {
         })
         .unwrap_or(false);
     if skip {
-        return;
+        set_untagged(&state, note_rel, None);
+        return true;
     }
     // 等着的这一篇再次保存：前一次等到时自会读最新正文，不必再排一份。
     let generation = state.vault_generation();
@@ -676,44 +852,45 @@ pub(crate) fn spawn_graph_tag_refresh(app: &tauri::AppHandle, note_rel: &str) {
         .lock()
         .is_ok_and(|mut waiting| waiting.insert((generation, note_rel.to_owned())))
     {
-        return;
+        return true;
     }
-    let app = app.clone();
-    let note_rel = note_rel.to_owned();
-    tauri::async_runtime::spawn(async move {
-        // 此刻做不了就等，不记失败（ADR-193 ③）。shortcut: 只等到退出应用；下次保存会再触发一次。
-        let since = std::time::Instant::now();
-        loop {
-            let facts = super::processing::hold_facts(&app);
-            // 标了「只在本机处理」的从不经云端，不等额度。
-            let held = facts.tagging.filter(|reason| {
-                *reason != HoldReason::Quota
-                    || !routed_locally(&app.state::<AppState>(), &[&note_rel])
-            });
-            match held {
-                None => break,
-                Some(HoldReason::Busy) if !facts.keeps_waiting(since) => break,
-                Some(_) => {}
-            }
-            tokio::time::sleep(super::processing::HELD_RECHECK).await;
+    // 此刻做不了就等，不记失败（ADR-193 ③）；等的时候退出应用的，下次开库接着打。
+    let since = std::time::Instant::now();
+    while state.still_current_vault(generation) {
+        let facts = super::processing::hold_facts(app);
+        // 标了「只在本机处理」的从不经云端，不等额度。
+        let held = facts
+            .tagging
+            .filter(|reason| *reason != HoldReason::Quota || !routed_locally(&state, &[note_rel]));
+        match held {
+            None => break,
+            Some(HoldReason::Busy) if !facts.keeps_waiting(since) => break,
+            Some(_) => {}
         }
-        if let Ok(mut waiting) = WAITING_TAGS.lock() {
-            waiting.remove(&(generation, note_rel.clone()));
+        tokio::time::sleep(super::processing::HELD_RECHECK).await;
+    }
+    if let Ok(mut waiting) = WAITING_TAGS.lock() {
+        waiting.remove(&(generation, note_rel.to_owned()));
+    }
+    if !state.still_current_vault(generation) {
+        return true;
+    }
+    // 刚启动时本机引擎还没开始监听，补打的那几篇正好撞上：等它起来。
+    let result = super::embed::retry_unavailable(
+        || generate_and_apply(app, note_rel, TagRefreshMode::Auto),
+        &|| !state.still_current_vault(generation),
+    )
+    .await;
+    if let Some(Err(code)) = result {
+        // 幂等跳过/空正文等非事故路径也走 Err 之外的 Ok 分支；此处仅记录错误码（脱敏）。
+        // BUSY 静默：撞忙 = 已合并进在跑的那一次（结束后补跑），不是失败——打字期间
+        // 每次自动保存刷一行「正在生成中」正是 2026-08-24 真机反馈的日志噪声。
+        if !is_busy_code(code.as_str()) && !tag_after_quota_recovers(app, note_rel, &code).await {
+            eprintln!("[graph-tags] 自动生成跳过或失败：{code}");
         }
-        if !app.state::<AppState>().still_current_vault(generation) {
-            return;
-        }
-        if let Err(code) = generate_and_apply(&app, &note_rel, TagRefreshMode::Auto).await {
-            // 幂等跳过/空正文等非事故路径也走 Err 之外的 Ok 分支；此处仅记录错误码（脱敏）。
-            // BUSY 静默：撞忙 = 已合并进在跑的那一次（结束后补跑），不是失败——打字期间
-            // 每次自动保存刷一行「正在生成中」正是 2026-08-24 真机反馈的日志噪声。
-            if !is_busy_code(code.as_str())
-                && !tag_after_quota_recovers(&app, &note_rel, &code).await
-            {
-                eprintln!("[graph-tags] 自动生成跳过或失败：{code}");
-            }
-        }
-    });
+        return !model_out_of_reach(&code);
+    }
+    true
 }
 
 /// 因云端额度用完没打成标签的，另等恢复后再打；返回有没有排上（排上了就不算失败）。只是余量
@@ -1133,14 +1310,18 @@ fn notify_rescan_outcome(app: &tauri::AppHandle, progress: &GraphRescanProgress)
         // 中止文案必须指向**真正的执行落点**：知识管线走的是与对话同一条 LLM 主干
         // （ADR-001），故落点判据也用同一个（ADR-059 ③）。
         let location = super::current_chat_compute_location(app, &app.state::<AppState>());
-        crate::notifications::NotificationEvent::failure("graph_tags_rescan_halted", target)
-            .executed_at(location)
+        crate::notifications::NotificationEvent::failure(
+            crate::notifications::NotificationKind::BackgroundHalted,
+            target,
+        )
+        .executed_at(location)
     } else {
         crate::notifications::NotificationEvent::completion(
-            "graph_tags_rescanned",
+            crate::notifications::NotificationKind::BackgroundDone,
             target,
             crate::notifications::PrivatePayload::new(String::new()),
         )
+        .in_context("graph")
     };
     nc.publish(event, app);
 }
@@ -1152,6 +1333,109 @@ mod background_eval;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 带一个临时库与临时配置目录的状态；返回值要拿住，目录才还在。
+    fn state_with_vault() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::ipc::providers::build_state_with_settings_persistence(
+            luna_config::Settings::with_defaults(),
+            crate::ipc::SettingsPersistence::Writable(dir.path().join("config.toml")),
+            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
+            None,
+        );
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let vault = luna_vault::Vault::open(&root).unwrap();
+        vault.write("甲.md", "发布会定在五月十日。").unwrap();
+        *state.vault.lock().unwrap() = Some(vault);
+        (dir, state)
+    }
+
+    /// 模型此刻用不了的一直留着；别的失败满三次就不再打；再跑要再收一次费的一次都不重跑。
+    #[tokio::test]
+    async fn untagged_notes_stay_listed_until_the_model_has_had_its_turn() {
+        let (_dir, state) = state_with_vault();
+        let listed = || untagged_notes(&state).contains_key("甲.md");
+        let fail = |auto, code: &str| record_tag_outcome(&state, "甲.md", auto, Err(code));
+        for _ in 0..TAG_ATTEMPTS * 2 {
+            fail(true, "GRAPH_TAGS_JOB: PROVIDER_UNAVAILABLE");
+            fail(true, "GRAPH_TAGS_JOB: SIGN_IN_REQUIRED");
+            fail(true, "GRAPH_TAGS_BUSY: 正在打");
+        }
+        assert!(listed(), "没网、登录过期、撞忙都不算这篇失败");
+        for _ in 1..TAG_ATTEMPTS {
+            fail(true, "GRAPH_TAGS_JOB: UPSTREAM");
+            assert!(listed());
+        }
+        fail(true, "GRAPH_TAGS_JOB: TIMEOUT");
+        assert!(!listed(), "次数用完，不再每小时白跑");
+
+        set_untagged(&state, "甲.md", Some(0));
+        fail(true, "GRAPH_TAGS_PARSE: 读不懂");
+        assert!(listed(), "正文又改过，重新算次数");
+        fail(true, "GRAPH_TAGS_JOB: RESULT_UNAVAILABLE");
+        assert!(!listed(), "结果取不回的，再跑要再收一次费");
+
+        fail(false, "GRAPH_TAGS_JOB: PROVIDER_UNAVAILABLE");
+        assert!(
+            !listed(),
+            "全库重扫与手动的失败不进清单：历史笔记不自动补标签"
+        );
+    }
+
+    /// 刚写完就改名：欠着的标签记在新名字下，否则到点读旧路径读不到，这一篇就再也没人打。
+    #[tokio::test]
+    async fn untagged_notes_follow_a_rename() {
+        let (_dir, state) = state_with_vault();
+        for rel in ["甲.md", "项目/乙.md", "项目 2/丙.md"] {
+            set_untagged(&state, rel, Some(1));
+        }
+        let moved = [("甲.md", "丁.md"), ("项目", "归档")].map(|(from, to)| MovedPathDto {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        });
+        follow_untagged(&state, &moved);
+        assert_eq!(
+            untagged_notes(&state).into_iter().collect::<Vec<_>>(),
+            ["丁.md", "归档/乙.md", "项目 2/丙.md"].map(|rel| (rel.to_owned(), 1))
+        );
+    }
+
+    /// 打的时候正文又改了：标签没写进去，这一篇还欠着。
+    #[tokio::test]
+    async fn a_note_edited_while_being_tagged_stays_listed() {
+        let (_dir, state) = state_with_vault();
+        set_untagged(&state, "甲.md", Some(0));
+        record_tag_outcome(&state, "甲.md", true, Ok(()));
+        assert_eq!(untagged_notes(&state).len(), 1, "写着的还是旧正文的标签");
+        {
+            let guard = state.vault.lock().unwrap();
+            let vault = guard.as_ref().unwrap();
+            let hash = vault.body_fingerprint("甲.md").unwrap();
+            vault
+                .set_ai_tags("甲.md", &["发布".to_owned()], &hash)
+                .unwrap();
+        }
+        record_tag_outcome(&state, "甲.md", true, Ok(()));
+        assert!(untagged_notes(&state).is_empty());
+    }
+
+    /// 清单跟着库走、重启还在，并且不落在库里（库里的边车会同步到别的设备）。
+    #[tokio::test]
+    async fn untagged_notes_survive_a_restart_on_this_device_only() {
+        let (dir, state) = state_with_vault();
+        set_untagged(&state, "甲.md", Some(0));
+        let again = crate::device_state::DeviceStateStore::new(Some(dir.path().to_path_buf()));
+        let id = state.vault.lock().unwrap().as_ref().unwrap().id();
+        let kept = again
+            .read::<Untagged>(id, DeviceStateKind::Untagged)
+            .unwrap();
+        assert_eq!(kept.into_keys().collect::<Vec<_>>(), ["甲.md"]);
+        assert!(!dir
+            .path()
+            .join("vault/.luna/sidecars/untagged.json")
+            .exists());
+    }
 
     #[test]
     fn edge_strength_is_a_percent_of_the_strongest_and_never_zero() {
@@ -1241,6 +1525,10 @@ mod tests {
     fn parse_tag_list_unparsable_returns_empty() {
         assert!(parse_tag_list("I could not find any tags.").is_empty());
         assert!(parse_tag_list("<think>never closed [\"x\"]").is_empty());
+        assert_eq!(
+            parse_tag_list("maybe [\"x\"]</think>[\"图谱\"]"),
+            vec!["图谱"]
+        );
     }
 
     #[test]

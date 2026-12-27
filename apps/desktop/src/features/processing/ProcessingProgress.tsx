@@ -27,7 +27,7 @@ export function ProcessingProgress({
   return (
     <div className="luna-proc-progress" role="status" aria-live="polite">
       <div className="luna-proc-progress__head">
-        <span className="luna-proc-progress__spinner" aria-hidden="true" />
+        <span className="luna-spinner" aria-hidden="true" />
         <span className="luna-proc-progress__label">
           {label === "phase" ? procPhaseLabel(task, t) : procRunningLabel(task, t)}
         </span>

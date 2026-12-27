@@ -18,18 +18,25 @@ pub mod permissions;
 
 use std::time::Duration;
 
-/// 当前 GPU 利用率百分比（0–100）。macOS 经 IOKit `IOAccelerator` 的
-/// `PerformanceStatistics` → `Device Utilization %`（无需 root）；其它平台或读取失败返回
-/// `None`（状态栏据此仅显示 CPU）。事实源：状态栏资源监控（PRD-04-033）。
+/// 系统设置里的语言列表，按用户排的先后（BCP-47，如 `zh-Hans-CN`）；读不到为空。
 #[must_use]
-pub fn gpu_utilization_percent() -> Option<f32> {
+pub fn preferred_languages() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
-        macos::gpu::utilization_percent()
+        objc2_foundation::NSLocale::preferredLanguages()
+            .iter()
+            .map(|tag| tag.to_string())
+            .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        None
+        ::windows::System::UserProfile::GlobalizationPreferences::Languages()
+            .map(|tags| tags.into_iter().map(|tag| tag.to_string()).collect())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Vec::new()
     }
 }
 
@@ -173,7 +180,7 @@ pub fn start_large_transfer_watch() {
 }
 
 /// 此刻的暂停条件。macOS 读网络路径监听与电源信息，Windows 读 WinRT 网络费用与
-/// `GetSystemPowerStatus`；其它平台恒为不暂停（不会误停同步，只是那两项开关在那里不起作用）。
+/// `GetSystemPowerStatus`；其它平台恒为不暂停。
 #[must_use]
 pub fn large_transfer_conditions() -> LargeTransferConditions {
     #[cfg(target_os = "macos")]
@@ -222,8 +229,8 @@ pub fn inject_target_now() -> Option<isize> {
 /// 取值 = ASCII `"LUNA"`（`0x41 55 52 41`），仅需进程内自识别、非安全边界。
 pub const LUNA_SYNTHETIC_EVENT_MAGIC: i64 = 0x4155_5241;
 
-/// 双击手势的默认时间窗（`T_double`，TDD-05 §1.2，可配：`shortcuts.double_tap_window_ms`）。
-pub const DEFAULT_DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(400);
+/// 双击手势的时间窗（`T_double`，TDD-05 §1.2）；前端 `lib/double-tap.ts` 用同一个数。
+pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(400);
 
 /// 双击型快捷键值的前缀（值语法 `double_tap:<组合>`）。
 ///
@@ -389,26 +396,14 @@ pub struct GestureBinding {
     pub id: u32,
 }
 
-/// 双击手势运行期配置（设置驱动，热更新；TDD-05 §1.2「时间窗与触发总开关可配」，
-/// 泛化后**任意全局快捷键**都可绑双击手势——绑定表由设置层重建整表替换）。
+/// 双击手势运行期配置（设置驱动，热更新；TDD-05 §1.2）：**任意全局快捷键**都可绑双击手势，
+/// 绑定表由设置层重建整表替换。
 ///
 /// tap 回调在专用 `CFRunLoop` 线程逐键查表：`try_read` 拿不到锁（设置写入瞬间）即放过
-/// 该键事件，绝不阻塞 tap（超时停用是头号失灵根因）；时间窗走原子。
-#[derive(Debug)]
+/// 该键事件，绝不阻塞 tap（超时停用是头号失灵根因）。
+#[derive(Debug, Default)]
 pub struct DoubleTapConfig {
     bindings: std::sync::RwLock<Vec<GestureBinding>>,
-    window_ms: std::sync::atomic::AtomicU64,
-}
-
-impl Default for DoubleTapConfig {
-    fn default() -> Self {
-        Self {
-            bindings: std::sync::RwLock::new(Vec::new()),
-            window_ms: std::sync::atomic::AtomicU64::new(
-                DEFAULT_DOUBLE_TAP_WINDOW.as_millis() as u64
-            ),
-        }
-    }
 }
 
 impl DoubleTapConfig {
@@ -445,23 +440,6 @@ impl DoubleTapConfig {
                     && binding.gesture.alt == alt
             })
             .map(|binding| binding.id)
-    }
-
-    /// 更新时间窗（非正值回退默认，防手滑填 0 把双击永久打死）。
-    pub fn set_window_ms(&self, window_ms: i64) {
-        let value = if window_ms > 0 {
-            window_ms as u64
-        } else {
-            DEFAULT_DOUBLE_TAP_WINDOW.as_millis() as u64
-        };
-        self.window_ms
-            .store(value, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// 当前时间窗（毫秒）。
-    #[must_use]
-    pub fn window_ms(&self) -> u64 {
-        self.window_ms.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -592,7 +570,6 @@ impl DoubleTapDetector {
 
     /// 记录一次触发键按下；返回 `true` 表示本次**完成了一次双击**。
     ///
-    /// `window_ms` 为本次判定采用的时间窗（来自 [`PopupGestureConfig`]，可运行期变化）。
     /// 命中后复位，使"第三次快速按键"成为新一轮的"第一次"，不与上一次结果重复成对。
     pub fn record(&mut self, now_ms: u64, window_ms: u64) -> bool {
         match self.last_ms {
@@ -753,7 +730,6 @@ mod tests {
         let c = i64::from(platform_keycode_for_key("c").unwrap());
         let v = i64::from(platform_keycode_for_key("v").unwrap());
         let config = DoubleTapConfig::default();
-        assert_eq!(config.window_ms(), 400);
         assert_eq!(
             config.match_key(c, true, false, false, false),
             None,
@@ -805,10 +781,5 @@ mod tests {
             None,
             "整表替换生效"
         );
-
-        config.set_window_ms(250);
-        assert_eq!(config.window_ms(), 250);
-        config.set_window_ms(0);
-        assert_eq!(config.window_ms(), 400, "非正值回退默认");
     }
 }

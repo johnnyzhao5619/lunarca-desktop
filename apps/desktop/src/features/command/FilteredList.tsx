@@ -7,10 +7,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { fuzzyMatch, type FuzzyMatch } from "./fuzzy";
+import { fuzzyMatch, type FuzzyMatch } from "@lunarca/editor-core/fuzzy";
 import { paginate } from "../../lib/paginate";
 import { Pager } from "../../components/ui/Pager";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 export interface FilteredListRow<T> {
   item: T;

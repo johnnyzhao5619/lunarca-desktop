@@ -4,10 +4,10 @@
  *
  * 详情页的「启用后会多出」「权限与数据」逐条来自 Rust 清单（贡献种类与权限），这里钉住
  * 「清单里有几条就画几条」；状态与主按钮按 Rust 给的 `state` / `action` 画；要下载的安装先确认、
- * 交回的是计划里的组件 id；暂时停用与卸载先确认、确认框写明内容不动，取消就什么都不发。
+ * 交回的是计划里的组件 id；卸载先确认、确认框写明内容不动，取消就什么都不发；暂时停用不问，做完给撤销。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
@@ -16,6 +16,7 @@ import type { AppDto, AppInstallPlanDto } from "../../ipc/bindings";
 import { ConfirmHost } from "../../components/ConfirmHost";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { NAVIGATE_EVENT } from "../../lib/navigate";
+import { UNDO_RECEIPT_EVENT, type UndoReceipt } from "../undo/undo-receipt";
 import { AppsView } from "./AppsView";
 
 /** 通用商店文案（没有外发例外的应用；与 Rust `StoreCopy::GENERIC` 同一份键）。 */
@@ -24,7 +25,7 @@ const GENERIC_STORE_COPY: AppDto["store_copy"] = {
   install_notes: [],
   disable_description: null,
   uninstall_description: null,
-  requires_subscription: false,
+  invite_only: false,
 };
 
 /** 一方应用的公共字段（状态与主按钮由各用例按 Rust 的判定给出）。 */
@@ -69,7 +70,7 @@ function creator(enabled: boolean): AppDto {
     permissions: ["vault_folder", "microphone", "network", "ai"],
     contributions: ["space", "editor_actions", "templates", "windows", "settings"],
     components: [],
-    highlights: ["pipeline", "teleprompter", "publish"],
+    highlights: ["teleprompter", "subtitles", "publish"],
   };
 }
 
@@ -147,7 +148,8 @@ beforeEach(() => {
   setCommandReply("appInstallPlan", { status: "ok", data: plan([]) });
   setCommandReply("appInstall", { status: "ok", data: { limited_by: [] } });
   setCommandReply("appUninstall", { status: "ok", data: null });
-  // 组件页读高级模式、组件面板读路径覆盖，都经设置列表。
+  setCommandReply("shortcutDiagnostics", { status: "ok", data: [] });
+  // 组件面板读路径覆盖，经设置列表。
   setCommandReply("listSettings", { status: "ok", data: [] });
   // 主题库只有内置的；`theme_market` 为 `null` = 在线主题目录不可用。
   setCommandReply("themeLibrary", { in_use: "luna", themes: [LUNA_THEME], disabled: [], can_check_updates: false });
@@ -176,6 +178,51 @@ describe("「应用」目的地", () => {
     fireEvent.click(row);
     routes.stop();
     expect(routes.list).toEqual(["apps://creator", "apps://creator"]);
+  });
+
+  it("装好的「从链接导入」：列表行与详情页都直接给「粘贴链接」，点了就去贴链接", async () => {
+    setCommandReply("appsList", [linkImport("installed")]);
+    const paste = t("workspace:apps.action.pasteLink");
+    const routes = recordRoutes();
+    show(null);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: t("workspace:apps.rowAction", { action: paste, name: t("workspace:apps.link_import.name") }),
+      }),
+    );
+    cleanup();
+    show("link_import");
+    fireEvent.click(await screen.findByRole("button", { name: paste }));
+    routes.stop();
+    expect(routes.list).toEqual(["link-import://", "link-import://"]);
+  });
+
+  it("装好的「屏幕翻译」给「开始框选」：没开着就打开；已经开着就回去调那个框，不会把它关掉；缺权限时说清并给去开的按钮", async () => {
+    setCommandReply("appsList", [{ ...linkImport("installed"), id: "screen_translate", components: [], highlights: [] }]);
+    setCommandReply("desktopLensState", false);
+    setCommandReply("desktopLensToggle", { status: "ok", data: true });
+    setCommandReply("desktopLensSetEditing", { status: "ok", data: null });
+    show("screen_translate");
+    const start = await screen.findByRole("button", { name: t("workspace:apps.action.frameArea") });
+    fireEvent.click(start);
+    await waitFor(() => expect(commandMock("desktopLensToggle")).toHaveBeenCalledTimes(1));
+
+    setCommandReply("desktopLensState", true);
+    fireEvent.click(start);
+    await waitFor(() => expect(commandMock("desktopLensSetEditing")).toHaveBeenCalledWith(true));
+    expect(commandMock("desktopLensToggle")).toHaveBeenCalledTimes(1);
+
+    setCommandReply("desktopLensState", false);
+    setCommandReply("desktopLensToggle", { status: "error", error: "屏幕翻译需要系统的「屏幕录制」权限" });
+    const revealed = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    fireEvent.click(start);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("屏幕录制");
+    // 列表最后一行的提示会落在窗口底边外：出现时滚进来。
+    expect(revealed.mock.contexts).toEqual([alert]);
+    revealed.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: t("onboarding:permission_recovery.screen_recording.settings") }));
+    expect(commandMock("openPermissionSettings")).toHaveBeenCalledWith("screen_recording");
   });
 
   it("页签：「应用」与「已安装」，点页签走路由；「已安装」只列装了的，写版本与状态", async () => {
@@ -213,7 +260,7 @@ describe("「应用」目的地", () => {
     expect(
       screen.getByText(t("workspace:apps.byline", { developer: "Lunarca", license: "AGPL-3.0-only" })),
     ).toBeTruthy();
-    for (const highlight of ["pipeline", "teleprompter", "publish"]) {
+    for (const highlight of ["teleprompter", "subtitles", "publish"]) {
       expect(screen.getByText(t(`workspace:apps.creator.highlight.${highlight}.title`))).toBeTruthy();
     }
     expect(screen.getByText(t("workspace:apps.about.where"))).toBeTruthy();
@@ -321,19 +368,36 @@ describe("「应用」目的地", () => {
     await waitFor(() => expect(commandMock("appUninstall")).toHaveBeenCalledWith("creator"));
   });
 
-  it("暂时停用先确认，确认框写明内容不动；取消什么都不发，确认才停用", async () => {
+  it("还连着 YouTube 时卸载：先断开再卸载（PRD-19-048）", async () => {
+    setCommandReply("appsList", [creator(true)]);
+    let connected = true;
+    setCommandReply("youtubeStatus", { strict_local: false, connected: true, channel: null, due: false });
+    setCommandReply("youtubeDisconnect", () => ((connected = false), "done"));
+    setCommandReply("appUninstall", () =>
+      connected ? { status: "error", error: "YOUTUBE_STILL_CONNECTED" } : { status: "ok", data: null },
+    );
+    show("creator");
+    await pickFromMore(t("workspace:apps.uninstall.action"));
+    expect(await screen.findByText(t("workspace:creator.youtube.leave.first"))).toBeTruthy();
+    await confirmWith(t("workspace:apps.uninstall.confirm"));
+    await waitFor(() => expect(commandMock("appUninstall")).toHaveBeenCalledTimes(2));
+    expect(commandMock("youtubeDisconnect")).toHaveBeenCalledWith(false);
+    expect(screen.queryByText(t("workspace:apps.saveFailed"))).toBeNull();
+  });
+
+  it("暂时停用不先问，做完给撤销；撤销就重新启用", async () => {
     setCommandReply("appsList", [creator(true)]);
     show("creator");
+    const receipts: UndoReceipt[] = [];
+    const onReceipt = (event: Event) => receipts.push((event as CustomEvent<UndoReceipt>).detail);
+    window.addEventListener(UNDO_RECEIPT_EVENT, onReceipt);
     await pickFromMore(t("workspace:apps.disable.action"));
-    const name = t("workspace:apps.creator.name");
-    expect(await screen.findByText(t("workspace:apps.disable.description", { name }))).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: t("common:action.cancel") }));
-    await waitFor(() => expect(screen.queryByText(t("workspace:apps.disable.description", { name }))).toBeNull());
-    expect(commandMock("appSetEnabled")).not.toHaveBeenCalled();
-
-    await pickFromMore(t("workspace:apps.disable.action"));
-    await confirmWith(t("workspace:apps.disable.confirm"));
-    await waitFor(() => expect(commandMock("appSetEnabled")).toHaveBeenCalledWith("creator", false));
+    await waitFor(() => expect(receipts).toHaveLength(1));
+    window.removeEventListener(UNDO_RECEIPT_EVENT, onReceipt);
+    expect(commandMock("appSetEnabled")).toHaveBeenLastCalledWith("creator", false);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await act(async () => void (await receipts[0].undo()));
+    expect(commandMock("appSetEnabled")).toHaveBeenLastCalledWith("creator", true);
   });
 
   it("刚启用时出现入门：选常发的渠道存进「我的渠道」，「打开示例项目」建好就进项目首页，可以跳过", async () => {
@@ -380,7 +444,7 @@ describe("「应用」目的地", () => {
     await waitFor(() =>
       expect(commandMock("creatorSetChannelFavorites")).toHaveBeenCalledWith([...favorites, { id: "douyin", default: true }]),
     );
-    fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.setup.example") }));
+    fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.page.openExample") }));
     await waitFor(() => expect(routes).toEqual(["creator://project/Creator/示例/示例.md#overview"]));
     expect(screen.queryByRole("heading", { name: t("workspace:creator.setup.title") })).toBeNull();
     window.removeEventListener(NAVIGATE_EVENT, listener);

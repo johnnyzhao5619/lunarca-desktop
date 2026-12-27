@@ -1,13 +1,9 @@
 // @vitest-environment happy-dom
 /**
- * 创建动作的**唯一注册表**及其两个呈现面（ADR-087 / PRD-07-067/068/069 / TDD-07 §2.2）。
- *
- * 概览此前自持一份私有 `QUICK_ACTIONS`，于是"有哪些添加方式"在应用里有两个答案——而它们
- * 从第一天起就不一样：那份表里有实时字幕和翻译（它们根本不创建任何东西，按 PRD-07-003a
- * 归顶栏工具区），却没有导入资料。这一族用例就是钉住"只剩一份"。
+ * 创建动作的**唯一注册表**与「新建」菜单（ADR-087 / PRD-07-067/069 / TDD-07 §2.2）。
  *
  * **呈现面从源码字符串断言改成真实渲染**（批次 E）：`expect(SOURCE).toContain('role="menu"')`
- * 证明的是"这个字符串还在"，而 PRD-07-067/068 要的是"方向键真的跳过了不可用项"、"过时
+ * 证明的是"这个字符串还在"，而 PRD-07-067 要的是"方向键真的跳过了不可用项"、"过时
  * 快照真的没有覆盖新的"。前者换个等价写法就误红，后者它一辈子也看不见。现在这两件事在
  * happy-dom 里真的发生：按键真的派发、事件真的到达、按钮真的被 `disabled`。
  *
@@ -30,7 +26,7 @@ import {
   setCommandReply,
 } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
-import { AddContentPopover } from "./AddContentPopover";
+import { AddContentPopover, type AddContentTool } from "./AddContentPopover";
 import { CREATE_ACTIONS, CREATE_ACTION_REASON_KEYS } from "./create-actions";
 import { NAVIGATE_EVENT } from "../../lib/navigate";
 
@@ -67,8 +63,8 @@ function lookup(bundle: unknown, key: string): unknown {
 describe("创建动作注册表", () => {
   it("恰好覆盖 Rust 词表里的五个 id，不多不少", () => {
     // 类型系统保证不缺（`Record<CreateActionIdDto, …>`），这条守护管的是**多出来的**
-    // ——前端偷偷加一个 Rust 不认识的动作，它在「添加内容」里永远不会出现（快照按 Rust
-    // 的清单渲染），但在「快速开始」里会被当成合法配置项。
+    // ——前端偷偷加一个 Rust 不认识的动作，它在「新建」菜单里永远不会出现（快照按 Rust
+    // 的清单渲染）。
     expect(Object.keys(CREATE_ACTIONS).sort()).toEqual([...RUST_IDS].sort());
   });
 
@@ -82,22 +78,17 @@ describe("创建动作注册表", () => {
     expect(new Set(icons).size).toBe(icons.length);
   });
 
-  it("每个动作都标注产物去向，且两个速记去同一处、两个资料各去各处", () => {
-    const dest = (id: (typeof RUST_IDS)[number]) => CREATE_ACTIONS[id].destinationKey;
-    expect(dest("text_quick_note")).toBe(dest("voice_quick_note"));
-    expect(dest("new_note")).not.toBe(dest("text_quick_note"));
-    expect(dest("start_recording")).not.toBe(dest("import_material"));
-    for (const id of RUST_IDS) {
-      expect(dest(id).length).toBeGreaterThan(0);
-    }
+  it("只有名字没说清去向的两个动作带说明：开始录音、导入", () => {
+    expect(RUST_IDS.filter((id) => CREATE_ACTIONS[id].destinationKey)).toEqual(
+      RUST_IDS.filter((id) => id === "start_recording" || id === "import_material"),
+    );
   });
 
   it("每个动作只调它自己那一条上下文能力（不在注册表里做业务）", async () => {
     for (const id of RUST_IDS) {
       const called: string[] = [];
-      const hit = async (name: string): Promise<"arrived"> => {
+      const hit = async (name: string): Promise<void> => {
         called.push(name);
-        return "arrived";
       };
       await CREATE_ACTIONS[id].run({
         captureText: () => hit("captureText"),
@@ -105,36 +96,18 @@ describe("创建动作注册表", () => {
         createNote: () => hit("createNote"),
         startRecording: () => hit("startRecording"),
         importMaterial: () => hit("importMaterial"),
+        importFolder: () => hit("importFolder"),
+        importWeb: () => hit("importWeb"),
       });
       expect(called.length, `${id} 应恰好触发一条动线`).toBe(1);
     }
   });
 
-  it("终态原样回传——它是「入口到达率」的分子分母，注册表不得替调用方判定", () => {
-    // 第一版的 `run` 返回 `void`，于是两个呈现面只能一律记成 `arrived`——那让到达率
-    // **只可能是 100%**，一个恒为 1 的比率比没有这条指标更糟。
-    const outcomes = ["arrived", "cancelled", "rejected", "failed"] as const;
-    return Promise.all(
-      outcomes.map(async (outcome) => {
-        const stub = async () => outcome;
-        const got = await CREATE_ACTIONS.import_material.run({
-          captureText: stub,
-          captureVoice: stub,
-          createNote: stub,
-          startRecording: stub,
-          importMaterial: stub,
-        });
-        expect(got).toBe(outcome);
-      }),
-    );
-  });
-
   it("语音速记与开始录音是两条不同的动线（否则入口标注就是假的）", async () => {
     const trace = async (id: (typeof RUST_IDS)[number]) => {
       let hit = "";
-      const mark = async (name: string): Promise<"arrived"> => {
+      const mark = async (name: string): Promise<void> => {
         hit = name;
-        return "arrived";
       };
       await CREATE_ACTIONS[id].run({
         captureText: () => mark("captureText"),
@@ -142,6 +115,8 @@ describe("创建动作注册表", () => {
         createNote: () => mark("createNote"),
         startRecording: () => mark("startRecording"),
         importMaterial: () => mark("importMaterial"),
+        importFolder: () => mark("importFolder"),
+        importWeb: () => mark("importWeb"),
       });
       return hit;
     };
@@ -151,7 +126,9 @@ describe("创建动作注册表", () => {
 
   it("全部文案（动作名 / 去向 / 八条原因）在中英双语都在场", () => {
     const keys = [
-      ...Object.values(CREATE_ACTIONS).flatMap((spec) => [spec.labelKey, spec.destinationKey]),
+      ...Object.values(CREATE_ACTIONS).flatMap((spec) =>
+        spec.destinationKey ? [spec.labelKey, spec.destinationKey] : [spec.labelKey],
+      ),
       ...Object.values(CREATE_ACTION_REASON_KEYS),
       "create.title",
       "create.repair",
@@ -196,11 +173,10 @@ const NEEDS_VAULT = {
   repair: { kind: "open_settings", route: "settings://notes/storage.vault_root" },
 };
 
-/** 五条能力桩：记录被调到的那一条，并如实回一个终态。 */
+/** 五条能力桩：记录被调到的那一条。 */
 function stubContext(trace: string[]) {
   const hit = (name: string) => async () => {
     trace.push(name);
-    return "arrived" as const;
   };
   return {
     captureText: hit("captureText"),
@@ -208,18 +184,21 @@ function stubContext(trace: string[]) {
     createNote: hit("createNote"),
     startRecording: hit("startRecording"),
     importMaterial: hit("importMaterial"),
+    importFolder: hit("importFolder"),
+    importWeb: hit("importWeb"),
   };
 }
 
 afterEach(cleanup);
 beforeEach(resetBindingsDouble);
 
-describe("「添加内容」Popover 的真实交互（PRD-07-067 ② / TDD-07 §2.2）", () => {
+describe("「新建」菜单的真实交互（PRD-07-067 / TDD-07 §2.2）", () => {
   async function open(
     initial = snapshot(1),
     onClose: () => void = () => {},
     trace: string[] = [],
     creatorEnabled = true,
+    tools: readonly AddContentTool[] = [],
   ) {
     setCommandReply("createActionStates", { status: "ok", data: initial });
     // 「创作」没启用时多一行它的介绍（ADR-165 S6b）；其余用例按已启用算，只看五类动作。
@@ -234,7 +213,7 @@ describe("「添加内容」Popover 的真实交互（PRD-07-067 ② / TDD-07 §
       },
     ]);
     const view = render(
-      withI18n(createElement(AddContentPopover, { onClose, context: stubContext(trace) })),
+      withI18n(createElement(AddContentPopover, { onClose, context: stubContext(trace), tools })),
     );
     // 快照未到时整块不渲染（一个空的带边框浮层比"晚一帧出现"更糟）。
     await waitFor(() => expect(view.container.querySelector('[role="menu"]')).not.toBeNull());
@@ -245,7 +224,9 @@ describe("「添加内容」Popover 的真实交互（PRD-07-067 ② / TDD-07 §
     const view = await open();
     const menu = view.container.querySelector('[role="menu"]');
     expect(menu?.getAttribute("aria-label")).toBe(t("workspace:create.title"));
-    expect(view.container.querySelectorAll('[role="menuitem"]')).toHaveLength(RUST_IDS.length);
+    expect(view.container.querySelectorAll('[role="menuitem"]'), "五类动作 + 导入那一行的「文件夹…」「网页链接…」").toHaveLength(
+      RUST_IDS.length + 2,
+    );
     expect(view.container.querySelector('[role="dialog"]'), "菜单不是对话框").toBeNull();
   });
 
@@ -271,10 +252,22 @@ describe("「添加内容」Popover 的真实交互（PRD-07-067 ② / TDD-07 §
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("工具列在创建动作之后，点了就执行并关闭菜单", async () => {
+    const run = vi.fn();
+    const onClose = vi.fn();
+    const view = await open(snapshot(1), onClose, [], true, [{ id: "translate", icon: null, label: "翻译文本", run }]);
+    const items = view.container.querySelectorAll('[role="menuitem"]');
+    const translate = items[items.length - 1];
+    expect(translate.textContent).toBe("翻译文本");
+    fireEvent.click(translate);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("五类动作恒在场，暂时执行不了的照样列出来并说清原因", async () => {
     const view = await open(snapshot(1, { voice_quick_note: NEEDS_MIC }));
     const items = [...view.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    expect(items).toHaveLength(5);
+    expect(view.container.querySelectorAll("li")).toHaveLength(5);
     expect(items[1].disabled, "语音速记此刻不可用").toBe(true);
     expect(view.container.textContent).toContain(
       t(`workspace:${CREATE_ACTION_REASON_KEYS.microphone_permission_required}`),
@@ -285,14 +278,44 @@ describe("「添加内容」Popover 的真实交互（PRD-07-067 ② / TDD-07 §
     expect((repair as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("每一行都同时给出动作名与产物去向（PRD-07-069）", async () => {
+  it("每一行都有动作名；开始录音与导入另写产物去向（PRD-07-069）", async () => {
     const view = await open();
     for (const id of RUST_IDS) {
       expect(view.container.textContent).toContain(t(`workspace:${CREATE_ACTIONS[id].labelKey}`));
-      expect(view.container.textContent).toContain(
-        t(`workspace:${CREATE_ACTIONS[id].destinationKey}`),
-      );
+      const destination = CREATE_ACTIONS[id].destinationKey;
+      if (destination) {
+        expect(view.container.textContent).toContain(t(`workspace:${destination}`));
+      }
     }
+  });
+
+  it("导入整个文件夹是「导入」那一行右侧的第二个按钮，不另占一行；导入不可用时一起不可用", async () => {
+    const trace: string[] = [];
+    const onClose = vi.fn();
+    const view = await open(snapshot(1), onClose, trace);
+    const folder = view.getByRole("menuitem", { name: t("workspace:folderImport.entry") });
+    expect(folder.closest("li")?.textContent).toContain(t("workspace:create.importMaterial"));
+    fireEvent.click(folder);
+    expect(trace).toEqual(["importFolder"]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const blocked = await open(snapshot(1, { import_material: NEEDS_VAULT }));
+    expect(blocked.getByRole("menuitem", { name: t("workspace:folderImport.entry") }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("网页链接也在「导入」那一行；严格本地开着时只有它不能点", async () => {
+    const trace: string[] = [];
+    const name = t("workspace:folderImport.webEntry");
+    const view = await open(snapshot(1), () => {}, trace);
+    fireEvent.click(view.getByRole("menuitem", { name }));
+    expect(trace).toEqual(["importWeb"]);
+    cleanup();
+
+    setCommandReply("computeStatus", { status: "ok", data: { location: "strict_local" } });
+    const local = await open();
+    await waitFor(() => expect(local.getByRole("menuitem", { name }).hasAttribute("disabled")).toBe(true));
+    expect(local.getByRole("menuitem", { name: t("workspace:folderImport.entry") }).hasAttribute("disabled")).toBe(false);
   });
 
   it("方向键在动作间走，并**跳过**不可用项（首尾相接）", async () => {

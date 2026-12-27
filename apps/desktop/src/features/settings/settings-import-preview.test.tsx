@@ -27,7 +27,7 @@ const PREVIEW = {
   path: "/tmp/lunarca-settings.toml",
   changes: [
     { key: "appearance.theme", i18n_key: "settings:appearance.theme", scope: "device" },
-    { key: "vault.delete_mode", i18n_key: "settings:vault.delete_mode", scope: "vault" },
+    { key: "vault.trash_retention_days", i18n_key: "settings:vault.trash_retention_days", scope: "vault" },
   ],
   unchanged: 5,
 };
@@ -42,7 +42,7 @@ describe("设置导入预览", () => {
     await flush();
     expect(commandMock("importSettings")).not.toHaveBeenCalled();
     expect(screen.getByText(t("settings:appearance.theme"))).toBeTruthy();
-    expect(screen.getByText(t("settings:vault.delete_mode"))).toBeTruthy();
+    expect(screen.getByText(t("settings:vault.trash_retention_days"))).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole("button", { name: t("settings:settings_io.confirm_import", { count: 2 }) }),
@@ -50,7 +50,7 @@ describe("设置导入预览", () => {
     await flush();
     expect(commandMock("importSettings")).toHaveBeenCalledWith(PREVIEW.path, [
       "appearance.theme",
-      "vault.delete_mode",
+      "vault.trash_retention_days",
     ]);
   });
 

@@ -9,12 +9,12 @@
  * 临时显示（`rail-layout.ts`）。本组件只负责"画成什么样"。
  */
 
-import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
+  BookOpenIcon,
   CalendarIcon,
-  CaptionsIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   FilmIcon,
@@ -25,7 +25,6 @@ import {
   MicIcon,
   SearchIcon,
   SettingsIcon,
-  SparklesIcon,
   VoiceTwinIcon,
   StickyNoteIcon,
   TrashIcon,
@@ -33,17 +32,15 @@ import {
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu } from "../../lib/context-menu";
 import type { RailLayoutItemDto } from "../../ipc/bindings";
-import { usePointerDrag } from "../../lib/pointer-drag";
+import { usePointerDrag } from "@lunarca/editor-core/pointer-drag";
 import { cssVariables } from "../../lib/css-variables";
 import { useScrollEdges } from "../../lib/scroll-edges";
 import { hiddenRailItems, isTemporarilyShown, moveRailItemToIndex, railScrollTarget, visibleRail } from "./rail-layout";
 import {
   isAnchor,
-  navBadgeToRender,
-  railDividerIndices,
+  railSpaceOf,
   spaceLabelKey,
   SYSTEM_SPACES,
-  type NavBadge,
   type WorkspaceSpace,
 } from "./workspace-ia";
 
@@ -57,15 +54,13 @@ import {
 const SPACE_ICONS: Record<WorkspaceSpace, ReactNode> = {
   search: <SearchIcon />,
   notes: <FolderIcon />,
-  // 知识库 = 派生的知识矩阵（主题/标签/关系），用 AI 语义的星芒而非文件符号。
-  knowledge: <SparklesIcon />,
+  // 知识库 = 翻开来读的主题页：书本。星芒只表示「AI」（顶栏 AI 按钮、设置的 AI 页）。
+  knowledge: <BookOpenIcon />,
   // 速记 = 便签/闪念纸张语义（PRD-07-066）：不用麦克风（文字侧同样落这里，且麦克风是
   // 「录音」的图标），不用收件托盘（邮件隐喻），不用与「笔记」相同的文件符号。
   quick_notes: <StickyNoteIcon />,
-  // 录音 = 本机采集：麦克风同时是"这类内容是什么"与"怎么产生它"的直觉符号。
+  // 录音 = 声音与它的文稿（自己录的与导入的）：麦克风。
   recordings: <MicIcon />,
-  // 转写 = 外来的音视频变成文字：字幕框。
-  transcripts: <CaptionsIcon />,
   chat: <MessageIcon />,
   // 创作 = 做视频（ADR-162）：胶片，而不是笔或纸——那是「笔记」与「速记」的语义。
   creator: <FilmIcon />,
@@ -85,8 +80,6 @@ export interface WorkspacePrimaryRailProps {
   layout: readonly RailLayoutItemDto[];
   /** 无论用户是否收起都要画出来的空间（录音进行中的「录音」，PRD-07-003）。 */
   forceVisible: ReadonlySet<WorkspaceSpace>;
-  /** 角标按空间挂（PRD-07-066：只有「速记」有——未处理速记数）。 */
-  badges: Partial<Record<WorkspaceSpace, NavBadge>>;
   /** 点击一级图标；再点当前项 = 收/开主侧栏由调用方判定（VS Code 心智）。 */
   onSelect: (space: WorkspaceSpace) => void;
   /** 右键「从侧栏隐藏 / 显示已隐藏的空间」——判定与落盘在 Rust，这里只派发。 */
@@ -109,29 +102,26 @@ const DRAG_GHOST_OFFSET = 12;
 interface RailSpacesProps {
   items: readonly RailItem[];
   activeSpace: WorkspaceSpace;
-  badges: Partial<Record<WorkspaceSpace, NavBadge>>;
   onSelect: (space: WorkspaceSpace) => void;
   /** 一格的右键菜单条目；`null` = 这一格没有右键动作（系统区、锚点）。 */
   onItemContextMenu: (event: ReactMouseEvent, item: RailItem) => void;
   onOpenCalendar?: () => void;
+  /** 上移 / 下移一格：Option/Alt+↑↓。拖拽对键盘用户等于没有（PRD-00 §7）。 */
+  onMove?: (item: RailItem, up: boolean) => void;
   /** 给了才可拖（内容区）；系统区（回收站 / 设置）没有顺序可言。 */
   onReorder?: (expected: readonly WorkspaceSpace[], ordered: readonly WorkspaceSpace[]) => void;
 }
 
 /**
- * 一段图标列表（内容空间 / 贴底系统区各一段）。
- *
- * 分隔线（PRD-07-003「区隔」）落在锚点连续段与非锚点连续段的边界上，按**画出来的**那几格
- * 重算：顺序可自定义、有的格会被收起，故区隔不能靠"锚点固定在顶部"。系统区全是锚点，
- * 天然没有分隔线；它与内容区之间的区隔一直由 `.luna-workspace__rail-footer` 的上边框在做。
+ * 一段图标列表（内容空间 / 贴底系统区各一段；两段之间的区隔是 `.luna-workspace__rail-footer` 的上边框）。
  */
 function RailSpaces({
   items,
   activeSpace,
-  badges,
   onSelect,
   onItemContextMenu,
   onOpenCalendar,
+  onMove,
   onReorder,
 }: RailSpacesProps) {
   const { t } = useTranslation("workspace");
@@ -149,7 +139,6 @@ function RailSpaces({
       window.removeEventListener("resize", clear);
     };
   }, []);
-  const dividers = railDividerIndices(items, (item) => item.locked);
   // 只有**用户让它显示的**格参与排序：临时显示的那格（收起了、只因在场才画出来）在
   // Rust 的可见顺序里不存在，把它算进 expected 会让每次 compare-and-set 都过期。
   const reorderable = items.filter((item) => !item.temporary).map((item) => item.space);
@@ -180,57 +169,43 @@ function RailSpaces({
     );
   return (
     <>
-      {items.map((item, index) => {
+      {items.map((item) => {
         const { space } = item;
-        // 判据（>0 才渲染）是纯函数，与它的守护测试同源。
-        const badge = navBadgeToRender(badges[space]);
         const name = t(spaceLabelKey(space));
-        const label = badge ? t(badge.labelKey, { label: name, count: badge.count }) : name;
         // 这一格在可排序序列里的下标（落点 id 的语义：插到它之前）；临时显示的格不在序列里。
         const reorderIndex = canDrag(item) ? reorderable.indexOf(space) : null;
         return (
-          <Fragment key={space}>
-            {dividers.has(index) ? (
-              <span
-                className="luna-workspace__rail-divider"
-                role="separator"
-                aria-orientation="horizontal"
-              />
-            ) : null}
-            <button
-              type="button"
-              className="luna-workspace__rail-btn"
-              aria-current={space === activeSpace ? "page" : undefined}
-              aria-label={label}
-              title={label}
-              onPointerEnter={(event) => showFlyout(event.currentTarget, name)}
-              onPointerLeave={() => setFlyout(null)}
-              onFocus={(event) => showFlyout(event.currentTarget, name)}
-              onBlur={() => setFlyout(null)}
-              // 临时显示的那格（用户收起了它，只因在场才画出来）给一个可见的差别：
-              // 否则用户会以为"我明明收起了，怎么又回来了"。
-              data-temporary={item.temporary || undefined}
-              data-dragging={drag.payload === space || undefined}
-              data-drop-before={reorderIndex !== null && dropIndex === reorderIndex ? true : undefined}
-              data-drop-id={reorderIndex ?? undefined}
-              onClick={() => { setFlyout(null); onSelect(space); }}
-              onContextMenu={(event) => { setFlyout(null); onItemContextMenu(event, item); }}
-              onPointerDown={(event) => {
-                if (canDrag(item)) drag.begin(event, space);
-              }}
-            >
-              {SPACE_ICONS[space]}
-              {badge ? (
-                <span
-                  className="luna-workspace__rail-badge"
-                  data-numeric={badge.numeric || undefined}
-                  aria-hidden="true"
-                >
-                  {badge.numeric ? badge.count : null}
-                </span>
-              ) : null}
-            </button>
-          </Fragment>
+          <button
+            key={space}
+            type="button"
+            className="luna-workspace__rail-btn"
+            aria-current={space === activeSpace ? "page" : undefined}
+            aria-label={name}
+            title={name}
+            onPointerEnter={(event) => showFlyout(event.currentTarget, name)}
+            onPointerLeave={() => setFlyout(null)}
+            onFocus={(event) => showFlyout(event.currentTarget, name)}
+            onBlur={() => setFlyout(null)}
+            // 临时显示的那格（用户收起了它，只因在场才画出来）给一个可见的差别：
+            // 否则用户会以为"我明明收起了，怎么又回来了"。
+            data-temporary={item.temporary || undefined}
+            data-dragging={drag.payload === space || undefined}
+            data-drop-before={reorderIndex !== null && dropIndex === reorderIndex ? true : undefined}
+            data-drop-id={reorderIndex ?? undefined}
+            data-space={space}
+            onKeyDown={(event) => {
+              if (!onMove || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+              event.preventDefault();
+              onMove(item, event.key === "ArrowUp");
+            }}
+            onClick={() => { setFlyout(null); onSelect(space); }}
+            onContextMenu={(event) => { setFlyout(null); onItemContextMenu(event, item); }}
+            onPointerDown={(event) => {
+              if (canDrag(item)) drag.begin(event, space);
+            }}
+          >
+            {SPACE_ICONS[space]}
+          </button>
         );
       })}
       {onOpenCalendar && (
@@ -269,15 +244,16 @@ function RailSpaces({
 }
 
 export function WorkspacePrimaryRail({
-  activeSpace,
+  activeSpace: currentSpace,
   layout,
   forceVisible,
-  badges,
   onSelect,
   onSetVisible,
   onOpenCalendar,
   onReorder,
 }: WorkspacePrimaryRailProps) {
+  // 速记、搜索、回收站没有自己的一格：站在里面时亮的是「笔记」。
+  const activeSpace = railSpaceOf(currentSpace);
   const { t } = useTranslation("workspace");
   const menu = useContextMenu();
 
@@ -307,19 +283,59 @@ export function WorkspacePrimaryRail({
     listRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
   }, [activeSpace, primaryKey]);
 
+  // 临时显示的那格不在 Rust 的可见顺序里，不参与换位（同拖拽）。
+  const order = primary.filter((item) => !item.temporary).map((item) => item.space);
+  const orderKey = order.join(",");
+  const moved = useRef<WorkspaceSpace | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const moveItem = (item: RailItem, up: boolean) => {
+    const at = order.indexOf(item.space);
+    const next = moveRailItemToIndex(order, item.space, up ? at - 1 : at + 2);
+    if (at < 0 || next === order) return;
+    moved.current = item.space;
+    onReorder(order, next);
+  };
+  // 新顺序从 Rust 回来之后：把焦点放回那一格（换位会挪动节点，焦点随之丢失），并播报它的位置。
+  useEffect(() => {
+    const space = moved.current;
+    if (space === null) return;
+    moved.current = null;
+    listRef.current?.querySelector<HTMLElement>(`[data-space="${space}"]`)?.focus();
+    const spaces = orderKey.split(",");
+    setAnnouncement(t("rail.moved", {
+      label: t(spaceLabelKey(space)),
+      position: spaces.indexOf(space) + 1,
+      total: spaces.length,
+    }));
+  }, [orderKey, t]);
+
   /**
-   * 一格上的右键：非锚点给「从侧栏隐藏」；锚点与系统区**什么都不弹**但仍拦下原生菜单
+   * 一格上的右键：上移 / 下移；非锚点另给「从侧栏隐藏」。系统区**什么都不弹**但仍拦下原生菜单
    * （PRD-07-059 ③——空数组即宿主兜底）。
    */
   const openItemMenu = (event: ReactMouseEvent, item: RailItem) => {
-    const name = t(spaceLabelKey(item.space));
+    const at = order.indexOf(item.space);
     menu.open(
       event,
       buildMenu([
+        at >= 0 && {
+          kind: "action",
+          id: "rail_up",
+          label: t("rail.moveUp"),
+          disabled: at === 0,
+          onSelect: () => moveItem(item, true),
+        },
+        at >= 0 && {
+          kind: "action",
+          id: "rail_down",
+          label: t("rail.moveDown"),
+          disabled: at === order.length - 1,
+          onSelect: () => moveItem(item, false),
+        },
         !item.locked && {
           kind: "action",
           id: "rail_hide",
-          label: t("rail.hide", { label: name }),
+          label: t("rail.hide"),
           onSelect: () => onSetVisible(item.space, false),
         },
       ]),
@@ -379,6 +395,7 @@ export function WorkspacePrimaryRail({
       <nav
         ref={listRef}
         className="luna-workspace__rail-list luna-scroll-fade"
+        data-drop-scope
         data-scroll-start={edges.start || undefined}
         data-scroll-end={edges.end || undefined}
         aria-label={t("nav.mainNav")}
@@ -387,12 +404,13 @@ export function WorkspacePrimaryRail({
         <RailSpaces
           items={primary}
           activeSpace={activeSpace}
-          badges={badges}
           onSelect={onSelect}
           onItemContextMenu={openItemMenu}
           onOpenCalendar={onOpenCalendar}
+          onMove={moveItem}
           onReorder={onReorder}
         />
+        <span className="luna-visually-hidden" role="status">{announcement}</span>
       </nav>
       {edges.end ? (
         <button
@@ -409,7 +427,6 @@ export function WorkspacePrimaryRail({
         <RailSpaces
           items={system}
           activeSpace={activeSpace}
-          badges={badges}
           onSelect={onSelect}
           onItemContextMenu={openItemMenu}
         />

@@ -53,6 +53,12 @@
       "vars": {},
       "must_contain": ["Use replaces only when the evidence explicitly says", "Never replace a conflict claim", "never combine replaces with conflicts_with", "use conflict instead", "must omit replaces"],
       "why": "K4 替换会改掉页面上既有的一句话；解析层已拒绝替换分歧、重复替换、与分歧并用，但「是不是真的更新」只能靠模型判断，规则被删时这条必须变红"
+    },
+    {
+      "name": "用来源的语言写",
+      "vars": {},
+      "must_contain": ["in the language of the evidence it cites", "never translate it"],
+      "why": "与新建主题页同一条规则：中文来源不能写成英文声明"
     }
   ]
 }

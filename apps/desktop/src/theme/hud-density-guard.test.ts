@@ -170,8 +170,8 @@ describe("HUD 信息密度与操作层级", () => {
     expect(failureBlock).not.toContain("luna-popup__output");
   });
 
-  it("对话脚注只有一条提示，`@` 提示在 `@` 触发时才出现（ADR-111 ⑤⑷）", () => {
-    expect(chatViewRaw).toContain('mentionQuery !== null ? tw("mention.hint") : t("input.hint")');
+  it("对话脚注平时是空的，`@` 提示在 `@` 触发时才出现（ADR-111 ⑤⑷）", () => {
+    expect(chatViewRaw).toContain('mentionQuery !== null ? tw("mention.hint") : null');
     // 提示占满余宽并省略，不再与知识库芯片/发送区互相挤压。
     expect(cssRaw).toMatch(/\.luna-chat__composer-hint\s*\{[^}]*flex:\s*1/s);
   });

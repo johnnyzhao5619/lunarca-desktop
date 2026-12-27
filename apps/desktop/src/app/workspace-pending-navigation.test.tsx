@@ -11,6 +11,8 @@
  *
  * 另钉一条：语音克隆空间已开着时再由深链到达（日历的「查看会议分身」），空间要收到新的 `homeRequest`
  * 才会从二级页回首页；点活动栏回来不发。
+ *
+ * 再钉一条：创作项目的录制页签只在语音克隆启用时才包上它给的那一层（PRD-19-047）。
  */
 import { createElement, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +34,8 @@ const probe = vi.hoisted(() => ({
   focus: [] as Array<{ route: string; nonce: number } | null>,
   select: (() => {}) as (space: string) => void,
   homeRequest: null as number | undefined | null,
+  recording: null as string | null,
+  naming: [] as string[],
 }));
 vi.mock("../features/workspace/WorkspacePrimaryRail", () => ({
   WorkspacePrimaryRail: (props: { onSelect: (space: string) => void }) => {
@@ -46,12 +50,19 @@ vi.mock("./voice-clone-slot", () => ({
       return null;
     },
     TwinFloat: () => null,
+    RecordingTab: (props: { script: string }) => {
+      probe.recording = props.script;
+      return null;
+    },
     confirmLeaving: () => Promise.resolve(true),
   },
 }));
 vi.mock("../features/editor/VaultEditor", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../features/editor/VaultEditor")>()),
-  VaultEditor: () => null,
+  VaultEditor: (props: { path: string | null; autoFocusTitle?: boolean }) => {
+    if (props.autoFocusTitle && props.path) probe.naming.push(props.path);
+    return null;
+  },
 }));
 vi.mock("../features/settings/SettingsView", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../features/settings/SettingsView")>()),
@@ -82,6 +93,8 @@ beforeEach(() => {
   setCommandReply("appsList", []);
   probe.focus = [];
   probe.homeRequest = null;
+  probe.recording = null;
+  probe.naming = [];
   pendingInRust = null;
   setCommandReply("takePendingNavigation", () => {
     const route = pendingInRust;
@@ -89,6 +102,8 @@ beforeEach(() => {
     return route;
   });
   setCommandReply("processingQueueSnapshot", []);
+  setCommandReply("readNote", { status: "error", error: "unavailable" });
+  setCommandReply("quickSwitcher", { status: "ok", data: { entries: [], recent: [] } });
   setCommandReply("listSettings", { status: "ok", data: [] });
   // 落到设置空间后设置控制器会取快捷键诊断；页面本身已换成探针。
   setCommandReply("shortcutDiagnostics", { status: "ok", data: [] });
@@ -98,6 +113,7 @@ beforeEach(() => {
   for (const name of ["chatAttach", "listDraftNotes", "chatHistoryList"]) {
     setCommandReply(name, unavailable);
   }
+  setCommandReply("listRecordings", { status: "ok", data: { items: [], elsewhere: 0 } });
   for (const name of ["search", "bookmarks"]) {
     setCommandReply(name, { status: "ok", data: [] });
   }
@@ -115,6 +131,7 @@ beforeEach(() => {
     message_detail: null,
   });
   setCommandReply("noteTypeArchiveDir", { status: "ok", data: "Recordings" });
+  setCommandReply("noteTypeDirsElsewhere", []);
   setCommandReply("vaultListDirs", { status: "ok", data: [] });
 });
 
@@ -132,7 +149,6 @@ function workspace(key: number) {
           createElement(WorkspaceApp, {
             key,
             initialVault: { open: true, root: "/v", missing_root: null, missing_in_cloud: false },
-            launchOverview: false,
           }),
         ),
       ),
@@ -218,5 +234,52 @@ describe("语音克隆：空间开着时再由深链到达", () => {
       await settle();
       expect(probe.homeRequest).toBe(arrived);
     }
+  });
+});
+
+describe("语音克隆：创作项目的录制页签", () => {
+  it("启用时由它包一层，拿到脚本；停用时没有", async () => {
+    const script = "Creator/P/P-脚本.md";
+    const app = (id: string, enabled: boolean) => ({ id, enabled, space: id, note_types: [] });
+    setCommandReply("creatorProject", {
+      status: "ok",
+      data: {
+        home: "Creator/P/P.md",
+        title: "P",
+        stage: "recording",
+        stages: [],
+        research: null,
+        script,
+        next_action: null,
+        channels: [],
+        publish_date: null,
+        archived: false,
+        advanced: false,
+      },
+    });
+    setCommandReply("creatorRecordingCheck", { microphone: { kind: "available" }, transcriber: { kind: "available" } });
+    setCommandReply("creatorScriptRetakes", { status: "ok", data: [] });
+    for (const enabled of [false, true]) {
+      setCommandReply("appsList", [app("creator", true), app("voice_clone", enabled)]);
+      pendingInRust = "creator://project/Creator/P/P.md#recording";
+      const view = render(workspace(0));
+      await settle();
+      expect(probe.recording).toBe(enabled ? script : null);
+      view.unmount();
+    }
+  });
+});
+
+describe("跳到一篇笔记", () => {
+  it("已有的只打开，不进改名（顺手一打字就把文件名改了）；刚建出来的才请人起名", async () => {
+    pendingInRust = "notes://项目/周报 (冲突副本 2026-12-20).md";
+    render(workspace(0));
+    await settle();
+    expect(probe.naming).toEqual([]);
+
+    pendingInRust = "notes://讲稿/提词稿.md#new";
+    act(() => emitEvent("workspaceNavigate", {}));
+    await settle();
+    expect(new Set(probe.naming)).toEqual(new Set(["讲稿/提词稿.md"]));
   });
 });

@@ -8,18 +8,40 @@
 
 import type { ComponentType, ReactNode } from "react";
 
-import { FIRST_PARTY_APP_IDS, type AppId } from "../../ipc/bindings";
-import { CalendarIcon, FilmIcon, LinkIcon, ScrollTextIcon, VoiceTwinIcon } from "@lunarca/editor-core/Icon";
+import { FIRST_PARTY_APP_IDS, commands, type AppId } from "../../ipc/bindings";
+import { CalendarIcon, CameraIcon, FilmIcon, LinkIcon, ScrollTextIcon, VoiceTwinIcon } from "@lunarca/editor-core/Icon";
 import { CreatorSetup } from "../creator/CreatorSetup";
+import { goTo } from "../../lib/navigate";
+import { vaultErrorText } from "../../lib/vault-error";
 import { LinkImportComponents } from "./LinkImportComponents";
 
 export interface AppUi {
   /** 应用图标（列表行与详情页头）。 */
   icon: (size: number) => ReactNode;
   /** 组件二级页的面板；没有组件的应用为 `null`。 */
-  Components: ComponentType<{ advancedMode: boolean }> | null;
+  Components: ComponentType | null;
   /** 刚启用后的入门；没有为 `null`。 */
   Setup: ComponentType<{ onDone: () => void }> | null;
+  /** 装好之后的主按钮；没有为 `null`（有空间的应用就是「打开」它的空间）。 */
+  launch: AppLaunch | null;
+}
+
+/** 不进某个空间、当场就做的那件事。 */
+export interface AppLaunch {
+  /** 按钮上的字（`workspace` 命名空间的键）。 */
+  label: string;
+  /** 没做成时给说明那句（Rust 已按界面语言写好），做成为 `null`。 */
+  run: () => Promise<string | null>;
+  /** 做这件事要的系统权限：没做成时连同去开它的按钮一起给。 */
+  permission?: "screen_recording";
+}
+
+/** 框还开着就回去调它，不然打开一个。 */
+async function frameArea(): Promise<string | null> {
+  const result = (await commands.desktopLensState())
+    ? await commands.desktopLensSetEditing(true)
+    : await commands.desktopLensToggle();
+  return result.status === "error" ? vaultErrorText(result.error) : null;
 }
 
 export const APP_UI: Record<AppId, AppUi> = {
@@ -27,26 +49,49 @@ export const APP_UI: Record<AppId, AppUi> = {
     icon: (size) => <CalendarIcon size={size} />,
     Components: null,
     Setup: null,
+    launch: {
+      label: "apps.action.open",
+      run: async () => {
+        await commands.calendarOpen(null);
+        return null;
+      },
+    },
   },
   creator: {
     icon: (size) => <FilmIcon size={size} />,
     Components: null,
     Setup: CreatorSetup,
+    launch: null,
   },
   teleprompter: {
     icon: (size) => <ScrollTextIcon size={size} />,
     Components: null,
     Setup: null,
+    launch: null,
   },
   link_import: {
     icon: (size) => <LinkIcon size={size} />,
     Components: LinkImportComponents,
     Setup: null,
+    launch: {
+      label: "apps.action.pasteLink",
+      run: async () => {
+        goTo("link-import://");
+        return null;
+      },
+    },
   },
   voice_clone: {
     icon: (size) => <VoiceTwinIcon size={size} />,
     Components: null,
     Setup: null,
+    launch: null,
+  },
+  screen_translate: {
+    icon: (size) => <CameraIcon size={size} />,
+    Components: null,
+    Setup: null,
+    launch: { label: "apps.action.frameArea", run: frameArea, permission: "screen_recording" },
   },
 };
 

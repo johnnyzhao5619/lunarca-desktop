@@ -89,12 +89,7 @@ impl Device {
     /// 槽位此刻解析出的目标（与应用的模型分配同一份解析）。
     pub fn effective_target(&self, slot: &str, engine: &[EngineCandidate]) -> Option<String> {
         let refs: Vec<_> = engine.iter().map(EngineCandidate::model_ref).collect();
-        assignment::effective_target(
-            &self.read(),
-            &refs,
-            self.settings.server_transcription_allowed(),
-            slot,
-        )
+        assignment::effective_target(&self.read(), &refs, slot)
     }
 
     /// 槽位的来历（`explicit` / `inherited` / `device_policy`）。
@@ -102,7 +97,7 @@ impl Device {
         assignment::source(&self.read(), slot)
     }
 
-    /// 应用为批量转写选的 whisper 模型；不在本机（服务端转写、没装）时退回随包小模型，
+    /// 应用为批量转写选的 whisper 模型；没装时退回随包小模型，
     /// 退回的原因放在 `fallback` 里由调用方说。
     pub fn asr_model(&self) -> Choice<PathBuf> {
         let bundled = Choice {
@@ -113,9 +108,6 @@ impl Device {
         let Some(target) = self.effective_target("batch_asr", &[]) else {
             return bundled;
         };
-        if target == assignment::REMOTE_ASR_TARGET {
-            return bundled.because("应用里转写交给服务端，命令行只在本机跑".to_owned());
-        }
         if target == assignment::BUNDLED_WHISPER_ID {
             return bundled;
         }
@@ -153,7 +145,7 @@ impl Device {
             });
         }
         let refs: Vec<_> = engine.iter().map(EngineCandidate::model_ref).collect();
-        let local = assignment::effective_target(&|_| None, &refs, false, slot)
+        let local = assignment::effective_target(&|_| None, &refs, slot)
             .as_deref()
             .and_then(pick)?;
         let choice = Choice {
@@ -242,16 +234,16 @@ mod tests {
         let materialized = install_weight(dir.path(), assignment::BUNDLED_WHISPER_ID);
         assert_eq!(pick(&[]), (bundled.clone(), materialized.clone(), false));
         // 应用选了 small（批量档继承实时档）：没装就退回并说明，装了就用它。
-        let small = [("ai.assignment.realtime_asr", "whisper-small-q5_1-ggml")];
+        let small = [(
+            assignment::TRANSCRIPTION_MODEL_KEY,
+            "whisper-small-q5_1-ggml",
+        )];
         assert_eq!(pick(&small), (bundled.clone(), materialized.clone(), true));
         let weight = install_weight(dir.path(), "whisper-small-q5_1-ggml");
         assert_eq!(
             pick(&small),
             ("whisper-small-q5_1-ggml".to_owned(), weight, false)
         );
-        // 服务端转写：命令行只在本机跑。
-        let server = [("ai.assignment.batch_asr", assignment::REMOTE_ASR_TARGET)];
-        assert_eq!(pick(&server), (bundled, materialized, true));
     }
 
     #[test]

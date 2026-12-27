@@ -76,7 +76,7 @@ export const RETIRED_NAME_KEYS = [
  *
  * - 「转录」：同一个动作曾与「转写」并存。
  * - **成熟度轴的旧名**（ADR-086 / ADR-087）：`待整理状态` 那一行写得很死——界面用
- *   「待整理 / 完成整理 / 转为正式笔记」，**不显示「记录态 / Draft / Inbox」**。
+ *   「待整理 / 完成整理 / 转为笔记」，**不显示「记录态 / Draft / Inbox」**。
  *   `记录态` 与 `收件箱` 是它的两个旧名；英文侧的 `Draft` 由 [`RETIRED_EN_TERMS`] 管。
  *
  * **这里只放"作为界面名字的旧词"**：`记录` 单独一个词不在名单里，因为它在
@@ -90,6 +90,24 @@ export const RETIRED_NAME_KEYS = [
  *   `Try on` 同批改为 `Preview`，由 [`RETIRED_EN_TERMS`] 管）。
  */
 export const RETIRED_TERMS = ["转录", "记录态", "收件箱", "试穿"] as const;
+
+/**
+ * 统一叫法之后不再用的词 → 现在的叫法（PRD-00 §9）。搜索用的别名（`*aliases*`）不算：那里就是要收
+ * 用户可能想到的旧叫法。
+ */
+export const UNIFIED_TERMS: Readonly<Record<string, string>> = {
+  服务端: "云端；要区分时写「服务器」「组织服务器」",
+  算力: "AI",
+  处理队列: "任务",
+  正式笔记: "笔记",
+  归入: "整理进",
+  这台设备: "这台电脑（选项里写「本机」）",
+  本地模型: "本机模型",
+  声源: "声音来源",
+  二次转写: "重新转写",
+  二次翻译: "重新翻译",
+  副库: "另一个笔记库",
+};
 
 /** ADR-087 ② 拆掉的那个聚合页的名字。 */
 const RETIRED_MOTION_TERM = "动态";
@@ -248,9 +266,19 @@ const BYTE_UNITS_HOME = "../../../../packages/editor-core/src/format/format-byte
 
 // ---- ⑤ 应用内指路（分隔符 + 目的地必须真的存在）----
 
-/** 同一 locale 下 settings 资源包的路径——页名只住在那一份里。 */
-function settingsBundleFor(localePath: string): string {
-  return localePath.replace(/\/[^/]+\.json$/, "/settings.json");
+/**
+ * 会给用户指路的全部文案：界面资源包、功能自带的资源包、后端的 `.ftl`。后两处此前不在扫描面里，
+ * 设置页改名之后它们仍指着旧页名，而这条守护是绿的。
+ */
+const POINTING_COPY = {
+  ...import.meta.glob("../features/*/locales/*/*.json", { eager: true, import: "default", query: "?raw" }),
+  ...import.meta.glob("../../../../src-tauri/resources/i18n/*.ftl", { eager: true, import: "default", query: "?raw" }),
+  ...LOCALES,
+} as Record<string, string>;
+
+/** 同一语言的 settings 资源包——页名只住在那一份里。 */
+function settingsBundleFor(path: string): string {
+  return `./locales/${path.includes("zh-CN") ? "zh-CN" : "en-US"}/settings.json`;
 }
 
 /** 设置页在界面上的名字（中英各一份，事实源是 `group.<页>` 文案）。 */
@@ -277,8 +305,6 @@ const ARROW_EXEMPTIONS: { path: string; why: string }[] = [
   { path: "cloud.billing.rules.order_separator", why: "套餐额度 → 预付余额：账本扣减顺序（服务端 ledger_order）" },
   { path: "popup.meta.summary", why: "{{mode}} → {{target}}：翻译方向" },
   { path: "popup.meta.summaryUncertain", why: "同上，带不确定标记的一版" },
-  { path: "settings.popup_translate.direction_preview", why: "其他语言 → 母语：翻译方向，不是应用内导航" },
-  { path: "settings.tools.js_runtime_why_manual", why: "Deno → Node → Bun：挑选顺序" },
 ];
 
 /** 资源包里带 ` → ` 的文案路径（`<包名>.<键路径>`）。 */
@@ -313,18 +339,17 @@ function bundleName(localePath: string): string {
 /**
  * 指到一个不存在的页：`设置 › X` / `Settings › X` 里的 X 不是任何一页的名字。
  *
- * 只管这一种形状——它是「从别处指回设置中心」的唯一写法，也是 ADR-120 改名之后
- * 最容易陈旧的那一处。
+ * 只管这一种形状——它是「从别处指回设置中心」的唯一写法，也是页改名之后最容易陈旧的那一处。
  */
-export function pointerToUnknownPage(localeJson: string, labels: string[]): string[] {
+export function pointerToUnknownPage(copy: string, labels: string[]): string[] {
   const bad: string[] = [];
   for (const root of ["设置", "Settings"]) {
     // macOS 的「系统设置 › 隐私与安全性 › …」不是指向我们的页，后行断言把它排除掉。
-    const re = new RegExp(`${OWN_SETTINGS_ROOT_GUARD}${root} › ([^"」。，,.;；]+)`, "g");
-    for (const match of localeJson.matchAll(re)) {
+    const re = new RegExp(`${OWN_SETTINGS_ROOT_GUARD}${root} › ([^"」。，,.;；:()（）\\n]+)`, "g");
+    for (const match of copy.matchAll(re)) {
       const target = match[1].trim();
       // 要么指到这一页为止，要么接着一个 `›` 往页内分节下探。**不能只判前缀**：
-      // 「System & Diagnostics」以「System」开头，而它不是任何一页的名字。
+      // 「General & more」以「General」开头，而它不是任何一页的名字。
       const known = labels.some((label) => target === label || target.startsWith(`${label} ›`));
       if (!known) {
         bad.push(`${root} › ${target}`);
@@ -360,6 +385,21 @@ describe("术语与本地化", () => {
       offenders,
       `同一个动作只有一个名字（转写）；退役术语见 PRD-00 §9：\n${offenders.join("\n")}`,
     ).toEqual([]);
+  });
+
+  it("同一件事只有一个叫法：旧叫法不再出现（界面、随应用带的功能、后端文案）", () => {
+    const violations = Object.entries(POINTING_COPY).flatMap(([path, raw]) => {
+      if (!path.includes("zh-CN")) return [];
+      const lines = path.endsWith(".ftl")
+        ? raw.split("\n").filter((line) => !line.startsWith("#"))
+        : raw.split("\n").filter((line) => !/^\s*"[^"]*aliases[^"]*":/u.test(line));
+      return lines.flatMap((line) =>
+        Object.keys(UNIFIED_TERMS)
+          .filter((term) => line.includes(term))
+          .map((term) => `${path} ${line.trim()} —— 「${term}」改写成 ${UNIFIED_TERMS[term]}`),
+      );
+    });
+    expect(violations).toEqual([]);
   });
 
   it("「动态」没有作为界面名字回流（ADR-087 ②），合法用法都已具名豁免", () => {
@@ -456,12 +496,12 @@ describe("术语与本地化", () => {
    * 真机反馈（2026-08-11）：同一屏上四种说法——「服务端托管（推荐）」（下拉空选项）、
    * 「服务端托管（自动选择）」（当前生效）、「服务端稳定向量档」（嵌入槽）、
    * 「服务端转写」（转写槽，且是 Rust 写死的中文）。读起来像四种不同的东西，而它们是
-   * 同一个状态。三个落点的差别（谁选模型 / 向量档锁定 / 音频通道）改由
+   * 同一个状态。落点的差别（谁选模型 / 向量档锁定 / 音频通道）改由
    * `models.managed.note.*` 说明——**差别写在说明里，不写进名字里**。
    *
    * 判据是「退役键不得复活 + 剩下那几处必须逐字相同」：两条都是机器读得出来的事实。
    */
-  it("「服务端托管」在各处逐字一致，且分叉的旧名字没有复活（ADR-059）", () => {
+  it("「服务端托管」只有一个说法，且分叉的旧名字没有复活（ADR-059）", () => {
     const at = (ns: string, locale: string, path: string): unknown =>
       path
         .split(".")
@@ -473,39 +513,13 @@ describe("术语与本地化", () => {
           JSON.parse(LOCALES[`./locales/${locale}/${ns}.json`]) as unknown,
         );
 
-    // 退役的三个「第二个名字」不得复活。
-    for (const [path, json] of Object.entries(LOCALES)) {
-      if (!path.includes("settings.json")) continue;
-      const parsed = JSON.parse(json) as Record<string, unknown>;
-      const managed = (parsed.models as Record<string, unknown> | undefined)?.managed as
-        | Record<string, unknown>
-        | undefined;
-      for (const retired of ["effective", "profile_effective", "follow_policy"]) {
-        expect(
-          managed?.[retired],
-          `${path}: models.managed.${retired} 是「服务端托管」的第二个名字，已退役——` +
-            `差别请写进 models.managed.note.*，不要再造一个名字`,
-        ).toBeUndefined();
-      }
-    }
-
-    // 说法分叉过的三处，逐字比对——写这条时它当场抓出 en-US 的第五种说法。
     for (const locale of ["zh-CN", "en-US"]) {
-      const canonical = at("settings", locale, "models.managed.name");
-      expect(canonical, `${locale}: models.managed.name 缺失`).toBeTruthy();
+      const canonical = at("chat", locale, "route.managed_service");
+      expect(canonical, `${locale}: chat.route.managed_service 缺失`).toBeTruthy();
       // **算力卡不在这张表里**（ADR-126 第 14 条）：那一格与卡头同屏，而卡头说的是
       // 「AI 请求发往 Lunarca 云」这样一个**具体的地方**。两处不是同一个词时，用户读不出
       // 它们说的是同一件事（真机可见）。这不是给「服务端托管」又造一个名字——「Lunarca 云」
       // 与「组织服务端」本来就是两台不同的机器，而下面那条断言正是钉住这一点。
-      // 其余三处都不与卡头同屏，它们说的是「谁选模型」这件事，泛称仍然正确。
-      const sameWord: [string, string, string][] = [
-        ["settings", "models.managed.title", "运行位置标题"],
-        ["chat", "route.managed_service", "AI 对话顶栏"],
-        ["workspace", "statusbar.compute.managedService", "工作区状态栏"],
-      ];
-      for (const [ns, path, where] of sameWord) {
-        expect(at(ns, locale, path), `${locale}: ${where}用了另一个说法`).toBe(canonical);
-      }
       // 算力卡那两个落点名必须**互不相同**，否则"按落点取词"就退化成两个 key 写同一个词；
       // 泛称「服务端托管」也不得从那里复活（它说的是"谁选模型"，不是"哪一台"）。
       const routeNames = ["server_cloud", "server_organization"].map((key) =>
@@ -520,14 +534,6 @@ describe("术语与本地化", () => {
         at("settings", locale, "compute_card.route.server"),
         `${locale}: 算力卡的泛称 compute_card.route.server 已随 ADR-126 第 14 条退役`,
       ).toBeUndefined();
-
-      // 三种形态各自的差别必须有说明——否则收敛名字就变成了丢信息。
-      for (const mode of ["managed", "profile", "channel"]) {
-        expect(
-          at("settings", locale, `models.managed.note.${mode}`),
-          `${locale}: 缺 models.managed.note.${mode}，收敛名字不能把差别一起抹掉`,
-        ).toBeTruthy();
-      }
     }
   });
 
@@ -629,17 +635,15 @@ describe("术语与本地化", () => {
   });
 
   it("指路指到的页真的存在", () => {
-    for (const [path, json] of Object.entries(LOCALES)) {
+    expect(Object.keys(POINTING_COPY).filter((path) => path.endsWith(".ftl")).length).toBe(2);
+    for (const [path, copy] of Object.entries(POINTING_COPY)) {
       const labels = pageLabels(LOCALES[settingsBundleFor(path)] ?? "{}");
-      expect(
-        pointerToUnknownPage(json, labels),
-        `${path} 指向了一个不存在的设置页（ADR-120 之后页名变过）`,
-      ).toEqual([]);
+      expect(pointerToUnknownPage(copy, labels), `${path} 指向了一个不存在的设置页`).toEqual([]);
     }
   });
 
   it("反向验证：指路判据抓得住违规、放得过对照用法", () => {
-    const labels = ["AI 算力与模型", "系统", "AI compute & models", "System"];
+    const labels = ["AI", "通用", "General"];
 
     // 起点是页名、面板名，或一个**已经过时的**页名——三种都得抓住。
     expect(unexemptedArrows("common", '{"a": "请到「设置 → 模型」安装"}')).toEqual(["common.a"]);
@@ -649,7 +653,7 @@ describe("术语与本地化", () => {
     expect(
       unexemptedArrows("cloud", '{"e": {"x": "under AI engine / models → Server connection"}}'),
     ).toEqual(["cloud.e.x"]);
-    expect(unexemptedArrows("common", '{"a": "请到「设置 › AI 算力与模型」安装"}')).toEqual([]);
+    expect(unexemptedArrows("common", '{"a": "请到「设置 › AI」安装"}')).toEqual([]);
     // 对照与顺序：路径在豁免表里才放过，换个键照样红。
     expect(unexemptedArrows("popup", '{"meta": {"summary": "{{mode}} → {{target}}"}}')).toEqual([]);
     expect(unexemptedArrows("popup", '{"meta": {"other": "{{mode}} → {{target}}"}}')).toEqual([
@@ -657,11 +661,11 @@ describe("术语与本地化", () => {
     ]);
 
     expect(pointerToUnknownPage('{"a": "「设置 › 模型」"}', labels)).toEqual(["设置 › 模型"]);
-    expect(pointerToUnknownPage('{"a": "from Settings › System & Diagnostics"}', labels)).toEqual([
-      "Settings › System & Diagnostics",
+    expect(pointerToUnknownPage('{"a": "from Settings › General & more"}', labels)).toEqual([
+      "Settings › General & more",
     ]);
-    expect(pointerToUnknownPage('{"a": "「设置 › AI 算力与模型」"}', labels)).toEqual([]);
-    expect(pointerToUnknownPage('{"a": "from Settings › System"}', labels)).toEqual([]);
+    expect(pointerToUnknownPage('{"a": "「设置 › AI」"}', labels)).toEqual([]);
+    expect(pointerToUnknownPage('{"a": "from Settings › General (see below)"}', labels)).toEqual([]);
     // 起点不是「设置」的指路不归这条判据（页内分节名由别处保证）。
     expect(pointerToUnknownPage('{"a": "「连接服务端 › 服务端身份」"}', labels)).toEqual([]);
   });
@@ -686,21 +690,5 @@ describe("术语与本地化", () => {
       };
       visit(bundle.delete ?? {}, "delete");
     }
-  });
-
-  /**
-   * 「用量」这个词只属于账户页（ADR-122 ⑥）。
-   *
-   * AI 页那一面回答「跑了什么」，账户页回答「套餐还剩多少」；两处都叫「用量」时，
-   * 用户搜一个词会得到两个地方、两个数字。判据只管**标题**——正文里说「Token 用量」
-   * 是在描述一个量，不是在给一个去处起名字。
-   */
-  it("AI 页那一面的标题里不出现「用量」", () => {
-    const zh = JSON.parse(LOCALES["./locales/zh-CN/settings.json"]) as {
-      models: { title: string; view: Record<string, string> };
-    };
-    expect(zh.models.view.usage).not.toContain("用量");
-    // 模型库也按 ADR-122 叫「模型库」，不是动作名「模型管理」。
-    expect(zh.models.title).toBe("模型库");
   });
 });

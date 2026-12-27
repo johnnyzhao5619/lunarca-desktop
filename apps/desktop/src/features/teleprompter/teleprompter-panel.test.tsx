@@ -29,6 +29,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { SettingSpecDto } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { TeleprompterPanel, decodeReadAt, lineAtReadingLine, neighborLine, remainingMillis } from "./TeleprompterPanel";
 
 afterEach(cleanup);
@@ -114,6 +115,33 @@ describe("提词器面板", () => {
   });
 });
 
+describe("按钮上停一下看得到当前按键", () => {
+  const withKeys = (extended: boolean) => {
+    const key = (id: string, value: string) =>
+      ({ key: `shortcuts.teleprompter_${id}`, current_value: { kind: "str", value }, control: { kind: "shortcut" } }) as unknown as SettingSpecDto;
+    setCommandReply("listSettings", { status: "ok", data: [key("play", "ctrl+alt+s"), key("top", ""), key("close", "ctrl+alt+esc")] });
+    setCommandReply("teleprompterContent", { status: "ok", data: { path: "a.md", title: "稿", extended, anchor: null, blocks: [] } });
+    render(withI18n(createElement(TeleprompterPanel)));
+  };
+  const titleOf = (name: string | RegExp) => screen.getByRole("button", { name }).getAttribute("title");
+
+  it("装了提词器：名字后面跟着现在的按键；没设按键的只有名字", async () => {
+    withKeys(true);
+    const play = t("workspace:teleprompter.panel.play");
+    await waitFor(() => expect(titleOf(play)).toBe(`${play} ${formatShortcut("ctrl+alt+s")}`));
+    expect(titleOf(new RegExp(t("workspace:teleprompter.panel.close")))).toContain(formatShortcut("ctrl+alt+esc"));
+    expect(titleOf(t("workspace:teleprompter.panel.top"))).toBe(t("workspace:teleprompter.panel.top"));
+  });
+
+  it("只装创作时这些按键不归提词器：不标", async () => {
+    withKeys(false);
+    await screen.findByText("稿");
+    await waitFor(() => expect(commandMock("listSettings")).toHaveBeenCalled());
+    const play = t("workspace:teleprompter.panel.play");
+    expect(titleOf(play)).toBe(play);
+  });
+});
+
 describe("跟读", () => {
   it("跟读开关关着（默认）：面板上没有跟读控件", async () => {
     setCommandReply("listSettings", {
@@ -155,13 +183,35 @@ describe("跟读", () => {
     expect(commandMock("recordingStop")).toHaveBeenCalledTimes(1);
   });
 
-  it("开不起来（麦克风被占等）如实说明，开关复位", async () => {
-    setCommandReply("teleprompterFollowStart", { status: "error", error: "MIC_BUSY: x" });
+  const openWith = async (error: string) => {
+    setCommandReply("teleprompterFollowStart", { status: "error", error });
     render(withI18n(createElement(TeleprompterPanel)));
     await screen.findByText("你好。");
     fireEvent.click(screen.getByRole("button", { name: t("workspace:teleprompter.panel.follow") }));
-    await waitFor(() => expect(screen.getByRole("button", { name: t("workspace:teleprompter.panel.follow") })).toBeTruthy());
-    expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
+  };
+
+  it("没允许麦克风：说清，给去开的按钮；开关复位", async () => {
+    await openWith("MICROPHONE_PERMISSION_REQUIRED");
+    expect(await screen.findByText(t("workspace:teleprompter.panel.followNeedsMic"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("onboarding:permission_recovery.microphone.settings") }));
+    expect(commandMock("openPermissionSettings")).toHaveBeenCalledWith("microphone");
+    expect(screen.getByRole("button", { name: t("workspace:teleprompter.panel.follow") })).toBeTruthy();
+  });
+
+  it("缺转写模型：给「下载模型」", async () => {
+    await openWith("MODEL_MISSING: 没有可用的转写模型");
+    expect(await screen.findByText(t("workspace:teleprompter.panel.followNeedsModel"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("recording:banner.recovery.download_model") }));
+    expect(commandMock("openWorkspaceRoute")).toHaveBeenCalledWith("settings://ai/models");
+  });
+
+  it("其他没开起来的：说原因，给「重试」；重试成了提示就收起", async () => {
+    await openWith("MIC_BUSY: 麦克风正被占用");
+    expect(await screen.findByText("麦克风正被占用")).toBeTruthy();
+    setCommandReply("teleprompterFollowStart", { status: "ok", data: { status: "recording" } });
+    fireEvent.click(screen.getByRole("button", { name: t("common:action.retry") }));
+    await screen.findByRole("button", { name: t("workspace:teleprompter.panel.followStop") });
+    expect(screen.queryByText("麦克风正被占用")).toBeNull();
   });
 
   it("麦克风被占着：命令照常返回但状态是 mic_busy，开关不打开并说明是谁占着", async () => {

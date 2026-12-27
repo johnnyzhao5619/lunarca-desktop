@@ -914,7 +914,18 @@ fn strip_line(line: &str) -> String {
                         }
                         continue;
                     }
-                    if leading_only {
+                    // 角标紧跟在开头的 `**` 后面：整段加粗只有角标就连星号一起去掉，否则当行首处理——
+                    // `** 标题**` 里多出的空格会让加粗失效，星号原样露给用户。
+                    let opens_bold = out.ends_with("**") && out.matches("**").count() % 2 == 1;
+                    if opens_bold && line[end..].starts_with("**") {
+                        out.truncate(out.len() - 2);
+                        if out.ends_with(' ') {
+                            out.pop();
+                        }
+                        i = end + 2;
+                        continue;
+                    }
+                    if leading_only || opens_bold {
                         // 角标在行首（缩进之后）：吃掉它后面的一个空格，别在句首留个坑。
                         i = end + usize::from(after == Some(' '));
                     } else {
@@ -1045,6 +1056,21 @@ mod tests {
             ("依据 [1]; [2].", "依据."),
             ("See [1] and [2].", "See."),
             ("参见（[1]，[2]）。", "参见。"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(strip_dead_citations(input), want, "输入：{input}");
+        }
+    }
+
+    /// 角标写在加粗里面时，剥完不能留下渲染不出来的 `** 标题**` 或空的 `****`。
+    #[test]
+    fn markers_inside_bold_do_not_leave_raw_asterisks() {
+        let cases = [
+            ("*   **[4] 开业计划** 中列明", "*   **开业计划** 中列明"),
+            ("摘录 **[4][5]** 仅确认了", "摘录 仅确认了"),
+            ("**[1]**。", "。"),
+            ("**押金** [9]：两个月", "**押金**：两个月"),
+            ("**两个月 [9]**，三年", "**两个月**，三年"),
         ];
         for (input, want) in cases {
             assert_eq!(strip_dead_citations(input), want, "输入：{input}");

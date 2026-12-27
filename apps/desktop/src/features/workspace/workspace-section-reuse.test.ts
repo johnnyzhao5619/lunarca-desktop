@@ -59,7 +59,7 @@ describe("每一格都有人渲染（缺一格 = 切过去是白屏）", () => {
     expect(APP_CODE.length).toBeGreaterThan(10000);
   });
 
-  it("知识库三分区与速记 / 录音 / 转写三个空间，主区都有对应的渲染分支", () => {
+  it("知识库三分区与速记 / 录音两个空间，主区都有对应的渲染分支", () => {
     // 分区清单从 `WORKSPACE_IA` 派生而不是手抄：新增一格时这条用例**自动**开始要求
     // 它有渲染分支，而不是等某个人想起来把它加进一份平行清单。
     // 笔记与搜索不在这一圈里：它们共用同一张编辑桌，渲染条件按**编辑面**判
@@ -69,7 +69,7 @@ describe("每一格都有人渲染（缺一格 = 切过去是白屏）", () => {
         `isAt("knowledge", "${section.id}")`,
       );
     }
-    for (const space of ["quick_notes", "recordings", "transcripts"] as const) {
+    for (const space of ["quick_notes", "recordings"] as const) {
       expect(APP_CODE, `${space} 主区没有渲染分支`).toContain(`isAt("${space}")`);
     }
     expect(APP_CODE).toContain("hasEditorSurface(location)");
@@ -87,9 +87,7 @@ describe("每一格都有人渲染（缺一格 = 切过去是白屏）", () => {
 
 describe("反向条款：不另造第二份实现（不可渲染，故只能结构断言）", () => {
   it("工作台只组合既有知识块，不另画一张图谱或另统计一遍标签", () => {
-    // 原概览分区已退役（PRD-07-024a 2026-08-31 修订），三块内容迁入主题页空选态的
-    // `KnowledgeWorkbench`——反向条款照旧扫组件本体。
-    expect(APP_CODE).toContain("<KnowledgeWorkbench ");
+    expect(APP_CODE).toContain("<KnowledgeWorkbench");
     const overview = code(WORKBENCH);
     expect(overview.length).toBeGreaterThan(200);
     for (const forbidden of [
@@ -127,13 +125,12 @@ describe("反向条款：不另造第二份实现（不可渲染，故只能结�
 });
 
 describe("处理队列历史点击按对象分流（真机第十轮）", () => {
-  it("产物→知识库闸口、转写→转写空间、录音→录音空间、普通笔记→编辑器，无「否则一律录音」兜底", () => {
+  it("产物→知识库闸口、录音与导入的音视频→录音空间、普通笔记→编辑器，无「否则一律录音」兜底", () => {
     // 此前是「transcript 否则录音」二分（队列只有转写任务时代的遗留）：归入/合成
     // 完成后点历史项会跳去录音界面。分流必须穷尽产出形态。
     const handler = APP_CODE.split("onSelectNote={(noteRel) =>")[1]?.split("onClose=")[0] ?? "";
     expect(handler.length).toBeGreaterThan(40);
     expect(handler).toContain("routeIfKnowledgeProduct(noteRel)");
-    expect(handler).toContain('go("transcripts")');
     expect(handler).toContain('go("recordings")');
     expect(handler).toContain("openNoteInPanes(noteRel)");
   });
@@ -147,7 +144,7 @@ describe("「在笔记中显示」在每个查询投影里都通向同一篇真�
     expect(APP_CODE).toContain(
       "openInKnowledge: product ? () => openKnowledgeProduct(path) : undefined",
     );
-    // 装配点只有一处：速记 / 标签 / 录音 / 转写四类投影都经它开菜单。
+    // 装配点只有一处：速记 / 标签 / 录音三类投影都经它开菜单。
     expect(APP_CODE.match(/openArchivedNoteMenu\(/g)?.length).toBeGreaterThan(4);
   });
 

@@ -11,10 +11,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import type { MemoryInfoDto, TranslateEvent } from "../../ipc/bindings";
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { withI18n } from "../../i18n/i18n-test-fixture";
+import { LibraryNotes } from "../../components/LibraryNotes";
 import { AiResultPanel } from "./AiResultPanel";
-import { INITIAL_RESULT, useFloatingMenu, type FloatingMenuResult } from "./use-floating-menu";
+import { FloatingMenu } from "./FloatingMenu";
+import { INITIAL_RESULT } from "@lunarca/editor-core/floating-menu-state";
+import { useFloatingMenu, type FloatingMenuResult } from "./use-floating-menu";
 
 const MEMORY: MemoryInfoDto = {
   items: [
@@ -87,5 +91,52 @@ describe("笔记 AI 面板带上的记忆", () => {
     await act(() => result.current.followUp("再短一点"));
     const paths = commandMock("submitFloatingMenu").mock.calls.map((call) => call[4]);
     expect(paths).toEqual(["Notes/甲.md", "Notes/甲.md"]);
+  });
+});
+
+describe("参考笔记库", () => {
+  beforeEach(() => {
+    setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture() });
+    setCommandReply("floatingPresetsList", { status: "ok", data: [] });
+    setCommandReply("appsList", []);
+  });
+
+  function openPanel(scope: "selection" | "cursor") {
+    return render(withI18n(
+      <FloatingMenu aiShortcut="cmd_or_ctrl+j" scope={scope} selectedText="选中的话" context={null}
+        anchorBox={{ top: 0, left: 0, bottom: 10, right: 10 }} editorSize={{ width: 800, height: 600 }}
+        notePath="Notes/甲.md" contextEnabled={false} onToggleContext={() => {}} onLand={() => {}} onClose={() => {}} />,
+    ));
+  }
+
+  it("选了一段默认不找，起草默认找；点开关就换过来，随指令一起提交", async () => {
+    for (const [scope, toggle, expected] of [
+      ["selection", false, false],
+      ["selection", true, true],
+      ["cursor", false, true],
+    ] as const) {
+      const { container, getByRole } = openPanel(scope);
+      const button = getByRole("button", { name: "参考笔记" });
+      if (toggle) fireEvent.click(button);
+      expect(button.getAttribute("aria-pressed")).toBe(String(expected));
+      const input = container.querySelector<HTMLInputElement>("input")!;
+      fireEvent.change(input, { target: { value: "补上预算" } });
+      await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+      expect(commandMock("submitFloatingMenu").mock.lastCall![6]).toMatchObject({ use_library: expected });
+      cleanup();
+    }
+  });
+
+  it("用了哪几篇按篇列出；没找到、检索出错各说各的", () => {
+    const note = { path: "会议/立项.md", title: "立项" };
+    const { getByRole, getAllByText, rerender } = render(
+      withI18n(<LibraryNotes library={{ sources: [note, note], failed: false }} />),
+    );
+    fireEvent.click(getByRole("button", { name: /参考了 1 篇笔记/ }));
+    expect(getAllByText("立项")).toHaveLength(1);
+    rerender(withI18n(<LibraryNotes library={{ sources: [], failed: false }} />));
+    expect(getByRole("button", { name: "没找到相关笔记" })).toHaveProperty("disabled", true);
+    rerender(withI18n(<LibraryNotes library={{ sources: [], failed: true }} />));
+    expect(getByRole("button", { name: /没用上笔记/ })).toBeTruthy();
   });
 });

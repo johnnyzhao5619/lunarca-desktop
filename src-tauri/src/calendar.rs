@@ -102,6 +102,14 @@ impl MeetingSettings {
             )
     }
 
+    /// 「开会」要听得到对方：不看这场平时怎么录，一律实时转写并保存；翻译、整理照原来的选。
+    fn for_twin(&self) -> Self {
+        Self {
+            mode: Mode::LiveAndSave,
+            ..self.clone()
+        }
+    }
+
     fn valid(&self) -> bool {
         let translation_allowed = matches!(
             self.mode,
@@ -198,7 +206,7 @@ pub(crate) struct Occurrence {
     results: Vec<MeetingResult>,
     next: bool,
     automation: Option<schedule::Projection>,
-    twin: Option<schedule::TwinAction>,
+    meet: Option<schedule::MeetAction>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -214,8 +222,11 @@ pub(crate) struct MeetingRecordingRequested(pub Option<MeetingLaunch>);
 #[derive(Clone, Serialize, Deserialize, Type)]
 pub(crate) struct MeetingLaunch {
     automatic: bool,
-    request: MeetingRecordingRequest,
+    /// 哪一场日程；从会议分身直接开会的没有。
+    request: Option<MeetingRecordingRequest>,
     live: bool,
+    /// 会议分身一起开。
+    twin: bool,
     target: Option<String>,
 }
 
@@ -223,6 +234,8 @@ pub(crate) struct MeetingRecording {
     pub(crate) window: schedule::Window,
     pub(crate) automatic: bool,
     pub(crate) live: bool,
+    /// 「开会」：两路都录，会议分身一起开。
+    pub(crate) twin: bool,
     pub(crate) transcribe: bool,
     pub(crate) target: Option<String>,
     pub(crate) organize: Organizer,
@@ -309,6 +322,8 @@ pub(crate) struct Snapshot {
     revision: u32,
     automation_paused: bool,
     has_plans: bool,
+    /// 实时转写由服务端做：预约「开会」前要说清音频会发出去。
+    transcribes_on_server: bool,
     connections: Vec<sync::cache::CalendarConnection>,
     today: String,
     selected_date: String,
@@ -517,7 +532,7 @@ impl Calendar {
                     fields,
                     series: series.fields.clone(),
                     automation: None,
-                    twin: None,
+                    meet: None,
                     can_record: utc.is_some() && settings.recordable(),
                     results: Vec::new(),
                     next: false,
@@ -711,12 +726,13 @@ pub(crate) fn recording_request(
     app: &tauri::AppHandle,
     state: &AppState,
     request: &MeetingRecordingRequest,
+    twin: bool,
 ) -> Result<MeetingRecording, String> {
     with_calendar(app, state, None, |calendar| {
         if calendar.revision != request.revision {
             return Err(CONFLICT.into());
         }
-        meeting_for(calendar, request)
+        meeting_for(calendar, request, twin)
     })
 }
 
@@ -748,8 +764,12 @@ fn local_event(
 fn meeting_for(
     calendar: &Calendar,
     request: &MeetingRecordingRequest,
+    twin: bool,
 ) -> Result<MeetingRecording, String> {
-    let (fields, settings) = local_event(calendar, request)?;
+    let (fields, mut settings) = local_event(calendar, request)?;
+    if twin {
+        settings = settings.for_twin();
+    }
     if fields.all_day || !valid_event(&fields) || !settings.recordable() {
         return Err(CAPTURE_UNAVAILABLE.into());
     }
@@ -767,6 +787,7 @@ fn meeting_for(
         window,
         automatic: false,
         live: settings.mode == Mode::LiveAndSave,
+        twin,
         transcribe: settings.mode != Mode::AudioOnly,
         target: settings.translation_language.clone(),
         organize: settings.organize,
@@ -809,6 +830,10 @@ pub(crate) fn calendar_join(
     request: MeetingRecordingRequest,
 ) -> Result<(), String> {
     let (fields, _) = checked_event(&app, &state, &request)?;
+    join(&app, &state, fields)
+}
+
+fn join(app: &tauri::AppHandle, state: &AppState, fields: EventFields) -> Result<(), String> {
     if fields.meeting_url.is_empty() || !valid_event(&fields) {
         return Err(INVALID.into());
     }
@@ -818,39 +843,127 @@ pub(crate) fn calendar_join(
     crate::ipc::open_external_url(app.clone(), fields.meeting_url).map_err(|_| INVALID.into())
 }
 
+/// 会前准备（PRD-24-022）：把这一场的标题写成问题、备注作上下文，带进快捷对话，由用户自己发出。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn calendar_prepare(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: MeetingRecordingRequest,
+) -> Result<(), String> {
+    let (fields, _) = checked_event(&app, &state, &request)?;
+    let title = fields.title.trim();
+    if title.is_empty() {
+        return Err(INVALID.into());
+    }
+    let question = crate::ipc::backend_copy_arc(&app)
+        .and_then(|copy| {
+            copy.translate_args("calendar-prepare-question", &[("title", title.to_owned())])
+        })
+        .unwrap_or_else(|| title.to_owned());
+    state.offer_chat_prefill(
+        &app,
+        crate::ipc::chat::ChatPrefillDto {
+            context: Some(fields.notes),
+            question: Some(question),
+            mention: None,
+        },
+    );
+    crate::show_quick_chat_panel(&app);
+    Ok(())
+}
+
+/// 从日程卡开录。`twin` = 「开会」：两路都录，会议分身一起开；写了会议链接的顺手打开。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn calendar_record(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: MeetingRecordingRequest,
+    twin: bool,
 ) -> Result<(), String> {
-    let settings = checked_event(&app, &state, &request)?.1;
-    if settings.mode == Mode::CaptionsOnly {
+    if twin && meet_now(&app, &state) {
+        return Ok(());
+    }
+    let (fields, settings) = checked_event(&app, &state, &request)?;
+    if !twin && settings.mode == Mode::CaptionsOnly {
         if state.recording().state().session_open() || !crate::show_live_caption(&app) {
             return Err(CAPTURE_UNAVAILABLE.into());
         }
         return MeetingRecordingRequested(Some(MeetingLaunch {
             automatic: false,
-            request,
+            request: Some(request),
             live: true,
+            twin: false,
             target: settings.translation_language,
         }))
         .emit_to(&app, "live-caption")
         .map_err(|_| CAPTURE_UNAVAILABLE.to_owned());
     }
-    let recording = recording_request(&app, &state, &request)?;
-    if state.recording().state().session_open() || !crate::show_recording_hud(&app) {
+    let recording = recording_request(&app, &state, &request, twin)?;
+    launch_recording(
+        &app,
+        &state,
+        MeetingLaunch {
+            automatic: false,
+            request: Some(request),
+            live: recording.live,
+            twin,
+            target: recording.target.filter(|_| recording.live),
+        },
+    )?;
+    if twin && !fields.meeting_url.is_empty() {
+        return join(&app, &state, fields);
+    }
+    Ok(())
+}
+
+/// 已经在录：分身加进这一场，不另开录音。只开着字幕或正在保存上一场的不算。
+fn meet_now(app: &tauri::AppHandle, state: &AppState) -> bool {
+    let session = state.recording().state();
+    let recording = session.purpose == crate::recording::SessionPurpose::Record
+        && matches!(
+            session.status,
+            crate::recording::RecordingStatus::Recording
+                | crate::recording::RecordingStatus::Paused
+        );
+    if recording {
+        crate::open_meeting_twin(app);
+    }
+    recording
+}
+
+/// 交给录音面板开始：开始前的权限预检、试音与失败提示都在它那一份实现里。
+fn launch_recording(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    launch: MeetingLaunch,
+) -> Result<(), String> {
+    if state.recording().state().session_open() || !crate::show_recording_hud(app) {
         return Err(CAPTURE_UNAVAILABLE.into());
     }
-    MeetingRecordingRequested(Some(MeetingLaunch {
-        automatic: false,
-        request,
-        live: recording.live,
-        target: recording.target.filter(|_| recording.live),
-    }))
-    .emit_to(&app, "recording-hud")
-    .map_err(|_| CAPTURE_UNAVAILABLE.to_owned())
+    MeetingRecordingRequested(Some(launch))
+        .emit_to(app, "recording-hud")
+        .map_err(|_| CAPTURE_UNAVAILABLE.to_owned())
+}
+
+/// 不从日程，直接从会议分身开会（PRD-22-024）。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn meet_without_event(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
+    if meet_now(app, state) {
+        return Ok(());
+    }
+    launch_recording(
+        app,
+        state,
+        MeetingLaunch {
+            automatic: false,
+            request: None,
+            live: true,
+            twin: true,
+            target: None,
+        },
+    )
 }
 
 fn load(bytes: &[u8]) -> Result<Calendar, String> {
@@ -1004,9 +1117,12 @@ pub(crate) fn install_reminders(app: &tauri::App) {
             };
             after = now;
             if next.is_some_and(|at| at <= now) {
-                handle
-                    .state::<NotificationCenter>()
-                    .publish(NotificationEvent::info("calendar_reminder"), &handle);
+                handle.state::<NotificationCenter>().publish(
+                    NotificationEvent::info(
+                        crate::notifications::NotificationKind::CalendarReminder,
+                    ),
+                    &handle,
+                );
                 continue;
             }
             let delay = next.map_or(3600, |at| (at - now).clamp(1, 3600));
@@ -1140,6 +1256,7 @@ pub(crate) fn calendar_snapshot(
             revision: calendar.revision,
             automation_paused: schedule::paused(&app),
             has_plans: schedule::has_plans(&app),
+            transcribes_on_server: state.service_asr_assigned(&state.settings_snapshot()),
             connections,
             today: date_key(today),
             selected_date: date_key(selected),
@@ -1838,15 +1955,15 @@ mod tests {
             id: "last-friday".into(),
             occurrence_date: date.into(),
         };
-        assert!(meeting_for(&calendar, &request("2026-02-27")).is_ok());
+        assert!(meeting_for(&calendar, &request("2026-02-27"), false).is_ok());
         assert_eq!(
-            meeting_for(&calendar, &request("2026-02-20"))
+            meeting_for(&calendar, &request("2026-02-20"), false)
                 .err()
                 .as_deref(),
             Some(CONFLICT)
         );
         assert_eq!(
-            meeting_for(&calendar, &request("2026-04-24"))
+            meeting_for(&calendar, &request("2026-04-24"), false)
                 .err()
                 .as_deref(),
             Some(CONFLICT)

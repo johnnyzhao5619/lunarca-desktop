@@ -20,7 +20,7 @@ describe("弹窗翻译结果摘要行", () => {
     const tCommon = i18n.getFixedT(null, "common");
     const label = metaLabel(meta({}), PRESETS, t, tCommon);
     expect(label).not.toContain("通用翻译");
-    expect(label).toContain(tCommon("lang.zh"));
+    expect(label).toContain(tCommon("editor-core:lang.zh"));
     expect(label).toContain(t("preset.general"));
     expect(label).not.toMatch(/\bzh\b/);
   });
@@ -30,7 +30,7 @@ describe("弹窗翻译结果摘要行", () => {
     const t = i18n.getFixedT(null, "popup");
     const tCommon = i18n.getFixedT(null, "common");
     const label = metaLabel(meta({ target: "en", preset_id: "email" }), PRESETS, t, tCommon);
-    expect(label).toContain(tCommon("lang.en"));
+    expect(label).toContain(tCommon("editor-core:lang.en"));
     expect(label).toContain(t("preset.email"));
   });
 

@@ -135,15 +135,6 @@ pub struct UsageSummary {
     pub audio_seconds: f64,
     /// 估算成本合计（minor units）。
     pub est_cost_minor: i64,
-    /// 按「在哪跑的」分开的音频秒数与 token 合计（ADR-126 第 6 条）。
-    ///
-    /// 「本机省下多少」与「服务端花了多少」是**两个方向相反的数**，而此前只有一个不分
-    /// 位置的合计——服务端跑掉的那些于是被算进了「为你节省」。位置未知的历史行两边都
-    /// 不计：算不出来就不算，不往任何一边凑。
-    pub local_audio_seconds: f64,
-    pub local_tokens: u64,
-    pub server_audio_seconds: f64,
-    pub server_tokens: u64,
     /// 其中**触顶收尾**的记录数（三档不分，用户先要知道的是"有没有、有几条"）。
     ///
     /// 触顶不是失败，故它在 `records` 里、也不在任何失败计数里——不单独数一次的话，
@@ -391,20 +382,9 @@ impl UsageStore {
     pub fn summary(&self) -> Result<UsageSummary> {
         let conn = self.conn()?;
         conn.query_row(
-            // 位置分组用 `CASE WHEN`：`NULL`（补列前的历史行）两边都落不进去，正是
-            // 「算不出来就不算」。`cloud` 是唯一外发的一档（`ProviderLocation::is_external`），
-            // 本机那一侧含进程内引擎与 localhost 服务。
             "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0),
                     COALESCE(SUM(audio_seconds), 0), COALESCE(SUM(est_cost_minor), 0),
-                    COUNT(output_truncated),
-                    COALESCE(SUM(CASE WHEN provider_location IN ('device', 'local_service')
-                        THEN audio_seconds ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN provider_location IN ('device', 'local_service')
-                        THEN COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0) ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN provider_location = 'cloud'
-                        THEN audio_seconds ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN provider_location = 'cloud'
-                        THEN COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0) ELSE 0 END), 0)
+                    COUNT(output_truncated)
              FROM usage_records",
             [],
             |row| {
@@ -415,10 +395,6 @@ impl UsageStore {
                     audio_seconds: row.get(3)?,
                     est_cost_minor: row.get(4)?,
                     truncated: row.get::<_, i64>(5)? as u64,
-                    local_audio_seconds: row.get(6)?,
-                    local_tokens: row.get::<_, i64>(7)? as u64,
-                    server_audio_seconds: row.get(8)?,
-                    server_tokens: row.get::<_, i64>(9)? as u64,
                 })
             },
         )
@@ -766,12 +742,9 @@ mod tests {
         );
     }
 
-    /// **「在哪跑的」必须落库、读得回来、并按位置分开合计**（ADR-126 第 6 条）。
-    ///
-    /// 反向验证：把 `summary()` 里那两个 `CASE WHEN` 的位置集合对调，这条当场红。它拦的是
-    /// 一个方向性错误——服务端跑掉的任务被算进「本机省下」，等于把花费说成节省。
+    /// **「在哪跑的」必须落库、读得回来**（ADR-126 第 6 条）；位置未知的历史行照样进合计。
     #[test]
-    fn summary_splits_totals_by_where_it_ran() {
+    fn where_it_ran_is_stored_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let store = UsageStore::open(dir.path().join("usage.sqlite")).unwrap();
 
@@ -782,7 +755,7 @@ mod tests {
         let mut cloud = sample_record(200, 11);
         cloud.provider_location = Some(luna_core::ProviderLocation::Cloud);
         cloud.usage.audio_seconds = Some(30.0);
-        // 补列之前写下的历史行：位置未知，**两边都不该算进去**。
+        // 补列之前写下的历史行：位置未知。
         let mut historical = sample_record(300, 100);
         historical.provider_location = None;
         historical.usage.audio_seconds = Some(999.0);
@@ -792,12 +765,6 @@ mod tests {
         }
 
         let summary = store.summary().unwrap();
-        // 本机那一侧含进程内引擎与 localhost 服务（`is_external` 为假的两档）。
-        assert!((summary.local_audio_seconds - 60.0).abs() < f64::EPSILON);
-        assert_eq!(summary.local_tokens, 8, "本机：输入 5 + 输出 3");
-        assert!((summary.server_audio_seconds - 30.0).abs() < f64::EPSILON);
-        assert_eq!(summary.server_tokens, 16, "服务端：输入 5 + 输出 11");
-        // 不分位置的合计照旧含全部三条——它回答的是另一个问题。
         assert_eq!(summary.records, 3);
         assert_eq!(summary.tokens_out, 114);
 

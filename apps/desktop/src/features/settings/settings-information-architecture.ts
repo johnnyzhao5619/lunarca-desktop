@@ -1,35 +1,18 @@
 /**
- * 设置中心的一层页面清单。顺序即侧栏顺序；页面归属由 Rust `SettingPage` 导出，前端只消费
- * 该契约。账户和个人词典没有注册表设置项，由专属面板承载。
+ * 设置中心的一层页面清单。顺序即侧栏顺序；有哪些页、每个键在哪一页哪一节由 Rust 的版面表
+ * 声明（ADR-130），前端只消费。
  */
 import { SETTINGS_PAGES } from "../../ipc/bindings";
 export { SETTINGS_PAGES };
 
 export type SettingsPageId = (typeof SETTINGS_PAGES)[number];
 
-/**
- * **面板型页**：主体内容由页专属面板承载，故**当前投影下零设置行也照常呈现**。
- *
- * `orderedPages` 会过滤没有行的页面；这些页面由面板承载，因此必须明确登记以保持可导航。
- */
-export const SETTINGS_PANEL_PAGES: readonly SettingsPageId[] = [
-  "account",
-  "glossary",
-  "ai_services",
-  "local_models",
-];
-
 /** 运行时字符串是否是合法页 id。 */
 export function isSettingsPageId(value: string): value is SettingsPageId {
   return (SETTINGS_PAGES as readonly string[]).includes(value);
 }
 
-/**
- * 解析后的设置深链：落到哪一页、（可选）定位到哪个键/分节。
- *
- * 两段而不是三段——一层平铺之后「页」与「块」是同一件事，此前 `{category, group, target}`
- * 的中间那段随大类层一并退役。
- */
+/** 解析后的设置深链：落到哪一页、（可选）定位到哪个键或分节。 */
 export interface ParsedSettingsRoute {
   page: SettingsPageId;
   target: string | null;

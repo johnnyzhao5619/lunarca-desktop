@@ -26,7 +26,6 @@ uuid.workspace = true
 pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
 rusqlite.workspace = true
 notify-debouncer-full.workspace = true
-trash.workspace = true
 # 文件**对象身份**（不是路径字符串）：`Handle::from_file` 从一个**已打开的句柄**取身份，
 # 于是「检查」与「读取」可以绑在同一个对象上（见 `crate::open`）。
 #

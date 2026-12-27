@@ -7,7 +7,7 @@
  * = 库根 `""`），收不收、叫什么名字全由 Rust 判（`import_files_into_folder`）。
  */
 
-import { DROP_ID_ATTR } from "./pointer-drag";
+import { DROP_ID_ATTR } from "@lunarca/editor-core/pointer-drag";
 
 export const TREE_FILE_DROP_EVENT = "luna:tree-file-drop";
 
@@ -21,7 +21,7 @@ export interface TreeFileDrop {
   folder: string;
 }
 
-interface TreeDropHit {
+export interface TreeDropHit {
   tree: HTMLElement;
   folder: string;
 }
@@ -48,11 +48,8 @@ export function markTreeDropTarget(hit: TreeDropHit | null): void {
   target?.setAttribute(FILE_DROP_ATTR, "true");
 }
 
-/** 把一次拖放交给落点下的文件树；不在文件树上返回 false（调用方照原逻辑处理）。 */
-export function dropOnTree(paths: readonly string[], x: number, y: number): boolean {
-  const hit = treeDropAt(x, y);
-  if (!hit) return false;
+/** 把一次拖放交给落点下的文件树。落点是松手那一刻的：之后可能已经弹过卡、滚过树。 */
+export function dropOnTree(paths: readonly string[], hit: TreeDropHit): void {
   const detail: TreeFileDrop = { paths: [...paths], folder: hit.folder };
   hit.tree.dispatchEvent(new CustomEvent(TREE_FILE_DROP_EVENT, { detail }));
-  return true;
 }

@@ -1,23 +1,20 @@
 /**
- * 未被引用的附件（PRD-06-012 ②，设置「笔记库」页；笔记库对标轮 V2）。
+ * 没用到的附件（PRD-06-012 ②，`tools://orphans`）。
  *
- * 列出库里没有任何笔记引用的图片与文件，按体积倒序、给合计；用户勾选后按当前删除策略
- * 移走（可还原）。**只列不删**，从不自动清理。「被引用」的判定全在 Rust（与改名重构同一个
+ * 打开就查，列出库里没有任何笔记引用的图片与文件，按体积倒序、给合计；用户勾选后
+ * 移到回收站（可撤销）。**只列不删**，从不自动清理。「被引用」的判定全在 Rust（与改名重构同一个
  * 解析器，回收站里的笔记与历史版本的引用也算），移走那一刻 Rust 再判一次——列出之后被
  * 引用上的会原样留下。前端零业务（ADR-003）。
  */
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useConfirm } from "../../components/ConfirmHost";
 import { commands, type OrphanReportDto } from "../../ipc/bindings";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { vaultErrorText } from "../../lib/vault-error";
-import { useDeleteConsequence } from "../../hooks/use-delete-mode";
-import { HelpDetails } from "../../components/ui/HelpDetails";
+import { announceDeletion } from "../undo/undo-receipt";
 
 type Phase =
-  | { kind: "idle" }
   | { kind: "scanning" }
   | { kind: "listed"; report: OrphanReportDto }
   | { kind: "error"; message: string };
@@ -29,14 +26,12 @@ function splitPath(path: string): { name: string; dir: string } {
 
 export function OrphanAssetsPanel() {
   const { t, i18n } = useTranslation("settings");
-  const ask = useConfirm();
-  const consequence = useDeleteConsequence();
-  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const [phase, setPhase] = useState<Phase>({ kind: "scanning" });
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  function scan() {
+  const scan = useCallback(() => {
     setPhase({ kind: "scanning" });
     setPicked(new Set());
     void commands.orphanAssets().then((result) => {
@@ -46,7 +41,8 @@ export function OrphanAssetsPanel() {
           : { kind: "error", message: vaultErrorText(result.error) },
       );
     });
-  }
+  }, []);
+  useEffect(scan, [scan]);
 
   function toggle(path: string, on: boolean) {
     setPicked((current) => {
@@ -60,19 +56,6 @@ export function OrphanAssetsPanel() {
   async function removePicked(report: OrphanReportDto) {
     const paths = report.items.filter((item) => picked.has(item.path)).map((item) => item.path);
     if (paths.length === 0) return;
-    const bytes = report.items
-      .filter((item) => picked.has(item.path))
-      .reduce((sum, item) => sum + (item.bytes ?? 0), 0);
-    const ok = await ask({
-      title: t("orphan_assets.confirm_title", { n: paths.length }),
-      description: t("orphan_assets.confirm_desc", {
-        size: formatBytes(bytes, i18n.language),
-        consequence,
-      }),
-      confirmLabel: t("orphan_assets.remove_confirm"),
-      destructive: true,
-    });
-    if (!ok) return;
     setBusy(true);
     const result = await commands.removeOrphanAssets(paths);
     setBusy(false);
@@ -80,6 +63,7 @@ export function OrphanAssetsPanel() {
       setFeedback(vaultErrorText(result.error));
       return;
     }
+    announceDeletion(result.data.undo, result.data.removed);
     const parts = [t("orphan_assets.removed", { n: result.data.removed.length })];
     if (result.data.kept.length > 0) {
       parts.push(t("orphan_assets.kept", { n: result.data.kept.length }));
@@ -95,44 +79,22 @@ export function OrphanAssetsPanel() {
   const allPicked = report !== null && report.items.length > 0 && picked.size === report.items.length;
 
   return (
-    <section
-      id="settings-section-orphan_assets"
-      tabIndex={-1}
-      className="luna-settings-panel"
-      aria-label={t("orphan_assets.label")}
-    >
-      <header className="luna-settings-panel__header">
-        <h2>{t("orphan_assets.label")}</h2>
-      </header>
-      <p className="luna-settings-panel__hint">{t("orphan_assets.hint")}</p>
-      {/* 作用范围与保护规则按需展开（2026-10-08 W12）：一句常显说清这是什么，细节不压在首屏。 */}
-      <HelpDetails summary={t("orphan_assets.scope_summary")}>
-        <p>{t("orphan_assets.scope")}</p>
-      </HelpDetails>
-      <div className="luna-settings-panel__actions">
-        <span className="luna-settings-panel__hint" role="status">
-          {phase.kind === "scanning"
-            ? t("orphan_assets.scanning")
-            : phase.kind === "error"
-              ? phase.message
-              : report
-                ? report.items.length === 0
-                  ? t("orphan_assets.none")
-                  : t("orphan_assets.summary", {
-                      n: report.items.length,
-                      size: formatBytes(report.total_bytes, i18n.language),
-                    })
-                : null}
-        </span>
-        <button
-          type="button"
-          className="luna-btn luna-btn--secondary"
-          disabled={phase.kind === "scanning" || busy}
-          onClick={scan}
-        >
-          {report ? t("orphan_assets.rescan") : t("orphan_assets.scan")}
-        </button>
-      </div>
+    <>
+      <p role="status">
+        {phase.kind === "scanning"
+          ? t("orphan_assets.scanning")
+          : phase.kind === "error"
+            ? phase.message
+            : report?.items.length === 0
+              ? t("orphan_assets.none")
+              : t("orphan_assets.summary", {
+                  n: report?.items.length,
+                  size: formatBytes(report?.total_bytes ?? 0, i18n.language),
+                })}
+      </p>
+      {report && report.items.length > 0 ? (
+        <p className="luna-settings-panel__hint">{t("orphan_assets.scope")}</p>
+      ) : null}
       {report && report.items.length > 0 && (
         <>
           <label className="luna-settings-panel__toggle">
@@ -185,6 +147,6 @@ export function OrphanAssetsPanel() {
           {feedback}
         </p>
       )}
-    </section>
+    </>
   );
 }

@@ -103,7 +103,7 @@ struct SettingsFile {
 /// 读盘形态：值先停在 **`toml::Value`** 这一层，逐键再转成 [`SettingValue`]。
 ///
 /// **不能直接反序列化成 `BTreeMap<String, SettingValue>`**：`SettingValue` 是
-/// `#[serde(untagged)]`，任何一个值匹配不上全部变体（`quick_start_actions = [1, 2]`、
+/// `#[serde(untagged)]`，任何一个值匹配不上全部变体（`rail_layout = [1, 2]`、
 /// `= [true]`、一张内联表……）都会让 `toml::from_str` **整份失败**——而 TDD-05 §7.3a 的
 /// 表格第一行明写着"当前 schema 内的已知项类型不符 → **只丢该项**"。整份失败的代价是
 /// `LoadOutcome::Recovered`：用户的语言、主题、路径、快捷键**全部**回到默认，只因为某个
@@ -134,6 +134,37 @@ fn setting_value_from_toml(value: &toml::Value) -> Option<SettingValue> {
             .collect::<Option<Vec<String>>>()
             .map(SettingValue::StringList),
         _ => None,
+    }
+}
+
+/// 自动整理的三档（`knowledge.auto_organize`，ADR-134、PRD-16-048）。
+///
+/// 一档管住所有「不用你开口就去整理」的动作：给笔记写关系标签、把录音 / 转写 / 对话整理成知识笔记、
+/// 往主题页准备可添加的内容、提炼语音速记。用户自己点的动作不受它约束。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoOrganize {
+    /// 什么都不自动做。
+    Off,
+    /// 标签照写（只进 `luna.ai_tags`）；其余的先准备好或提一句，你确认了才写入。
+    Ask,
+    /// 直接整理；写进主题页仍要等 PRD-16 §4 的人工评测门槛（ADR-136 ③）。
+    Auto,
+}
+
+impl AutoOrganize {
+    /// 认不出的值按最保守的档处理：绝不因为读到脏值就替用户跑模型或写库。
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "auto" => Self::Auto,
+            "ask" => Self::Ask,
+            _ => Self::Off,
+        }
+    }
+
+    /// 笔记落定后自动写 AI 关系标签（PRD-06-035）。
+    #[must_use]
+    pub const fn tags(self) -> bool {
+        !matches!(self, Self::Off)
     }
 }
 
@@ -180,6 +211,11 @@ impl Settings {
             .or_else(|| crate::registry::spec(key).map(|s| s.default.to_value()))
     }
 
+    /// 这一项写过没有（没写过的，[`Self::get`] 给注册表默认）。
+    pub(crate) fn is_set(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
     /// 取布尔。
     #[must_use]
     pub fn get_bool(&self, key: &str) -> Option<bool> {
@@ -208,15 +244,24 @@ impl Settings {
         self.values.remove(key);
     }
 
-    /// 应用更新策略（`update.policy`，取值见 [`crate::registry::UPDATE_POLICIES`]）。缺省 = 仅手动
-    /// （检查更新是 opt-in 联网，TDD-12 §1）。
+    /// 启动时要不要自动检查更新（`update.check_on_launch`）。缺省不查——检查更新是 opt-in 联网（TDD-12 §1）。
     #[must_use]
-    pub fn update_policy(&self) -> String {
-        self.get_str("update.policy")
-            .unwrap_or_else(|| "manual".to_owned())
+    pub fn update_check_on_launch(&self) -> bool {
+        self.get_bool("update.check_on_launch").unwrap_or(false)
     }
 
-    /// 「启动时检查更新」问到哪一步了（`update.startup_check_prompt`）：空 = 没问、`notified` / `answered`。
+    /// 「自动整理」的设置键。
+    pub const AUTO_ORGANIZE_KEY: &'static str = "knowledge.auto_organize";
+    /// 「找笔记」的向量只在这台电脑上算（升级时替老用户保住的限定，没有界面）。
+    pub const SEMANTIC_LOCAL_ONLY_KEY: &'static str = "knowledge.semantic_local_only";
+
+    /// 自动整理选的是哪一档（`knowledge.auto_organize`，ADR-134）。
+    #[must_use]
+    pub fn auto_organize(&self) -> AutoOrganize {
+        AutoOrganize::parse(&self.get_str(Self::AUTO_ORGANIZE_KEY).unwrap_or_default())
+    }
+
+    /// 「启动时检查更新」问过没有（`update.startup_check_prompt`）：空 = 还没问。
     #[must_use]
     pub fn update_startup_check_prompt(&self) -> String {
         self.get_str("update.startup_check_prompt")
@@ -348,25 +393,12 @@ impl Settings {
                 current: CURRENT_SCHEMA_VERSION,
             });
         }
-        // 旧版本迁移：Phase 2 无结构变更，原样接受（迁移链占位，TDD-05 §7.3）。
+        let carried = crate::retired::carry_over(&file.values);
         let mut values = BTreeMap::new();
         let mut dropped = Vec::new();
         let mut retired = Vec::new();
         for (key, raw) in file.values {
             let Some(spec) = spec(&key) else {
-                // 运行方式从五档收成四档（ADR-193 ①）：旧值换算一次，随退役键一起回写后就没有了。
-                // 只有明确表示「放得出去」的旧档落到「自动」，其余（含认不出的）落到「本机」。
-                if key == "ai.route_strategy" {
-                    let sends = matches!(
-                        raw.as_str(),
-                        Some("by_task" | "cloud_first" | "local_first_fallback")
-                    );
-                    values
-                        .entry("ai.compute_mode".to_owned())
-                        .or_insert_with(|| {
-                            SettingValue::Str(if sends { "auto" } else { "local" }.to_owned())
-                        });
-                }
                 retired.push(key);
                 continue;
             };
@@ -402,6 +434,12 @@ impl Settings {
                 continue; // 该项取注册表默认，其余项照常
             }
             values.insert(key, value);
+        }
+        // 退役键的旧值换算一次（[`crate::retired`]）：回写之后旧键就没有了，下次加载不再换算。
+        for (key, value) in carried {
+            if spec(key).is_some_and(|s| scope.is_none_or(|scope| s.scope == scope)) {
+                values.insert(key.to_owned(), value);
+            }
         }
         Ok((Self { values }, dropped, retired))
     }
@@ -463,26 +501,30 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io(e.to_string()))?;
         }
-        // 同目录临时文件再改名：`fs::write` 先截断，写到一半断电或磁盘满会留下半截文件，
-        // 下次启动判为损坏、全部设置（含严格本地）回到默认。
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        let written = (|| {
-            use std::io::Write as _;
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(toml.as_bytes())?;
-            file.sync_all()?;
-            std::fs::rename(&tmp, path)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        written.map_err(|e| ConfigError::Io(e.to_string()))
+        write_atomic(path, &toml).map_err(|e| ConfigError::Io(e.to_string()))
     }
+}
+
+/// 同目录临时文件再改名：`fs::write` 先截断，写到一半断电或磁盘满会留下半截文件，
+/// 下次启动判为损坏、全部设置（含严格本地）回到默认。
+pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let written = (|| {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// 持久化值校验：类型 + 控件契约（选项/范围/语法）**同一口径**（[`crate::registry::validate`]）。
 ///
-/// 配置文件里的越界值与 UI 写入的越界值不该有两套标准——文件里的 `caption.max_lines = -3`
+/// 配置文件里的越界值与 UI 写入的越界值不该有两套标准——文件里的 `speech.rate = -3`
 /// 同样会一路流到消费点。不合法即**只丢该项**（`LoadOutcome::LoadedWithDropped`，回退
 /// 注册表默认，其余合法项照常生效），与 TDD-05 §7.3a 的表格逐行一致；整份回退
 /// （`LoadOutcome::Recovered`）只留给 TOML 语法级损坏、schema 版本过高与读失败。
@@ -542,15 +584,12 @@ pub struct SettingsImport {
 }
 
 /// 某键能不能进导出文件：模型分配（有自己的校验与热切换写入口）、
-/// 功能界面自管的内部状态、设置页显示投影（TDD-05 §7.4「显示过滤不参与导入/导出」）
-/// 都不进。导出与导入用**同一个**判据，两边永远对得上。
+/// 应用自己记的状态都不进。导出与导入用**同一个**判据，两边永远对得上。
 fn export_rejection(spec: &SettingSpec) -> Option<&'static str> {
-    if spec.key.starts_with("ai.assignment.") {
+    if spec.key.starts_with("ai.local_model.") {
         Some("model assignments are validated against installed models and are not portable")
-    } else if crate::registry::is_internal(spec.key) {
-        Some("internal state is not portable")
-    } else if crate::registry::is_settings_projection_control(spec.key) {
-        Some("display projection is not part of settings data")
+    } else if crate::is_app_state(spec.key) {
+        Some("app state is not portable")
     } else {
         None
     }
@@ -609,7 +648,16 @@ pub fn parse_export_toml(s: &str) -> Result<SettingsImport, ConfigError> {
             current: CURRENT_SCHEMA_VERSION,
         });
     }
-    let device = import_section(file.device, SettingScope::Device)?;
+    // 旧版导出里的退役键不拒整份：能换算的换成新键（标签开关原先在库级那一节，一并看）。
+    let mut old = file.device.clone();
+    if let Some(vault) = &file.vault {
+        old.extend(vault.clone());
+    }
+    let mut device = import_section(file.device, SettingScope::Device)?;
+    for (key, value) in crate::retired::carry_over(&old) {
+        device.retain(|(existing, _)| existing != key);
+        device.push((key.to_owned(), value));
+    }
     let vault = file
         .vault
         .map(|section| import_section(section, SettingScope::Vault))
@@ -623,6 +671,9 @@ fn import_section(
 ) -> Result<Vec<(String, SettingValue)>, ConfigError> {
     let mut out = Vec::with_capacity(section.len());
     for (key, raw) in section {
+        if crate::retired::RETIRED_KEYS.contains(&key.as_str()) {
+            continue;
+        }
         let Some(spec) = spec(&key) else {
             return Err(ConfigError::UnknownKey {
                 key,
@@ -673,13 +724,13 @@ mod tests {
     fn export_round_trips_and_excludes_assignments_and_internal_state() {
         let mut s = Settings::with_defaults();
         s.set("appearance.theme", "dark");
-        s.set("ai.assignment.default_llm", "qwen3:4b");
-        s.set("vault.delete_mode", "permanent");
+        s.set("ai.local_model.chat", "qwen3:4b");
+        s.set("vault.trash_retention_days", "never");
         let toml = s.export_toml(true).unwrap();
         assert!(toml.contains("app = \"lunarca\""));
         assert!(toml.contains("[device]"));
         assert!(toml.contains("[vault]"));
-        assert!(!toml.contains("ai.assignment"));
+        assert!(!toml.contains("ai.local_model"));
         let parsed = parse_export_toml(&toml).unwrap();
         assert!(parsed
             .device
@@ -690,7 +741,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .iter()
-            .any(|(k, v)| k == "vault.delete_mode" && v.as_str() == Some("permanent")));
+            .any(|(k, v)| k == "vault.trash_retention_days" && v.as_str() == Some("never")));
         // 不带 Vault：文件里没有 `[vault]` 节，解析回来也没有。
         let device_only = Settings::with_defaults().export_toml(false).unwrap();
         assert!(!device_only.contains("[vault]"));
@@ -720,7 +771,7 @@ mod tests {
             Err(ConfigError::UnknownKey { .. })
         ));
         let wrong_scope = format!(
-            "schema_version = {current}\napp = \"lunarca\"\n[device]\n\"vault.delete_mode\" = \"permanent\"\n"
+            "schema_version = {current}\napp = \"lunarca\"\n[device]\n\"vault.trash_retention_days\" = \"never\"\n"
         );
         assert!(matches!(
             parse_export_toml(&wrong_scope),
@@ -745,7 +796,7 @@ mod tests {
         let s = Settings::new();
         // 空 Settings 也能回落到注册表默认。
         assert!(!s.strict_local());
-        assert_eq!(s.get_str("ai.assignment.default_llm").as_deref(), Some(""));
+        assert_eq!(s.get_str("ai.local_model.chat").as_deref(), Some(""));
     }
 
     #[test]
@@ -764,7 +815,7 @@ mod tests {
 
         assert!(toml.contains("appearance.theme"));
         assert!(!toml.contains("vault.templates_dir"));
-        assert!(!toml.contains("vault.delete_mode"));
+        assert!(!toml.contains("vault.trash_retention_days"));
         assert!(!toml.contains("vault.snapshot_max_versions"));
         assert!(!toml.contains("vault.ai_artifacts_dir"));
     }
@@ -776,7 +827,7 @@ mod tests {
 
         assert!(toml.contains("appearance.theme"));
         assert!(!toml.contains("vault.templates_dir"));
-        assert!(!toml.contains("vault.delete_mode"));
+        assert!(!toml.contains("vault.trash_retention_days"));
     }
 
     #[test]
@@ -936,15 +987,15 @@ schema_version = 1
     fn save_path_writes_device_scope_only() {
         let path = temp_dir("device_only").join("config.toml");
         let mut s = Settings::with_defaults();
-        s.set("vault.delete_mode", "permanent");
+        s.set("vault.trash_retention_days", "never");
         s.set("vault.notes_dir", "Leaked Notes");
 
         s.save_path(&path).unwrap();
 
         let toml = std::fs::read_to_string(&path).unwrap();
         assert!(toml.contains("appearance.theme"));
-        assert!(!toml.contains("vault.delete_mode"));
-        assert!(!toml.contains("permanent"));
+        assert!(!toml.contains("vault.trash_retention_days"));
+        assert!(!toml.contains("never"));
         assert!(!toml.contains("vault.notes_dir"));
         assert!(!toml.contains("Leaked Notes"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -954,14 +1005,14 @@ schema_version = 1
     fn save_path_for_scope_writes_vault_scope_only() {
         let path = temp_dir("vault_only").join("settings.toml");
         let mut s = Settings::with_defaults();
-        s.set("vault.delete_mode", "permanent");
+        s.set("vault.trash_retention_days", "never");
         s.set("vault.ai_artifacts_dir", "Artifacts");
         s.set("appearance.theme", "dark");
 
         s.save_path_for_scope(&path, SettingScope::Vault).unwrap();
 
         let toml = std::fs::read_to_string(&path).unwrap();
-        assert!(toml.contains("vault.delete_mode"));
+        assert!(toml.contains("vault.trash_retention_days"));
         assert!(toml.contains("vault.ai_artifacts_dir"));
         assert!(!toml.contains("appearance.theme"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -971,14 +1022,14 @@ schema_version = 1
     fn merge_scope_from_only_applies_requested_scope() {
         let mut base = Settings::new();
         let mut other = Settings::new();
-        other.set("vault.delete_mode", "permanent");
+        other.set("vault.trash_retention_days", "never");
         other.set("appearance.theme", "dark");
 
         base.merge_scope_from(&other, SettingScope::Vault);
 
         assert_eq!(
-            base.get_str("vault.delete_mode").as_deref(),
-            Some("permanent")
+            base.get_str("vault.trash_retention_days").as_deref(),
+            Some("never")
         );
         assert_eq!(base.get_str("appearance.theme").as_deref(), Some("system"));
     }
@@ -990,7 +1041,7 @@ schema_version = 1
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "schema_version = 1\n[values]\n\"appearance.theme\" = \"dark\"\n\"vault.delete_mode\" = \"permanent\"\n",
+            "schema_version = 1\n[values]\n\"appearance.theme\" = \"dark\"\n\"vault.trash_retention_days\" = \"never\"\n",
         )
         .unwrap();
 
@@ -1002,10 +1053,13 @@ schema_version = 1
             Some("dark")
         );
         assert_eq!(
-            settings.get_str("vault.delete_mode").as_deref(),
-            Some("trash")
+            settings.get_str("vault.trash_retention_days").as_deref(),
+            Some("30")
         );
-        assert!(!settings.to_toml().unwrap().contains("vault.delete_mode"));
+        assert!(!settings
+            .to_toml()
+            .unwrap()
+            .contains("vault.trash_retention_days"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1112,9 +1166,9 @@ schema_version = 1
         std::fs::write(
             &path,
             "schema_version = 1\n[values]\n\
-             \"appearance.density\" = \"a-density-that-no-longer-exists\"\n\
+             \"appearance.theme\" = \"a-theme-that-no-longer-exists\"\n\
              \"appearance.language\" = \"zh-CN\"\n\
-             \"appearance.theme\" = \"light\"\n",
+             \"appearance.ui_size\" = \"large\"\n",
         )
         .unwrap();
 
@@ -1123,11 +1177,11 @@ schema_version = 1
             panic!("单项过期必须逐项容错，不得整份作废：{outcome:?}");
         };
         assert_eq!(dropped.len(), 1);
-        assert_eq!(dropped[0].key, "appearance.density");
+        assert_eq!(dropped[0].key, "appearance.theme");
         // 过期项回退注册表默认……
         assert_eq!(
-            settings.get_str("appearance.density").as_deref(),
-            Some("compact")
+            settings.get_str("appearance.theme").as_deref(),
+            Some("system")
         );
         // ……其余项**照常生效**（真机上正是这些一起丢了，界面连语言都变了）。
         assert_eq!(
@@ -1135,8 +1189,8 @@ schema_version = 1
             Some("zh-CN")
         );
         assert_eq!(
-            settings.get_str("appearance.theme").as_deref(),
-            Some("light")
+            settings.get_str("appearance.ui_size").as_deref(),
+            Some("large")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1149,7 +1203,7 @@ schema_version = 1
         std::fs::write(
             &path,
             "schema_version = 1\n[values]\n\
-             \"caption.max_lines\" = -3\n\
+             \"speech.rate\" = -3\n\
              \"appearance.language\" = \"en-US\"\n",
         )
         .unwrap();
@@ -1159,7 +1213,7 @@ schema_version = 1
             panic!("越界值应只丢该项：{outcome:?}");
         };
         assert_eq!(dropped.len(), 1);
-        assert_eq!(dropped[0].key, "caption.max_lines");
+        assert_eq!(dropped[0].key, "speech.rate");
         assert_eq!(
             settings.get_str("appearance.language").as_deref(),
             Some("en-US")
@@ -1177,8 +1231,8 @@ schema_version = 1
         for bad in [
             "[1, 2]",
             "[true]",
-            r#"["text_quick_note", 7]"#,
-            "\"text_quick_note,new_note\"", // 字符串不是数组：同样只丢该项，不做转换
+            r#"["notes", 7]"#,
+            "\"notes,search\"", // 字符串不是数组：同样只丢该项，不做转换
         ] {
             let dir = temp_dir(&format!("bad_array_{}", bad.len()));
             std::fs::create_dir_all(&dir).unwrap();
@@ -1187,7 +1241,7 @@ schema_version = 1
                 &path,
                 format!(
                     "schema_version = 1\n[values]\n\
-                     \"workspace.quick_start_actions\" = {bad}\n\
+                     \"workspace.rail_layout\" = {bad}\n\
                      \"appearance.language\" = \"en-US\"\n\
                      \"appearance.theme\" = \"dark\"\n"
                 ),
@@ -1199,18 +1253,11 @@ schema_version = 1
                 panic!("坏数组 {bad} 必须只丢该项，不得整份作废：{outcome:?}");
             };
             assert_eq!(dropped.len(), 1, "{bad}");
-            assert_eq!(dropped[0].key, "workspace.quick_start_actions", "{bad}");
+            assert_eq!(dropped[0].key, "workspace.rail_layout", "{bad}");
             // 该项回退注册表默认……
             assert_eq!(
-                settings
-                    .get("workspace.quick_start_actions")
-                    .and_then(|v| v.as_string_list().map(<[String]>::to_vec)),
-                Some(
-                    crate::QUICK_START_DEFAULT
-                        .iter()
-                        .map(|s| (*s).to_owned())
-                        .collect::<Vec<_>>()
-                ),
+                settings.get("workspace.rail_layout"),
+                Some(spec("workspace.rail_layout").unwrap().default.to_value()),
                 "{bad}"
             );
             // ……其余项照常生效（这正是整份作废时一起丢掉的那些）。
@@ -1236,18 +1283,15 @@ schema_version = 1
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "schema_version = 1\n[values]\n\
-             \"workspace.quick_start_actions\" = [\"new_note\", \"import_material\"]\n",
+            "schema_version = 1\n[values]\n\"creator.board_stages\" = [\"hidden:idea\"]\n",
         )
         .unwrap();
         let (settings, outcome) = Settings::load_path(&path);
         assert_eq!(outcome, LoadOutcome::Loaded);
-        assert_eq!(
-            settings
-                .get("workspace.quick_start_actions")
-                .and_then(|v| v.as_string_list().map(<[String]>::to_vec)),
-            Some(vec!["new_note".to_owned(), "import_material".to_owned()])
-        );
+        assert!(settings
+            .get("creator.board_stages")
+            .and_then(|v| v.as_string_list().map(<[String]>::to_vec))
+            .is_some_and(|tokens| tokens.contains(&"hidden:idea".to_owned())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

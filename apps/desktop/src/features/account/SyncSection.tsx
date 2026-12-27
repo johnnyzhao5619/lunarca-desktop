@@ -40,6 +40,7 @@ import { syncErrorText } from "./sync-error";
 import { SyncPreferences } from "./SyncPreferences";
 import { SyncRestoreDialog } from "./SyncRestoreDialog";
 import { SyncSetupDialog } from "./SyncSetupDialog";
+import { useSyncDriveCheck } from "./use-sync-drive-check";
 
 const DAY_MS = 86_400_000;
 
@@ -148,11 +149,11 @@ function StorageSummary({ storage }: { storage: SyncStorageDto }) {
           max={limitBytes ?? 0}
         />
       ) : null}
-      <p className="cloud-sync__meta">
-        {unlinkedBytes > 0
-          ? t("sync.storage.desc_unlinked", { size: formatBytes(unlinkedBytes, i18n.language) })
-          : t("sync.storage.desc")}
-      </p>
+      {unlinkedBytes > 0 ? (
+        <p className="cloud-sync__meta">
+          {t("sync.storage.desc_unlinked", { size: formatBytes(unlinkedBytes, i18n.language) })}
+        </p>
+      ) : null}
       {full ? (
         <p className="cloud-sync__notice" data-tone="warning" role="status">
           {t("sync.storage.full")}
@@ -166,10 +167,13 @@ export function SyncSection() {
   const { t, i18n } = useTranslation("cloud");
   const overview = useSyncOverview();
   const ask = useConfirm();
+  const checkDrive = useSyncDriveCheck();
   /** 向导开给哪个库；`takeOver` = 连在另一个账户下、用户已确认改为同步到当前账户。 */
-  const [setupFor, setSetupFor] = useState<{ vault: VaultSyncDto; takeOver: boolean } | null>(
-    null,
-  );
+  const [setupFor, setSetupFor] = useState<{
+    vault: VaultSyncDto;
+    takeOver: boolean;
+    driveAccepted: boolean;
+  } | null>(null);
   /** 整库时间点恢复的那份库（PRD-13-007）。 */
   const [restoreFor, setRestoreFor] = useState<VaultSyncDto | null>(null);
   const [choosingPause, setChoosingPause] = useState(false);
@@ -193,6 +197,15 @@ export function SyncSection() {
     [act, ask, t],
   );
 
+  /** 打开向导；库在别的同步盘里时先说明风险，确认了才打开（ADR-148 ⑨）。 */
+  const setup = useCallback(
+    async (vault: VaultSyncDto, takeOver: boolean) => {
+      const drive = await checkDrive(vault.path, vault);
+      if (drive !== "cancelled") setSetupFor({ vault, takeOver, driveAccepted: drive === "accepted" });
+    },
+    [checkDrive],
+  );
+
   /** 改为同步到当前账户：先说清后果，确认了才打开向导（取消向导则什么都不变）。 */
   const takeOver = useCallback(
     async (vault: VaultSyncDto) => {
@@ -201,9 +214,9 @@ export function SyncSection() {
         description: t("sync.take_over.body"),
         confirmLabel: t("sync.take_over.confirm"),
       });
-      if (confirmed) setSetupFor({ vault, takeOver: true });
+      if (confirmed) void setup(vault, true);
     },
-    [ask, t],
+    [ask, setup, t],
   );
 
   const confirmDeletions = useCallback(
@@ -257,19 +270,32 @@ export function SyncSection() {
 
   const purgeAfter = overview.read_only?.purge_after_ms ?? null;
   return (
-    <section className="luna-settings-panel__section" aria-label={t("sync.title")}>
+    <section
+      id="settings-section-sync"
+      className="luna-settings-panel__section"
+      aria-label={t("sync.title")}
+      tabIndex={-1}
+    >
       <h2 className="luna-settings-panel__section-title">{t("sync.title")}</h2>
-      <p className="luna-settings-panel__desc">{t("sync.choose_desc")}</p>
       {overview.gate === "strict_local" ? (
         <p className="cloud-sync__notice" data-tone="muted" role="status">
-          {t("sync.strict_local")}
+          {t("sync.error.sync_strict_local")}
         </p>
       ) : null}
-      {/* 只停了大文件（ADR-156 ③）：说清楚为什么、什么时候自动继续。 */}
+      {/* 只停了大文件（ADR-156 ③）：说清楚为什么、什么时候自动继续；急着用就点「仍要继续」。 */}
       {overview.large_paused ? (
-        <p className="cloud-sync__notice" data-tone="muted" role="status">
-          {t(`sync.large_paused.${overview.large_paused}`)}
-        </p>
+        <div className="cloud-account__standing" data-tone="warning" role="status">
+          <p className="cloud-account__standing-text">
+            {t(`sync.large_paused.${overview.large_paused}`)}
+          </p>
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={() => void act(() => commands.syncLargeFilesAnyway())}
+          >
+            {t("sync.large_paused.continue")}
+          </button>
+        </div>
       ) : null}
       {overview.paused ? (
         <p className="cloud-sync__notice" data-tone="warning" role="status">
@@ -407,11 +433,13 @@ export function SyncSection() {
                         : t(status.label)}
                     </span>
                   </span>
-                  {/* 第二行：大小与时间；第三行：路径（单独一行、超长省略，悬停看全路径）。 */}
+                  {/* 第二行：大小与时间；有几个库时再写路径（可能同名），超长省略、悬停看全路径。 */}
                   {meta ? <p className="cloud-sync__meta">{meta}</p> : null}
-                  <p className="cloud-sync__path" title={vault.path}>
-                    {vault.display_path}
-                  </p>
+                  {overview.vaults.length > 1 ? (
+                    <p className="cloud-sync__path" title={vault.path}>
+                      {vault.display_path}
+                    </p>
+                  ) : null}
                   {elsewhere ? (
                     <p className="cloud-sync__notice" data-tone="muted" role="status">
                       {t("sync.other_account")}
@@ -442,6 +470,11 @@ export function SyncSection() {
                       {vault.held_deletions > 0
                         ? t("sync.held_deletions", { count: vault.held_deletions })
                         : syncErrorText(vault.last_error ?? "", t)}
+                    </p>
+                  ) : null}
+                  {selected && vault.sync_drive !== null ? (
+                    <p className="cloud-sync__notice" data-tone="warning" role="status">
+                      {t("sync.drive_risk.notice", { drive: vault.sync_drive })}
                     </p>
                   ) : null}
                   {selected && vault.conflict_copies > 0 ? (
@@ -497,7 +530,7 @@ export function SyncSection() {
                   onClick={() => {
                     if (selected) void stop(vault);
                     else if (elsewhere) void takeOver(vault);
-                    else setSetupFor({ vault, takeOver: false });
+                    else void setup(vault, false);
                   }}
                 >
                   <span className="luna-switch__track" aria-hidden="true">
@@ -513,13 +546,8 @@ export function SyncSection() {
       {/* 账户里的全部云端库（ADR-151 修订 2026-10-15）：下载到本机、删除与恢复。 */}
       {ready ? <CloudVaultList refreshKey={cloudListKey} /> : null}
 
-      {/* 这台设备的同步偏好（录音同步方式、大文件暂停，ADR-156）：对所有选中的库生效。 */}
-      {ready ? (
-        <>
-          <h3 className="luna-settings-panel__ledger-title">{t("sync.preferences_title")}</h3>
-          <SyncPreferences />
-        </>
-      ) : null}
+      {/* 录音怎么同步（ADR-156）：对所有选中的库生效。 */}
+      {ready ? <SyncPreferences /> : null}
 
       {restoreFor
         ? createPortal(
@@ -538,6 +566,7 @@ export function SyncSection() {
               vaultPath={setupFor.vault.path}
               vaultName={setupFor.vault.name}
               takeOver={setupFor.takeOver}
+              driveAccepted={setupFor.driveAccepted}
               localBytes={setupFor.vault.local_bytes}
               remainingBytes={remainingBytes}
               linkedRemotes={linkedRemotes}

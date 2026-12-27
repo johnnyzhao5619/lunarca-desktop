@@ -7,14 +7,6 @@
  * 用户看到的就是裸 key。
  */
 
-/**
- * 权益 key 的 i18n 落点。点号换下划线：i18next 拿 `.` 当层级分隔符，而权益 key 天生带点
- * （`devices.max`），不换就得把文案表按服务端的点号嵌套成好几层。
- */
-export function entitlementI18nKey(key: string): string {
-  return `entitlement.${key.replace(/\./g, "_")}`;
-}
-
 export interface ServerLabel {
   label: string;
   /** 未登记时把原始标识符降到副信息位；登记过则没有这一行。 */

@@ -18,7 +18,7 @@ import { useTranslation } from "react-i18next";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { commands } from "../../ipc/bindings";
 import { GLOSSARY_ADD_EVENT, type GlossaryAddDetail } from "../../lib/app-events";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 /** 保存结果回执：`null` = 尚未保存。 */
 type Receipt =

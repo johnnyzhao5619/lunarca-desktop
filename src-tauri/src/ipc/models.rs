@@ -6,84 +6,6 @@
 //! 跨模块可见性：命令与本域 DTO `pub(crate)`；共享 helper 经 `use super::*` 从 `mod.rs` 取。
 
 use super::*;
-use crate::model_target::ModelTarget;
-
-/// 列出本地可见模型（模型库里的 whisper 与随包引擎条目），含来源/License/占用（TDD-04）。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct ModelAssignmentDto {
-    /// 稳定槽位名。
-    pub slot: String,
-    /// 该槽位对应的设置 key（`ai.assignment.<slot>`）。
-    ///
-    /// 面板据此给自己那一行打 `data-setting-key`，于是搜索命中这一项时的深链能滚动定位过来。
-    /// 由 Rust 下发而不是前端拼 `"ai.assignment." + slot`：槽位名与 key 的对应关系是注册表
-    /// 知识，抄第二遍就会在改名那天悄悄失配（表现为深链跳过去后停在页面顶端，无人会红）。
-    pub setting_key: String,
-    /// 用户明确写入的目标；空值代表继承或设备策略。
-    pub configured_target: Option<String>,
-    /// 此刻实际解析出的目标。
-    pub effective_target: Option<String>,
-    /// 有效目标的**展示名**。
-    ///
-    /// 前端不得再从 `candidates` 里反查它：候选表结构性地**只含已就绪的模型**，而"有效目标
-    /// 尚未就绪"恰恰是最需要说清楚的那一档——反查必然落空，界面就会把 `whisper-tiny-bundled`、
-    /// `bge-m3-q8_0-gguf` 这类**给解析器看的串**直接摆给用户（真机坐实）。目录里没有这个目标时
-    /// 为 `None`，此时由前端呈现"未解析"，而不是退回打印 id。
-    pub effective_name: Option<String>,
-    /// `explicit` / `inherited` / `device_policy`。
-    pub source: String,
-    /// `ready` / `missing` / `incompatible` / `profile_unverified` / `unresolved`
-    /// （托管嵌入档的就绪与执行同源于注册表——见 `ServerManagedFacts`）。
-    pub readiness: String,
-    /// 该槽位所需的有效能力。
-    pub required_capability: String,
-    /// `model` / `managed` / `profile` / `channel`。`managed` 表示服务端选择文本模型；
-    /// `profile` 表示服务端执行固定版本的向量 Profile，而非按请求切换向量空间。
-    /// 「此刻实际在哪执行」不在本 DTO 重复下发——那份事实只归 `compute_status`（DRY）。
-    pub selection_mode: ModelSelectionMode,
-    /// **清掉本槽的显式分配后是否落到「服务端托管」**（ADR-037 连上服务端即用它、
-    /// ADR-048 服务端托管）。
-    ///
-    /// 存在的理由是一条真机缺陷：用户显式钉了本机模型后，唯一的切回路径是清掉分配（下拉的
-    /// 空选项 = 跟随），而那个空选项在有本机 pin 时写着「跟随设备策略」——没人看得出它其实
-    /// 是「交回服务端托管」。转写槽位有一档显式的「服务端转写」可选，对话/嵌入却没有对应的
-    /// 「服务端托管」，于是连着组织服务端、服务端明明能跑 chat/embed，用户却找不到切回去的路。
-    /// 由 Rust 判定（前端零业务，ADR-003）：= 端点原生托管**且**清掉本槽后整条继承链不再有
-    /// 本机显式立场；前端据此把那个空选项如实标成「服务端托管」而不是泛化的「跟随」。
-    pub follow_is_server_managed: bool,
-    /// 转写槽位连着服务端、下拉里却选不到「服务端托管」的原因（真机 2026-11-03：开关在上方
-    /// 算力卡，下拉一句不提，用户以为是选择器坏了）。其余槽位、没连服务端、已经选得到时为 `None`。
-    /// 只在模型管理快照里填（[`asr_server_gate`]）：它要问端点与组织开放清单，
-    /// [`model_assignment_dtos`] 是不碰 `AppState` 的纯函数。
-    pub server_gate: Option<AsrServerGate>,
-    /// 已由 Rust 按安装、实测能力与运行条件裁决的可选目标；前端不得再次筛选。
-    pub candidates: Vec<ModelAssignmentCandidateDto>,
-}
-
-/// 转写为什么选不到服务端（见 [`ModelAssignmentDto::server_gate`]）。
-///
-/// 两种性质不同：`ConsentOff` 是用户还没给那次同意（ADR-038 ④），去开关那里打开即可；
-/// `Blocked` 是同意项本身此刻勾不动，原因与算力卡同一份（[`TranscriptionServerBlocker`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AsrServerGate {
-    ConsentOff,
-    Blocked { blocker: TranscriptionServerBlocker },
-}
-
-/// 转写槽位的 [`AsrServerGate`]：同意项勾不动 → 照搬那条原因；勾得动但没勾 → `ConsentOff`。
-/// 根本没有服务端（未登录 / 严格本地）时不说话——下拉里没有服务端是不言自明的。
-pub(crate) fn asr_server_gate(
-    blocker: Option<TranscriptionServerBlocker>,
-    settings: &Settings,
-) -> Option<AsrServerGate> {
-    match blocker {
-        Some(TranscriptionServerBlocker::NoServer) => None,
-        Some(blocker) => Some(AsrServerGate::Blocked { blocker }),
-        None if !remote_asr_available(settings) => Some(AsrServerGate::ConsentOff),
-        None => None,
-    }
-}
 
 /// 该不该问一次「要用云端转写吗」：服务端此刻肯为这个账户跑转写、用户还没同意、这台服务端
 /// 也还没问过。`bucket` 空 = 没连服务端。只前置**询问**，不改默认——不答就是没同意。
@@ -101,7 +23,7 @@ pub(crate) fn transcription_offer_due(
         && asked_for != bucket
 }
 
-/// 服务端转写此刻用不了的原因——算力卡的同意项与转写槽位的下拉共用这一处判定。
+/// 服务端转写此刻用不了的原因——算力卡的同意项按它置灰。
 pub(crate) fn transcription_server_blocker(
     location: crate::cloud::ComputeLocation,
     local_mode: bool,
@@ -124,14 +46,6 @@ pub(crate) fn transcription_server_blocker(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct ModelAssignmentCandidateDto {
-    pub target_id: String,
-    pub name: String,
-    /// `device` / `server`。前端只据此分组展示，不解析 target id 前缀。
-    pub location: ModelExecutionLocation,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelExecutionLocation {
@@ -149,7 +63,7 @@ pub enum ModelExecutionLocation {
 /// 才能发现「原来是我某次自己钉的」。同行做法（Cursor / Copilot / Raycast）一律把有效
 /// 位置与理由摆在一起，并就地给切换入口。
 ///
-/// 判定全在 Rust（ADR-003）：前端拿 `reason` 取一句文案、拿 `setting_key` 拼深链，不自己推。
+/// 判定全在 Rust（ADR-003）：前端拿 `reason` 取一句文案，不自己推。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ComputeRouteDto {
     /// `chat` / `embedding` / `transcription`。前端按它取标题，不解析槽位名。
@@ -158,10 +72,6 @@ pub struct ComputeRouteDto {
     pub location: ModelExecutionLocation,
     /// 为什么是这个位置。
     pub reason: ComputeRouteReason,
-    /// 决定这条能力的槽位设置键——就地切换入口（`settings://ai_services/<key>`）。
-    pub setting_key: String,
-    /// 这条能力此刻**可以**交给服务端吗。`false` 时不摆一个点了也没用的入口。
-    pub can_use_server: bool,
 }
 
 /// 「为什么是这个执行位置」。
@@ -170,10 +80,6 @@ pub struct ComputeRouteDto {
 pub enum ComputeRouteReason {
     /// 「仅本地」隐私档硬拦：任何服务端选择此刻都不生效（ADR-038 ④）。
     StrictLocal,
-    /// 用户在这条能力上**显式**选了本机模型。连接状态不改写它（ADR-037/048）。
-    ExplicitDevice,
-    /// 用户**显式**把这条能力交给了服务端。
-    ExplicitServer,
     /// 没人选过，服务端在，按「连上即用」落到服务端（ADR-037）。
     ServerDefault,
     /// 没人选过，也没有可用服务端，落到设备策略档（ADR-059 起按已装清单挑）。
@@ -203,20 +109,6 @@ pub enum ComputeRouteReason {
     IndexOnServer,
 }
 
-/// 服务端路径上的本机候选如何参与执行。
-///
-/// 这不是「是否可重试」的另一种说法：它投影的是 `JobError::failover_disposition` 的
-/// 用户可见边界。只有链路不可达时，文本/转写才会在首个可见输出前换到本机；嵌入的
-/// 向量空间是索引身份，绝不能把一次云端请求悄悄改写成本地索引结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum LocalCandidatePolicy {
-    /// `ProviderUnavailable` / `Timeout` 且尚无可见输出时，允许从服务端切到本机。
-    UnreachableBeforeVisibleOutput,
-    /// 该能力只接受显式选择；不在服务端失败时自动改写执行位置。
-    ExplicitOnly,
-}
-
 /// 本机候选的实际就绪结论。前端只渲染此枚举，不由模型名或 Provider 前缀反推。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -230,131 +122,19 @@ pub enum LocalCandidateReadiness {
 /// 一条能力在服务端路径上的本机候选及下一步动作（ADR-038 / ADR-085）。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct LocalCandidateDto {
-    /// `chat` / `embedding` / `transcription`。与 [`ComputeRouteDto`] 共用稳定能力名。
+    /// `chat` / `translate` / `embedding` / `transcription`。与 [`ComputeRouteDto`] 共用稳定能力名；
+    /// `translate` 只有候选、没有单独的去向（它跟着对话走）。
     pub capability: String,
-    /// 自动兜底或显式选择的边界。
-    pub policy: LocalCandidatePolicy,
     /// 已解析的本机候选展示名；没有候选时为空，绝不打印内部 target id。
     pub model_name: Option<String>,
     /// 真实就绪结论及不可用原因。
     pub readiness: LocalCandidateReadiness,
-    /// 仅转写候选有意义：它是否为随包 tiny；其他能力恒为 `false`。
-    pub is_minimal: bool,
-    /// 本条能力的模型设置入口；嵌入也只允许从这里显式配置。
-    pub setting_key: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelSelectionMode {
-    Model,
-    Managed,
-    Profile,
-    Channel,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct ComputeServiceDto {
-    pub id: String,
-    pub name: String,
-    /// `ready` / `unavailable`。
-    pub status: String,
-    pub managed_by: String,
-    /// 网络服务的实际端点；进程内运行时为空。
-    pub endpoint: Option<String>,
-    pub model_count: u32,
-    pub latency_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ModelManagementSnapshotDto {
     pub models: Vec<ModelEntryDto>,
-    pub assignments: Vec<ModelAssignmentDto>,
     pub storage: StorageInfoDto,
-    pub services: Vec<ComputeServiceDto>,
-    /// 计算服务端点已配置时非空。为空 = 全本地（绝大多数用户的路径）。
-    pub remote_compute: Option<RemoteComputeDto>,
-}
-
-/// 计算服务端点接管 LLM 后的目录状态（PRD-17 私有化形态）。
-///
-/// 存在的理由：配了端点之后，本机那些**只会做 LLM**的模型既不再被调用、也删不得
-/// （分配槽位还指着它们的名字），却仍占满整个目录页——用户看到的是一份与实际执行
-/// 路径无关的清单。这里让「哪些被接管、藏了几个」成为 Rust 下发的事实，而不是前端
-/// 按模型名去猜（ADR-003）。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct RemoteComputeDto {
-    /// 端点地址（[`compute_endpoint_source`] 的解析结果）。展示用，便于用户核对打到了哪
-    /// ——**给解析后的值而不是原始设置**：只填了组织服务端地址的用户，原值是空的。
-    pub endpoint: String,
-    /// 已安装或随包可用的本机模型数。标准云端投影隐藏它们，完整设置会原样显示。
-    pub available_local_models: u32,
-    /// 被端点接管的能力（前端原样展示，不在 TS 里再抄一份常量）。
-    pub taken_over_capabilities: Vec<String>,
-}
-
-/// 走原生推理面时被服务端接管的文本能力。
-///
-/// **从 `CloudLlmProvider` 声明的那份派生，不在这里再抄一遍**：抄一份就是同一个进程
-/// 里的第二份清单，漏改一处不会有任何东西变红，而表现是模型页说的接管范围与 Provider
-/// 实际声明的能力对不上——用户读到「翻译由服务端执行」，翻译却在本机跑。
-fn chat_shaped_capabilities() -> [&'static str; 4] {
-    luna_provider::cloud_llm::served_capability_names()
-}
-
-/// 这个端点接管了哪些能力 —— **随生效分配变，不是一个常量**。
-///
-/// 判据是**能力 + 该能力的生效分配**，不是管理方（按管理方切会把只做嵌入的模型与只做
-/// 对话的模型一起处理）：Lunarca 服务端 / 官方云接管未显式分配的能力；显式指向本机模型
-/// 的仍在本机。`service:<model>` 已废止且判不兼容，不能再成为接管条件。
-///
-/// 判错就是「屏幕说的 ≠ 实际」。判据与 `refresh_embed_provider` 同源
-/// （都问 `ComputeEndpoint::is_server`），各判一遍必然有一天分叉。
-///
-/// ASR **任何一档都不在列**，尽管远程 ASR 两条通道都已交付：它由**槽位**（`service:asr`）
-/// 而不是端点接管，且本机 whisper 权重恒为断线兜底（ADR-038 ⑤）——藏掉它们等于把兜底
-/// 模型从用户眼前拿走。嵌入没有这条兜底：同一时刻只有一个嵌入 Provider 在册。
-#[must_use]
-pub(crate) fn assignment_uses_native_service(
-    settings: &Settings,
-    slot: &str,
-    target: &crate::cloud::ComputeEndpoint,
-) -> bool {
-    use crate::model_target::ModelTarget;
-    if !target.is_server() {
-        return false;
-    }
-    match configured_assignment(settings, slot)
-        .as_deref()
-        .and_then(ModelTarget::parse)
-    {
-        // 显式目标的命名空间就是执行位置；用户选了本机模型，连接着服务端也不能改写它。
-        // 原生服务端不再接受客户端逐模型路由。旧的 `service:<model>` 不解释、不迁移；
-        // 就绪判定会把它标为不兼容，用户清除后才回到服务端托管策略。
-        Some(ModelTarget::Service(_) | ModelTarget::StoreEntry(_)) => false,
-        // 没显式选过才沿用 ADR-037 的默认：连上服务端即使用服务端算力。
-        None => true,
-    }
-}
-
-pub(crate) fn taken_over_capabilities(
-    settings: &Settings,
-    target: &crate::cloud::ComputeEndpoint,
-) -> Vec<&'static str> {
-    match target {
-        crate::cloud::ComputeEndpoint::OnDevice => Vec::new(),
-        crate::cloud::ComputeEndpoint::LunarcaServer(_)
-        | crate::cloud::ComputeEndpoint::OfficialCloud(_) => {
-            let mut capabilities = Vec::new();
-            if assignment_uses_native_service(settings, "default_llm", target) {
-                capabilities.extend(chat_shaped_capabilities());
-            }
-            if assignment_uses_native_service(settings, "default_embedding", target) {
-                capabilities.push("embed");
-            }
-            capabilities
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -388,27 +168,13 @@ pub struct ModelDeletePlanDto {
     pub model_id: String,
     pub name: String,
     pub release_bytes: Option<f64>,
-    pub blocking_slots: Vec<String>,
     pub permanent: bool,
     pub can_delete: bool,
     pub blocking_reason: Option<String>,
     pub runtime_digest: Option<String>,
 }
 
-fn assignment_source(settings: &Settings, slot: &str) -> &'static str {
-    luna_model_catalog::assignment::source(&|key| settings.get_str(key), slot)
-}
-
-/// 「服务端转写」这一档的保留分配目标（见 [`luna_model_catalog::assignment::REMOTE_ASR_TARGET`]）。
-pub(crate) use luna_model_catalog::assignment::REMOTE_ASR_TARGET;
-
-/// 该分配目标是否指向服务端转写。
-#[must_use]
-pub(crate) fn is_remote_asr_target(target: &str) -> bool {
-    target == REMOTE_ASR_TARGET
-}
-
-/// 服务端转写此刻可用吗（供候选与就绪判定共用——两处分开写必然漂）。
+/// 服务端转写此刻可用吗。
 ///
 /// 判据只有一条：**开关开着**。不查登录态：未登录时 Provider 自己会以「需要登录」
 /// 收尾，那是可执行的提示；而把它做成"没登录就看不见这个选项"，用户连"原来可以用
@@ -436,17 +202,10 @@ pub(crate) fn compute_choice(
     )
 }
 
-/// 用户选的运行方式是「本机」：内容一律不外发。
-#[must_use]
-pub(crate) fn local_mode(settings: &Settings) -> bool {
-    compute_choice(settings).0 == luna_core::ComputeMode::Local
-}
-
 /// 转写允许交给服务端：同意开着、没开严格本地、运行方式不是「本机」。额度够不够另问
 /// [`AppState::server_offer`]。
 ///
-/// 三个闸各自独立，判定只在这一处：装配（`device_policy_target`）、就绪判定、候选表与
-/// 算力卡都问它，否则会出现「界面说服务端转写、路由却把那条腿拦掉」。
+/// 三个闸各自独立，判定只在这一处：装配与算力卡都问它，否则会出现「界面说服务端转写、路由却把那条腿拦掉」。
 #[must_use]
 pub(crate) fn server_transcription_allowed(settings: &Settings) -> bool {
     settings.server_transcription_allowed()
@@ -478,46 +237,16 @@ pub(crate) fn compute_endpoint_source(
     }
 }
 
+/// 本机跑这个槽位时用的那个模型，此刻能不能用。
 pub(crate) fn assignment_readiness(
     store: &ModelStore,
     slot: &str,
     target: Option<&str>,
     required_capability: &str,
-    settings: &Settings,
 ) -> &'static str {
     let Some(target) = target else {
         return "unresolved";
     };
-    if is_remote_asr_target(target) {
-        // **只有两个转写槽位能用服务端目标**。
-        //
-        // 不限槽位的话，LLM/嵌入槽位指向 `service:asr` 时会报 `ready`——界面说"就绪"、
-        // 一用就失败，是最伤的一种误报：用户以为配好了，直到真正要用的那一刻才发现没有。
-        // 候选表里不给这个选项是第一道；这条是第二道（手工改配置也拦得住）。
-        if !matches!(slot, "realtime_asr" | "batch_asr") {
-            return "incompatible";
-        }
-        // 严格本地或「本机」档与「交给服务端做」直接矛盾。报 `incompatible` 而不是
-        // 悄悄按本地跑：后者会让设置页一直显示「服务端转写」，而设备上从来没走过那条路。
-        if settings.strict_local() || local_mode(settings) {
-            return "incompatible";
-        }
-        // 服务端目标不查本地模型库——那里当然没有它。
-        // 开关关掉后仍留着这个分配值时报 `missing`：如实说「你选了服务端但它没开」，
-        // 而不是悄悄回落本地（用户会以为音频没出设备，实际取决于我们悄悄选了谁）。
-        return if remote_asr_available(settings) {
-            "ready"
-        } else {
-            "missing"
-        };
-    }
-    // 服务端**模型**目标已由服务端托管路由取代。这里不兼容、不迁移、不兜底解释；
-    // `service:asr` 已在上面的专用通道分支返回。
-    if let Some(crate::model_target::ModelTarget::Service(_)) =
-        crate::model_target::ModelTarget::parse(target)
-    {
-        return "incompatible";
-    }
     let Some(entry) = store.entry(target) else {
         return "missing";
     };
@@ -537,39 +266,7 @@ pub(crate) fn assignment_readiness(
     "ready"
 }
 
-/// 服务端托管档的**注册表事实**（就绪判定的输入）。
-///
-/// 托管档此前无条件报 `ready`——它只看设置，不看装配结论。嵌入模型没有服务端档案时
-/// 装配什么都不装，任务必然失败，而设置页写着「可用」（真机第八轮）。就绪必须与执行同源：
-/// 执行按注册表路由，就绪就问注册表。
-#[derive(Clone, Copy)]
-pub(crate) struct ServerManagedFacts {
-    /// 云端嵌入 Provider 此刻在注册表里。
-    pub(crate) cloud_embed_registered: bool,
-}
-
-impl ServerManagedFacts {
-    pub(crate) fn snapshot(state: &AppState) -> Self {
-        Self {
-            cloud_embed_registered: state
-                .provider_registry
-                .get(&luna_core::ProviderId::from(
-                    luna_provider::CLOUD_EMBED_PROVIDER_ID,
-                ))
-                .is_some(),
-        }
-    }
-
-    /// 「端点未托管」（`native_managed=false`，托管档根本不出现）的调用点与测试基线用：
-    /// 事实取全绿——它不会被读到，读到也只该是全绿。
-    pub(crate) const fn all_clear() -> Self {
-        Self {
-            cloud_embed_registered: true,
-        }
-    }
-}
-
-/// 装着且声明了这项能力的本机模型：分配候选与导入卡片的逐文件模型（PRD-05-003）同一口径。
+/// 装着且声明了这项能力的本机模型（导入卡片的逐文件模型，PRD-05-003）。
 pub(crate) fn installed_with_capability(entry: &ModelEntryDto, capability: &str) -> bool {
     (entry.status == "installed" || entry.status == "bundled")
         && entry
@@ -578,150 +275,27 @@ pub(crate) fn installed_with_capability(entry: &ModelEntryDto, capability: &str)
             .any(|declared| declared == capability)
 }
 
-pub(crate) fn model_assignment_dtos(
+/// 用户能改的槽位：`(设置键, 所需能力)`。
+fn writable_assignment(slot: &str) -> Result<(&'static str, &'static str), String> {
+    match assignment_meta(slot) {
+        Some((Some(key), _, capability)) => Ok((key, capability)),
+        _ => Err(format!("MODEL_ASSIGNMENT_SLOT_UNKNOWN: {slot}")),
+    }
+}
+
+/// 每个本机模型此刻担着哪些槽位：清单标「使用中」、首页与对话页取本机模型名都读它。
+/// 只说本机跑的时候用谁，与此刻是不是由服务端执行无关（那归 [`compute_status`]）。
+fn slots_by_model(
     settings: &Settings,
     store: &ModelStore,
     installed: &[crate::local_engine::EngineModelRef],
-    native_managed: bool,
-    server_facts: ServerManagedFacts,
-) -> Vec<ModelAssignmentDto> {
-    let entries = store.list();
-    MODEL_ASSIGNMENT_SLOTS
-        .iter()
-        .map(|(slot, _, parent, required_capability)| {
-            let configured_target = configured_assignment(settings, slot);
-            // 清掉本槽 → 落到服务端托管吗？= 端点原生托管 且 清掉本槽后继承链不再有本机
-            // 显式立场（对话/嵌入三槽才有「服务端托管」这一模式；转写走独立的「服务端转写」
-            // 通道，不在此列）。前端据此把空选项如实标成「服务端托管」，而不是泛化的「跟随」。
-            let follow_is_server_managed = match *slot {
-                "default_llm" | "realtime_llm" | "default_embedding" => {
-                    native_managed
-                        && parent
-                            .is_none_or(|ancestor| !assignment_chain_configured(settings, ancestor))
-                }
-                // 转写不走托管模式，但清掉本槽后落到的若就是服务端转写通道，空选项同样叫
-                // 「服务端托管」——一个状态一个名字（ADR-059 ④）。此前同意后的空选项仍写
-                // 「自动选择」，旁边的「当前生效」却是「服务端托管」。
-                "realtime_asr" | "batch_asr" => parent
-                    .map_or_else(
-                        || super::device_policy_target(settings, installed, slot),
-                        |ancestor| effective_assignment_target_with(settings, installed, ancestor),
-                    )
-                    .as_deref()
-                    .is_some_and(is_remote_asr_target),
-                _ => false,
-            };
-            // 判的是**整条继承链**而不是本槽的空值：实时 LLM 未配置而默认 LLM 显式
-            // 指向本机时，实时任务继承的是那个本机模型，标成「服务端托管」就是屏幕与
-            // 字节去向相反（`assignment_chain_configured` 的注释）。
-            let server_selection = if native_managed && !assignment_chain_configured(settings, slot)
-            {
-                match *slot {
-                    "default_llm" | "realtime_llm" => Some(ModelSelectionMode::Managed),
-                    "default_embedding" => Some(ModelSelectionMode::Profile),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let effective_target = if server_selection.is_some() {
-                None
-            } else {
-                effective_assignment_target_with(settings, installed, slot)
-            };
-            let candidates = entries
-                .iter()
-                .filter(|entry| {
-                    installed_with_capability(entry, required_capability)
-                        && (*slot != "default_embedding"
-                            || embed::assignment_target_supported(&entry.id))
-                })
-                .map(|entry| ModelAssignmentCandidateDto {
-                    target_id: entry.id.clone(),
-                    name: entry.name.clone(),
-                    location: ModelExecutionLocation::Device,
-                })
-                .collect::<Vec<_>>();
-            // 两个转写槽位都给这一档：实时走 ADR-038 的双向流式通道，离线走 ADR-036
-            // 的上传+任务通道。两条是不同的服务端端点，但对用户是同一个选择——
-            // 「这件事交给服务端做」。
-            let mut candidates = candidates;
-            if matches!(*slot, "realtime_asr" | "batch_asr")
-                && server_transcription_allowed(settings)
-            {
-                candidates.push(ModelAssignmentCandidateDto {
-                    target_id: REMOTE_ASR_TARGET.to_owned(),
-                    // 空名不是遗漏：服务端托管的目标**没有客户端知道的模型名**
-                    // （ADR-048：具体模型由服务端选，客户端不得列云端模型目录）。此处
-                    // 此前写死了中文「服务端转写」——那既是把文案钉进 Rust（英文界面
-                    // 照样显示中文），也是同一个状态的第四个名字（ADR-059 ④）。
-                    name: String::new(),
-                    location: ModelExecutionLocation::Server,
-                });
-            }
-            let effective_name = effective_target.as_deref().and_then(|target| {
-                if is_remote_asr_target(target) {
-                    // 同上：名字是术语不是数据，由前端按 `selection_mode` 取 i18n。
-                    return None;
-                }
-                store.entry(target).map(|entry| entry.name)
-            });
-            let selection_mode = if let Some(mode) = server_selection {
-                mode
-            } else if effective_target
-                .as_deref()
-                .is_some_and(is_remote_asr_target)
-            {
-                ModelSelectionMode::Channel
-            } else {
-                ModelSelectionMode::Model
-            };
-            ModelAssignmentDto {
-                slot: (*slot).to_owned(),
-                setting_key: format!("ai.assignment.{slot}"),
-                source: assignment_source(settings, slot).to_owned(),
-                // 托管两档（Managed/Profile）问注册表事实，不再无条件 `ready`
-                // （`ServerManagedFacts` 头注）；其余档维持模型库判定。
-                readiness: match &selection_mode {
-                    ModelSelectionMode::Managed => "ready",
-                    ModelSelectionMode::Profile => {
-                        if server_facts.cloud_embed_registered {
-                            "ready"
-                        } else {
-                            "incompatible"
-                        }
-                    }
-                    _ => assignment_readiness(
-                        store,
-                        slot,
-                        effective_target.as_deref(),
-                        required_capability,
-                        settings,
-                    ),
-                }
-                .to_owned(),
-                configured_target,
-                effective_target,
-                effective_name,
-                required_capability: (*required_capability).to_owned(),
-                selection_mode,
-                follow_is_server_managed,
-                server_gate: None,
-                candidates,
-            }
-        })
-        .collect()
-}
-
-fn assignment_slots_by_target(assignments: &[ModelAssignmentDto]) -> BTreeMap<String, Vec<String>> {
-    let mut result = BTreeMap::new();
-    for assignment in assignments {
-        if assignment.readiness == "ready" {
-            if let Some(target) = assignment.effective_target.as_ref() {
-                result
-                    .entry(target.clone())
-                    .or_insert_with(Vec::new)
-                    .push(assignment.slot.clone());
+) -> BTreeMap<String, Vec<String>> {
+    let mut result: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (slot, _, _, capability) in MODEL_ASSIGNMENT_SLOTS {
+        let target = effective_assignment_target_with(settings, installed, slot);
+        if assignment_readiness(store, slot, target.as_deref(), capability) == "ready" {
+            if let Some(target) = target {
+                result.entry(target).or_default().push((*slot).to_owned());
             }
         }
     }
@@ -744,13 +318,8 @@ pub struct ComputeStatusDto {
     /// 背后有四种互不相同的原因与四种不同的下一步动作；用户于是只能逐个槽位去翻设置，
     /// 才能发现是自己某次钉的。同一事实不留两种表示（ADR-046）。
     pub routes: Vec<ComputeRouteDto>,
-    /// 服务端路径可用时的本机候选。`chat` / `transcription` 可在严格边界内兜底，
-    /// `embedding` 明确为 `explicit_only`，避免把云端嵌入透明改写为本地索引结果。
+    /// 每条能力在本机跑时用哪个模型、此刻能不能用。
     pub local_candidates: Vec<LocalCandidateDto>,
-    /// 仍显式钉在本机、而服务端此刻跑得了的能力（一次性交接提示的对象）。
-    ///
-    /// 空 = 不提示：要么没有这种槽位，要么这台服务端已经问过一次（`compute.handover_prompted_for`）。
-    pub pending_handover: Vec<String>,
     /// `managed_service` / `on_device`。
     /// 前端据此选择展示文案，不得再从本机模型目录推断当前执行路径。
     pub chat_route_kind: ChatRouteKind,
@@ -817,15 +386,13 @@ pub enum TranscriptionServerBlocker {
     QuotaExhausted,
 }
 
-/// 此刻**对话能力**的真实算力落点。端点只说明连接到了哪里，不能覆盖显式指向本机模型的
-/// 分配；上下文窗、模型推荐与本机就绪提醒都必须问这一个事实。
+/// 此刻**对话能力**的真实算力落点；上下文窗、模型推荐与本机就绪提醒都必须问这一个事实。
 pub(crate) fn current_chat_compute_location(
     app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
 ) -> crate::cloud::ComputeLocation {
-    let settings = state.settings_snapshot();
     let availability = crate::cloud::evaluate_for(app);
-    let connected = chat_compute_location(&settings, availability, &state.cloud_server());
+    let connected = chat_compute_location(availability, &state.cloud_server());
     // 连着服务端、但对话此刻按运行方式或额度在本机跑：窗、就绪提醒与推荐都按本机说。
     if connected.is_server()
         && !llm_capability_on_server(app, state, "chat", luna_core::ComputeTask::Interactive)
@@ -835,51 +402,29 @@ pub(crate) fn current_chat_compute_location(
     connected
 }
 
+/// 对话连着哪台服务端：登录了哪台就是哪台，未登录或严格本地为本机。
 #[must_use]
 pub(crate) fn chat_compute_location(
-    settings: &Settings,
     availability: crate::cloud::CloudAvailability,
     server: &crate::cloud::ServerRef,
 ) -> crate::cloud::ComputeLocation {
     let endpoint = compute_endpoint_source(availability, server);
-    let endpoint_location = crate::cloud::compute_location(availability, &endpoint);
-    if endpoint.is_server() && !assignment_uses_native_service(settings, "default_llm", &endpoint) {
-        crate::cloud::ComputeLocation::OnDevice
-    } else {
-        endpoint_location
-    }
-}
-
-/// 一条能力此刻的执行位置与理由（ADR-059 ④）。
-///
-/// 判据全部复用既有的**同一条**判定链——`strict_local` 硬闸、`configured_assignment`
-/// 显式立场、`is_server` 端点形态、`remote_asr_available` 转写同意。这里
-/// 只是把「已经算出来的答案」翻译成一句用户读得懂的理由，不引入第二套判定。
-/// 对话 / 改写能力此刻是否交给服务端跑。
-///
-/// 与 [`compute_status`] 是**同一份判据**：设置页的「执行位置」卡片与笔记 AI 悬浮菜单
-/// 里的「本机 · 不联网 / 云」标记如果各算一遍，迟早有一天两处说不一样的话。
-pub(crate) fn chat_runs_on_server(
-    settings: &Settings,
-    endpoint: &crate::cloud::ComputeEndpoint,
-) -> bool {
-    assignment_uses_native_service(settings, "default_llm", endpoint)
+    crate::cloud::compute_location(availability, &endpoint)
 }
 
 /// 一项文本生成能力（对话 / 摘要 / 改写…）此刻是不是交给服务端跑——设置页算力卡与任务前预估
 /// （PRD-13-040 ②，`ipc::estimate`）问的同一个问题，判据只此一份。
 ///
 /// 去向问 [`luna_core::ComputePolicy::placement`]，与 Router 同一个函数；这里只补上装配事实：端点是
-/// 不是服务端、默认档用不用原生服务、本机有没有腿、服务端肯不肯跑这一项。
+/// 不是服务端、本机有没有腿、服务端肯不肯跑这一项。
 pub(crate) fn llm_leg_on_server(
-    settings: &Settings,
     endpoint: &crate::cloud::ComputeEndpoint,
     placement: luna_core::Placement,
     local_leg: bool,
     server_serves: bool,
 ) -> bool {
     use luna_core::Placement;
-    chat_runs_on_server(settings, endpoint)
+    endpoint.is_server()
         && server_serves
         && match placement {
             Placement::LocalOnly => false,
@@ -904,7 +449,7 @@ pub(crate) fn llm_capability_on_server(
     llm_legs(app, state, capability, placement).1
 }
 
-/// 这项文本能力此刻本机与服务端都做得了：本机有模型，用户也没把它钉在本机。
+/// 这项文本能力此刻本机与服务端都做得了。
 pub(crate) fn local_and_server_both_ready(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -927,10 +472,8 @@ fn llm_legs(
     let installed = state.engine_models_snapshot();
     let local_leg = crate::ipc::local_llm_for_slot(&settings, &installed, "default_llm").is_some()
         || (capability == "translate"
-            && crate::ipc::short_task_translator(&settings, &installed, availability, &server)
-                .is_some());
+            && crate::ipc::short_task_translator(&installed, availability, &server).is_some());
     let on_server = llm_leg_on_server(
-        &settings,
         &endpoint,
         placement,
         local_leg,
@@ -952,13 +495,13 @@ pub(crate) fn emit_compute_status_changed(app: &tauri::AppHandle) {
 /// 算力卡上「翻译与措辞（短文本）」那一格的能力名（ADR-187 ⑤）。
 const SHORT_TEXT_ROUTE: &str = "short_text";
 
-#[allow(clippy::too_many_arguments)]
+/// 一条能力此刻的执行位置与理由（ADR-059 ④）。只把已经算出来的答案翻译成一句用户读得懂的理由，
+/// 不引入第二套判定。
 fn compute_route(
     settings: &Settings,
     policy: &luna_core::ComputePolicy,
     endpoint: &crate::cloud::ComputeEndpoint,
     capability: &str,
-    slot: &str,
     on_server: bool,
     local_leg: bool,
     offer: crate::ipc::ServerOffer,
@@ -968,7 +511,6 @@ fn compute_route(
     // 转写另需 ADR-038 的单独同意，那由 `on_server` 回答；这里只问端点是不是服务端、
     // 以及服务端肯不肯跑这项能力（部署配没配上游 ADR-041 ①、组织开没开放 R4b）。
     let server_can_serve = endpoint.is_server() && offer == ServerOffer::Serves;
-    let explicit = configured_assignment(settings, slot);
     let placement = match capability {
         "chat" => policy.placement(ComputeTask::Interactive),
         SHORT_TEXT_ROUTE => policy.placement(ComputeTask::Quick),
@@ -990,7 +532,7 @@ fn compute_route(
     }
     .filter(|reason| *reason != RouteReason::QuotaExhausted);
     let prefers_local = placement == Placement::LocalFirst || strained.is_some();
-    // 顺序即优先级，与 Router 一致：隐私闸 > 额度 > 显式分配 > 运行方式 > 转写同意 > 连上即用。
+    // 顺序即优先级，与 Router 一致：隐私闸 > 额度 > 运行方式 > 转写同意 > 连上即用。
     let reason = if settings.strict_local() {
         ComputeRouteReason::StrictLocal
     } else if endpoint.is_server() && offer == ServerOffer::NotConfigured {
@@ -999,14 +541,11 @@ fn compute_route(
         ComputeRouteReason::ServerNotAllowed
     } else if endpoint.is_server()
         && offer == ServerOffer::Exhausted
-        && explicit.is_none()
         && policy.mode != ComputeMode::Local
     {
         ComputeRouteReason::QuotaExhausted
     } else if on_server {
-        if explicit.is_some() {
-            ComputeRouteReason::ExplicitServer
-        } else if prefers_local && !local_leg {
+        if prefers_local && !local_leg {
             ComputeRouteReason::TaskLocalUnavailable
         } else if let Some(reason) = strained {
             if reason == RouteReason::Heat {
@@ -1020,14 +559,12 @@ fn compute_route(
         } else {
             ComputeRouteReason::ServerDefault
         }
-    } else if explicit.is_some() {
-        ComputeRouteReason::ExplicitDevice
     } else if kept_local && endpoint.is_server() {
         ComputeRouteReason::ModeLocal
     } else if prefers_local && server_can_serve {
         ComputeRouteReason::TaskLocal
     } else if capability == "transcription" && server_can_serve {
-        // 转写没上服务端、又没有显式本机选择，唯一的原因就是那次同意还没给。
+        // 转写没上服务端，唯一的原因就是那次同意还没给。
         ComputeRouteReason::NeedsConsent
     } else if server_can_serve {
         ComputeRouteReason::ServerDefault
@@ -1044,13 +581,13 @@ fn compute_route(
             ModelExecutionLocation::Device
         },
         reason,
-        setting_key: format!("ai.assignment.{slot}"),
-        can_use_server: server_can_serve && !settings.strict_local() && !kept_local,
     }
 }
 
-fn local_chat_candidate(
-    settings: &Settings,
+/// 本机对话模型的两种用法：`chat`（默认对话槽）与 `translate`（实时翻译槽，没装专用翻译模型时与
+/// 默认对话槽是同一个）。
+fn local_llm_candidate(
+    capability: &str,
     engine_tripped: bool,
     store: &ModelStore,
     target: Option<String>,
@@ -1059,67 +596,51 @@ fn local_chat_candidate(
         .as_deref()
         .and_then(|target| store.entry(target))
         .map(|entry| entry.name);
-    let readiness =
-        match assignment_readiness(store, "default_llm", target.as_deref(), "chat", settings) {
-            // 模型装着、引擎却熔断了：不是「未安装」——把它说成缺模型会把用户带去重新下载，
-            // 而真正的动作是看引擎为什么起不来（本地模型页「本地推理引擎」一节有原因与重启）。
-            "ready" if engine_tripped => LocalCandidateReadiness::RuntimeUnavailable,
-            "ready" => LocalCandidateReadiness::Ready,
-            _ => LocalCandidateReadiness::ModelMissing,
-        };
+    let slot = if capability == "translate" {
+        "realtime_llm"
+    } else {
+        "default_llm"
+    };
+    let readiness = match assignment_readiness(store, slot, target.as_deref(), capability) {
+        // 模型装着、引擎却熔断了：不是「未安装」——把它说成缺模型会把用户带去重新下载，
+        // 而真正的动作是看引擎为什么起不来（「设置 › AI」的「高级」里有原因与重启）。
+        "ready" if engine_tripped => LocalCandidateReadiness::RuntimeUnavailable,
+        "ready" => LocalCandidateReadiness::Ready,
+        _ => LocalCandidateReadiness::ModelMissing,
+    };
     LocalCandidateDto {
-        capability: "chat".to_owned(),
-        policy: LocalCandidatePolicy::UnreachableBeforeVisibleOutput,
+        capability: capability.to_owned(),
         model_name,
         readiness,
-        is_minimal: false,
-        setting_key: "ai.assignment.default_llm".to_owned(),
     }
 }
 
-fn local_transcription_candidate(
-    local_weight: Option<&std::path::Path>,
-    is_minimal: bool,
-) -> LocalCandidateDto {
+fn local_transcription_candidate(local_weight: Option<&std::path::Path>) -> LocalCandidateDto {
     LocalCandidateDto {
         capability: "transcription".to_owned(),
-        policy: LocalCandidatePolicy::UnreachableBeforeVisibleOutput,
         model_name: local_weight.map(crate::ipc::processing::model_display_name),
         readiness: if local_weight.is_some() {
             LocalCandidateReadiness::Ready
         } else {
             LocalCandidateReadiness::ModelMissing
         },
-        is_minimal,
-        setting_key: "ai.assignment.realtime_asr".to_owned(),
     }
 }
 
 fn local_embedding_candidate(
-    settings: &Settings,
     endpoint: &crate::cloud::ComputeEndpoint,
     task_local: bool,
     engine_tripped: bool,
     store: &ModelStore,
     target: Option<String>,
 ) -> LocalCandidateDto {
-    // 嵌入不参与自动换腿。本机事实有两种：用户显式钉在本机，或者根本没有服务端
-    // 于是按设备策略在本机跑。有原生服务端而没显式选时，空配置由
-    // 服务端 profile 接管——不能因为设备策略能给出 bge-m3 就把它说成「本机已配置」。
-    // `task_local`：向量默认落在本机（ADR-187 ⑦），那时本机模型就是执行者。
-    let explicit_target = configured_assignment(settings, "default_embedding");
-    let is_explicit_local = explicit_target
-        .as_deref()
-        .and_then(ModelTarget::parse)
-        .is_some_and(|target| matches!(target, ModelTarget::StoreEntry(_)));
-    if !is_explicit_local && !task_local && endpoint.is_server() {
+    // 嵌入不参与自动换腿：连着服务端而向量没有默认落在本机（`task_local`，ADR-187 ⑦）时由服务端
+    // 产出——不能因为设备策略能给出 bge-m3 就把它说成「本机已配置」。
+    if !task_local && endpoint.is_server() {
         return LocalCandidateDto {
             capability: "embedding".to_owned(),
-            policy: LocalCandidatePolicy::ExplicitOnly,
             model_name: None,
             readiness: LocalCandidateReadiness::NotApplicable,
-            is_minimal: false,
-            setting_key: "ai.assignment.default_embedding".to_owned(),
         };
     }
 
@@ -1127,25 +648,17 @@ fn local_embedding_candidate(
         .as_deref()
         .and_then(|target| store.entry(target))
         .map(|entry| entry.name);
-    let readiness = match assignment_readiness(
-        store,
-        "default_embedding",
-        target.as_deref(),
-        "embed",
-        settings,
-    ) {
-        // 同对话：装着而引擎熔断 = 运行时不可用，不是没装。
-        "ready" if engine_tripped => LocalCandidateReadiness::RuntimeUnavailable,
-        "ready" => LocalCandidateReadiness::Ready,
-        _ => LocalCandidateReadiness::ModelMissing,
-    };
+    let readiness =
+        match assignment_readiness(store, "default_embedding", target.as_deref(), "embed") {
+            // 同对话：装着而引擎熔断 = 运行时不可用，不是没装。
+            "ready" if engine_tripped => LocalCandidateReadiness::RuntimeUnavailable,
+            "ready" => LocalCandidateReadiness::Ready,
+            _ => LocalCandidateReadiness::ModelMissing,
+        };
     LocalCandidateDto {
         capability: "embedding".to_owned(),
-        policy: LocalCandidatePolicy::ExplicitOnly,
         model_name,
         readiness,
-        is_minimal: false,
-        setting_key: "ai.assignment.default_embedding".to_owned(),
     }
 }
 
@@ -1176,7 +689,6 @@ pub(crate) fn compute_status(
     let serves_chat = chat_offer == crate::ipc::ServerOffer::Serves;
     let serves_transcribe = transcribe_offer == crate::ipc::ServerOffer::Serves;
     let chat_on_server = llm_leg_on_server(
-        &settings,
         &endpoint,
         policy.placement(luna_core::ComputeTask::Interactive),
         local_chat_leg,
@@ -1198,31 +710,32 @@ pub(crate) fn compute_status(
     // 之后说法又变。服务端形态下退到随包模型这一档也在那个函数里（ADR-038 ⑤），
     // 在这里再写一遍就是第二处判据，迟早与装配分叉。
     let root = state.models_root(&app);
-    let bundled = luna_managed_weight_path(&root, crate::model_store::BUNDLED_WHISPER_ID);
     let local_weight = state.desired_stream_asr_shape(&settings, &root).local;
     // `compute_status` 不主动探测/联网；运行态用最近一次启动或模型页探测的快照。这既不把
     // 设置渲染变成网络动作，也保留「问不到运行时」与「确认一个都没装」的事实差别。
     let local_store = ModelStore::load(root.clone());
     let engine_tripped = state.local_engine_tripped();
     let local_candidates = vec![
-        local_chat_candidate(
-            &settings,
+        local_llm_candidate(
+            "chat",
             engine_tripped,
             &local_store,
             state.effective_assignment(&settings, "default_llm"),
         ),
+        local_llm_candidate(
+            "translate",
+            engine_tripped,
+            &local_store,
+            state.effective_assignment(&settings, "realtime_llm"),
+        ),
         local_embedding_candidate(
-            &settings,
             &endpoint,
             embedding_task_local,
             engine_tripped,
             &local_store,
             state.effective_assignment(&settings, "default_embedding"),
         ),
-        local_transcription_candidate(
-            local_weight.as_deref(),
-            local_weight.as_deref() == Some(bundled.as_path()),
-        ),
+        local_transcription_candidate(local_weight.as_deref()),
     ];
     let transcription_on_server =
         location.is_server() && server_transcription_allowed(&settings) && serves_transcribe;
@@ -1231,24 +744,21 @@ pub(crate) fn compute_status(
         &policy,
         &endpoint,
         "chat",
-        "default_llm",
         chat_on_server,
         local_chat_leg,
         chat_offer,
     );
     let mut routes = vec![chat_route];
     // 短的翻译与措辞单列（ADR-187 ⑤）：只在它与对话那一格去向不同、或本机缺它要的模型时出现。
-    // 没连服务端、严格本地、或默认对话档被显式钉住时，两格是同一句话。
+    // 没连服务端或严格本地时，两格是同一句话。
     if policy.placement_at_rest(luna_core::ComputeTask::Quick)
         != policy.placement_at_rest(luna_core::ComputeTask::Interactive)
         && endpoint.is_server()
         && !settings.strict_local()
-        && configured_assignment(&settings, "default_llm").is_none()
     {
         let translate_offer = state.server_offer("translate");
         let short_leg = local_chat_leg
             || crate::ipc::short_task_translator(
-                &settings,
                 &state.engine_models_snapshot(),
                 availability,
                 &state.cloud_server(),
@@ -1259,9 +769,7 @@ pub(crate) fn compute_status(
             &policy,
             &endpoint,
             SHORT_TEXT_ROUTE,
-            "default_llm",
             llm_leg_on_server(
-                &settings,
                 &endpoint,
                 policy.placement(luna_core::ComputeTask::Quick),
                 short_leg,
@@ -1277,7 +785,6 @@ pub(crate) fn compute_status(
             &policy,
             &endpoint,
             "embedding",
-            "default_embedding",
             embedding_on_server,
             local_embed_leg,
             embed_offer,
@@ -1287,37 +794,15 @@ pub(crate) fn compute_status(
             &policy,
             &endpoint,
             "transcription",
-            "realtime_asr",
             transcription_on_server,
             local_weight.is_some(),
             transcribe_offer,
         ),
     ]);
-    // **仍钉在本机、而服务端此刻跑得了**的那几条 = 一次性批量交接提示的对象。
-    //
-    // ADR-037「连上即用」与 ADR-058「显式 pin 被尊重」这两条同时成立时，会留下一个空档：
-    // 用户连上服务端，而某几个槽位仍指着本机——这是**对的**（我们不静默改他的显式选择），
-    // 但他多半并不知道还有这几项没交出去，只能逐槽去发现。同行做法是连上那一刻问一次
-    // 「检测到 N 项仍指向本机，要交给服务端吗」，给一键切换与保留两个出口。此处只算
-    // 「该问什么」，问没问过由 `compute.handover_prompted_for` 记（内部键）。
-    let prompted_for = settings
-        .get_str("compute.handover_prompted_for")
-        .unwrap_or_default();
     let bucket = if endpoint.is_server() {
         luna_cloud::config::server_bucket(endpoint.url())
     } else {
         String::new()
-    };
-    let pending_handover = if bucket.is_empty() || prompted_for == bucket {
-        Vec::new()
-    } else {
-        routes
-            .iter()
-            .filter(|route| {
-                route.reason == ComputeRouteReason::ExplicitDevice && route.can_use_server
-            })
-            .map(|route| route.capability.clone())
-            .collect()
     };
     let transcription_blocker =
         transcription_server_blocker(location, local_only, transcribe_offer);
@@ -1334,7 +819,6 @@ pub(crate) fn compute_status(
         location,
         routes,
         local_candidates,
-        pending_handover,
         chat_route_kind: if chat_on_server {
             ChatRouteKind::ManagedService
         } else {
@@ -1419,8 +903,8 @@ const SELF_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 /// 执行记录里留下一条（`JobOrigin::SelfCheck`），那是**有意**的：用户能在账上看到自己
 /// 点过这一次。
 ///
-/// **只由用户显式点触发**（ADR-037 默认零云网络行为不变）：不在进入页面、切换落点或
-/// 任何后台时机自动跑。
+/// 两个时机：用户改完「在哪里运行」之后试跑一次，与诊断里手动点。进入页面、启动与后台都不跑
+/// （ADR-037 默认零云网络行为不变）。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn compute_self_check(
@@ -1505,19 +989,14 @@ pub(crate) async fn list_models(
 ) -> Result<Vec<ModelEntryDto>, String> {
     let store = ModelStore::load(state.models_root(&app));
     let settings = state.settings_snapshot();
-    let endpoint = compute_endpoint_source(crate::cloud::evaluate_for(&app), &state.cloud_server());
-    let installed = state.engine_models_snapshot();
-    let assignments = model_assignment_dtos(
+    Ok(store.list_with_assignments(&slots_by_model(
         &settings,
         &store,
-        &installed,
-        endpoint.is_server(),
-        ServerManagedFacts::snapshot(&state),
-    );
-    Ok(store.list_with_assignments(&assignment_slots_by_target(&assignments)))
+        &state.engine_models_snapshot(),
+    )))
 }
 
-/// 模型管理页的一致快照：目录、分配、存储与真实计算服务只探测一次。
+/// 本机模型清单的一致快照：条目（含是否适合这台电脑）与存储。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn model_management_snapshot(
@@ -1526,30 +1005,11 @@ pub(crate) async fn model_management_snapshot(
 ) -> Result<ModelManagementSnapshotDto, String> {
     let store = ModelStore::load(state.models_root(&app));
     let settings = state.settings_snapshot();
-    let availability = crate::cloud::evaluate_for(&app);
-    let target = compute_endpoint_source(availability, &state.cloud_server());
-    let installed = state.engine_models_snapshot();
-    let mut assignments = model_assignment_dtos(
+    let mut models = store.list_with_assignments(&slots_by_model(
         &settings,
         &store,
-        &installed,
-        target.is_server(),
-        ServerManagedFacts::snapshot(&state),
-    );
-    let gate = asr_server_gate(
-        transcription_server_blocker(
-            crate::cloud::compute_location(availability, &target),
-            local_mode(&settings),
-            state.server_offer("transcribe"),
-        ),
-        &settings,
-    );
-    for assignment in &mut assignments {
-        if matches!(assignment.slot.as_str(), "realtime_asr" | "batch_asr") {
-            assignment.server_gate = gate;
-        }
-    }
-    let mut models = store.list_with_assignments(&assignment_slots_by_target(&assignments));
+        &state.engine_models_snapshot(),
+    ));
     let location = current_chat_compute_location(&app, &state);
     let second_pass = state.second_pass_models();
     let hardware = tokio::task::spawn_blocking(move || {
@@ -1560,7 +1020,7 @@ pub(crate) async fn model_management_snapshot(
     // 每种落点都有本机 LLM 主力或最小兜底推荐；推荐清单不再用 `None` 隐藏云端用户的
     // 本地备用模型。
     let recommended = [
-        hardware.recommended_asr_model_id.as_str(),
+        hardware.recommended_asr_model_id,
         hardware.recommended_llm_model.as_str(),
         DEVICE_POLICY_EMBED,
     ];
@@ -1571,103 +1031,50 @@ pub(crate) async fn model_management_snapshot(
         model.device_fit = match enough_memory {
             Some(false) => "insufficient",
             // 推荐清单里的条目都是模型库 id（`whisper-small-ggml` / `bge-m3-q8_0-gguf`），
-            // id 全等即推荐。`service:` 目标不参与——推荐讲的是「这台设备适合装什么」，
-            // 而服务端跑什么与本机硬件无关。
+            // id 全等即推荐。
             Some(true) if recommended.iter().any(|target| *target == model.id) => "recommended",
             Some(true) => "supported",
             None => "unknown",
         }
         .to_owned();
     }
-    let asr_model_count = models
-        .iter()
-        .filter(|model| {
-            (model.status == "installed" || model.status == "bundled")
-                && model
-                    .effective_capabilities
-                    .iter()
-                    .any(|capability| capability == "transcribe")
-        })
-        .count();
-    let asr_assignment_ready = assignments
-        .iter()
-        .find(|assignment| assignment.slot == "realtime_asr")
-        .is_some_and(|assignment| assignment.readiness == "ready");
-    let asr_provider_loaded = state
-        .provider_registry
-        .get(&luna_core::ProviderId::from(WHISPER_PROVIDER_ID))
-        .is_some();
-    let asr_status = if asr_provider_loaded {
-        "ready"
-    } else if asr_assignment_ready {
-        "standby"
-    } else {
-        "unavailable"
-    };
-    // 端点接管能力后，快照仍保留本机目录；标准/完整投影只影响呈现，绝不改写目录事实。
-    // 走**同一条**派生（`compute_endpoint_source`），不是再读一遍原始设置：
-    // 读原值的话，「只填了组织服务端地址」的用户在这里会被判成「没配计算服务」，
-    // 于是本地目录不隐藏、「计算服务」页也不出现——而对话其实早就打到服务端了。
-    let taken_over = taken_over_capabilities(&settings, &target);
-    let remote_compute = if taken_over.is_empty() {
-        None
-    } else {
-        // 快照保留完整本机目录，标准投影由前端隐藏、完整设置原样展示；Rust 只下发
-        // 「默认投影会藏多少个已可用模型」这一事实。这样不会为显示模式造第二份目录。
-        let available_local_models = models
-            .iter()
-            .filter(|model| matches!(model.status.as_str(), "installed" | "bundled"))
-            .count();
-        Some(RemoteComputeDto {
-            endpoint: target.url().to_owned(),
-            available_local_models: u32::try_from(available_local_models).unwrap_or(u32::MAX),
-            taken_over_capabilities: taken_over.iter().map(|c| (*c).to_owned()).collect(),
-        })
-    };
     Ok(ModelManagementSnapshotDto {
         storage: store.storage_info(),
         models,
-        assignments,
-        services: vec![ComputeServiceDto {
-            id: "local_asr".to_owned(),
-            name: "Lunarca ASR".to_owned(),
-            status: asr_status.to_owned(),
-            managed_by: "InProcess".to_owned(),
-            endpoint: None,
-            model_count: u32::try_from(asr_model_count).unwrap_or(u32::MAX),
-            latency_ms: None,
-        }],
-        remote_compute,
     })
 }
 
+/// 归随包推理引擎跑的模型（目录里的 GGUF 与导入的 GGUF）。
+fn runs_on_local_engine(model_id: &str) -> bool {
+    remote_model_spec(model_id).is_some_and(|spec| spec.gguf.is_some())
+        || model_id.starts_with(crate::model_import::IMPORTED_PREFIX)
+}
+
+/// 有任务在跑、现在不能删（PRD-10-013）。GGUF 按整个引擎认：删任何一个都会让引擎重新编排、
+/// 打断在途请求，哪怕那个请求用的是另一个模型。
+fn model_busy(store: &ModelStore, model_id: &str, engine_busy: bool) -> bool {
+    if runs_on_local_engine(model_id) {
+        engine_busy
+    } else {
+        store.in_use(model_id)
+    }
+}
+
+/// 删除计划。正在用的也能删：选过它的那一项随删除清空，回到应用自己挑（[`execute_delete_model`]）。
 pub(crate) fn delete_plan_for(
     store: &ModelStore,
-    settings: &Settings,
-    installed: &[crate::local_engine::EngineModelRef],
     model_id: &str,
+    engine_busy: bool,
 ) -> Result<ModelDeletePlanDto, String> {
     let entry = store
         .entry(model_id)
         .ok_or_else(|| format!("MODEL_NOT_FOUND: {model_id}"))?;
-    let assignments = model_assignment_dtos(
-        settings,
-        store,
-        installed,
-        false,
-        ServerManagedFacts::all_clear(),
-    );
-    let blocking_slots = assignments
-        .iter()
-        .filter(|assignment| assignment.effective_target.as_deref() == Some(model_id))
-        .map(|assignment| assignment.slot.clone())
-        .collect::<Vec<_>>();
     let blocking_reason = if entry.status == "bundled" {
         Some("MODEL_BUNDLED_NOT_DELETABLE".to_owned())
     } else if entry.status != "installed" {
         Some("MODEL_NOT_INSTALLED".to_owned())
-    } else if !blocking_slots.is_empty() {
-        Some("MODEL_DELETE_BLOCKED_ASSIGNMENT".to_owned())
+    } else if model_busy(store, model_id, engine_busy) {
+        Some("MODEL_BUSY".to_owned())
     } else {
         None
     };
@@ -1676,7 +1083,6 @@ pub(crate) fn delete_plan_for(
         model_id: entry.id,
         name: entry.name,
         release_bytes: entry.on_disk_bytes.or(entry.est_on_disk_bytes),
-        blocking_slots,
         permanent: true,
         can_delete: blocking_reason.is_none(),
         blocking_reason,
@@ -1684,7 +1090,7 @@ pub(crate) fn delete_plan_for(
     })
 }
 
-/// 只读删除计划；永久删除前必须先把释放空间与阻塞槽位呈现给用户。
+/// 只读删除计划；永久删除前必须先把释放空间呈现给用户。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn plan_delete_model(
@@ -1693,12 +1099,7 @@ pub(crate) async fn plan_delete_model(
     model_id: String,
 ) -> Result<ModelDeletePlanDto, String> {
     let store = ModelStore::load(state.models_root(&app));
-    let plan = delete_plan_for(
-        &store,
-        &state.settings_snapshot(),
-        state.engine_models_snapshot().as_slice(),
-        &model_id,
-    )?;
+    let plan = delete_plan_for(&store, &model_id, state.local_engine().busy())?;
     if plan.can_delete {
         let mut plans = state
             .model_delete_plans
@@ -1724,12 +1125,11 @@ pub(crate) async fn start_delete_model(
         .remove(&plan_id)
         .ok_or_else(|| coded_error(&app, "MODEL_PLAN_NOT_FOUND", "model-plan-not-found-delete"))?;
     let store = ModelStore::load(state.models_root(&app));
-    let current = delete_plan_for(
-        &store,
-        &state.settings_snapshot(),
-        state.engine_models_snapshot().as_slice(),
-        &planned.model_id,
-    )?;
+    let current = delete_plan_for(&store, &planned.model_id, state.local_engine().busy())?;
+    // 确认卡打开之后才开始的任务，也要说清是它挡着。
+    if current.blocking_reason.as_deref() == Some("MODEL_BUSY") {
+        return Err(coded_error(&app, "MODEL_BUSY", "model-busy"));
+    }
     if !current.can_delete
         || current.runtime_digest != planned.runtime_digest
         || current.release_bytes != planned.release_bytes
@@ -1748,33 +1148,19 @@ async fn execute_delete_model(
     state: &AppState,
     model_id: &str,
 ) -> Result<(), String> {
-    // 两种命名空间各说各的（[`crate::model_target`]）：「删一个 `service:` 目标」要说清
-    // **它压根不归本机管**，而不是去模型库里找一个不存在的条目、报「模型不存在」。
-    match crate::model_target::ModelTarget::parse(model_id) {
-        Some(crate::model_target::ModelTarget::Service(_)) => {
-            return Err(coded_error(
-                app,
-                "MODEL_DELETE_UNSUPPORTED",
-                "model-delete-server-managed",
-            ));
-        }
-        // 裸 id = 模型库条目，落到下面的本地删除。
-        Some(crate::model_target::ModelTarget::StoreEntry(_)) => {}
-        None => {
-            return Err(coded_error(
-                app,
-                "MODEL_DELETE_UNSUPPORTED",
-                "model-name-empty",
-            ))
+    // 选过它的那一项先清空：槽位不能指着一个已经不在的模型。先清再删，已加载的权重跟着换掉。
+    let settings = state.settings_snapshot();
+    for (slot, key, ..) in MODEL_ASSIGNMENT_SLOTS {
+        if let (Some(key), Some(chosen)) = (key, configured_assignment(&settings, slot)) {
+            if chosen == model_id {
+                apply_model_assignment(app, state, key, "")?;
+            }
         }
     }
-
     let mut store = ModelStore::load(state.models_root(app));
     store.delete(model_id).map_err(|e| e.to_string())?;
     // GGUF 条目被删 → 引擎按剩下的模型重新编排（没有了就停）。
-    if remote_model_spec(model_id).is_some_and(|spec| spec.gguf.is_some())
-        || model_id.starts_with(crate::model_import::IMPORTED_PREFIX)
-    {
+    if runs_on_local_engine(model_id) {
         crate::local_engine::spawn_reconcile(app);
     }
     // 细分模型被删 → 约定路径不再齐备时立即下线 Provider（诚实无此能力，与热注册对称）。
@@ -1790,7 +1176,7 @@ async fn execute_delete_model(
 }
 
 /// 清除全部本地模型（PRD-09-026「清除全部模型」）：模型库里每一个已安装条目走与逐个
-/// 删除**同一条**路径；被分配槽引用的先解除分配（回到设备策略），捆绑模型不动。
+/// 删除**同一条**路径，捆绑模型不动。
 /// 返回删除条数。
 #[tauri::command]
 #[specta::specta]
@@ -1799,31 +1185,19 @@ pub(crate) async fn clear_all_local_models(
     state: tauri::State<'_, AppState>,
 ) -> Result<u32, String> {
     let store = ModelStore::load(state.models_root(&app));
-    let settings = state.settings_snapshot();
-    let installed = state.engine_models_snapshot();
     let ids: Vec<String> = store
         .list()
         .into_iter()
         .filter(|entry| entry.status == "installed")
-        .filter(|entry| {
-            matches!(
-                crate::model_target::ModelTarget::parse(&entry.id),
-                Some(crate::model_target::ModelTarget::StoreEntry(_))
-            )
-        })
         .map(|entry| entry.id)
         .collect();
+    // 先查完再动手：有一个在跑就一个都不删，不留下删到一半的样子。
+    let engine_busy = state.local_engine().busy();
+    if ids.iter().any(|id| model_busy(&store, id, engine_busy)) {
+        return Err(coded_error(&app, "MODEL_BUSY", "model-busy"));
+    }
     let mut deleted = 0u32;
     for id in ids {
-        let plan = delete_plan_for(&store, &settings, &installed, &id)?;
-        if plan.blocking_reason.as_deref() == Some("MODEL_BUNDLED_NOT_DELETABLE") {
-            continue;
-        }
-        for slot in &plan.blocking_slots {
-            let (key, _, _) = assignment_meta(slot)
-                .ok_or_else(|| format!("MODEL_ASSIGNMENT_SLOT_UNKNOWN: {slot}"))?;
-            apply_model_assignment(&app, &state, key, "")?;
-        }
         execute_delete_model(&app, &state, &id).await?;
         deleted += 1;
     }
@@ -1855,48 +1229,6 @@ fn persist_model_assignment(state: &AppState, key: &str, target: &str) -> Result
     next.set(key, value);
     persist_device_settings(&next, &state.settings_persistence)?;
     *guard = next;
-    Ok(())
-}
-
-/// 模型分配的唯一事务入口：配置落盘与 Provider 刷新必须同成同败。
-/// 一次性算力交接提示的两个出口（ADR-059 ④）。
-///
-/// `hand_over = true` → 把 `pending_handover` 里那几条的显式本机分配清掉（清空 = 跟随，
-/// 而跟随此刻落到服务端托管）；`false` → 什么都不改。两条路都记下「这台服务端已经问过」，
-/// 于是提示不再出现——直到用户换一台服务端。
-///
-/// # 只清 `pending_handover` 算出来的那几条，绝不「一键全交」
-///
-/// 名单由 [`compute_status`] 用同一条判据算出（显式钉在本机 **且** 服务端跑得了）。让前端
-/// 传槽位名进来，就等于把「哪些该交」这个业务判断挪到前端（ADR-003），而它一旦与 Rust
-/// 分叉，用户点一下「交给服务端」会把一个服务端根本跑不了的槽位也清掉——表现是那条能力
-/// 直接不可用。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn compute_resolve_handover(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    hand_over: bool,
-) -> Result<(), String> {
-    let status = compute_status(app.clone(), state.clone())?;
-    if hand_over {
-        for route in &status.routes {
-            if status.pending_handover.contains(&route.capability) {
-                apply_model_assignment(&app, &state, &route.setting_key, "")?;
-            }
-        }
-    }
-    let endpoint = compute_endpoint_source(crate::cloud::evaluate_for(&app), &state.cloud_server());
-    let bucket = if endpoint.is_server() {
-        luna_cloud::config::server_bucket(endpoint.url())
-    } else {
-        String::new()
-    };
-    persist_model_assignment(&state, "compute.handover_prompted_for", &bucket)?;
-    let _ = (SettingsChanged {
-        key: "compute.handover_prompted_for".to_owned(),
-    })
-    .emit(&app);
     Ok(())
 }
 
@@ -1935,6 +1267,7 @@ pub(crate) fn compute_resolve_transcription_offer(
     Ok(())
 }
 
+/// 模型分配的唯一事务入口：配置落盘与 Provider 刷新必须同成同败。
 fn apply_model_assignment(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -1991,6 +1324,7 @@ fn refresh_model_assignment_consumers(
     state.refresh_asr_assembly(app)?;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        crate::local_engine::admit_chosen_chat(&app).await;
         chat::refresh_chat_context_window(&app).await;
     });
     Ok(())
@@ -2005,17 +1339,9 @@ pub(crate) async fn assign_model(
     slot: String,
     target_id: String,
 ) -> Result<(), String> {
-    let (key, _, required_capability) =
-        assignment_meta(&slot).ok_or_else(|| format!("MODEL_ASSIGNMENT_SLOT_UNKNOWN: {slot}"))?;
+    let (key, required_capability) = writable_assignment(&slot)?;
     let store = ModelStore::load(state.models_root(&app));
-    let settings = state.settings_snapshot();
-    let readiness = assignment_readiness(
-        &store,
-        &slot,
-        Some(&target_id),
-        required_capability,
-        &settings,
-    );
+    let readiness = assignment_readiness(&store, &slot, Some(&target_id), required_capability);
     if readiness != "ready" {
         return Err(coded_error_args(
             &app,
@@ -2031,19 +1357,6 @@ pub(crate) async fn assign_model(
     apply_model_assignment(&app, &state, key, &target_id)
 }
 
-/// 清除显式分配并回到该槽位的继承或设备策略。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn clear_model_assignment(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    slot: String,
-) -> Result<(), String> {
-    let (key, _, _) =
-        assignment_meta(&slot).ok_or_else(|| format!("MODEL_ASSIGNMENT_SLOT_UNKNOWN: {slot}"))?;
-    apply_model_assignment(&app, &state, key, "")
-}
-
 const MODEL_INSTALL_FREE_SPACE_RESERVE: u64 = 512 * 1024 * 1024;
 
 pub(crate) fn available_space_for(path: &Path) -> Option<u64> {
@@ -2054,15 +1367,22 @@ pub(crate) fn available_space_for(path: &Path) -> Option<u64> {
     fs4::available_space(candidate).ok()
 }
 
-fn install_plan_for(
+pub(super) fn install_plan_for(
     state: &AppState,
     root: &Path,
     store: &ModelStore,
     model_id: &str,
 ) -> Result<ModelInstallPlanDto, String> {
-    let entry = store
+    let mut entry = store
         .entry(model_id)
         .ok_or_else(|| format!("MODEL_NOT_FOUND: {model_id}"))?;
+    // 加速编码器随权重一起下（[`spawn_coreml_prepare`]），体积要算进确认卡。
+    if let Some(encoder) = missing_coreml_encoder(root, model_id) {
+        let extra = encoder.size_bytes as f64;
+        entry.update_size_bytes = entry.update_size_bytes.map(|bytes| bytes + extra);
+        entry.size_bytes = entry.size_bytes.map(|bytes| bytes + extra);
+        entry.est_on_disk_bytes = entry.est_on_disk_bytes.map(|bytes| bytes + extra);
+    }
     let luna_managed = entry.managed_by == "LunaManaged";
     let available = luna_managed.then(|| available_space_for(root)).flatten();
     let requires_reindex = remote_model_spec(model_id)
@@ -2175,25 +1495,37 @@ pub(crate) async fn start_install_model(
             "model-plan-stale-install",
         ));
     }
-    execute_install_model(&app, &state, &planned.model_id).await
+    execute_install_model(
+        &app,
+        &state,
+        &planned.model_id,
+        &luna_core::cancel::TaskCancel::default(),
+        &|_| {},
+    )
+    .await
 }
 
 /// 安装编排的暂停外壳（PRD-14-020「可暂停」）：登记取消令牌，把真正的安装 future 与
 /// 「令牌被取消」赛跑；令牌先到就**丢弃安装 future**——直连下载的 `.part` 留在暂存目录
 /// （已写入的字节是连续的，下次 Range 从文件长度续）。
 /// 不改 `ArtifactFetcher` 契约：三种取字节实现（直连 / 制品面 / 云感知）一律适用。
-async fn execute_install_model(
+///
+/// `cancel` / `on_bytes`：安装是某件队列任务的一步时，取消那件任务就是暂停这次下载，已下字节也报给它。
+pub(super) async fn execute_install_model(
     app: &tauri::AppHandle,
     state: &AppState,
     model_id: &str,
+    cancel: &luna_core::cancel::TaskCancel,
+    on_bytes: &(dyn Fn(u64) + Send + Sync),
 ) -> Result<String, String> {
     let token = state.begin_model_install(model_id)?;
+    cancel.arm(token.clone());
     // 通知里用展示名：`whisper-small-ggml` 是给解析器看的目录 id，不是给用户看的。
     let display_name = remote_model_spec(model_id)
         .map(|spec| spec.name.to_owned())
         .unwrap_or_else(|| model_id.to_owned());
     let outcome = tokio::select! {
-        result = execute_install_model_inner(app, state, model_id) => result,
+        result = execute_install_model_inner(app, state, model_id, on_bytes) => result,
         () = wait_cancelled(&token) => {
             let _ = ModelDownloadProgress {
                 model_id: model_id.to_owned(),
@@ -2235,6 +1567,7 @@ async fn execute_install_model_inner(
     app: &tauri::AppHandle,
     state: &AppState,
     model_id: &str,
+    on_bytes: &(dyn Fn(u64) + Send + Sync),
 ) -> Result<String, String> {
     if state.strict_local() {
         if let Some(center) = app.try_state::<NotificationCenter>() {
@@ -2258,17 +1591,10 @@ async fn execute_install_model_inner(
     if let Some(spec) = remote_model_spec(model_id) {
         let root = state.models_root(app);
         let fetcher = state.artifact_fetcher();
-        let progress = TauriInstallProgressSink::new(app.clone(), &spec.id);
+        let progress = TauriInstallProgressSink::new(app.clone(), &spec.id, on_bytes);
         // 阶段日志（真机 2026-09-06「进度 100% 后停住」无法定位）：只打阶段与耗时。
         let t0 = std::time::Instant::now();
-        install_luna_managed_model(
-            root.clone(),
-            spec,
-            &progress,
-            fetcher.as_ref(),
-            download_source_preference(state),
-        )
-        .await?;
+        install_luna_managed_model(root.clone(), spec, &progress, fetcher.as_ref()).await?;
         eprintln!(
             "[install] {} 落盘完成，用时 {} ms；开始重装配消费者",
             spec.id,
@@ -2289,191 +1615,115 @@ async fn execute_install_model_inner(
         if spec.gguf.is_some() {
             crate::local_engine::spawn_reconcile_restart(app);
         }
+        spawn_coreml_prepare(app, model_id);
         return Ok(format!("MODEL_INSTALLED: {}", spec.name));
     }
 
-    // 走到这里说明不是模型库里的已知条目（那一段在上面已 return）。`service:` 目标要单独
-    // 说清楚——它不是"不支持的模型"，而是**根本不装在本机**，混进同一句
-    // `MODEL_INSTALL_UNSUPPORTED` 会把用户引去找一个不存在的下载入口。
-    match crate::model_target::ModelTarget::parse(model_id) {
-        Some(crate::model_target::ModelTarget::Service(_)) => Err(coded_error(
-            app,
-            "MODEL_INSTALL_UNSUPPORTED",
-            "model-install-server-managed",
-        )),
-        Some(crate::model_target::ModelTarget::StoreEntry(_)) => Err(coded_error_args(
-            app,
-            "MODEL_INSTALL_UNSUPPORTED",
-            "model-install-unsupported",
-            &[("model", model_id.to_string())],
-        )),
-        None => Err(coded_error(
-            app,
-            "MODEL_INSTALL_UNSUPPORTED",
-            "model-name-empty",
-        )),
-    }
+    // 走到这里说明不是模型库里的已知条目（那一段在上面已 return）。
+    Err(coded_error_args(
+        app,
+        "MODEL_INSTALL_UNSUPPORTED",
+        "model-install-unsupported",
+        &[("model", model_id.to_string())],
+    ))
 }
 
-/// CoreML 编码器的安装阶段（`model://coreml-phase`，ADR-115 / PRD-14-020「转换带进度」）。
+/// 这个模型还缺的加速编码器；没有编入 CoreML、目录没登记、或已经装好时为 `None`。
+fn missing_coreml_encoder(
+    root: &Path,
+    model_id: &str,
+) -> Option<&'static crate::model_store::Artifact> {
+    if !luna_engine::COREML_COMPILED_IN
+        || crate::model_store::coreml_encoder_installed(root, model_id)
+    {
+        return None;
+    }
+    crate::model_store::coreml_encoder_spec(model_id)
+}
+
+/// 装转写模型时一起备好 CoreML 编码器（ADR-115）：不问用户，失败只记日志——转写照常走 Metal/CPU。
 ///
-/// 字节进度仍走 `model://download-progress`（`model_id` = `<id>#coreml`）；本事件只讲
-/// 阶段：`downloading` → `extracting` → `compiling`（子进程探针里的首次 ANE 编译，可达
-/// 数分钟）→ `ready`；探针没过则 `failed`（编码器被挪到 `.disabled`，转写照常走 Metal/CPU）；
-/// 用户移除即 `removed`。
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-#[tauri_specta(event_name = "model://coreml-phase")]
-pub struct CoremlPhase {
-    pub model_id: String,
-    pub phase: CoremlPhaseKind,
-    /// 阶段起点（Unix 毫秒）：前端据此显示「已编译 N 秒」。
-    pub started_at_ms: f64,
+/// shortcut: 升级前就装好、一直没有编码器的模型不自动补（那要再下几百 MB，没问过用户）；重装或更新
+/// 那个模型时会一起备上。
+fn spawn_coreml_prepare(app: &tauri::AppHandle, model_id: &str) {
+    let app = app.clone();
+    let model_id = model_id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let root = state.models_root(&app);
+        let Some(spec) = missing_coreml_encoder(&root, &model_id) else {
+            return;
+        };
+        // 登记成一次安装：备的这几分钟里不能搬模型库。
+        let install_key = format!("{model_id}#coreml");
+        if state.begin_model_install(&install_key).is_err() {
+            return;
+        }
+        if let Err(error) = prepare_coreml_encoder(&app, &state, &root, &model_id, spec).await {
+            eprintln!("[install] {model_id} 的 CoreML 编码器没备好，转写照常走 Metal/CPU：{error}");
+        }
+        state.finish_model_install(&install_key);
+    });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum CoremlPhaseKind {
-    Downloading,
-    Extracting,
-    Compiling,
-    Ready,
-    Failed,
-    Removed,
-}
-
-fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or(0.0)
-}
-
-fn emit_coreml_phase(app: &tauri::AppHandle, model_id: &str, phase: CoremlPhaseKind) {
-    let _ = CoremlPhase {
-        model_id: model_id.to_owned(),
-        phase,
-        started_at_ms: now_ms(),
-    }
-    .emit(app);
-}
-
-/// 安装 CoreML 编码器（PRD-14-020 / ADR-115）：下载预转换 zip → 解压到权重旁 →
-/// 子进程探针（首次 ANE 编译在这里发生、有人看着）→ 清 ASR 缓存让下一次加载用上。
-///
-/// 只在本构建编入了 CoreML 且权重已装时可用；暂停走 `pause_install_model("<id>#coreml")`。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn install_coreml_encoder(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    model_id: String,
-) -> Result<String, String> {
-    if !luna_engine::COREML_COMPILED_IN {
-        return Err(format!("COREML_UNSUPPORTED: {model_id}"));
-    }
-    let spec = crate::model_store::coreml_encoder_spec(&model_id)
-        .ok_or_else(|| format!("COREML_UNAVAILABLE: {model_id}"))?;
-    let root = state.models_root(&app);
-    let weight = crate::model_store::luna_managed_weight_path(&root, &model_id);
-    if !weight.is_file() {
-        return Err(format!("MODEL_NOT_INSTALLED: {model_id}"));
-    }
-    if state.strict_local() {
-        return Err(coded_error(
-            &app,
-            "STRICT_LOCAL_BLOCKED",
-            "strict-local-blocked-install",
-        ));
-    }
-    // 磁盘预检：zip + 解压后（近似同体积）。
-    if let Some(available) = available_space_for(&root) {
-        if available < spec.size_bytes.saturating_mul(2) {
-            return Err(format!("MODEL_DISK_SPACE_INSUFFICIENT: {model_id}"));
+/// 上次备到一半就退出的编码器接着备：体积在装模型时已经确认过。模型已经删掉的，把半截下载清掉。
+pub(crate) fn resume_interrupted_coreml(app: &tauri::AppHandle) {
+    let root = app.state::<AppState>().models_root(app);
+    for spec in crate::model_store::remote_model_specs() {
+        let staging = crate::model_store::coreml_staging_dir(&root, &spec.id);
+        if !staging.is_dir() {
+            continue;
+        }
+        if crate::model_store::luna_managed_weight_path(&root, &spec.id).is_file() {
+            spawn_coreml_prepare(app, &spec.id);
+        } else {
+            let _ = std::fs::remove_dir_all(&staging);
         }
     }
-    let install_key = format!("{model_id}#coreml");
-    let token = state.begin_model_install(&install_key)?;
-    let outcome = tokio::select! {
-        result = install_coreml_encoder_inner(&app, &state, &model_id, &install_key, spec) => result,
-        () = wait_cancelled(&token) => {
-            let _ = ModelDownloadProgress {
-                model_id: install_key.clone(),
-                downloaded_bytes: 0.0,
-                total_bytes: 0.0,
-                done: false,
-                paused: true,
-            }
-            .emit(&app);
-            Ok(format!("MODEL_DOWNLOAD_PAUSED: CoreML · {model_id}"))
-        }
-    };
-    state.finish_model_install(&install_key);
-    outcome
 }
 
-/// 用户选的首选下载来源（`models.download_source`，ADR-144 ①）：只改尝试顺序。
-pub(crate) fn download_source_preference(state: &AppState) -> luna_model_catalog::SourcePreference {
-    luna_model_catalog::SourcePreference::from_setting(
-        state
-            .settings_snapshot()
-            .get_str("models.download_source")
-            .unwrap_or_default()
-            .as_str(),
-    )
-}
-
-async fn install_coreml_encoder_inner(
+/// 下载预转换 zip → 解压到权重旁 → 子进程探针（首次 ANE 编译在这里发生）→ 清 ASR 缓存，
+/// 让下一次加载用上。
+async fn prepare_coreml_encoder(
     app: &tauri::AppHandle,
     state: &AppState,
+    root: &Path,
     model_id: &str,
-    install_key: &str,
     spec: &'static crate::model_store::Artifact,
-) -> Result<String, String> {
+) -> Result<(), String> {
     use crate::model_store::{
         coreml_encoder_path, coreml_staging_dir, extract_mlmodelc_zip, luna_managed_weight_path,
         COREML_ENCODER_DISABLED_DIR, INSTALL_PART_FILE,
     };
-    let root = state.models_root(app);
-    let staging = coreml_staging_dir(&root, model_id);
+    if state.strict_local() {
+        return Err(coded_error(
+            app,
+            "STRICT_LOCAL_BLOCKED",
+            "strict-local-blocked-install",
+        ));
+    }
+    let staging = coreml_staging_dir(root, model_id);
     tokio::fs::create_dir_all(&staging)
         .await
         .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
     let part = staging.join(INSTALL_PART_FILE);
-
-    emit_coreml_phase(app, model_id, CoremlPhaseKind::Downloading);
-    let progress_app = app.clone();
-    let progress_key = install_key.to_owned();
-    let on_progress = move |received: u64| {
-        let _ = ModelDownloadProgress {
-            model_id: progress_key.clone(),
-            downloaded_bytes: received as f64,
-            total_bytes: spec.size_bytes as f64,
-            done: false,
-            paused: false,
-        }
-        .emit(&progress_app);
-    };
-    let fetcher = state.artifact_fetcher();
-    if let Err(err) = fetcher
+    if let Err(err) = state
+        .artifact_fetcher()
         .fetch(
             crate::artifact_fetcher::ArtifactRequest {
-                urls: &spec.urls_preferring(download_source_preference(state)),
+                urls: &spec.urls(),
                 dest: &part,
                 expected_size_bytes: spec.size_bytes,
                 expected_sha256: &spec.sha256,
             },
-            &on_progress,
+            &|_| {},
         )
         .await
     {
-        // 与权重安装同一条纪律：校验失败 fetcher 已删 `.part`（目录空 → 删得掉）；
-        // 断网留下的字节保住（目录非空 → `remove_dir` 失败）。
-        let _ = tokio::fs::remove_dir(&staging).await;
-        emit_coreml_phase(app, model_id, CoremlPhaseKind::Failed);
+        let _ = tokio::fs::remove_dir_all(&staging).await;
         return Err(err);
     }
 
-    emit_coreml_phase(app, model_id, CoremlPhaseKind::Extracting);
     let extracted = staging.join("encoder.mlmodelc");
     let _ = tokio::fs::remove_dir_all(&extracted).await;
     {
@@ -2484,62 +1734,31 @@ async fn install_coreml_encoder_inner(
             .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?
             .map_err(|e| e.to_string())?;
     }
-    let dest = coreml_encoder_path(&root, model_id);
+    let dest = coreml_encoder_path(root, model_id);
     let _ = tokio::fs::remove_dir_all(&dest).await;
     let _ = tokio::fs::remove_dir_all(root.join(model_id).join(COREML_ENCODER_DISABLED_DIR)).await;
     tokio::fs::rename(&extracted, &dest)
         .await
         .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
     let _ = tokio::fs::remove_dir_all(&staging).await;
-    let _ = ModelDownloadProgress {
-        model_id: install_key.to_owned(),
-        downloaded_bytes: spec.size_bytes as f64,
-        total_bytes: spec.size_bytes as f64,
-        done: true,
-        paused: false,
-    }
-    .emit(app);
 
-    // 「转换」= 首次 ANE 编译，发生在第一次 create_state；放进子进程探针里做：
-    // 一来 native crash 打不崩主进程，二来这一段有阶段事件与计时给用户看。
-    emit_coreml_phase(app, model_id, CoremlPhaseKind::Compiling);
-    let weight = luna_managed_weight_path(&root, model_id);
+    // 首次 ANE 编译发生在第一次 create_state，可达数分钟；放进子进程探针里做，native crash
+    // 打不崩主进程。
+    let weight = luna_managed_weight_path(root, model_id);
     let probe_weight = weight.clone();
     let passed =
         tokio::task::spawn_blocking(move || crate::whisper_backend::reprobe(&probe_weight))
             .await
             .map_err(|e| format!("MODEL_INSTALL_FAILED: {e}"))?;
     if !passed {
-        // 探针没过：把编码器挪开（不删——用户花流量下的），转写照常走 Metal/CPU。
+        // 探针没过：把编码器挪开，转写照常走 Metal/CPU。
         let disabled = root.join(model_id).join(COREML_ENCODER_DISABLED_DIR);
         let _ = tokio::fs::remove_dir_all(&disabled).await;
         let _ = tokio::fs::rename(&dest, &disabled).await;
         let _ = tokio::task::spawn_blocking(move || crate::whisper_backend::reprobe(&weight)).await;
-        emit_coreml_phase(app, model_id, CoremlPhaseKind::Failed);
         return Err(format!("COREML_PROBE_FAILED: {model_id}"));
     }
     state.evict_asr_caches();
-    emit_coreml_phase(app, model_id, CoremlPhaseKind::Ready);
-    Ok(format!("COREML_ENABLED: {model_id}"))
-}
-
-/// 移除 CoreML 编码器（含被探针禁用的那份）；权重不动。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn remove_coreml_encoder(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    model_id: String,
-) -> Result<(), String> {
-    use crate::model_store::{
-        coreml_encoder_path, coreml_staging_dir, COREML_ENCODER_DISABLED_DIR,
-    };
-    let root = state.models_root(&app);
-    let _ = tokio::fs::remove_dir_all(coreml_encoder_path(&root, &model_id)).await;
-    let _ = tokio::fs::remove_dir_all(root.join(&model_id).join(COREML_ENCODER_DISABLED_DIR)).await;
-    let _ = tokio::fs::remove_dir_all(coreml_staging_dir(&root, &model_id)).await;
-    state.evict_asr_caches();
-    emit_coreml_phase(&app, &model_id, CoremlPhaseKind::Removed);
     Ok(())
 }
 
@@ -2551,17 +1770,24 @@ pub(crate) async fn remove_coreml_encoder(
 /// 百分之百。`Started` 尤其不能补帧：为它发一帧 `downloaded_bytes: 0` 会让**续传**的
 /// 进度条先跳回 0 再弹到断点，那是肉眼可见的行为变化。
 /// 哪天事件补上阶段字段，要改的只有这一个 impl——编排一行都不用动。
-pub(crate) struct TauriInstallProgressSink {
+pub(crate) struct TauriInstallProgressSink<'a> {
     app: tauri::AppHandle,
     /// 模型身份在此绑定：一次安装 = 一个 sink = 一个模型（故阶段事件本身不带 id）。
     model_id: String,
+    /// 累计已下字节，同时报给发起这次安装的任务。
+    on_bytes: &'a (dyn Fn(u64) + Send + Sync),
 }
 
-impl TauriInstallProgressSink {
-    pub(crate) fn new(app: tauri::AppHandle, model_id: &str) -> Self {
+impl<'a> TauriInstallProgressSink<'a> {
+    pub(crate) fn new(
+        app: tauri::AppHandle,
+        model_id: &str,
+        on_bytes: &'a (dyn Fn(u64) + Send + Sync),
+    ) -> Self {
         Self {
             app,
             model_id: model_id.to_owned(),
+            on_bytes,
         }
     }
 
@@ -2592,8 +1818,13 @@ impl TauriInstallProgressSink {
     }
 }
 
-impl crate::model_store::ModelInstallProgressSink for TauriInstallProgressSink {
+impl crate::model_store::ModelInstallProgressSink for TauriInstallProgressSink<'_> {
     fn report(&self, progress: crate::model_store::ModelInstallProgress) {
+        if let crate::model_store::ModelInstallProgress::Downloading { received_bytes, .. } =
+            progress
+        {
+            (self.on_bytes)(received_bytes);
+        }
         if let Some(frame) = Self::wire_frame(&self.model_id, progress) {
             let _ = frame.emit(&self.app);
         }
@@ -2683,6 +1914,49 @@ mod gguf_header_check_tests {
             .contains("pooling"));
         // 根本不是 GGUF
         assert!(check(b"not a gguf at all", CHAT).is_err());
+    }
+}
+
+#[cfg(test)]
+mod delete_plan_tests {
+    use super::*;
+
+    fn blocked(store: &ModelStore, id: &str, engine_busy: bool) -> Option<String> {
+        let plan = delete_plan_for(store, id, engine_busy).unwrap();
+        assert_eq!(plan.can_delete, plan.blocking_reason.is_none());
+        plan.blocking_reason
+    }
+
+    /// 有任务在跑的模型不能删（PRD-10-013）：转写与说话人区分按各自那份权重认，别的照样能删。
+    #[test]
+    fn a_model_with_a_running_job_cannot_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ModelStore::for_test_root(dir.path());
+        store.add_downloaded_fixture("whisper-a").unwrap();
+        store.add_downloaded_fixture("whisper-b").unwrap();
+        let job = luna_engine::ModelHold::new(&store.weight_path_for_target("whisper-a").unwrap());
+        assert_eq!(
+            blocked(&store, "whisper-a", false).as_deref(),
+            Some("MODEL_BUSY")
+        );
+        assert_eq!(blocked(&store, "whisper-b", false), None);
+        drop(job);
+        assert_eq!(blocked(&store, "whisper-a", false), None);
+    }
+
+    /// 删任何一个 GGUF 都会重启随包引擎，所以引擎有任务在跑就都不能删；不归它跑的模型不受影响。
+    #[test]
+    fn engine_models_cannot_be_deleted_while_the_engine_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ModelStore::for_test_root(dir.path());
+        store.add_engine_fixture(DEVICE_POLICY_EMBED);
+        store.add_downloaded_fixture("whisper-a").unwrap();
+        assert_eq!(
+            blocked(&store, DEVICE_POLICY_EMBED, true).as_deref(),
+            Some("MODEL_BUSY")
+        );
+        assert_eq!(blocked(&store, DEVICE_POLICY_EMBED, false), None);
+        assert_eq!(blocked(&store, "whisper-a", true), None);
     }
 }
 
@@ -2905,15 +2179,9 @@ mod install_orchestration_tests {
         )));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root.clone(),
-            &ARCHIVE_FILE_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect("夹具归档必须能装完");
+        install_luna_managed_model(root.clone(), &ARCHIVE_FILE_SPEC, &sink, &fetcher)
+            .await
+            .expect("夹具归档必须能装完");
 
         let weight = root.join("diarize/segmentation.onnx");
         assert_eq!(
@@ -2941,15 +2209,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Wrote(FIXTURE_WEIGHT.to_vec()));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root.clone(),
-            &DIRECT_FILE_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect("直下件必须能装完");
+        install_luna_managed_model(root.clone(), &DIRECT_FILE_SPEC, &sink, &fetcher)
+            .await
+            .expect("直下件必须能装完");
 
         let weight = root.join("diarize/embedding.onnx");
         assert_eq!(std::fs::read(&weight).unwrap(), FIXTURE_WEIGHT);
@@ -2969,15 +2231,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Wrote(FIXTURE_WEIGHT.to_vec()));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root.clone(),
-            &DIRECT_DIR_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect("whisper 惯例件必须能装完");
+        install_luna_managed_model(root.clone(), &DIRECT_DIR_SPEC, &sink, &fetcher)
+            .await
+            .expect("whisper 惯例件必须能装完");
 
         let install_dir = root.join(&DIRECT_DIR_SPEC.id);
         assert_eq!(
@@ -3007,15 +2263,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Wrote(b"this is not a bzip2 stream".to_vec()));
         let sink = RecordingSink::default();
 
-        let err = install_luna_managed_model(
-            root.clone(),
-            &ARCHIVE_FILE_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect_err("归档损坏必须失败");
+        let err = install_luna_managed_model(root.clone(), &ARCHIVE_FILE_SPEC, &sink, &fetcher)
+            .await
+            .expect_err("归档损坏必须失败");
 
         assert!(err.starts_with("MODEL_INSTALL_FAILED"), "错误码：{err}");
         assert_eq!(entries(&root), Vec::<String>::new(), "root 下必须零残留");
@@ -3033,15 +2283,9 @@ mod install_orchestration_tests {
         )));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root.clone(),
-            &ARCHIVE_FILE_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect_err("成员缺失必须失败");
+        install_luna_managed_model(root.clone(), &ARCHIVE_FILE_SPEC, &sink, &fetcher)
+            .await
+            .expect_err("成员缺失必须失败");
 
         assert_eq!(entries(&root), Vec::<String>::new(), "root 下必须零残留");
     }
@@ -3057,15 +2301,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::ChecksumFailed);
         let sink = RecordingSink::default();
 
-        let err = install_luna_managed_model(
-            root.clone(),
-            &DIRECT_DIR_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect_err("摘要不符必须失败");
+        let err = install_luna_managed_model(root.clone(), &DIRECT_DIR_SPEC, &sink, &fetcher)
+            .await
+            .expect_err("摘要不符必须失败");
 
         assert!(err.starts_with("MODEL_CHECKSUM_FAILED"), "错误码：{err}");
         assert_eq!(entries(&root), Vec::<String>::new(), "root 下必须零残留");
@@ -3083,15 +2321,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Interrupted(partial.clone()));
         let sink = RecordingSink::default();
 
-        let err = install_luna_managed_model(
-            root.clone(),
-            &DIRECT_DIR_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect_err("断网必须失败");
+        let err = install_luna_managed_model(root.clone(), &DIRECT_DIR_SPEC, &sink, &fetcher)
+            .await
+            .expect_err("断网必须失败");
 
         assert!(err.starts_with("MODEL_DOWNLOAD_FAILED"), "错误码：{err}");
         let part = install_staging_dir(&root, &DIRECT_DIR_SPEC.id).join(INSTALL_PART_FILE);
@@ -3114,15 +2346,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Wrote(FIXTURE_WEIGHT.to_vec()));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root.clone(),
-            &DIRECT_FILE_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect_err("最终路径被占住时改名必须失败");
+        install_luna_managed_model(root.clone(), &DIRECT_FILE_SPEC, &sink, &fetcher)
+            .await
+            .expect_err("最终路径被占住时改名必须失败");
 
         assert!(
             !weight_manifest_path(&weight).exists(),
@@ -3142,15 +2368,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::ChecksumFailed);
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root.clone(),
-            &DIRECT_DIR_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .expect("已装好就该直接成功");
+        install_luna_managed_model(root.clone(), &DIRECT_DIR_SPEC, &sink, &fetcher)
+            .await
+            .expect("已装好就该直接成功");
 
         assert_eq!(fetcher.calls(), 0, "早退却仍然下载了一遍");
         assert!(sink.stages().is_empty(), "早退不该报任何进度阶段");
@@ -3188,7 +2408,6 @@ mod install_orchestration_tests {
             &DIRECT_DIR_SPEC,
             &RecordingSink::default(),
             &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
         )
         .await
         .expect("更新必须成功");
@@ -3221,7 +2440,6 @@ mod install_orchestration_tests {
             &DIRECT_FILE_SPEC,
             &RecordingSink::default(),
             &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
         )
         .await
         .expect("更新必须成功");
@@ -3250,7 +2468,6 @@ mod install_orchestration_tests {
             &DIRECT_DIR_SPEC,
             &RecordingSink::default(),
             &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
         )
         .await;
 
@@ -3284,7 +2501,6 @@ mod install_orchestration_tests {
             &DIRECT_DIR_SPEC,
             &RecordingSink::default(),
             &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
         )
         .await
         .expect("已是最新就该直接成功");
@@ -3305,15 +2521,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Wrote(archive));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root,
-            &ARCHIVE_FILE_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .unwrap();
+        install_luna_managed_model(root, &ARCHIVE_FILE_SPEC, &sink, &fetcher)
+            .await
+            .unwrap();
 
         let total = ARCHIVE_FILE_SPEC.weights.size_bytes;
         assert_eq!(
@@ -3343,15 +2553,9 @@ mod install_orchestration_tests {
         let fetcher = StubFetcher::new(Outcome::Wrote(FIXTURE_WEIGHT.to_vec()));
         let sink = RecordingSink::default();
 
-        install_luna_managed_model(
-            root,
-            &DIRECT_DIR_SPEC,
-            &sink,
-            &fetcher,
-            luna_model_catalog::SourcePreference::Auto,
-        )
-        .await
-        .unwrap();
+        install_luna_managed_model(root, &DIRECT_DIR_SPEC, &sink, &fetcher)
+            .await
+            .unwrap();
 
         let stages = sink.stages();
         assert!(!stages.contains(&Stage::Extracting), "直下腿走了归档分支");
@@ -3389,15 +2593,9 @@ mod install_orchestration_tests {
             let fetcher = StubFetcher::new(outcome);
             let sink = RecordingSink::default();
 
-            install_luna_managed_model(
-                temp.path().to_path_buf(),
-                spec,
-                &sink,
-                &fetcher,
-                luna_model_catalog::SourcePreference::Auto,
-            )
-            .await
-            .unwrap_err();
+            install_luna_managed_model(temp.path().to_path_buf(), spec, &sink, &fetcher)
+                .await
+                .unwrap_err();
 
             assert!(
                 !sink
@@ -3461,31 +2659,32 @@ mod install_orchestration_tests {
             std::fs::write(dir.join(crate::model_store::LUNA_MANAGED_GGUF_FILE), b"x").unwrap();
         };
         let load = || ModelStore::load(root.path().to_path_buf());
-        let settings = Settings::with_defaults();
         let chat = "qwen3.5-0.8b-q8_0-gguf".to_owned();
 
         assert_eq!(
-            local_chat_candidate(&settings, false, &load(), Some(chat.clone())).readiness,
+            local_llm_candidate("chat", false, &load(), Some(chat.clone())).readiness,
             LocalCandidateReadiness::ModelMissing
         );
         install(&chat);
-        let ready = local_chat_candidate(&settings, false, &load(), Some(chat.clone()));
+        let ready = local_llm_candidate("chat", false, &load(), Some(chat.clone()));
         assert_eq!(ready.readiness, LocalCandidateReadiness::Ready);
         assert!(ready.model_name.is_some());
         assert_eq!(
-            ready.policy,
-            LocalCandidatePolicy::UnreachableBeforeVisibleOutput
-        );
-        assert_eq!(
-            local_chat_candidate(&settings, true, &load(), Some(chat)).readiness,
+            local_llm_candidate("chat", true, &load(), Some(chat)).readiness,
             LocalCandidateReadiness::RuntimeUnavailable,
             "装着而引擎熔断不是『没有模型』，界面必须给修引擎的动作而不是再下载"
         );
         // 专用翻译模型装着也不是对话候选。
         install("hy-mt2-1.8b-q8_0-gguf");
         assert_ne!(
-            local_chat_candidate(
-                &settings,
+            local_llm_candidate("chat", false, &load(), Some("hy-mt2-1.8b-q8_0-gguf".into()))
+                .readiness,
+            LocalCandidateReadiness::Ready
+        );
+        // 只装了它时翻译照样能用（长视频的字幕翻译，PRD-19-039）。
+        assert_eq!(
+            local_llm_candidate(
+                "translate",
                 false,
                 &load(),
                 Some("hy-mt2-1.8b-q8_0-gguf".into())
@@ -3494,54 +2693,35 @@ mod install_orchestration_tests {
             LocalCandidateReadiness::Ready
         );
 
-        let missing = local_transcription_candidate(None, false);
+        let missing = local_transcription_candidate(None);
         assert_eq!(missing.readiness, LocalCandidateReadiness::ModelMissing);
 
         let embed = crate::model_store::RECOMMENDED_EMBED.to_owned();
-        let mut explicit_local = Settings::with_defaults();
-        explicit_local.set("ai.assignment.default_embedding", embed.as_str());
-        // 有原生推理面时空配置归服务端 profile；没有时本机就是唯一执行者（ADR-126 ②）。
+        // 连着服务端时向量归服务端，除非它默认落在本机（`task_local`，ADR-187 ⑦）；没有服务端时本机
+        // 就是唯一执行者（ADR-126 ②）。
         let server = crate::cloud::ComputeEndpoint::OfficialCloud("https://api.example".to_owned());
         let on_device = crate::cloud::ComputeEndpoint::OnDevice;
-        let candidate = |settings: &Settings, endpoint, tripped, target: &str| {
-            local_embedding_candidate(
-                settings,
-                endpoint,
-                false,
-                tripped,
-                &load(),
-                Some(target.to_owned()),
-            )
+        let candidate = |endpoint, task_local, tripped| {
+            local_embedding_candidate(endpoint, task_local, tripped, &load(), Some(embed.clone()))
         };
         assert_eq!(
-            candidate(&explicit_local, &server, false, &embed).readiness,
+            candidate(&server, true, false).readiness,
             LocalCandidateReadiness::ModelMissing
         );
         install(&embed);
-        let ready = candidate(&explicit_local, &server, false, &embed);
-        assert_eq!(ready.policy, LocalCandidatePolicy::ExplicitOnly);
+        let ready = candidate(&server, true, false);
         assert_eq!(ready.readiness, LocalCandidateReadiness::Ready);
         assert_eq!(
-            candidate(&explicit_local, &server, true, &embed).readiness,
+            candidate(&server, true, true).readiness,
             LocalCandidateReadiness::RuntimeUnavailable
         );
 
-        // 没有本机显式分配时，即使设备策略能推导出 bge-m3，原生服务端 profile 也不能被说成
-        // 本机候选；显式 `service:*` 同理。
-        let unconfigured = Settings::with_defaults();
         assert_eq!(
-            candidate(&unconfigured, &server, false, &embed).readiness,
+            candidate(&server, false, false).readiness,
             LocalCandidateReadiness::NotApplicable
         );
-        let mut service_profile = Settings::with_defaults();
-        service_profile.set("ai.assignment.default_embedding", "service:bge-m3");
         assert_eq!(
-            candidate(&service_profile, &server, false, "service:bge-m3").readiness,
-            LocalCandidateReadiness::NotApplicable
-        );
-        // 没有原生服务端时「未显式配置」不是不适用：那台机器上本机就是唯一执行者。
-        assert_eq!(
-            candidate(&unconfigured, &on_device, false, &embed).readiness,
+            candidate(&on_device, false, false).readiness,
             LocalCandidateReadiness::Ready
         );
     }
@@ -3565,36 +2745,31 @@ mod install_orchestration_tests {
         let settings = Settings::with_defaults();
         let policy = policy_of(&settings);
         assert_eq!(policy.mode, luna_core::ComputeMode::Auto, "默认档");
-        let on_server = |task, local_leg| {
-            llm_leg_on_server(&settings, &server, policy.placement(task), local_leg, true)
-        };
+        let on_server =
+            |task, local_leg| llm_leg_on_server(&server, policy.placement(task), local_leg, true);
         assert!(on_server(Interactive, true), "对话：云端优先");
         assert!(!on_server(Quick, true), "短文本：本机有腿就在本机");
         assert!(on_server(Quick, false), "短文本：本机没有腿");
 
-        let route = |capability, slot, on_server, local_leg| {
+        let route = |capability, on_server, local_leg| {
             compute_route(
                 &settings,
                 &policy,
                 &server,
                 capability,
-                slot,
                 on_server,
                 local_leg,
                 crate::ipc::ServerOffer::Serves,
             )
             .reason
         };
-        let text = |capability, on_server, local_leg| {
-            route(capability, "default_llm", on_server, local_leg)
-        };
-        assert_eq!(text("chat", true, true), ComputeRouteReason::ServerDefault);
+        assert_eq!(route("chat", true, true), ComputeRouteReason::ServerDefault);
         assert_eq!(
-            text(SHORT_TEXT_ROUTE, false, true),
+            route(SHORT_TEXT_ROUTE, false, true),
             ComputeRouteReason::TaskLocal
         );
         assert_eq!(
-            text(SHORT_TEXT_ROUTE, true, false),
+            route(SHORT_TEXT_ROUTE, true, false),
             ComputeRouteReason::TaskLocalUnavailable
         );
 
@@ -3609,7 +2784,6 @@ mod install_orchestration_tests {
                 &hot,
                 &server,
                 capability,
-                "default_llm",
                 true,
                 local_leg,
                 crate::ipc::ServerOffer::Serves,
@@ -3628,8 +2802,7 @@ mod install_orchestration_tests {
 
         // 向量（ADR-187 ⑦）：本机有模型 → 本机；没有 → 服务端并说明；有模型而库的索引建在
         // 服务端 → 继续服务端，理由指向知识库页的重建入口。
-        let embedding =
-            |on_server, local_leg| route("embedding", "default_embedding", on_server, local_leg);
+        let embedding = |on_server, local_leg| route("embedding", on_server, local_leg);
         assert_eq!(embedding(false, true), ComputeRouteReason::TaskLocal);
         assert_eq!(
             embedding(true, false),
@@ -3676,7 +2849,6 @@ mod install_orchestration_tests {
                 &policy_of(settings),
                 &server,
                 "chat",
-                "default_llm",
                 on_server,
                 local_leg,
                 crate::ipc::ServerOffer::Serves,
@@ -3695,7 +2867,6 @@ mod install_orchestration_tests {
                 &policy_of(&cloud),
                 &server,
                 "embedding",
-                "default_embedding",
                 true,
                 true,
                 crate::ipc::ServerOffer::Serves,
@@ -3704,25 +2875,19 @@ mod install_orchestration_tests {
             ComputeRouteReason::ServerDefault
         );
 
-        // 本机：三条能力都不外发，且不给「交给服务端」的出口。
+        // 本机：三条能力都不外发。
         let local = with_mode("local");
-        for (capability, slot) in [
-            ("chat", "default_llm"),
-            ("embedding", "default_embedding"),
-            ("transcription", "realtime_asr"),
-        ] {
+        for capability in ["chat", "embedding", "transcription"] {
             let route = compute_route(
                 &local,
                 &policy_of(&local),
                 &server,
                 capability,
-                slot,
                 false,
                 true,
                 crate::ipc::ServerOffer::Serves,
             );
             assert_eq!(route.reason, ComputeRouteReason::ModeLocal, "{capability}");
-            assert!(!route.can_use_server, "{capability} 不给外发入口");
         }
 
         // 自定义里对话选了本机：只有这一格不外发。
@@ -3730,14 +2895,13 @@ mod install_orchestration_tests {
         custom.set("ai.compute_custom_interactive", "local");
         let route = chat(&custom, false, true);
         assert_eq!(route.reason, ComputeRouteReason::ModeLocal);
-        assert!(!route.can_use_server);
 
-        // 显式分配压过运行方式（与 `Router::preferred_for` 同序），隐私闸压过一切。
-        let mut pinned = with_mode("local");
-        pinned.set("ai.assignment.default_llm", "qwen3.5-0.8b-q8_0-gguf");
+        // 选了本机模型不改变在哪跑（TDD-04 §2.4）；隐私闸压过一切。
+        let mut chosen = with_mode("cloud");
+        chosen.set("ai.local_model.chat", "qwen3.5-0.8b-q8_0-gguf");
         assert_eq!(
-            chat(&pinned, false, true).reason,
-            ComputeRouteReason::ExplicitDevice
+            chat(&chosen, true, true).reason,
+            ComputeRouteReason::ServerDefault
         );
         let mut strict = with_mode("local");
         strict.set("privacy.strict_local", true);
@@ -3747,7 +2911,10 @@ mod install_orchestration_tests {
         );
 
         // 认不出的值按本机：一个笔误不能让内容开始外发。
-        assert!(local_mode(&with_mode("clouds")));
+        assert_eq!(
+            compute_choice(&with_mode("clouds")).0,
+            luna_core::ComputeMode::Local
+        );
     }
 
     /// 额度用完（ADR-193 ③）：在本机跑并说明是额度；选了「本机」的人看到的仍是自己的选择。
@@ -3764,7 +2931,6 @@ mod install_orchestration_tests {
                 &policy,
                 &server,
                 "chat",
-                "default_llm",
                 false,
                 true,
                 crate::ipc::ServerOffer::Exhausted,
@@ -3794,17 +2960,12 @@ mod install_orchestration_tests {
             &luna_core::ComputePolicy::default(),
             &server,
             "transcription",
-            "realtime_asr",
             false,
             true,
             crate::ipc::ServerOffer::NotAllowed,
         );
         assert_eq!(route.reason, ComputeRouteReason::ServerNotAllowed);
         assert_eq!(route.location, ModelExecutionLocation::Device);
-        assert!(
-            !route.can_use_server,
-            "组织没开放就不给「交给服务端」的出口"
-        );
 
         let mut strict = Settings::with_defaults();
         strict.set("privacy.strict_local", true);
@@ -3813,7 +2974,6 @@ mod install_orchestration_tests {
             &policy_of(&strict),
             &server,
             "chat",
-            "default_llm",
             false,
             true,
             crate::ipc::ServerOffer::NotAllowed,
@@ -3822,7 +2982,7 @@ mod install_orchestration_tests {
     }
 
     /// 服务端没给这一项配上游（ADR-041 ①）：在本机跑，理由说「服务端尚未配置」——不能说成
-    /// 「组织未开放」（那会把用户送去找管理员，而该动的是部署方），也不给「交给服务端」的出口。
+    /// 「组织未开放」（那会把用户送去找管理员，而该动的是部署方）。
     #[test]
     fn a_capability_the_deployment_has_not_configured_says_so() {
         let server = crate::cloud::ComputeEndpoint::OfficialCloud("https://api.example".to_owned());
@@ -3831,20 +2991,15 @@ mod install_orchestration_tests {
             &luna_core::ComputePolicy::default(),
             &server,
             "chat",
-            "default_llm",
             false,
             true,
             crate::ipc::ServerOffer::NotConfigured,
         );
         assert_eq!(route.reason, ComputeRouteReason::ServerNotConfigured);
         assert_eq!(route.location, ModelExecutionLocation::Device);
-        assert!(!route.can_use_server);
     }
 
-    /// 服务端转写的三个闸只有一个判据（ADR-126 ①）。
-    ///
-    /// 装配、就绪判定、候选表与算力卡此前各写一遍「开关 + 严格本地」，而「仅本机」这一档
-    /// 谁都没看——于是界面说服务端转写，路由却把那条腿过滤掉了。
+    /// 服务端转写的三个闸（同意、严格本地、「本机」档）只有一个判据（ADR-126 ①）。
     #[test]
     fn server_transcription_needs_consent_and_both_gates_open() {
         let mut consented = Settings::with_defaults();
@@ -3861,18 +3016,6 @@ mod install_orchestration_tests {
             !server_transcription_allowed(&local_only),
             "「本机」档不得把音频交给服务端"
         );
-        assert_eq!(
-            assignment_readiness(
-                &ModelStore::load(std::env::temp_dir()),
-                "realtime_asr",
-                Some(REMOTE_ASR_TARGET),
-                "transcribe",
-                &local_only,
-            ),
-            "incompatible",
-            "「本机」档与服务端转写目标直接矛盾，不能报就绪"
-        );
-
         assert!(
             !server_transcription_allowed(&Settings::with_defaults()),
             "没给过同意就不该允许"

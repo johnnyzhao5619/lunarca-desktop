@@ -131,10 +131,11 @@ export function findActiveCueIndex(cues: CuePoint[], positionMs: number): number
  */
 export function followReducer(state: FollowState, action: FollowAction): FollowState {
   switch (action.type) {
+    // 已经在那一档就原样返回：换一个新对象会白白重渲染整页。
     case "user_scroll":
-      return { mode: "manual" };
+      return state.mode === "manual" ? state : { mode: "manual" };
     case "return_to_current":
-      return { mode: "following" };
+      return state.mode === "following" ? state : { mode: "following" };
     case "seek_to_cue":
       return state;
   }

@@ -242,23 +242,14 @@
   gap: var(--space-1);
 }
 
-.luna-graph-side__desc {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  line-height: var(--line-height-base);
-}
-
 /* 节点颜色直接长在过滤开关上：类型、标签、未创建只解释一次，且与画布 Token 同源。 */
 .luna-graph-side__node-dot {
   inline-size: var(--space-2);
   block-size: var(--space-2);
   border-radius: var(--radius-full);
-  flex-shrink: 0;
-}
-
-.luna-graph-side__node-dot--note {
+  /* 没有专属颜色的类型（普通笔记、视频项目、脚本、灵感）在画布上也是这个颜色。 */
   background: var(--graph-node-note);
+  flex-shrink: 0;
 }
 
 .luna-graph-side__node-dot--quick {
@@ -291,16 +282,20 @@
   border: var(--border-width-thin) solid var(--graph-node-ghost);
 }
 
-/* 全库补齐入口通栏：区内唯一主动作，窄侧栏里小按钮悬在左上显得零碎。 */
-.luna-graph-side__cta {
-  align-self: stretch;
-  justify-content: center;
+/* 补标签的进度：侧栏顶上一条，文字与取消同一行，进度条占满下一行。 */
+.luna-rescan-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
 }
 
-/* 外观归 `.luna-progress` 原语（此前这里只设了 `accent-color`，其余全是浏览器默认控件）；
-   这里只留它在侧栏里比常规细一档。 */
-.luna-graph-side__progress-bar {
-  block-size: var(--space-1);
+.luna-rescan-progress .luna-progress {
+  inline-size: 100%;
 }
 
 /* 图谱类型过滤器的两小组（知识 / 资料）。 */
@@ -321,18 +316,3 @@
   padding-block-start: var(--space-1-5);
   border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
 }
-
-/* 「怎么办」：比说明更亮一点——它是这张卡真正要用户读的那一行。 */
-/* 侧栏 CTA 上的计数徽标：常驻按钮 + 只在真有东西时说话的数字。 */
-/* CTA 上的计数只留"贴到最右"这一条它自己的事，形态由 `.luna-count-badge` 给。 */
-.luna-graph-side__cta-badge {
-  margin-inline-start: auto;
-}
-
-/* 启动概览与知识库脉搏 的样式已按 TDD-15 §2.3 归位到 features/dashboard/dashboard.css。 */
-
-/* 标签行的 AI 标记 的样式已按 TDD-15 §2.3 归位到 features/workspace/workspace.css。 */
-
-/* 推荐卡（`KnowledgeNextActionCard`）的样式已随组件两处安家而归位到
-   features/knowledge/knowledge.css（`.luna-next-action*`）；侧栏「运行中」块占用
-   同一卡位，也用那一套。本文件只剩侧栏自己的维护区元素。 */

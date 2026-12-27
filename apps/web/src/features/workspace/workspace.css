@@ -1,19 +1,4 @@
-/* 工作区：页头里的库名、侧栏（搜索 / 页签 / 树 / 列表）、阅读区与页脚；小屏单栏。 */
-
-.luna-web-header:has(> .luna-web-header__vault) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) fit-content(50%);
-}
-
-.luna-web-header > .luna-web-header__vault {
-  justify-self: start;
-  max-inline-size: var(--size-full);
-  min-inline-size: 0;
-  overflow: hidden;
-  font-weight: var(--font-weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* 工作区：侧栏（换库 / 新建 / 搜索 / 页签 / 树 / 列表 / 下载桌面版）与阅读区；选库页；小屏单栏。 */
 
 .luna-web-body {
   display: flex;
@@ -28,32 +13,211 @@
   inline-size: var(--web-sidebar-inline);
   min-inline-size: var(--web-sidebar-min-inline);
   min-block-size: 0;
-  overflow: auto;
+  /* 顶上（换库、新建、搜索、页签）与底部（下载桌面版）不动，只有中间的列表滚动。 */
+  overflow: hidden;
   padding: var(--space-3);
   border-inline-end: var(--border-width-thin) solid var(--color-border-subtle);
   background: var(--color-bg-panel);
 }
 
-.luna-web-sidebar__search {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
+/* 收起：只是藏起来（页签、展开的文件夹、搜索词都留着），主区占满。小屏是单栏，Workspace 不会设这个属性。 */
+.luna-web-body[data-sidebar-collapsed] > .luna-web-sidebar {
+  display: none;
 }
 
-.luna-web-sidebar__query {
-  flex: 1 1 auto;
+.luna-web-sidebar__vault {
+  display: flex;
   min-inline-size: 0;
 }
 
-.luna-web-sidebar__create {
+.luna-web-sidebar__vault > .luna-web-menu {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+/* 换库菜单与按钮同宽。 */
+.luna-web-sidebar__vault .luna-web-menu__list {
+  inset-inline-end: 0;
+}
+
+/* 换库按钮：方块标、库名（放不下省略号，悬停看全名）、下拉箭头；整行宽，悬停与展开时有底色。 */
+.luna-web-vault-switcher {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: var(--size-full);
+  min-inline-size: 0;
+  min-block-size: var(--control-height-md);
+  padding-block: var(--space-1);
+  padding-inline: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: var(--font-weight-semibold);
+  text-align: start;
+  cursor: pointer;
+}
+
+.luna-web-vault-switcher:hover,
+.luna-web-vault-switcher[aria-expanded="true"] {
+  background: var(--color-bg-hover);
+}
+
+.luna-web-vault-switcher__name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.luna-web-vault-switcher__chevron {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+/* 中间可滚的一块：左右留一点给焦点环，不被裁掉。 */
+.luna-web-sidebar__scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: auto;
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
+}
+
+/* 侧栏底部的「下载桌面版」：安静的一行，不抢列表的注意力。 */
+.luna-web-sidebar__desktop {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--control-height-sm);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  text-decoration: none;
+}
+
+.luna-web-sidebar__desktop:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+/* 搜索范围开关：写着「正文」；开着是强调色的按下态（边框、底色、字都换），关着是普通的描边小按钮。 */
+.luna-web-sidebar__scope {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
   gap: var(--space-1);
+  min-block-size: var(--control-height-sm);
+  padding-inline: var(--space-2);
+  border: var(--border-width-thin) solid var(--color-border-control);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.luna-web-sidebar__scope:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.luna-web-sidebar__scope[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-surface);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
+}
+
+/* 侧栏头：「新建笔记」是主按钮占满一行，其后是图标按钮（新建文件夹、排序）；同一行高。 */
+.luna-web-sidebar__create,
+.luna-web-sidebar__search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.luna-web-sidebar__new {
+  flex: 1 1 auto;
+  min-block-size: var(--control-height-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.luna-web-sidebar__create .luna-web-icon-button {
+  inline-size: var(--control-height-sm);
+  block-size: var(--control-height-sm);
+}
+
+/* 搜索框：左侧一枚放大镜（不挡点击），右边是「搜索正文」开关。 */
+.luna-web-sidebar__query {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.luna-web-sidebar__query-icon {
+  position: absolute;
+  inset-inline-start: var(--space-2);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.luna-web-sidebar__query > .luna-web-input {
+  padding-inline: calc(var(--space-2) + var(--space-5));
+}
+
+/* 用自己的清除钮：原生的是浏览器蓝色的 ×，不走设计 Token。 */
+.luna-web-sidebar__query > .luna-web-input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.luna-web-sidebar__clear {
+  position: absolute;
+  inset-inline-end: var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--control-height-sm);
+  block-size: var(--control-height-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.luna-web-sidebar__clear:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
 }
 
 .luna-web-tree {
   min-block-size: 0;
-  overflow-wrap: anywhere;
+}
+
+/* 列表很长时也够得着。 */
+.luna-web-tree__batch {
+  position: sticky;
+  inset-block-start: var(--space-0);
+  z-index: var(--z-stage);
+  background: var(--color-bg-panel);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
 }
 
 .luna-web-visually-hidden {
@@ -65,25 +229,42 @@
   white-space: nowrap;
 }
 
+/* 页签：与桌面分段控件（`.luna-segmented-control`）同形——凹槽里浮起选中的那一段。 */
 .luna-web-tabs {
   display: flex;
-  gap: var(--space-1);
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
 }
 
 .luna-web-tabs__tab {
   flex: 1;
+  min-inline-size: 0;
   padding-block: var(--space-1);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.luna-web-tabs__tab:hover {
+  color: var(--color-text-primary);
 }
 
 .luna-web-tabs__tab[aria-selected="true"] {
-  background: var(--color-bg-selected);
+  background: var(--color-bg-surface);
   color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-sm);
 }
 
 .luna-web-tree__level {
@@ -92,9 +273,16 @@
   list-style: none;
 }
 
-.luna-web-tree__row,
+/* 下一层缩进一格，左边一道细参考线对着上一层文件夹的箭头。 */
+.luna-web-tree__level .luna-web-tree__level {
+  margin-inline-start: var(--web-tree-indent);
+  border-inline-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
 .luna-web-list__row {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
   inline-size: 100%;
   padding-block: var(--space-1);
   padding-inline: var(--space-2);
@@ -107,30 +295,162 @@
   cursor: pointer;
 }
 
-.luna-web-tree__row:hover,
 .luna-web-list__row:hover {
   background: var(--color-bg-hover);
 }
 
-.luna-web-tree__row[aria-current="page"],
+.luna-web-list__row[aria-selected="true"],
 .luna-web-list__row[aria-current="page"] {
   background: var(--color-bg-selected);
 }
 
-.luna-web-tree__row--dir {
+/* 树里一行：底色画在整行（名字 + 行尾的菜单按钮）上，行高一致、名字放不下省略号截断（悬停看全名）。 */
+.luna-web-tree__item {
+  display: flex;
   align-items: center;
-  color: var(--color-text-secondary);
+  gap: var(--space-0-5);
+  min-block-size: var(--control-height-sm);
+  padding-inline-end: var(--space-0-5);
+  border-radius: var(--radius-sm);
+}
+
+.luna-web-tree__item:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-web-tree__item:has(> .luna-web-tree__row:is([aria-current="page"], [aria-pressed="true"])) {
+  background: var(--color-bg-selected);
+}
+
+.luna-web-tree__row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-inline-size: 0;
+  min-block-size: var(--control-height-sm);
+  padding-block: var(--space-0-5);
+  padding-inline: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-md);
+  text-align: start;
+  cursor: pointer;
+  /* 拖拽时不选中文字、触屏上不弹长按的系统菜单。 */
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.luna-web-tree__row[aria-current="page"] {
   font-weight: var(--font-weight-medium);
 }
 
-.luna-web-tree__row[data-depth="1"] { padding-inline-start: var(--space-5); }
-.luna-web-tree__row[data-depth="2"] { padding-inline-start: var(--space-7); }
-.luna-web-tree__row[data-depth="3"] { padding-inline-start: calc(var(--space-7) + var(--space-3)); }
-.luna-web-tree__row[data-depth="4"] { padding-inline-start: calc(var(--space-7) + var(--space-5)); }
-.luna-web-tree__row[data-depth="5"] { padding-inline-start: calc(var(--space-7) * 2); }
-.luna-web-tree__row[data-depth="6"] { padding-inline-start: calc(var(--space-7) * 2 + var(--space-3)); }
-.luna-web-tree__row[data-depth="7"] { padding-inline-start: calc(var(--space-7) * 2 + var(--space-5)); }
-.luna-web-tree__row[data-depth="8"] { padding-inline-start: calc(var(--space-7) * 3); }
+.luna-web-tree__icon {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.luna-web-tree__row--dir > .luna-web-tree__icon {
+  color: var(--color-text-secondary);
+}
+
+.luna-web-tree__label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 拖着东西时的落点：落下会进这个文件夹（或根，整块列表区）。 */
+.luna-web-tree__item[data-drop-target] {
+  background: var(--color-accent-surface);
+  outline: var(--border-width-thin) solid var(--color-accent);
+  outline-offset: calc(-1 * var(--border-width-thin));
+}
+
+.luna-web-sidebar__scroll[data-drop-target] {
+  background: var(--color-accent-surface);
+}
+
+/* 拖影：跟着指针走的一张小标签（位置由 `--drag-x` / `--drag-y` 带进来）。 */
+.luna-web-drag-ghost {
+  --drag-x: 0px;
+  --drag-y: 0px;
+  position: fixed;
+  inset-block-start: var(--drag-y);
+  inset-inline-start: var(--drag-x);
+  max-inline-size: var(--web-drag-ghost-max-inline);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width-thin) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+  z-index: var(--z-floating-menu);
+}
+
+/* 侧栏右边缘的拖柄：本身不占宽，热区压在边缘两侧，悬停 / 聚焦 / 拖动时显出一道线。 */
+.luna-web-resizer {
+  position: relative;
+  flex: none;
+  inline-size: 0;
+  touch-action: none;
+  z-index: var(--z-floating-menu);
+}
+
+.luna-web-resizer::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(-1 * var(--space-1));
+  inline-size: var(--space-2);
+  cursor: col-resize;
+}
+
+.luna-web-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(-0.5 * var(--border-width-thick));
+  inline-size: var(--border-width-thick);
+  background: transparent;
+  pointer-events: none;
+}
+
+.luna-web-resizer:hover::after,
+.luna-web-resizer[data-dragging]::after {
+  background: var(--color-accent);
+}
+
+.luna-web-resizer:focus-visible {
+  outline: none;
+}
+
+.luna-web-resizer:focus-visible::after {
+  background: var(--color-focus-ring);
+}
+
+/* 拖的时候整页一个光标、不选中文字。 */
+:root[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* 指得到、聚焦到、或正开着菜单时才显出来；触屏没有悬停，一直显示。 */
+@media (hover: hover) {
+  .luna-web-tree__item:not(:hover, :focus-within) > .luna-web-menu {
+    opacity: 0;
+  }
+}
+
 
 .luna-web-list {
   display: flex;
@@ -141,18 +461,35 @@
   list-style: none;
 }
 
-.luna-web-list__row {
-  flex-direction: column;
-  gap: var(--space-0-5);
-}
-
-.luna-web-list__row--disabled {
-  cursor: default;
-  opacity: var(--opacity-disabled);
-}
-
 .luna-web-list__name {
   overflow-wrap: anywhere;
+}
+
+/* 带图标的一行：图标 | 名字 + 文件夹与时间；没有第二行内容时也留一行的高，行高一致。 */
+.luna-web-list__row--file {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.luna-web-list__icon {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.luna-web-list__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-inline-size: 0;
+}
+
+.luna-web-list__meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  min-block-size: 1lh;
+  font-size: var(--font-size-xs);
 }
 
 .luna-web-list__path {
@@ -161,17 +498,111 @@
   overflow-wrap: anywhere;
 }
 
+/* 选库页：视口上部居中的一张卡——标题、一句说明、每个库一行（方块标、名字、说明、箭头）。 */
 .luna-web-vaults {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  max-inline-size: var(--web-account-max-inline);
+  gap: var(--space-4);
+  box-sizing: border-box;
+  inline-size: var(--size-full);
+  max-inline-size: var(--web-vault-card-max-inline);
+  margin-block-start: var(--web-quick-open-offset);
   margin-inline: auto;
+  padding: var(--space-4);
+}
+
+.luna-web-vaults__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline: var(--space-2);
 }
 
 .luna-web-vaults__title {
   margin: 0;
   font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.luna-web-vaults__subtitle {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.luna-web-vaults__problem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding-inline: var(--space-2);
+}
+
+.luna-web-vaults__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.luna-web-vaults__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  inline-size: var(--size-full);
+  min-block-size: calc(var(--control-height-md) + var(--space-3));
+  padding-block: var(--space-1-5);
+  padding-inline: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.luna-web-vaults__row:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-web-vaults__row[aria-disabled="true"] {
+  cursor: default;
+  opacity: var(--opacity-disabled);
+}
+
+.luna-web-vaults__row > .luna-web-avatar {
+  inline-size: var(--control-height-md);
+  block-size: var(--control-height-md);
+  font-size: var(--font-size-sm);
+}
+
+.luna-web-vaults__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-inline-size: 0;
+}
+
+.luna-web-vaults__name {
+  overflow: hidden;
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.luna-web-vaults__meta {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-web-vaults__chevron {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
 }
 
 .luna-web-reader {
@@ -187,10 +618,13 @@
 
 .luna-web-reader__back {
   display: none;
-  margin-inline-end: auto;
+  /* 箭头左缘对着下面笔记页头的面包屑（与账户页的「返回笔记」同一种）。 */
+  margin-inline: calc(-1 * var(--space-3)) auto;
+  padding-inline-start: var(--space-2);
 }
 
 .luna-web-reader__note {
+  flex: 1 1 0;
   min-inline-size: 0;
 }
 
@@ -222,20 +656,31 @@
   font-size: var(--font-size-xs);
 }
 
-.luna-web-footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  padding-block: var(--space-2);
-  padding-inline: var(--space-4);
-  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
+/* 打印只留正文（PRD-21 §3.4）：阅读面按纸张排，外壳、工具条与侧栏都不印。 */
+@media print {
+  .luna-web-header,
+  .luna-web-sidebar,
+  .luna-web-reader__toolbar,
+  .luna-web-note__head,
+  .luna-web-banner,
+  .luna-web-toast,
+  .luna-web-info,
+  .luna-web-copy {
+    display: none;
+  }
+
+  .luna-web-shell,
+  .luna-web-body,
+  .luna-web-main {
+    display: block;
+    block-size: auto;
+    overflow: visible;
+  }
 }
 
 /* 小屏单栏（PRD-21-051 的最低限度）：打开一篇时侧栏让位，「返回笔记列表」回去。媒体查询里写不了 Token。 */
 @media (max-width: 48rem) {
-  /* 小屏页头保留品牌、库名和账户入口，邮箱与退出在账户页。 */
+  /* 小屏页头保留品牌和账户菜单（只留首字母圆标）。 */
   .luna-web-shell .luna-web-header {
     gap: var(--space-2);
     padding-inline: var(--space-2);
@@ -254,6 +699,7 @@
   }
 
   .luna-web-sidebar {
+    flex: 1;
     inline-size: auto;
     min-inline-size: 0;
     border-inline-end: none;
@@ -272,14 +718,41 @@
   }
 }
 
-.luna-web-tree__row--dir::before {
+/* 触屏（手指）上，行与图标按钮至少一指宽高。媒体查询里写不了 Token。 */
+@media (pointer: coarse) {
+  .luna-web-tree__item,
+  .luna-web-tree__row,
+  .luna-web-list__row,
+  .luna-web-vault-switcher,
+  .luna-web-sidebar__desktop,
+  .luna-web-sidebar__scope,
+  .luna-web-sidebar__new,
+  .luna-web-tabs__tab,
+  .luna-web-sidebar__query > .luna-web-input {
+    min-block-size: var(--web-touch-target);
+  }
+
+  .luna-web-header .luna-web-icon-button,
+  .luna-web-sidebar .luna-web-icon-button {
+    inline-size: var(--web-touch-target);
+    block-size: var(--web-touch-target);
+  }
+}
+
+/* 每行开头一格：文件夹画成箭头（展开时朝下），文件留空，图标与名字上下对齐。 */
+.luna-web-tree__row::before {
   content: "";
+  flex-shrink: 0;
   inline-size: var(--space-1-5);
   block-size: var(--space-1-5);
-  margin-inline: var(--space-1);
-  border-block-start: var(--border-width-thin) solid currentColor;
-  border-inline-end: var(--border-width-thin) solid currentColor;
+  margin-inline: var(--space-1) var(--space-0);
+}
+
+.luna-web-tree__row--dir::before {
+  border-block-start: var(--border-width-thin) solid var(--color-text-muted);
+  border-inline-end: var(--border-width-thin) solid var(--color-text-muted);
   transform: rotate(45deg);
+  transition: transform var(--transition-fast);
 }
 
 .luna-web-tree__row--dir[aria-expanded="true"]::before {

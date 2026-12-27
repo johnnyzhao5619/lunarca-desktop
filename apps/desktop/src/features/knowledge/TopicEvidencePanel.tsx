@@ -29,7 +29,6 @@ import {
   type TopicUpgradeRejectionCodeDto,
 } from "../../ipc/bindings";
 import { useVaultReload } from "../../hooks/use-vault-reload";
-import { reportCitationOutcome } from "../../lib/app-events";
 import { announceTopicDirectoryStale } from "./topic-events";
 import { isTaskActive } from "../processing/processing-labels";
 import { taskFailureText } from "../../lib/task-failure";
@@ -40,7 +39,7 @@ import {
   type ApplyUndo,
 } from "./apply-undo-memory";
 import { SparklesIcon } from "@lunarca/editor-core/Icon";
-import { planItemLabelKey } from "./plan-item-label";
+import { openPlanSource, planItemLabelKey } from "./plan-item-label";
 
 /** 自动补充已停止、但页头徽标说不清原因的维护状态（人工改正文由徽标的复核态承担）。 */
 const PAUSED_STATES: ReadonlySet<TopicMaintenanceStateDto> = new Set([
@@ -784,18 +783,7 @@ function PlanResult({
                     key={source.path}
                     type="button"
                     className="luna-topic-evidence__source"
-                    onClick={() => {
-                      // Rust 按封存的定位锚打开并定位到当初引用的那句；计划已失效时退回按路径打开。
-                      void commands
-                        .openSealedPlanSource(preview.operation_id, source.evidence_index)
-                        .then((result) => {
-                          if (result.status === "ok") {
-                            reportCitationOutcome({ title: source.title, outcome: result.data });
-                          } else {
-                            onOpenPath(source.path);
-                          }
-                        });
-                    }}
+                    onClick={() => openPlanSource(preview.operation_id, source, onOpenPath)}
                   >
                     {source.title}
                   </button>

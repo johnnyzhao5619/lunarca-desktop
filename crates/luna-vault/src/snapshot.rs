@@ -81,12 +81,19 @@ impl SnapshotStore {
         self.index_dir().join(format!("{key}.json"))
     }
 
+    /// 只供查看；接着要写回的用 [`Self::chain_to_update`]。
     fn load_chain(&self, rel_path: &str) -> Vec<SnapshotMeta> {
-        let path = self.index_file(rel_path);
-        let Ok(bytes) = fs::read(&path) else {
-            return Vec::new();
-        };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        self.chain_to_update(rel_path).unwrap_or_default()
+    }
+
+    /// 接着要写回的版本链；还没有为空。读不出来（没权限、磁盘出错）是错误：当成空的写回会丢掉全部
+    /// 旧版本。内容解析不了的已经没法接着用，从空的重新开始，否则这篇从此留不下版本。
+    fn chain_to_update(&self, rel_path: &str) -> Result<Vec<SnapshotMeta>> {
+        match fs::read(self.index_file(rel_path)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn save_chain(&self, rel_path: &str, chain: &[SnapshotMeta]) -> Result<()> {
@@ -116,7 +123,7 @@ impl SnapshotStore {
         system_baseline: bool,
     ) -> Result<SnapshotMeta> {
         let hash = ContentHash::of(content);
-        let mut chain = self.load_chain(rel_path);
+        let mut chain = self.chain_to_update(rel_path)?;
 
         if let Some(last_index) = chain.len().checked_sub(1) {
             if chain[last_index].hash == hash.as_str() {
@@ -191,11 +198,11 @@ impl SnapshotStore {
         if from == to {
             return Ok(());
         }
-        let moved = self.load_chain(from);
+        let moved = self.chain_to_update(from)?;
         if moved.is_empty() {
             return Ok(());
         }
-        let mut chain = self.load_chain(to);
+        let mut chain = self.chain_to_update(to)?;
         chain.extend(moved);
         chain.sort_by_key(|entry| entry.created_ms);
         self.save_chain(to, &chain)?;
@@ -330,11 +337,13 @@ impl SnapshotStore {
         }
         if let Ok(entries) = fs::read_dir(self.index_dir()) {
             for e in entries.flatten() {
-                if let Ok(bytes) = fs::read(e.path()) {
-                    if let Ok(chain) = serde_json::from_slice::<Vec<SnapshotMeta>>(&bytes) {
-                        for m in chain {
-                            referenced.insert(m.hash);
-                        }
+                let Ok(bytes) = fs::read(e.path()) else {
+                    // 读不出这条版本链，就不知道它还要哪些 blob：这一次不回收。
+                    return Ok(());
+                };
+                if let Ok(chain) = serde_json::from_slice::<Vec<SnapshotMeta>>(&bytes) {
+                    for m in chain {
+                        referenced.insert(m.hash);
                     }
                 }
             }
@@ -372,6 +381,51 @@ pub fn snapshots_root(vault_root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `a.md` 有一个版本、而它的版本链此刻没权限读。root 身份下权限不生效，返回 `None`。
+    #[cfg(unix)]
+    fn store_with_a_locked_chain(dir: &Path) -> Option<(SnapshotStore, impl Fn())> {
+        use std::os::unix::fs::PermissionsExt;
+        let store = SnapshotStore::new(dir);
+        store.snapshot("a.md", b"v1").unwrap();
+        let index = store.index_file("a.md");
+        fs::set_permissions(&index, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::read(&index).is_err().then_some((store, move || {
+            fs::set_permissions(&index, fs::Permissions::from_mode(0o600)).unwrap();
+        }))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_version_chain_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((store, unlock)) = store_with_a_locked_chain(dir.path()) else {
+            return;
+        };
+        let saved = store.snapshot("a.md", b"v2");
+        store.snapshot("b.md", b"other").unwrap();
+        let renamed = store.rename_chain("b.md", "a.md");
+        unlock();
+
+        let chain = store.list("a.md");
+        assert_eq!(chain.len(), 1);
+        assert_eq!(store.read_snapshot("a.md", &chain[0].id).unwrap(), b"v1");
+        assert_eq!(store.list("b.md").len(), 1, "没并过去的那条留在原处");
+        assert!(saved.is_err() && renamed.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn garbage_collection_waits_while_a_version_chain_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((store, unlock)) = store_with_a_locked_chain(dir.path()) else {
+            return;
+        };
+        store.collect_garbage().unwrap();
+        unlock();
+        let id = store.list("a.md")[0].id.clone();
+        assert_eq!(store.read_snapshot("a.md", &id).unwrap(), b"v1");
+    }
 
     #[test]
     fn pinned_baselines_survive_trimming_renames_and_garbage_collection() {

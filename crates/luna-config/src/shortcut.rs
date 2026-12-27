@@ -455,9 +455,6 @@ mod tests {
     fn shortcut_keys_cover_registry_shortcut_controls() {
         let keys: Vec<&str> = shortcut_keys().collect();
         assert!(keys.contains(&"shortcuts.voice_input"));
-        assert!(
-            !keys.contains(&"shortcuts.double_tap_window_ms"),
-            "时间窗是数值项，不是键绑定"
-        );
+        assert!(!keys.contains(&"appearance.theme"));
     }
 }

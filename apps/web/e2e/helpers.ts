@@ -4,8 +4,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, type BrowserContext, type Frame, type Locator, type Page } from "@playwright/test";
 import { ADMIN_PASSWORD, type ACCOUNTS } from "./global-setup";
 
@@ -56,17 +56,34 @@ export async function signIn(page: Page, account: Account): Promise<void> {
       await page.getByLabel(zh.signin.password, { exact: true }).fill(account.password);
       await page.getByRole("button", { name: zh.signin.submit }).click();
     },
-    page.getByRole("button", { name: zh.header.signOut, exact: true }),
+    accountButton(page),
   );
+}
+
+/** 页头的账户菜单按钮（账户与会话、明暗、退出都收在它的菜单里）。`copy`：页面此刻的语言的文案。 */
+export function accountButton(page: Page, copy = zh): Locator {
+  return page.getByRole("banner").getByRole("button", { name: copy.header.menu });
+}
+
+/** 打开账户菜单，点其中一项。 */
+export async function accountMenu(page: Page, item: "account" | "signOut", copy = zh): Promise<void> {
+  await accountButton(page, copy).click();
+  await page.getByRole("menuitem", { name: copy.header[item], exact: true }).click();
 }
 
 /** 首次登录后选库。刷新后的自动恢复由用例直接等笔记树。 */
 export async function openVault(page: Page): Promise<void> {
   const tree = page.getByTestId("note-tree");
   const choice = page.getByTestId("vault-list").getByRole("button").first();
-  await expect(choice).toBeVisible();
-  await choice.click();
+  // 只有一个库时直接进去，不经选库页。
+  await expect(choice.or(tree)).toBeVisible();
+  if (await choice.isVisible()) await choice.click();
   await expect(tree).toBeVisible();
+}
+
+/** 树里的各行（不含行尾的菜单按钮）。 */
+export function treeRows(page: Page) {
+  return page.getByTestId("note-tree").locator(".luna-web-tree__row");
 }
 
 export function treeItem(page: Page, name: string) {
@@ -83,6 +100,28 @@ export async function switchMode(page: Page, mode: "live" | "source" | "reading"
 /** 主区那一篇（并排时是左边那份）。 */
 export function mainPane(page: Page): Locator {
   return page.locator('[data-pane="main"]');
+}
+
+/** 侧栏顶上的「新建笔记」（没打开笔记时主区空状态里还有一颗同名的）。 */
+export function newNoteButton(page: Page, copy = zh): Locator {
+  return page.getByRole("navigation", { name: copy.nav.label, exact: true }).getByRole("button", { name: copy.nav.newNote, exact: true });
+}
+
+/** 主区那一篇页头的「文件操作」菜单（`copy` 是界面语言的文案，缺省中文）。 */
+export function noteMenuButton(page: Page, copy: typeof zh = zh): Locator {
+  return mainPane(page).getByRole("button", { name: copy.note.actions.menu, exact: true });
+}
+
+/** 打开主区那一篇的「文件操作」菜单，点其中一项（改名、移动、删除、版本历史……）。 */
+export async function noteAction(page: Page, name: string, copy: typeof zh = zh): Promise<void> {
+  await noteMenuButton(page, copy).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+/** 点主区那一篇的大标题，换出就地改名的输入框（正文自己以一级标题开头的没有大标题）。 */
+export async function editTitle(page: Page, copy: typeof zh = zh): Promise<Locator> {
+  await mainPane(page).getByRole("heading", { level: 1 }).getByRole("button").click();
+  return mainPane(page).getByRole("textbox", { name: copy.note.rename.label, exact: true });
 }
 
 export function companionPane(page: Page): Locator {
@@ -182,4 +221,72 @@ export function seededFileId(account: number, path: string): string {
 /** 经运营接口给这个账户指派「同步容量 1 字节」的配额覆盖：之后的写入回 `sync_quota_exceeded`。 */
 export function operatorFillQuota(account: number): void {
   desktop(account, ["fill-quota"]);
+}
+
+/** 经运营接口签一枚重设码（等同邮件里的那一枚；开发模式没有邮件出口）。 */
+export function operatorResetCode(account: number): string {
+  return desktop(account, ["reset-code"]).code as string;
+}
+
+/** 把文件交给编辑器：粘贴（剪贴板里的文件）或拖进正文（带落点坐标）。 */
+export async function giveFiles(page: Page, kind: "paste" | "drop", files: Array<{ name: string; type: string; bytes: number[] }>) {
+  await mainPane(page)
+    .locator(".cm-content")
+    .evaluate(
+      (content, { kind, files }) => {
+        const data = new DataTransfer();
+        for (const file of files) data.items.add(new File([new Uint8Array(file.bytes)], file.name, { type: file.type }));
+        const box = content.getBoundingClientRect();
+        const event =
+          kind === "paste"
+            ? new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
+            : new DragEvent("drop", {
+                dataTransfer: data,
+                bubbles: true,
+                cancelable: true,
+                clientX: box.left + 4,
+                clientY: box.bottom - 4,
+              });
+        content.dispatchEvent(event);
+      },
+      { kind, files },
+    );
+}
+
+/** 桌面那一端的一份真实文件夹：同步引擎与适配器就是应用里的那一份（`web_e2e_seed` 的 `desktop-sync`）。 */
+export class DesktopFolder {
+  constructor(
+    private readonly account: number,
+    readonly root: string,
+  ) {}
+
+  /** 跑同步到没有新动作为止，回这几轮合计做了什么。 */
+  sync(): Record<"pushed" | "applied" | "merged" | "conflict_copies" | "deleted_local" | "deleted_remote" | "held_deletions", number> {
+    return desktop(this.account, ["desktop-sync", this.root]) as ReturnType<DesktopFolder["sync"]>;
+  }
+
+  /** 在桌面上改名 / 移动（连同链接改写）。 */
+  move(from: string, to: string): void {
+    desktop(this.account, ["desktop-move", this.root, from, to]);
+  }
+
+  read(path: string): string | null {
+    const file = join(this.root, path);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  }
+
+  write(path: string, text: string | Uint8Array): void {
+    mkdirSync(dirname(join(this.root, path)), { recursive: true });
+    writeFileSync(join(this.root, path), text);
+  }
+
+  remove(path: string): void {
+    rmSync(join(this.root, path));
+  }
+
+  /** 这个文件夹里的文件名（不含子文件夹）。 */
+  list(dir: string): string[] {
+    const at = join(this.root, dir);
+    return existsSync(at) ? readdirSync(at) : [];
+  }
 }

@@ -35,7 +35,7 @@ export interface FormatToolbarProps {
   onAction: (action: EditorFormatAction) => void;
   ui: EditorUi;
   /**
-   * 编辑器是不是宽档（桌面 `editor-tier.ts` 的 `wide`）：非宽档时「图片 / 附件」也收进尾部的「更多格式」
+   * 编辑器够不够宽（桌面 `VaultEditor` 的 `TOOLBAR_WIDE_MIN`）：不够时「图片 / 附件」也收进尾部的「更多格式」
    * 菜单——高频的段落 / 行内 / 块级按钮留在面上，低频的插入类先让位。
    */
   wide: boolean;

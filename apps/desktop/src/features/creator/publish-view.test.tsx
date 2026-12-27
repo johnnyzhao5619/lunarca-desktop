@@ -19,19 +19,27 @@ import type {
 } from "../../ipc/bindings";
 import type { ChannelDto, PublishSourceDto } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { NAVIGATE_EVENT } from "../../lib/navigate";
 import { ConfirmHost } from "../../components/ConfirmHost";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
+import { refreshComputeStatus } from "../../hooks/use-compute-status";
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
 import { PublishView } from "./PublishView";
 
 afterEach(cleanup);
-beforeEach(() => {
+beforeEach(async () => {
   resetBindingsDouble();
+  // 默认有 AI 可用；快照存在模块里，先换成这一条的再挂载。
+  setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture() });
+  await refreshComputeStatus();
   // 译成哪种语言的选项来自设置注册表；这里不关心有哪些，给空表即可。
   setCommandReply("listSettings", { status: "ok", data: [] });
+  setCommandReply("processingQueueSnapshot", []);
   // 边改边查的默认回答：没有问题。
   setCommandReply("creatorCheckChapters", { issues: [], fixed: null });
   setCommandReply("creatorCheckPackage", { status: "ok", data: [] });
   setCommandReply("creatorPackage", { status: "ok", data: null });
+  setCommandReply("creatorChapters", { status: "ok", data: null });
   setCommandReply("creatorChannels", { status: "ok", data: CATALOG });
   // 「我的渠道」：YouTube 与 B 站，都是新项目默认。
   setCommandReply("creatorChannelFavorites", { status: "ok", data: FAVORITES });
@@ -79,6 +87,11 @@ const CUT: PublishSourceDto = {
   has_translation: true,
 };
 
+/** 任务面板里的一条音视频导入（只写这一页读的那几格）。 */
+function importTask(id: string, label: string, folder: string | null, status: unknown) {
+  return { id, kind: "import", label, note_rel: null, folder, status };
+}
+
 /** Rust 给的清单：默认 YouTube 与 B 站都发、每步都没做、不缺成片；短视频渠道没有包装一步。 */
 function checklist(
   channels: string[] = ["youtube", "bilibili"],
@@ -111,7 +124,7 @@ function goToStep(name: StepName) {
 function renderView(
   sources: PublishSourceDto[],
   onOpenNote: (path: string) => void = () => {},
-  onImportQueued: () => void = () => {},
+  onOpenTasks: () => void = () => {},
   list: PublishChecklistDto = checklist(),
 ) {
   setCommandReply("creatorPublishSources", { status: "ok", data: sources });
@@ -120,7 +133,7 @@ function renderView(
     withI18n(
       createElement(ConfirmHost, null, createElement(ContextMenuHost, null, createElement(PublishView, {
           home: "Creator/P/P.md",
-          onImportQueued,
+          onOpenTasks,
           onOpenNote,
         })),
       ),
@@ -152,38 +165,131 @@ describe("发布包页", () => {
     expect(screen.getByText("P.zh-Hant-TW.srt")).toBeTruthy();
   });
 
-  it("没有译文时给「翻译」，说清只会导出原文", async () => {
-    setCommandReply("enqueueTranslate", { status: "ok", data: null });
+  it("没有译文：在字幕这一步说清只导出原文，「翻译」就在这里；失败也在这里说", async () => {
+    setCommandReply("enqueueTranslate", { status: "error", error: "VAULT_NOT_FOUND: Creator/P/成片.md" });
     renderView([{ ...CUT, has_translation: false }]);
-    await screen.findByText(t("workspace:creator.publish.translateHint"));
+    await screen.findByText("成片定稿");
     goToStep("subtitles");
-    expect(screen.getByText(t("workspace:creator.publish.subtitlesSourceOnly"))).toBeTruthy();
-    goToStep("final_cut");
-    fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.publish.translate") }));
-    await waitFor(() => expect(screen.getByText(t("workspace:creator.publish.translateQueued"))).toBeTruthy());
+    const subtitles = section("workspace:creator.publish.subtitles");
+    expect(subtitles.getByText(t("workspace:creator.publish.subtitlesSourceOnly"))).toBeTruthy();
+    fireEvent.click(subtitles.getByRole("button", { name: t("workspace:creator.publish.translate") }));
+    expect(await subtitles.findByText(/成片\.md/)).toBeTruthy();
     expect(commandMock("enqueueTranslate")).toHaveBeenCalledWith("Creator/P/成片.md", "smart");
+    // 成片那一步不再摆「翻译」。
+    const finalCut = within(document.getElementById("publish-step-final_cut") as HTMLElement);
+    expect(finalCut.queryByRole("button", { name: t("workspace:creator.publish.translate"), hidden: true })).toBeNull();
   });
 
-  it("导入成片：选好的文件交给 Rust 建进这个项目，入队后打开处理队列", async () => {
-    setCommandReply("pickMediaFiles", { status: "ok", data: ["/Users/me/成片.mp4"] });
+  it("正在翻译：字幕这一步看得到进度，不再摆「翻译」；失败了两样都在", async () => {
+    const translating = (status: unknown) => ({ id: "1", kind: "translate", label: "翻译：成片定稿", note_rel: "Creator/P/成片.md", folder: null, status });
+    setCommandReply("processingQueueSnapshot", [translating({ state: "queued" })]);
+    const onOpenTasks = vi.fn();
+    const first = renderView([{ ...CUT, has_translation: false }], () => {}, onOpenTasks);
+    await screen.findByText("成片定稿");
+    goToStep("subtitles");
+    const chip = await section("workspace:creator.publish.subtitles").findByText(t("workspace:creator.page.status.queued"));
+    fireEvent.click(chip.closest("button") as HTMLButtonElement);
+    expect(onOpenTasks).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: t("workspace:creator.publish.translate") })).toBeNull();
+    first.unmount();
+    setCommandReply("processingQueueSnapshot", [translating({ state: "failed", data: { code: "X", detail: "", retryable: true } })]);
+    renderView([{ ...CUT, has_translation: false }]);
+    await screen.findByText("成片定稿");
+    goToStep("subtitles");
+    const subtitles = section("workspace:creator.publish.subtitles");
+    expect(await subtitles.findByText(t("workspace:creator.page.status.failed"))).toBeTruthy();
+    expect(subtitles.getByRole("button", { name: t("workspace:creator.publish.translate") })).toBeTruthy();
+  });
+
+  it("成片齐了：这一步的主按钮带去下一个没做完的那一步", async () => {
+    renderView([CUT], () => {}, () => {}, checklist(undefined, { final_cut: { done: true }, subtitles: { done: true } }));
+    await screen.findByText("成片定稿");
+    goToStep("final_cut");
+    const next = t("workspace:creator.publish.check.goTo", { step: stepName("chapters") });
+    const button = section("workspace:creator.publish.sources").getByRole("button", { name: next });
+    expect(button.className).toContain("luna-btn--primary");
+    fireEvent.click(button);
+    expect(section("workspace:creator.publish.chapters.title")).toBeTruthy();
+  });
+
+  it("每一步最多一个主按钮：有没有成片、写没写文字都一样", async () => {
+    const primaries = () => document.querySelectorAll(".luna-publish__pane:not([hidden]) .luna-btn--primary").length;
+    const steps: StepName[] = ["final_cut", "subtitles", "chapters", "package:youtube", "check"];
+    const empty = renderView([], () => {}, () => {}, checklist(["youtube"], {
+      subtitles: { blocked_by: { kind: "final_cut" } },
+      chapters: { blocked_by: { kind: "final_cut" } },
+      "package:youtube": { blocked_by: { kind: "final_cut" } },
+    }));
+    await screen.findByText(t("workspace:creator.publish.noSources"));
+    const count = () => steps.map((step) => (goToStep(step), primaries()));
+    expect(count()).toEqual([1, 1, 1, 1, 0]);
+    empty.unmount();
+    renderView([CUT], () => {}, () => {}, checklist(["youtube"], { final_cut: { done: true } }));
+    await screen.findByText("成片定稿");
+    expect(count()).toEqual([1, 1, 1, 1, 0]);
+    for (const name of [t("workspace:creator.publish.chapters.title"), t("workspace:creator.publish.package.titles")]) {
+      fireEvent.change(screen.getByRole("textbox", { name, hidden: true }), { target: { value: "0:00 每步一个" } });
+    }
+    expect(count()).toEqual([1, 1, 1, 1, 0]);
+    // 没存的文字按项目记在模块里：存掉，不带进下一条用例。
+    setCommandReply("creatorSaveChapters", { status: "ok", data: "Creator/P/P-发布.md" });
+    setCommandReply("creatorSavePackage", { status: "ok", data: "Creator/P/P-发布.md" });
+    const saves = screen.getAllByRole("button", { name: t("workspace:creator.publish.common.save"), hidden: true });
+    saves.forEach((button) => fireEvent.click(button));
+    await waitFor(() => expect(screen.getAllByText(/P-发布/)).toHaveLength(2));
+  });
+
+  it("还没有成片：主按钮就是「导入成片…」，选好的文件交给 Rust 建进这个项目；取消就什么都不排", async () => {
+    setCommandReply("pickMediaFiles", { status: "ok", data: [] });
     setCommandReply("taskEstimate", null);
     setCommandReply("creatorImportFinalCut", { status: "ok", data: 1 });
-    const onImportQueued = vi.fn();
-    renderView([], () => {}, onImportQueued);
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.publish.importFinalCut") }));
-    await waitFor(() => expect(onImportQueued).toHaveBeenCalledTimes(1));
-    expect(commandMock("creatorImportFinalCut")).toHaveBeenCalledWith("Creator/P/P.md", ["/Users/me/成片.mp4"]);
-    expect(screen.getByText(t("workspace:creator.publish.importQueued", { count: 1 }))).toBeTruthy();
+    const onOpenTasks = vi.fn();
+    renderView([], () => {}, onOpenTasks);
+    const button = (await screen.findByRole("button", { name: t("workspace:creator.publish.importFinalCut") })) as HTMLButtonElement;
+    expect(button.className).toContain("luna-btn--primary");
+    fireEvent.click(button);
+    await waitFor(() => expect(commandMock("pickMediaFiles")).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(commandMock("creatorImportFinalCut")).not.toHaveBeenCalled();
+    setCommandReply("pickMediaFiles", { status: "ok", data: ["/Users/me/成片.mp4"] });
+    fireEvent.click(button);
+    await waitFor(() => expect(commandMock("creatorImportFinalCut")).toHaveBeenCalledWith("Creator/P/P.md", ["/Users/me/成片.mp4"]));
+    // 进度就在这一页，不再弹出任务面板盖住它。
+    expect(onOpenTasks).not.toHaveBeenCalled();
   });
 
-  it("导入成片：选了又取消，什么都不排", async () => {
-    setCommandReply("pickMediaFiles", { status: "ok", data: [] });
-    const onImportQueued = vi.fn();
-    renderView([CUT], () => {}, onImportQueued);
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.publish.importFinalCut") }));
-    await waitFor(() => expect(commandMock("pickMediaFiles")).toHaveBeenCalledTimes(1));
-    expect(commandMock("creatorImportFinalCut")).not.toHaveBeenCalled();
-    expect(onImportQueued).not.toHaveBeenCalled();
+  it("导入后这一页看得到正在转写的那一份；别的项目、素材文件夹里的不算", async () => {
+    setCommandReply("processingQueueSnapshot", [
+      importTask("1", "第一期-成片.mp4", "Creator/P", { state: "running", data: { step: "transcribing", done: 1, total: 4 } }),
+      importTask("2", "访谈.m4a", "Creator/P/素材", { state: "queued" }),
+      importTask("3", "别的.mp4", "Creator/Q", { state: "queued" }),
+      importTask("4", "没指定.mp4", null, { state: "queued" }),
+    ]);
+    const onOpenTasks = vi.fn();
+    renderView([], () => {}, onOpenTasks);
+    const row = (await screen.findByText("第一期-成片.mp4")).closest("button") as HTMLButtonElement;
+    expect(within(row).getByText(t("workspace:processing.phase.transcribing"))).toBeTruthy();
+    for (const other of ["访谈.m4a", "别的.mp4", "没指定.mp4"]) expect(screen.queryByText(other)).toBeNull();
+    // 已经在转写了，就不再说「还没有成片」；步骤列也写转写中。
+    expect(screen.queryByText(t("workspace:creator.publish.noSources"))).toBeNull();
+    const nav = within(screen.getByRole("navigation", { name: t("workspace:creator.publish.stepsLabel") }));
+    expect(nav.getByText(t("workspace:processing.phase.transcribing"))).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("workspace:creator.publish.importAnother") })).toBeTruthy();
+    fireEvent.click(row);
+    expect(onOpenTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("转写失败的那一份留在这里，点它去任务面板看原因、重试；做完或取消的不留", async () => {
+    setCommandReply("processingQueueSnapshot", [
+      importTask("1", "坏的.mp4", "Creator/P", { state: "failed", data: { code: "X", detail: "x", retryable: true } }),
+      importTask("2", "好的.mp4", "Creator/P", { state: "done", data: { note_rel: "Creator/P/好的.md" } }),
+      importTask("3", "算了.mp4", "Creator/P", { state: "cancelled" }),
+    ]);
+    renderView([CUT]);
+    const row = (await screen.findByText("坏的.mp4")).closest("button") as HTMLButtonElement;
+    expect(within(row).getByText(t("workspace:creator.page.status.failed"))).toBeTruthy();
+    expect(screen.queryByText("好的.mp4")).toBeNull();
+    expect(screen.queryByText("算了.mp4")).toBeNull();
   });
 
   it("项目里还没有成片：说清怎么放进来，导出按钮不可用", async () => {
@@ -227,6 +333,9 @@ describe("发布包页 · 章节", () => {
       expect(screen.getByText(t("workspace:creator.publish.chapters.issue.tooFew", { count: 2 }))).toBeTruthy(),
     );
     const chapters = section("workspace:creator.publish.chapters.title");
+    // 有了文字，主按钮换成「写进发布笔记」，再生成退成次要的一颗。
+    expect(chapters.queryByRole("button", { name: t("workspace:creator.publish.chapters.generate") })).toBeNull();
+    expect(chapters.getByRole("button", { name: t("workspace:creator.publish.common.regenerate") }).className).toContain("luna-btn--secondary");
     fireEvent.click(chapters.getByRole("button", { name: t("workspace:creator.publish.common.save") }));
     fireEvent.click(await chapters.findByRole("button", { name: t("workspace:creator.publish.common.open") }));
     expect(commandMock("creatorSaveChapters")).toHaveBeenCalledWith("Creator/P/P.md", "0:00 开场\n0:20 正文");
@@ -243,6 +352,74 @@ describe("发布包页 · 章节", () => {
       expect((screen.getByRole("textbox", { name: t("workspace:creator.publish.chapters.title") }) as HTMLTextAreaElement).value).toBe(""),
     );
     expect(commandMock("creatorGenerateChapters")).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["没登录、也没下载模型：去登录是主按钮，也可以下载本机模型", {}, "signIn", ["settings://account", "settings://ai/models"]],
+    ["登录了但选了只用本机：登录解决不了，只给下载", { location: "official_cloud" }, "model", ["settings://ai/models"]],
+    ["开着严格本地：只给下载", { location: "strict_local" }, "model", ["settings://ai/models"]],
+  ] as const)("缺 AI · %s", async (_name, patch, hint, routes) => {
+    setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture({ missing: ["chat", "translate"], ...patch }) });
+    await refreshComputeStatus();
+    const went: string[] = [];
+    const listen = (event: Event) => {
+      event.preventDefault();
+      went.push((event as CustomEvent<string>).detail);
+    };
+    window.addEventListener(NAVIGATE_EVENT, listen);
+    renderView([{ ...CUT, has_translation: false }]);
+    await screen.findByText("成片定稿");
+    goToStep("chapters");
+    const chapters = section("workspace:creator.publish.chapters.title");
+    const generate = t("workspace:creator.publish.chapters.generate");
+    expect(chapters.getByText(t(`common:aiGate.${hint}`, { what: generate }))).toBeTruthy();
+    expect(chapters.queryByRole("button", { name: generate })).toBeNull();
+    const buttons = chapters
+      .getAllByRole("button")
+      .filter((button) => [t("common:failure.action.sign_in"), t("common:failure.action.download_model")].includes(button.textContent ?? ""));
+    expect(buttons.map((button) => button.className.includes("luna-btn--primary"))).toEqual(routes.map((_route, index) => index === 0));
+    buttons.forEach((button) => fireEvent.click(button));
+    expect(went).toEqual(routes);
+    // 自己写的照样能写、能存；有了文字主按钮就是「写进发布笔记」。
+    fireEvent.change(chapters.getByRole("textbox", { name: t("workspace:creator.publish.chapters.title") }), { target: { value: "0:00 自己写" } });
+    expect(chapters.queryByText(t(`common:aiGate.${hint}`, { what: generate }))).toBeNull();
+    expect(chapters.queryByRole("button", { name: t("workspace:creator.publish.common.regenerate") })).toBeNull();
+    setCommandReply("creatorSaveChapters", { status: "ok", data: "Creator/P/P-发布.md" });
+    fireEvent.click(chapters.getByRole("button", { name: t("workspace:creator.publish.common.save") }));
+    expect(await chapters.findByText(t("workspace:creator.publish.chapters.saved", { note: "P-发布" }))).toBeTruthy();
+    // 字幕那一步：导出原文不用 AI，翻译才缺。
+    goToStep("subtitles");
+    const subtitles = section("workspace:creator.publish.subtitles");
+    expect((subtitles.getByRole("button", { name: t("workspace:creator.publish.export") }) as HTMLButtonElement).disabled).toBe(false);
+    expect(subtitles.getByText(t(`common:aiGate.${hint}`, { what: t("workspace:creator.publish.translate") }))).toBeTruthy();
+    expect(subtitles.queryByRole("button", { name: t("workspace:creator.publish.translate") })).toBeNull();
+    window.removeEventListener(NAVIGATE_EVENT, listen);
+  });
+
+  it("只下载了翻译模型：翻译照常能用，生成章节仍说缺什么", async () => {
+    setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture({ missing: ["chat"] }) });
+    await refreshComputeStatus();
+    renderView([{ ...CUT, has_translation: false }]);
+    await screen.findByText("成片定稿");
+    goToStep("subtitles");
+    expect(section("workspace:creator.publish.subtitles").getByRole("button", { name: t("workspace:creator.publish.translate") })).toBeTruthy();
+    goToStep("package:youtube");
+    expect(section(stepName("package:youtube")).getByRole("button", { name: t("common:failure.action.sign_in") })).toBeTruthy();
+  });
+
+  it("打开时从发布笔记里「章节」一节填回；没存的草稿跟着项目走，换一篇成片也还在", async () => {
+    setCommandReply("creatorCheckChapters", { issues: [], fixed: null });
+    setCommandReply("creatorChapters", { status: "ok", data: "0:00 已写的开场" });
+    renderView([CUT, { ...CUT, path: "Creator/P/旧版.md", title: "旧版成片" }]);
+    await screen.findByText("成片定稿");
+    goToStep("chapters");
+    const box = (await screen.findByDisplayValue("0:00 已写的开场")) as HTMLTextAreaElement;
+    expect(commandMock("creatorChapters")).toHaveBeenCalledWith("Creator/P/P.md");
+    fireEvent.change(box, { target: { value: "0:00 改过的开场" } });
+    goToStep("final_cut");
+    fireEvent.click(screen.getByText("旧版成片"));
+    goToStep("chapters");
+    expect(box.value).toBe("0:00 改过的开场");
   });
 
   it("离开页面再回来，没写进笔记的章节文字还在", async () => {
@@ -401,6 +578,17 @@ describe("发布包页 · 分步清单", () => {
     await waitFor(() => expect(commandMock("creatorSetChannels")).toHaveBeenCalledWith("Creator/P/P.md", ["youtube", "bilibili"]));
   });
 
+  it("常用的渠道都加过了：直接列出各分类，不多隔一层「其他渠道」", async () => {
+    renderView([CUT], () => {}, () => {}, checklist(["youtube", "bilibili"]));
+    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.channels.add") }));
+    const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    expect(items).toEqual([
+      t("workspace:creator.channelFormat.short_video"),
+      t("workspace:creator.channelFormat.audio"),
+      t("workspace:creator.channels.manage"),
+    ]);
+  });
+
   it("管理渠道：勾常用、勾新项目默认都存进「我的渠道」；新建的自定义渠道存好回到管理框", async () => {
     setCommandReply("creatorSetChannelFavorites", { status: "ok", data: FAVORITES });
     setCommandReply("creatorSaveChannel", {
@@ -461,6 +649,15 @@ describe("发布包页 · 分步清单", () => {
     expect(await screen.findByRole("dialog", { name: t("workspace:creator.channels.managerTitle") })).toBeTruthy();
   });
 
+  it("清单按选中的那一篇成片判定，换一篇就重判", async () => {
+    renderView([CUT, { ...CUT, path: "Creator/P/旧版.md", title: "旧版成片" }]);
+    await screen.findByText("成片定稿");
+    goToStep("final_cut");
+    await waitFor(() => expect(commandMock("creatorPublishChecklist")).toHaveBeenLastCalledWith("Creator/P/P.md", "Creator/P/成片.md"));
+    fireEvent.click(screen.getByText("旧版成片"));
+    await waitFor(() => expect(commandMock("creatorPublishChecklist")).toHaveBeenLastCalledWith("Creator/P/P.md", "Creator/P/旧版.md"));
+  });
+
   it("前置不满足的步骤写明缺什么，点按钮回到成片", async () => {
     renderView(
       [],
@@ -511,6 +708,6 @@ describe("发布包页 · 分步清单", () => {
     expect(screen.getByRole("navigation", { name: t("workspace:creator.publish.stepsLabel") }).querySelector('[aria-current="step"]')?.textContent).toContain(youtube);
     goToStep("check");
     fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.publish.check.goTo", { step: chapters }) }));
-    expect(screen.getByRole("button", { name: t("workspace:creator.publish.chapters.generate") })).toBeTruthy();
+    expect(section("workspace:creator.publish.chapters.title")).toBeTruthy();
   });
 });

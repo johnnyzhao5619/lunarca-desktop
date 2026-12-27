@@ -264,6 +264,8 @@ export function DistillBadge({ notePath, onOpenNote }: DistillBadgeProps) {
   // 编辑过的笔记一切改动只经预览：换模板同样如此，不给任何一键覆盖的入口。
   const mustPreview = generated && state.edited;
 
+  const minutes = state.makes_minutes;
+  const openLabel = t(minutes ? "distill.openMinutes" : "distill.open");
   const label = busy
     ? // 排队中与运行中如实分开说：「等着呢」和「正在跑第 3/12 片」是两件事，
       // 混成一句「正在整理…」会让排在后面的那几篇看起来像卡住了。
@@ -280,8 +282,8 @@ export function DistillBadge({ notePath, onOpenNote }: DistillBadgeProps) {
       : showStale
         ? t("distill.stale")
         : generated
-          ? t("distill.open")
-          : t("distill.generate");
+          ? openLabel
+          : t(minutes ? "distill.generateMinutes" : "distill.generate");
 
   /** 产物所用模板的展示名（自定义查清单里的用户命名，内置查 i18n；未知则不显示）。 */
   const templateLabel = (key: string | null): string => {
@@ -334,7 +336,7 @@ export function DistillBadge({ notePath, onOpenNote }: DistillBadgeProps) {
                     template: templateLabel(state.template),
                     path: state.note_path as string,
                   })
-                : t("distill.generateHint"))
+                : t(minutes ? "distill.generateMinutesHint" : "distill.generateHint"))
           }
           onClick={() => {
             if (busy) {
@@ -373,7 +375,7 @@ export function DistillBadge({ notePath, onOpenNote }: DistillBadgeProps) {
           className="luna-btn luna-btn--secondary luna-btn--sm"
           onClick={() => onOpenNote(state.note_path as string)}
         >
-          {t("distill.open")}
+          {openLabel}
         </button>
       )}
       {/* 编辑过且源已更新：重新整理会覆盖他写的东西，故只经**差异预览**这一条路

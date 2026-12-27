@@ -1,4 +1,10 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
+
+import { commandMock, setCommandReply } from "../../ipc/bindings-test-double";
+import { UNDO_RECEIPT_EVENT, type UndoReceipt } from "../undo/undo-receipt";
 import { noteMenuItems, type NoteMenuOptions } from "./note-menu";
 import type { ContextMenuAction, ContextMenuItem } from "../../lib/context-menu";
 import type { RecipeDto } from "../../ipc/bindings";
@@ -32,7 +38,6 @@ function menu(overrides: Partial<NoteMenuOptions> = {}, recipes: readonly Recipe
     ["en", "ja"],
     ask,
     prompt,
-    "可从回收站还原。",
     recipes,
   );
 }
@@ -63,7 +68,7 @@ describe("noteMenuItems", () => {
         openInNotes: () => {},
         transcript: { busy: false },
         distillable: true,
-        remove: { confirm: { title: "删除？" } },
+        remove: {},
       }),
     );
     expect(items).not.toContain("openInNotes");
@@ -144,6 +149,31 @@ describe("noteMenuItems", () => {
     ]);
   });
 
+  it("「区分说话人」缺模型时先问一次：取消不排队，同意才连下载一起排", async () => {
+    setCommandReply("enqueueDiarize", { status: "ok", data: 1024 });
+    const onStatus = vi.fn();
+    const run = () => actionById(menu({ onStatus, transcript: { busy: false } }), "diarize").onSelect();
+    askResult = false;
+    ask.mockClear();
+    run();
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(commandMock("enqueueDiarize").mock.calls).toEqual([["Notes/a.md", null, false]]);
+    expect(onStatus).not.toHaveBeenCalled();
+    askResult = true;
+    run();
+    await vi.waitFor(() => expect(onStatus).toHaveBeenCalledWith("common:menu.queued"));
+    expect(commandMock("enqueueDiarize")).toHaveBeenLastCalledWith("Notes/a.md", null, true);
+    askResult = false;
+  });
+
+  it("排不进队列时写出原因，不只写「错误」", async () => {
+    setCommandReply("enqueueDiarize", { status: "error", error: "DIARIZE_DOWNLOAD_BLOCKED: 磁盘空间不够" });
+    const onStatus = vi.fn();
+    void actionById(menu({ onStatus, transcript: { busy: false } }), "diarize").onSelect();
+    await vi.waitFor(() => expect(onStatus).toHaveBeenCalledWith("磁盘空间不够"));
+  });
+
   it("「生成知识笔记」由 `distillable` 单独决定，且与转写能力各自独立（ADR-024）", () => {
     // 对话笔记没有转写队列动作却同样可蒸馏——两个开关若合并，对话行会长出
     // 一排点不动的转写项。
@@ -172,14 +202,6 @@ describe("noteMenuItems", () => {
     expect(ids(menu({ settleable: true }))).not.toContain("distill");
   });
 
-  it("「升级为笔记」只对速记出现，与蒸馏各自独立（PRD-02-055）", () => {
-    // 速记走收件箱闭环（升级），资料走蒸馏（生成纪要）——两条线不该串。
-    expect(ids(menu({ promotable: true }))).toContain("promote");
-    expect(ids(menu({ promotable: true }))).not.toContain("distill");
-    expect(ids(menu({ distillable: true }))).not.toContain("promote");
-    expect(ids(menu({}))).not.toContain("promote");
-  });
-
   it("「钉到桌面」只对速记出现，且按此刻的状态给出两种说法（ADR-119）", () => {
     // 给一个恒为「钉到桌面」的菜单项，用户点第二次会以为自己开了第二张便签。
     const unpinned = actionById(menu({ pinnedToDesktop: false }), "desktop-note");
@@ -200,21 +222,31 @@ describe("noteMenuItems", () => {
     expect(exportItem?.kind === "submenu" && exportItem.disabled).toBeUndefined();
   });
 
-  it("删除项标为破坏性，且未确认前不发命令", async () => {
-    // 确认走共享宿主（`ConfirmFn`）而不再是原生 `window.confirm`：此处注入一个
-    // "用户点了取消"的实现，验证什么都不会发生。
-    askResult = false;
+  it("删除不先问：整批一条命令，收尾只作用于真正删掉的那些，并给出撤销", async () => {
     ask.mockClear();
+    setCommandReply("vaultDelete", {
+      status: "ok",
+      data: {
+        deleted: ["Notes/a.md"],
+        failed: [{ path: "Notes/b.md", error: "VAULT_NOT_FOUND: Notes/b.md" }],
+        undo: { trash_ids: ["1"], research_links: [] },
+      },
+    });
+    const receipts: UndoReceipt[] = [];
+    const onReceipt = (event: Event) => receipts.push((event as CustomEvent<UndoReceipt>).detail);
+    window.addEventListener(UNDO_RECEIPT_EVENT, onReceipt);
     const onDeleted = vi.fn();
-    const confirmOptions = { title: "删除这篇笔记？", description: "可从回收站还原。" };
-    const items = menu({ remove: { confirm: confirmOptions, onDeleted } });
-    const del = items.find((item) => item.id === "delete");
-    expect(del?.kind === "action" && del.danger).toBe(true);
-    if (del?.kind === "action") {
-      del.onSelect();
-    }
-    await vi.waitFor(() => expect(ask).toHaveBeenCalledWith(confirmOptions));
-    expect(onDeleted).not.toHaveBeenCalled();
+    const onStatus = vi.fn();
+    const items = menu({ paths: ["Notes/a.md", "Notes/b.md"], remove: { onDeleted }, onStatus });
+    const del = actionById(items, "delete");
+    expect(del.danger).toBe(true);
+    del.onSelect();
+    await vi.waitFor(() => expect(onDeleted).toHaveBeenCalledWith(["Notes/a.md"]));
+    expect(ask).not.toHaveBeenCalled();
+    expect(commandMock("vaultDelete")).toHaveBeenCalledWith(["Notes/a.md", "Notes/b.md"]);
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(receipts).toHaveLength(1);
+    window.removeEventListener(UNDO_RECEIPT_EVENT, onReceipt);
   });
 
   it("「运行工作流」：接在录音上的只给录音 / 转写笔记，其余给有正文的笔记；没有可运行的就没有这一项（纵切 7b B5）", () => {

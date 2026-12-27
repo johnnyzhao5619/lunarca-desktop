@@ -58,7 +58,7 @@ const pick = (key: string, name: string, value: string) =>
 
 it("整批先设一遍，再单独改一个：只有那个文件不同", async () => {
   const done = await open(["/v/a.mp4", "/v/b.mp4"], ["/v/a.mp4", "/v/b.mp4"]);
-  await waitFor(() => expect(screen.getAllByRole("option", { name: i18n.t("common:lang.ja") })).toHaveLength(3));
+  await waitFor(() => expect(screen.getAllByRole("option", { name: i18n.t("editor-core:lang.ja") })).toHaveLength(3));
   const all = i18n.t("transcribe:importOptions.all");
   pick("langOf", all, "ja");
   pick("targetOf", all, "zh");

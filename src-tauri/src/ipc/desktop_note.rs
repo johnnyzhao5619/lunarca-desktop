@@ -157,6 +157,7 @@ pub(crate) fn desktop_note_set_color(
 #[specta::specta]
 pub(crate) fn desktop_note_pin(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<(), String> {
@@ -192,6 +193,9 @@ pub(crate) fn desktop_note_pin(
     })?;
     let opened = open_desktop_note_window(&app, &state, &path, &existing)
         .map_err(|e| coded_error_args(&app, "WINDOW_FAILED", "window-failed", &[("error", e)]));
+    // 便签一显示就成了焦点窗，来处那扇窗接下来的第一下点击只会用来激活（真机 2026-12-26：
+    // 钉上后马上点图钉取不下来）。焦点还回去；便签浮在上层，不会被盖住。
+    let _ = window.set_focus();
     // 「速记」行上的钉住态跟着变（真机 2026-09-09：关掉便签之后行右键仍写着「取消钉住」）。
     super::emit_vault_changed(&app, &path, false);
     opened

@@ -42,8 +42,6 @@ const COMMANDS: &[&str] = &[
     "billing_checkout",
     "billing_portal",
     "billing_verify_card",
-    "catalog_status",
-    "prompt_catalog_status",
     "trust_status",
     "trust_confirm_change",
 ];

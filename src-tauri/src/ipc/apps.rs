@@ -32,6 +32,8 @@ pub enum AppPermissionDto {
     VoiceClone,
     /// 接收外部助手的草稿并回传最终文字（会议分身）。
     ExternalDrafts,
+    /// 截取屏幕上框出来的那一块（屏幕翻译）。
+    ScreenCapture,
 }
 
 impl From<AppPermission> for AppPermissionDto {
@@ -44,6 +46,7 @@ impl From<AppPermission> for AppPermissionDto {
             AppPermission::ExternalPrograms => Self::ExternalPrograms,
             AppPermission::VoiceClone => Self::VoiceClone,
             AppPermission::ExternalDrafts => Self::ExternalDrafts,
+            AppPermission::ScreenCapture => Self::ScreenCapture,
         }
     }
 }
@@ -227,13 +230,13 @@ pub struct AppDto {
 /// 商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 pub struct AppStoreCopyDto {
-    /// 要订阅才能用：列表与信息栏写明。
-    pub requires_subscription: bool,
+    /// 按邀请开放：列表与信息栏写明；连着组织服务端时恒为 `false`。
+    pub invite_only: bool,
     /// 详情页「权限与隐私」的首条。
     pub privacy_lead: String,
     /// 安装确认里在权限之后另列的条目。
     pub install_notes: Vec<String>,
-    /// 停用确认正文（`None` = 通用）。
+    /// 停用前先问的正文（`None` = 不问，停完给撤销）。
     pub disable_description: Option<String>,
     /// 卸载确认正文（`None` = 通用）。
     pub uninstall_description: Option<String>,
@@ -242,7 +245,7 @@ pub struct AppStoreCopyDto {
 impl From<luna_config::apps::StoreCopy> for AppStoreCopyDto {
     fn from(copy: luna_config::apps::StoreCopy) -> Self {
         Self {
-            requires_subscription: copy.requires_subscription,
+            invite_only: copy.invite_only,
             privacy_lead: copy.privacy_lead.to_owned(),
             install_notes: copy.install_notes.iter().map(|k| (*k).to_owned()).collect(),
             disable_description: copy.disable_description.map(str::to_owned),
@@ -414,6 +417,7 @@ fn app_dto(
 pub(crate) fn apps_list(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Vec<AppDto> {
     let settings = state.settings_snapshot();
     let models_root = state.models_root(&app);
+    let official = state.cloud_server().official;
     shipped_apps()
         .map(|manifest| {
             let probed = probe_components(manifest, &settings, &models_root);
@@ -421,6 +425,7 @@ pub(crate) fn apps_list(app: tauri::AppHandle, state: tauri::State<'_, AppState>
             let installed = is_installed(&settings, manifest.id);
             let size = size_bytes(installed, &facts, &models_root);
             let mut dto = app_dto(manifest, &settings, &probed, size);
+            dto.store_copy.invite_only &= official;
             if manifest.id == crate::calendar_market::CALENDAR_ID {
                 let (active, offer) = crate::calendar_market::snapshot(&app);
                 dto.version = active.as_ref().map_or_else(
@@ -571,8 +576,7 @@ fn write_bit(state: &AppState, key: &str, value: Vec<String>) -> Result<(), Stri
 
 /// 三条写入命令的收尾：重算依赖设置的快照，并以 `apps.enabled` 广播一次「应用变了」。
 fn announce(app: &tauri::AppHandle, state: &AppState) {
-    // 应用的全局快捷键随生效状态注册 / 解绑；面板的扩展（如内容保护）随之重算（ADR-176 ③ ⑤）。
-    crate::reregister_global_shortcuts(app);
+    // 面板的扩展（如内容保护）随生效状态重算（ADR-176 ③）；全局快捷键在下面的副作用里重注册。
     crate::apply_teleprompter_capture(app);
     apply_setting_side_effects(app, state, APPS_INSTALLED_KEY);
     apply_setting_side_effects(app, state, APPS_ENABLED_KEY);
@@ -613,6 +617,9 @@ fn retract_window(app: &tauri::AppHandle, label: &str) {
     if label == super::teleprompter::TELEPROMPTER_LABEL {
         // 提词器：攒下的重来标记照常写回脚本，与用户自己收起同一路径。
         super::teleprompter::teleprompter_hide(app.clone());
+    } else if label == crate::DESKTOP_LENS_WINDOW {
+        // 屏幕翻译：连同正在识别的那一次一起结束，控制条随镜框收起。
+        crate::hide_desktop_lens(app);
     } else if let Some(window) = app.get_webview_window(label) {
         let _ = window.hide();
     }
@@ -835,10 +842,6 @@ fn set_enabled(
     if !enabled && id == crate::calendar_market::CALENDAR_ID {
         crate::calendar::schedule::revoke(app)?;
     }
-    #[cfg(feature = "voice-clone")]
-    if !enabled && id == crate::voice_clone::APP_ID {
-        crate::calendar::schedule::revoke_twins(app)?;
-    }
     if enabled && id == crate::calendar_market::CALENDAR_ID {
         require_calendar_package(app)?;
     }
@@ -865,6 +868,7 @@ fn set_enabled(
 ///
 /// # Errors
 /// 未知应用、设置写入失败、组件删除失败（权限等）时返回稳定错误码；删除失败时应用已是未安装。
+/// 「创作」还连着 YouTube 频道时是 `YOUTUBE_STILL_CONNECTED`，什么都没动。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn app_uninstall(
@@ -879,12 +883,11 @@ pub(crate) fn app_uninstall(
 }
 
 fn uninstall(app: &tauri::AppHandle, state: &AppState, id: &str) -> Result<(), String> {
-    #[cfg(feature = "voice-clone")]
-    if id == crate::voice_clone::APP_ID {
-        crate::calendar::schedule::revoke_twins(app)?;
-    }
     if id == crate::calendar_market::CALENDAR_ID {
         crate::calendar::schedule::revoke(app)?;
+    }
+    if id == luna_config::apps::CREATOR_APP.id {
+        refuse_while_youtube_connected(app)?;
     }
     let manifest = manifest_or_err(id)?;
     let settings = state.settings_snapshot();
@@ -1117,6 +1120,8 @@ mod tests {
                         crate::calendar::WINDOW,
                         super::super::teleprompter::TELEPROMPTER_LABEL,
                         "voice-clone-twin",
+                        crate::DESKTOP_LENS_WINDOW,
+                        crate::DESKTOP_LENS_TRIGGER,
                     ]
                     .contains(label),
                     "{} 声明的窗口 {label} 不是已知窗口",

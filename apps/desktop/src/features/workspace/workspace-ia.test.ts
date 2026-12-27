@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 // 工作区信息架构（ADR-087 ① / PRD-07-002 / PRD-07-003 / PRD-07-057）：一份表派生全部。
 //
-// 这些断言守的是**结构**：一级默认顺序与贴底系统区、锚点与可配置项、二级归属与默认分区、
-// 有没有侧栏、有没有编辑面、深链落位、分隔线位置。它们此前散在四张平行表里——加一个目的地
+// 这些断言守的是**结构**：一级默认顺序、不上活动栏的空间与贴底系统区、锚点与可配置项、二级归属与默认分区、
+// 有没有侧栏、有没有编辑面、深链落位。它们此前散在四张平行表里——加一个目的地
 // 要记得改四处，漏掉哪一处都不会有任何东西变红。
 
 import { describe, expect, it } from "vitest";
@@ -14,9 +14,8 @@ import {
   isAnchor,
   isHiddenByDefault,
   locationFor,
-  navBadgeToRender,
   PRIMARY_SPACES,
-  railDividerIndices,
+  railSpaceOf,
   sameLocation,
   sectionLabelKey,
   sectionsOf,
@@ -24,7 +23,6 @@ import {
   spaceLabelKey,
   SYSTEM_SPACES,
   WORKSPACE_IA,
-  type WorkspaceSpace,
 } from "./workspace-ia";
 
 const LOCALES = import.meta.glob("../../i18n/locales/*/*.json", { eager: true }) as Record<
@@ -54,14 +52,11 @@ function labelExists(locale: string, labelKey: string): boolean {
 }
 
 describe("一级结构（PRD-07-002 / PRD-07-002b）", () => {
-  it("活动栏默认顺序：搜索 → 笔记 → 知识库 → 速记 → 录音 → 转写 → AI 对话 → 创作 → 提词器 → 语音克隆", () => {
+  it("活动栏默认顺序：笔记 → 录音 → 知识库 → AI 对话，应用装了再各加一格", () => {
     expect(PRIMARY_SPACES).toEqual([
-      "search",
       "notes",
-      "knowledge",
-      "quick_notes",
       "recordings",
-      "transcripts",
+      "knowledge",
       "chat",
       "creator",
       "teleprompter",
@@ -69,17 +64,26 @@ describe("一级结构（PRD-07-002 / PRD-07-002b）", () => {
     ]);
   });
 
+  it("速记、搜索、回收站不上活动栏，站在里面时高亮「笔记」", () => {
+    const inner = WORKSPACE_IA.map((spec) => spec.space).filter(
+      (space) => !PRIMARY_SPACES.includes(space) && !SYSTEM_SPACES.includes(space),
+    );
+    expect(inner).toEqual(["quick_notes", "search", "trash"]);
+    for (const space of inner) expect(railSpaceOf(space)).toBe("notes");
+    for (const space of [...PRIMARY_SPACES, ...SYSTEM_SPACES]) expect(railSpaceOf(space)).toBe(space);
+  });
+
   it("只有一方应用的空间默认隐藏（创作 ADR-162 ①、提词器 ADR-176 ①、语音克隆 PRD-22-001；与 Rust 词表的 default_visible 同一事实）", () => {
     expect(PRIMARY_SPACES.filter((space) => isHiddenByDefault(space))).toEqual(["creator", "teleprompter", "voice_clone"]);
   });
 
-  it("系统维护区贴底且只有三项：应用 → 回收站 → 设置（ADR-165 ⑤）", () => {
-    expect(SYSTEM_SPACES).toEqual(["apps", "trash", "settings"]);
+  it("系统维护区贴底且只有两项：应用 → 设置（ADR-165 ⑤）", () => {
+    expect(SYSTEM_SPACES).toEqual(["apps", "settings"]);
   });
 
   it("退役的目的地一个都不在了（ADR-087 ①）", () => {
-    // 启动概览、标签、图谱、通知、用量、动态各回到自己的宿主；「资料」这个上位空间随速记、
-    // 录音、转写各自升为一级而退役——任何一个重新出现在活动栏上都是回流。
+    // 标签、图谱、通知、用量、动态各回到自己的宿主；导入的音视频并进「录音」——任何一个重新
+    // 出现在活动栏上都是回流。
     const rail = [...PRIMARY_SPACES, ...SYSTEM_SPACES] as string[];
     for (const retired of [
       "dashboard",
@@ -89,6 +93,7 @@ describe("一级结构（PRD-07-002 / PRD-07-002b）", () => {
       "materials",
       "recording",
       "transcribe",
+      "transcripts",
       "activity",
       "notifications",
       "usage",
@@ -102,13 +107,10 @@ describe("一级结构（PRD-07-002 / PRD-07-002b）", () => {
     expect(new Set(spaces).size).toBe(spaces.length);
   });
 
-  it("锚点：笔记与知识库不可隐藏；速记 / 录音 / 转写 / 搜索 / AI 对话 / 创作可隐藏（PRD-07-003）", () => {
+  it("锚点：笔记与知识库不可隐藏；录音 / AI 对话 / 应用的空间可隐藏（PRD-07-003）", () => {
     const configurable = PRIMARY_SPACES.filter((space) => !isAnchor(space));
     expect(configurable).toEqual([
-      "search",
-      "quick_notes",
       "recordings",
-      "transcripts",
       "chat",
       "creator",
       "teleprompter",
@@ -121,25 +123,6 @@ describe("一级结构（PRD-07-002 / PRD-07-002b）", () => {
     for (const system of SYSTEM_SPACES) {
       expect(isAnchor(system)).toBe(true);
     }
-  });
-
-  it("分隔线落在锚点段与非锚点段的边界上，且随顺序重算（PRD-07-003「区隔」）", () => {
-    // 默认顺序：搜索 | 笔记 知识库 | 速记 录音 转写 AI 对话 → 第 1、3 项之前各一根。
-    expect([...railDividerIndices(PRIMARY_SPACES, isAnchor)]).toEqual([1, 3]);
-    // 用户把锚点排到最前：只剩一根。
-    const reordered: WorkspaceSpace[] = [
-      "notes",
-      "knowledge",
-      "search",
-      "quick_notes",
-      "recordings",
-      "transcripts",
-      "chat",
-    ];
-    expect([...railDividerIndices(reordered, isAnchor)]).toEqual([2]);
-    // 系统区全是锚点：没有分隔线（区隔一直由 footer 的上边框在做）。
-    expect(railDividerIndices(SYSTEM_SPACES, isAnchor).size).toBe(0);
-    expect(railDividerIndices([], isAnchor).size).toBe(0);
   });
 });
 
@@ -156,7 +139,6 @@ describe("二级结构（PRD-07-002 / TDD-07 §4）", () => {
       "notes",
       "quick_notes",
       "recordings",
-      "transcripts",
       "chat",
       "trash",
       "settings",
@@ -201,17 +183,20 @@ describe("位置归一（`locationFor` 是唯一入口）", () => {
 });
 
 describe("侧栏与编辑面（由同一份表派生）", () => {
-  it("回收站无侧栏（主区全宽），其余都有", () => {
-    expect(hasSidebar("trash")).toBe(false);
+  it("应用、提词器、语音克隆无侧栏（主区全宽），其余都有", () => {
+    for (const space of ["apps", "teleprompter", "voice_clone"] as const) {
+      expect(hasSidebar(space)).toBe(false);
+    }
     for (const space of [
       "search",
       "notes",
       "knowledge",
       "quick_notes",
       "recordings",
-      "transcripts",
       "chat",
       "creator",
+      // 回收站的侧栏仍是文件树：删错了多半要对着原来的位置找。
+      "trash",
       "settings",
     ] as const) {
       expect(hasSidebar(space)).toBe(true);
@@ -225,16 +210,16 @@ describe("侧栏与编辑面（由同一份表派生）", () => {
         : spec.sections.map((s) => `${spec.space}/${s.id}`),
     );
     expect(keys).toEqual([
-      "search",
       "notes",
+      "recordings",
       "knowledge/topics",
       "knowledge/tags",
       "knowledge/network",
-      "quick_notes",
-      "recordings",
-      "transcripts",
       "chat",
       "creator",
+      "quick_notes",
+      "search",
+      "trash",
       "settings",
     ]);
     expect(sidebarKeyOf(locationFor("knowledge"))).toBe("knowledge/topics");
@@ -244,13 +229,12 @@ describe("侧栏与编辑面（由同一份表派生）", () => {
   it("编辑工作面只有「笔记」与「搜索」共用（PRD-07-058）", () => {
     expect(hasEditorSurface(locationFor("notes"))).toBe(true);
     expect(hasEditorSurface(locationFor("search"))).toBe(true);
-    // 速记有自己的单编辑画布，不是多标签/分屏那张桌子；录音与转写是回放视图。
+    // 速记有自己的单编辑画布，不是多标签/分屏那张桌子；录音是回放视图。
     for (const location of [
       locationFor("quick_notes"),
       locationFor("knowledge"),
       locationFor("knowledge", "network"),
       locationFor("recordings"),
-      locationFor("transcripts"),
       locationFor("chat"),
       locationFor("trash"),
       locationFor("settings"),
@@ -309,8 +293,7 @@ describe("名字（每个目的地只有一个名字键）", () => {
   });
 
   it("一级空间名不得借用各视图的标题键（搜索与 AI 对话是刻意的例外：它们只有一个名字）", () => {
-    // 「转写」尤其危险：`transcribe:title` 也叫「转写」，借它就等于让空间名跟着回放视图的
-    // 标题一起改（TDD-07 §4「名字只有一处」）。
+    // 借各视图的标题键，等于让空间名跟着那个视图的标题一起改（TDD-07 §4「名字只有一处」）。
     for (const spec of WORKSPACE_IA) {
       if (spec.space === "search" || spec.space === "chat") {
         continue;
@@ -330,7 +313,6 @@ describe("名字（每个目的地只有一个名字键）", () => {
       "nav.knowledge": { zh: "知识库", en: "Knowledge" },
       "nav.quickNotes": { zh: "速记", en: "Quick Notes" },
       "nav.recording": { zh: "录音", en: "Recordings" },
-      "nav.transcripts": { zh: "转写", en: "Transcripts" },
       "chat:title": { zh: "AI 对话", en: "AI Chat" },
       "nav.creator": { zh: "创作", en: "Create" },
       "nav.teleprompter": { zh: "提词器", en: "Teleprompter" },
@@ -340,7 +322,7 @@ describe("名字（每个目的地只有一个名字键）", () => {
       "nav.settings": { zh: "设置", en: "Settings" },
       "nav.section.topics": { zh: "主题页", en: "Topic pages" },
       "nav.section.tags": { zh: "标签", en: "Tags" },
-      "nav.section.network": { zh: "知识网络", en: "Knowledge network" },
+      "nav.section.network": { zh: "图谱", en: "Graph" },
     };
     for (const spec of WORKSPACE_IA) {
       for (const key of [spec.labelKey, ...spec.sections.map((s) => s.labelKey)]) {
@@ -364,22 +346,6 @@ describe("名字（每个目的地只有一个名字键）", () => {
     expect(spaceLabelKey("notes")).toBe("nav.notes");
     expect(sectionLabelKey("knowledge", "tags")).toBe("nav.section.tags");
     expect(() => sectionLabelKey("search", "tags" as never)).toThrow();
-  });
-});
-
-describe("导航项角标（PRD-07-066）", () => {
-  it("为 0 时不渲染——常驻的 `0` 是在提醒用户一件不存在的事", () => {
-    expect(navBadgeToRender({ count: 0, labelKey: "draft.navPending", numeric: true })).toBeNull();
-    expect(navBadgeToRender(undefined)).toBeNull();
-  });
-
-  it("> 0 时原样交回", () => {
-    const badge = { count: 7, labelKey: "draft.navPending", numeric: true };
-    expect(navBadgeToRender(badge)).toBe(badge);
-  });
-
-  it("负数不渲染（计数只可能来自 Rust 的 `COUNT(*)`，但判据不该指望这一点）", () => {
-    expect(navBadgeToRender({ count: -1, labelKey: "draft.navPending" })).toBeNull();
   });
 });
 
@@ -407,19 +373,19 @@ describe("旧模型零残留（ADR-046 无兼容层）", () => {
 
   it("「当前对象」投影按**编辑面**判定，不按空间", () => {
     // 搜索与「笔记」共用同一片编辑面（PRD-07-058）：按 `space === "notes"` 判，
-    // 会让搜索里打开的那篇笔记既不报字数、也拿不到上下文面板——而它就在主区上摊着。
+    // 会让搜索里打开的那篇笔记既不报字数、也拿不到信息面板——而它就在主区上摊着。
     // 「速记」那一格取的是它自己的画布对象，不是文件树的选择（那两者未必是同一篇）。
     expect(APP_SOURCE).toContain("const activeDocumentPath = hasEditorSurface(location)");
     expect(APP_SOURCE).toContain("activeNoteTab(panesState)?.path ?? null");
     expect(APP_SOURCE).toContain('isAt("quick_notes")\n      ? selectedDraftPath');
-    // 上下文面板与面包屑读的是**同一份**投影，不各自再判一次。
+    // 信息面板与面包屑读的是**同一份**投影，不各自再判一次。
     expect(APP_SOURCE).toContain("const contextNotePath = activeDocumentPath?.endsWith");
     expect(APP_SOURCE).toContain("path={contextNotePath}");
   });
 
-  it("二级分区导航在侧栏滚动区**之外**", () => {
-    // 放进 `sidebar-body` 会让它在长文件树里滚出视野，而它是这一格唯一的换挡入口。
-    const body = APP_SOURCE.slice(APP_SOURCE.indexOf("<WorkspaceSectionNav"));
+  it("侧栏顶上的去处在滚动区**之外**", () => {
+    // 放进 `sidebar-body` 会让它在长列表里滚出视野，而它是回到首页的唯一入口。
+    const body = APP_SOURCE.slice(APP_SOURCE.indexOf("<SidebarTop"));
     expect(body.indexOf('<div className="luna-workspace__sidebar-body">')).toBeGreaterThan(0);
     expect(APP_SOURCE).toContain(
       '<div className="luna-workspace__sidebar-body">{renderSidebar()}</div>',
@@ -455,6 +421,8 @@ describe("旧模型零残留（ADR-046 无兼容层）", () => {
         "imports_transcripts",
         "all_notes",
         "isHideable",
+        '"transcripts"',
+        "DashboardView",
       ]) {
         expect(source, `${name} 仍在用旧模型的 ${retired}`).not.toContain(retired);
       }
@@ -465,6 +433,6 @@ describe("旧模型零残留（ADR-046 无兼容层）", () => {
 describe("命令面板的「前往」空间清单（PRD-07-041）", () => {
   it("命令注册表本地的空间清单与本表逐字一致（注册表刻意不引入 workspace，否则成环）", async () => {
     const { COMMAND_SPACES } = await import("../command/command-registry");
-    expect([...COMMAND_SPACES]).toEqual([...PRIMARY_SPACES, ...SYSTEM_SPACES]);
+    expect([...COMMAND_SPACES]).toEqual(WORKSPACE_IA.map((spec) => spec.space));
   });
 });

@@ -8,7 +8,6 @@ pub mod appearance;
 pub mod audio_output;
 pub mod clipboard;
 mod coreaudio_hal;
-pub mod gpu;
 pub mod injector;
 pub mod keytap;
 pub mod login_item;

@@ -5,7 +5,7 @@
  * **这一族用例存在的理由**：HUD 是**预热长驻**窗口——第二次之后的唤起复用同一个已挂载
  * 的 webview，`useEffect(..., [])` 不会再跑。于是"挂载时查一次状态"这种写法在第一次之后
  * 就永远读不到新预设，而 Rust 侧一切正常（`prepare_session` 设了、事件也发了）。真机
- * （2026-08-26）表现：从「添加内容 → 语音速记」进去，入口标注写着「存到「笔记 → 速记」」，
+ * （2026-08-26）表现：从「新建 → 语音速记」进去，入口标注写着「存到「笔记 → 速记」」，
  * HUD 摘要却是「注入光标」——PRD-07-069 明令禁止的"入口标注去向 ≠ 实际落点"。
  *
  * 而这个洞**当时全套自动化都是绿的**：Rust 有 emit、有顺序断言，前端有 typecheck——
@@ -75,7 +75,6 @@ function voiceState(landingMode: "inject" | "clipboard" | "quick_note") {
   return {
     status: "idle",
     landing_mode: landingMode,
-    input_mode: "hold",
     auto_refine: true,
     translate_enabled: false,
     translate_target_lang: "en",
@@ -109,7 +108,7 @@ beforeEach(() => {
   setCommandReply("listSettings", { status: "ok", data: [] });
   setCommandReply("modelManagementSnapshot", {
     status: "ok",
-    data: { models: [], assignments: [], storage: null, services: [], remote_compute: null },
+    data: { models: [], storage: null },
   });
 });
 afterEach(cleanup);

@@ -4,6 +4,7 @@
  *
  * 两层左侧结构：
  * - **活动栏（rail）**：常驻纯图标条，导航项切换**稳定对象空间**，独立工具启动按钮不进入空间表（PRD-07-073）。
+ *   速记、搜索、回收站到得了但不占一格：它们属于「笔记」（`home`），从文件树、顶栏与命令面板进去。
  * - **主侧栏（sidebar）**：随空间渲染该空间的列表或二级结构；二级只改变该空间的查询投影，
  *   不制造第二份内容。
  *
@@ -21,11 +22,10 @@ import type { CaptureDestinationDto, WorkspaceSpaceDto } from "../../ipc/binding
  * 一级对象空间——**权威枚举在 Rust**（`WorkspaceSpaceDto`，ADR-087 ⑦），这里只是别名：
  * 加一个空间是加一个 Rust 枚举值，本表随之编译不过、被迫补齐。
  *
- * 内容空间八个：`notes`（Vault 真实文件树）、`quick_notes`（`type: quick-note` 的捕获流）、
- * `search`、`knowledge`（派生知识矩阵）、`recordings`（`type: recording`）、
- * `transcripts`（`type: transcript`）、`chat`、`creator`（创作空间，归一方应用「创作」，应用
- * 未启用时不在活动栏上，ADR-162 / ADR-165）；系统区 `apps` / `trash` / `settings` 贴底
- * （PRD-07-002 / PRD-07-002b）。
+ * 活动栏上的内容空间：`notes`（Vault 真实文件树）、`recordings`（录音与导入的音视频，
+ * `type: recording` / `transcript`）、`knowledge`（派生知识矩阵）、`chat`，以及一方应用带来的
+ * 几格（应用未启用时不在活动栏上，ADR-165）；系统区 `apps` / `settings` 贴底（PRD-07-002b）。
+ * `quick_notes`、`search`、`trash` 归「笔记」，不上活动栏。
  */
 export type WorkspaceSpace = WorkspaceSpaceDto;
 
@@ -56,8 +56,13 @@ interface SectionSpec {
 interface SpaceSpec {
   space: WorkspaceSpace;
   labelKey: string;
-  /** `primary` = 活动栏主列表；`system` = 贴底系统维护区（PRD-07-002b）。 */
-  slot: "primary" | "system";
+  /**
+   * `primary` = 活动栏主列表；`system` = 贴底系统维护区（PRD-07-002b）；`inner` = 不上活动栏，
+   * 属于 `home` 那一格（站在里面时活动栏高亮的是 `home`）。
+   */
+  slot: "primary" | "system" | "inner";
+  /** `slot: "inner"` 的归属空间。 */
+  home?: WorkspaceSpace;
   /** 有序二级分区；空数组 = 无导航分区。 */
   sections: readonly SectionSpec[];
   /**
@@ -86,7 +91,8 @@ interface SpaceSpec {
   hiddenByDefault?: boolean;
   /**
    * 锚点（PRD-07-003 / ADR-087 ⑥）：可排序、**不可隐藏**——笔记是唯一事实源的直接呈现与
-   * 默认落点，知识库是派生矩阵的唯一入口。非锚点的内容空间可由用户隐藏；系统区不参与配置。
+   * 默认落点，知识库是派生矩阵的唯一入口。非锚点的内容空间可由用户隐藏；系统区与不上活动栏的
+   * 空间不参与配置。
    */
   anchor: boolean;
 }
@@ -100,19 +106,6 @@ interface SpaceSpec {
  */
 export const WORKSPACE_IA = [
   {
-    space: "search",
-    surface: "document",
-    labelKey: "search.title",
-    slot: "primary",
-    sections: [],
-    defaultSection: null,
-    hasSidebar: true,
-    // 搜索与笔记共用同一片编辑工作面：切换的是左边那一列，不是右边正在写的东西
-    //（PRD-07-058）。
-    editorSurface: true,
-    anchor: false,
-  },
-  {
     space: "notes",
     surface: "document",
     labelKey: "nav.notes",
@@ -122,6 +115,18 @@ export const WORKSPACE_IA = [
     hasSidebar: true,
     editorSurface: true,
     anchor: true,
+  },
+  {
+    // 录音与导入的音视频是同一种东西（一份能对着声音看的文稿），只是来源不同：一格、一份清单，
+    // 来源用筛选区分（PRD-07-012）。
+    space: "recordings",
+    surface: "document",
+    labelKey: "nav.recording",
+    slot: "primary",
+    sections: [],
+    defaultSection: null,
+    hasSidebar: true,
+    anchor: false,
   },
   {
     space: "knowledge",
@@ -141,38 +146,6 @@ export const WORKSPACE_IA = [
     defaultSection: "topics",
     hasSidebar: true,
     anchor: true,
-  },
-  {
-    // 速记 = 语音优先的捕获流（PRD-07-066 / PRD-06-058）：侧栏是捕获胶囊 + 时间桶，主区是
-    // 选中条目的编辑器或空白捕获画布——不是多标签/分屏那张桌子。
-    space: "quick_notes",
-    surface: "document",
-    labelKey: "nav.quickNotes",
-    slot: "primary",
-    sections: [],
-    defaultSection: null,
-    hasSidebar: true,
-    anchor: false,
-  },
-  {
-    space: "recordings",
-    surface: "document",
-    labelKey: "nav.recording",
-    slot: "primary",
-    sections: [],
-    defaultSection: null,
-    hasSidebar: true,
-    anchor: false,
-  },
-  {
-    space: "transcripts",
-    surface: "document",
-    labelKey: "nav.transcripts",
-    slot: "primary",
-    sections: [],
-    defaultSection: null,
-    hasSidebar: true,
-    anchor: false,
   },
   {
     space: "chat",
@@ -224,20 +197,49 @@ export const WORKSPACE_IA = [
     anchor: false,
   },
   {
-    // 「应用」（ADR-165 ⑤）：一方应用的列表与详情、启用与停用。贴底在回收站之上。
-    space: "apps",
-    surface: "canvas",
-    labelKey: "nav.apps",
-    slot: "system",
+    // 速记 = 语音优先的捕获流（PRD-07-066 / PRD-06-058）：侧栏是捕获胶囊 + 时间桶，主区是
+    // 选中条目的编辑器或空白捕获画布——不是多标签/分屏那张桌子。
+    space: "quick_notes",
+    surface: "document",
+    labelKey: "nav.quickNotes",
+    slot: "inner",
+    home: "notes",
     sections: [],
     defaultSection: null,
-    hasSidebar: false,
-    anchor: true,
+    hasSidebar: true,
+    anchor: false,
   },
   {
+    space: "search",
+    surface: "document",
+    labelKey: "search.title",
+    slot: "inner",
+    home: "notes",
+    sections: [],
+    defaultSection: null,
+    hasSidebar: true,
+    // 搜索与笔记共用同一片编辑工作面：切换的是左边那一列，不是右边正在写的东西
+    //（PRD-07-058）。
+    editorSurface: true,
+    anchor: false,
+  },
+  {
+    // 回收站（PRD-07-002b）：入口在文件树底部，侧栏仍是那棵树——删错了多半要对着原来的位置找。
     space: "trash",
     surface: "canvas",
     labelKey: "nav.trash",
+    slot: "inner",
+    home: "notes",
+    sections: [],
+    defaultSection: null,
+    hasSidebar: true,
+    anchor: false,
+  },
+  {
+    // 「应用」（ADR-165 ⑤）：一方应用的列表与详情、启用与停用。贴底在设置之上。
+    space: "apps",
+    surface: "canvas",
+    labelKey: "nav.apps",
     slot: "system",
     sections: [],
     defaultSection: null,
@@ -265,6 +267,14 @@ export const PRIMARY_SPACES: readonly WorkspaceSpace[] = WORKSPACE_IA.filter(
 export const SYSTEM_SPACES: readonly WorkspaceSpace[] = WORKSPACE_IA.filter(
   (spec) => spec.slot === "system",
 ).map((spec) => spec.space);
+
+/**
+ * 站在这个空间时活动栏高亮哪一格：自己有一格就是自己，否则是它归属的那一格（速记、搜索、
+ * 回收站都在「笔记」里）。
+ */
+export function railSpaceOf(space: WorkspaceSpace): WorkspaceSpace {
+  return specOf(space).home ?? space;
+}
 
 function specOf(space: WorkspaceSpace): SpaceSpec {
   // 表按 `WorkspaceSpace` 穷尽，故此处必然命中；找不到只可能是表被改坏了。
@@ -329,7 +339,7 @@ export function sidebarKeyOf(location: WorkspaceLocation): SidebarKey {
 /**
  * **目的地键**：`<space>/<section>`，无分区的空间就是 `<space>`。
  *
- * **它比 [`SidebarKey`] 多一格**——回收站没有侧栏，但它照样是一个用户会去的地方。
+ * **它比 [`SidebarKey`] 多几格**——应用与提词器没有侧栏，但照样是用户会去的地方。
  * 凡是问"用户在哪一格"的消费面（如工作区观测）都该用这个键；用侧栏分发键去回答那个
  * 问题是范畴错误，而 `as` 一下就能让它编译通过，然后在运行时送出一个谁都不认识的值。
  *
@@ -357,7 +367,7 @@ export function hasSidebar(space: WorkspaceSpace): boolean {
 }
 
 /**
- * 锚点：可排序、不可隐藏（PRD-07-003）。笔记与知识库是内容锚点；回收站与设置固定贴底、
+ * 锚点：可排序、不可隐藏（PRD-07-003）。笔记与知识库是内容锚点；应用与设置固定贴底、
  * 不参与配置，故同样按锚点回答。
  */
 /**
@@ -377,29 +387,6 @@ export function isAnchor(space: WorkspaceSpace): boolean {
 /** 这一空间是否默认隐藏（布局兜底用；权威口径在 Rust，见 `hiddenByDefault`）。 */
 export function isHiddenByDefault(space: WorkspaceSpace): boolean {
   return specOf(space).hiddenByDefault === true;
-}
-
-/**
- * 活动栏分隔线落在哪几项**之前**（PRD-07-003「区隔」）。
- *
- * 顺序可由用户自定义，故区隔不能靠「锚点固定在顶部」实现：按当前顺序扫一遍，锚点连续段
- * 与非锚点连续段的边界处各插一根线。默认顺序下是「搜索 | 笔记 知识库 | 速记 录音 转写 AI 对话」
- * 两根；用户调整顺序后随之重算。收成纯函数是为了让这条判据可无头测试。
- *
- * 锚点判据由调用方给：活动栏用 Rust 下发布局里的 `locked`（运行时的权威口径），测试与
- * 兜底用本表的 [`isAnchor`]。
- */
-export function railDividerIndices<T>(
-  items: readonly T[],
-  anchorOf: (item: T) => boolean,
-): ReadonlySet<number> {
-  const indices = new Set<number>();
-  for (let index = 1; index < items.length; index += 1) {
-    if (anchorOf(items[index]) !== anchorOf(items[index - 1])) {
-      indices.add(index);
-    }
-  }
-  return indices;
 }
 
 /**
@@ -461,27 +448,6 @@ const CANVAS_DESTINATION_SET: Record<CaptureDestinationDto, true> = {
 export const CANVAS_DESTINATIONS = Object.keys(
   CANVAS_DESTINATION_SET,
 ) as readonly CaptureDestinationDto[];
-
-/**
- * 一枚导航项角标（PRD-07-066 速记待处理数）。
- *
- * `numeric` 决定形态：`false`/省略 = 圆点（「有没有」），`true` = 数字（「还剩几个」）。
- */
-export interface NavBadge {
-  count: number;
-  labelKey: string;
-  numeric?: boolean;
-}
-
-/**
- * 该角标要不要渲染——**只在 > 0 时**。
- *
- * 收成一个纯函数是为了让这条判据可无头测试：一个常驻的 `0` 是在提醒用户一件不存在的
- * 事，而这种"多渲染了一点点"的错在人工检查里几乎不会被当成 bug 报出来。
- */
-export function navBadgeToRender(badge: NavBadge | undefined): NavBadge | null {
-  return badge && badge.count > 0 ? badge : null;
-}
 
 /**
  * 主侧栏拖拽宽度合法区间（px）。前端拖拽 clamp 仅为交互手感，加载端以 Rust

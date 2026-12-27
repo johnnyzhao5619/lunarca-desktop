@@ -5,6 +5,7 @@ use crate::{
     cue_lines, cue_speaker, subtitle_constraints, subtitle_cues, ExportError, ExportFormat,
     ExportOptions, Exportable, Exporter,
 };
+use luna_core::Cue;
 use std::time::Duration;
 
 /// SubRip 字幕导出器（仅接受 [`Exportable::Segments`]；双语 = 一块内上下两行）。
@@ -22,6 +23,40 @@ fn srt_timestamp(d: Duration) -> String {
     format!("{h:02}:{m:02}:{s:02},{ms:03}")
 }
 
+/// 已经切好的 cue → SRT 文本（不再重切分；时间轴由调用方定的场合用，如给文字配音）。
+#[must_use]
+pub fn srt_of_cues(cues: &[Cue]) -> String {
+    render(cues, &ExportOptions::default())
+}
+
+fn render(cues: &[Cue], opts: &ExportOptions) -> String {
+    let mut out = String::new();
+    for (index, cue) in (1u32..).zip(cues) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&index.to_string());
+        out.push('\n');
+        out.push_str(&srt_timestamp(cue.start));
+        out.push_str(" --> ");
+        out.push_str(&srt_timestamp(cue.end));
+        out.push('\n');
+        // 说话人前缀（PRD-04-054）：块首行 `名字: 文本`（显示名由调用方预解析）。
+        let speaker = cue_speaker(cue, opts);
+        for (i, line) in cue_lines(cue, opts.bilingual).into_iter().enumerate() {
+            if i == 0 {
+                if let Some(name) = speaker {
+                    out.push_str(name);
+                    out.push_str(": ");
+                }
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 impl Exporter for SrtExporter {
     fn format(&self) -> ExportFormat {
         ExportFormat::Srt
@@ -35,30 +70,7 @@ impl Exporter for SrtExporter {
         };
         // 重切分（TDD-10 §2）：屏读友好的 cue 粒度；说话人边界/双语语义由 cue 化保证。
         let cues = subtitle_cues(segments, &subtitle_constraints(segments, opts), opts);
-        let mut out = String::new();
-        for (index, cue) in (1u32..).zip(&cues) {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&index.to_string());
-            out.push('\n');
-            out.push_str(&srt_timestamp(cue.start));
-            out.push_str(" --> ");
-            out.push_str(&srt_timestamp(cue.end));
-            out.push('\n');
-            // 说话人前缀（PRD-04-054）：块首行 `名字: 文本`（显示名由调用方预解析）。
-            let speaker = cue_speaker(cue, opts);
-            for (i, line) in cue_lines(cue, opts.bilingual).into_iter().enumerate() {
-                if i == 0 {
-                    if let Some(name) = speaker {
-                        out.push_str(name);
-                        out.push_str(": ");
-                    }
-                }
-                out.push_str(&line);
-                out.push('\n');
-            }
-        }
+        let out = render(&cues, opts);
         if out.is_empty() {
             return Err(ExportError::EmptyContent);
         }

@@ -8,6 +8,7 @@
 //! 跨模块可见性：命令 `pub(crate)`；共享 helper 经 `use super::*` 从 `mod.rs` 取。
 
 use super::*;
+use crate::diarize_provider::SherpaDiarizeProvider;
 
 /// 首次用批量转写要加载几百 MB 权重、可能还要探测后端：整段入队放进阻塞线程池，
 /// 既不占界面主线程（同步命令跑在主线程上），也不占 tokio 工作线程。
@@ -106,33 +107,63 @@ pub(crate) fn enqueue_translate(
     Ok(())
 }
 
+/// 上一次区分得不对时往哪边调：把人并少一些，还是分多一些。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiarizeAdjustDto {
+    /// 同一个人被拆成了几个：并少一些。
+    FewerSpeakers,
+    /// 几个人被并成了一个：分多一些。
+    MoreSpeakers,
+}
+
+/// 调一步之后的聚类阈值（百分数）：越高越容易并成同一个人；到头就停在头上。
+fn adjusted_threshold(settings: &luna_config::Settings, adjust: DiarizeAdjustDto) -> i64 {
+    const STEP: i64 = 5;
+    let (low, high) = super::providers::DIARIZE_THRESHOLD_PERCENT;
+    let now = super::providers::diarize_threshold_percent(settings);
+    match adjust {
+        DiarizeAdjustDto::FewerSpeakers => now + STEP,
+        DiarizeAdjustDto::MoreSpeakers => now - STEP,
+    }
+    .clamp(low, high)
+}
+
+/// 缺的区分模型合计还要下多少字节（断点已扣）；此刻下不了就给出说明的文案键。
+fn diarize_download_bytes(plans: &[ModelInstallPlanDto]) -> Result<f64, &'static str> {
+    match plans
+        .iter()
+        .find_map(|plan| plan.blocking_reason.as_deref())
+    {
+        None => Ok(plans.iter().filter_map(|plan| plan.download_bytes).sum()),
+        Some("STRICT_LOCAL_BLOCKED") => Err("strict-local-blocked-install"),
+        Some("MODEL_DISK_SPACE_INSUFFICIENT") => Err("diarize-disk-full"),
+        Some(_) => Err("diarize-models-missing"),
+    }
+}
+
 /// 入队一件**说话人细分**任务（PRD-04-054/055）：进入统一处理队列由单 worker 顺序处理
-/// （decode → 本地 diarization → 权威写回标签）。前置校验细分模型已装 + 笔记有音频与转写段；
+/// （decode → 本地 diarization → 权威写回标签）。前置校验笔记有音频与转写段；
 /// 同一笔记已有细分任务在队列则幂等不重复入队。进度/记录经 `processing://queue` 事件。
+/// `adjust` = 上一次分得太细或太粗，先把聚类阈值挪一步再重来；挪过的值留给以后的区分用。
+///
+/// 返回 `None` = 排进去了。缺模型而 `download_models` 为假时什么都不做，返回还要下载多少字节，
+/// 由界面问一次；同意了带着 `download_models` 再来，下载就是这件任务的第一步。
 ///
 /// # Errors
-/// 细分模型未装、Vault 未打开、无音频分片或尚无转写段时返回错误。
+/// Vault 未打开、无音频分片、尚无转写段，或缺模型而此刻下不了（严格本地 / 磁盘不够）时返回错误。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn enqueue_diarize(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     note_rel: String,
-) -> Result<(), String> {
+    adjust: Option<DiarizeAdjustDto>,
+    download_models: bool,
+) -> Result<Option<f64>, String> {
     if state.processing.has_active(&note_rel, "diarize") {
-        return Ok(());
+        return Ok(None);
     }
-    // 诚实前置：模型未装 → 引导下载（不入队等失败）。
-    let models_root = state.models_root(&app);
-    if !crate::diarize_provider::SherpaDiarizeProvider::models_present(&models_root) {
-        return Err(coded_error(
-            &app,
-            "DIARIZE_MODELS_MISSING",
-            "diarize-models-missing",
-        ));
-    }
-    // 模型可能是启动后才下载/放置的：确保 Provider 已热注册。
-    state.register_diarize_provider_if_available(&app);
     {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
@@ -154,15 +185,45 @@ pub(crate) fn enqueue_diarize(
             ));
         }
     }
+    let models_root = state.models_root(&app);
+    let missing = SherpaDiarizeProvider::missing_models(&models_root);
+    if !missing.is_empty() {
+        let store = ModelStore::load(models_root.clone());
+        let plans = missing
+            .iter()
+            .map(|spec| super::models::install_plan_for(&state, &models_root, &store, &spec.id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bytes = diarize_download_bytes(&plans)
+            .map_err(|why| coded_error(&app, "DIARIZE_DOWNLOAD_BLOCKED", why))?;
+        if !download_models {
+            return Ok(Some(bytes));
+        }
+    }
+    // 模型可能是启动后才下载/放置的：确保 Provider 已热注册。
+    state.register_diarize_provider_if_available(&app);
+    if let Some(adjust) = adjust {
+        const KEY: &str = "diarize.cluster_threshold";
+        let next = adjusted_threshold(&state.settings_snapshot(), adjust);
+        super::settings::set_setting_value(
+            state.copy(),
+            &state.settings,
+            &state.settings_persistence,
+            KEY,
+            SettingValueDto::Int(i32::try_from(next).map_err(|e| e.to_string())?),
+        )?;
+        super::settings::apply_setting_side_effects(&app, &state, KEY);
+        let _ = SettingsChanged { key: KEY.into() }.emit(&app);
+    }
     state.processing.enqueue(
         crate::processing_queue::ProcTaskKind::Diarize {
             note_rel: note_rel.clone(),
+            download_models,
         },
         note_task_label(&note_rel),
     );
     emit_processing_queue(&app);
     start_processing_worker_if_idle(&app);
-    Ok(())
+    Ok(None)
 }
 /// 打开音/视频文件**多选**对话框（Rust 侧，前端零业务）；用户取消返回空 `Vec`。
 pub(crate) async fn pick_media_sources(app: &tauri::AppHandle) -> Result<Vec<PathBuf>, String> {
@@ -196,9 +257,11 @@ pub(crate) fn emit_processing_queue(app: &tauri::AppHandle) {
     let processing = &app.state::<AppState>().processing;
     // 广播是队列每次变化的**唯一出口**，故把续跑档落盘挂在此处——不会漏、也不会被
     // 某个新增的变更路径忘记调用（内部按结构性版本号去重，进度更新不写盘，PRD-05-012）。
+    let ended = processing.take_finished_folder_imports();
     processing.persist_if_changed();
     let items = processing.snapshot();
     let _ = crate::processing_queue::ProcessingQueueEvent { items }.emit(app);
+    super::folder_import::notify_finished(app, &ended);
 }
 
 /// 笔记任务展示标签 = 笔记文件名 stem（去 `.md`，脱敏）。
@@ -342,7 +405,7 @@ fn local_asr_models(app: &tauri::AppHandle, state: &AppState) -> Vec<AsrModelCho
         .collect()
 }
 
-fn is_media_file(path: &Path) -> bool {
+pub(super) fn is_media_file(path: &Path) -> bool {
     path.is_file() && media_kind(&path.to_string_lossy()).is_some()
 }
 
@@ -370,6 +433,40 @@ fn media_option(
     )
 }
 
+/// 有人逐个挑了模型时，此刻装着哪些可挑；没人挑就不去查。
+pub(super) fn chosen_asr_models(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    options: &[MediaImportOptionDto],
+) -> Vec<String> {
+    if options.iter().all(|o| o.asr_model.is_none()) {
+        return Vec::new();
+    }
+    local_asr_models(app, state)
+        .into_iter()
+        .map(|model| model.id)
+        .collect()
+}
+
+/// 一个音视频的导入任务，带上它自己的语言、译文与模型。
+pub(super) fn media_import_kind(
+    options: &[MediaImportOptionDto],
+    asr_models: &[String],
+    path: PathBuf,
+    folder: Option<String>,
+    link_from: Option<String>,
+) -> crate::processing_queue::ProcTaskKind {
+    let (lang, translate_to, asr_model) = media_option(options, &path, asr_models);
+    crate::processing_queue::ProcTaskKind::Import {
+        path,
+        folder,
+        link_from,
+        lang,
+        translate_to,
+        asr_model,
+    }
+}
+
 /// 筛出认识的媒体文件并逐个排进导入队列；`folder` 是转写笔记要建进的文件夹（`None` = 默认的
 /// 转写文件夹），`link_from` 是转写成功后要链上它的研究笔记（`None` = 不链），`options` 是逐个文件
 /// 的参数（没列出的跟随设置）。「转写」页、拖入、
@@ -382,66 +479,36 @@ pub(crate) fn enqueue_media_imports(
     link_from: Option<String>,
     options: &[MediaImportOptionDto],
 ) -> Result<u32, String> {
-    enqueue_media_import_tasks(app, state, paths, folder, link_from, options, None)
-        .map(|ids| ids.len() as u32)
-}
-
-pub(crate) fn enqueue_media_import_tasks(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    paths: Vec<String>,
-    folder: Option<String>,
-    link_from: Option<String>,
-    options: &[MediaImportOptionDto],
-    local_root: Option<&std::path::Path>,
-) -> Result<Vec<String>, String> {
     let media: Vec<PathBuf> = paths
         .into_iter()
         .map(PathBuf::from)
         .filter(|p| is_media_file(p))
         .collect();
     if media.is_empty() {
-        return Ok(Vec::new());
+        return Ok(0);
     }
-    // 首次任务在 worker 内解析本机模型，避免首屏提交因加载权重阻塞。
-    if local_root.is_none() {
-        state.check_batch_asr_ready(app)?;
-    }
-    let asr_models: Vec<String> = if options.iter().any(|o| o.asr_model.is_some()) {
-        local_asr_models(app, state)
-            .into_iter()
-            .map(|model| model.id)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut ids = Vec::with_capacity(media.len());
+    state.check_batch_asr_ready(app)?;
+    let folder = folder.or_else(|| state.current_space_dir(NoteType::Transcript));
+    let asr_models = chosen_asr_models(app, state, options);
+    let count = media.len() as u32;
     for path in media {
         let label = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("import")
             .to_string();
-        let (lang, translate_to, asr_model) = media_option(options, &path, &asr_models);
-        let kind = crate::processing_queue::ProcTaskKind::Import {
+        let kind = media_import_kind(
+            options,
+            &asr_models,
             path,
-            local_only: local_root.is_some(),
-            notify_in_background: false,
-            folder: folder.clone(),
-            link_from: link_from.clone(),
-            lang,
-            translate_to,
-            asr_model,
-        };
-        let id = match local_root {
-            Some(root) => state.processing.enqueue_for_vault(root, kind, label)?,
-            None => state.processing.enqueue(kind, label),
-        };
-        ids.push(id.to_string());
+            folder.clone(),
+            link_from.clone(),
+        );
+        state.processing.enqueue(kind, label);
     }
     emit_processing_queue(app);
     start_processing_worker_if_idle(app);
-    Ok(ids)
+    Ok(count)
 }
 
 // ── 从链接导入（PRD-05-006 / PRD-05-007，ADR-023）──────────────────────────────────
@@ -481,8 +548,6 @@ pub(crate) struct FetchToolStatusDto {
     pub using_managed_js: bool,
     /// Lunarca 代装的那份运行时的版本（`None` = 没代装过，或是本轮之前装的、没记版本）。
     pub managed_js_version: Option<String>,
-    /// 第一次用之前确认过权利声明没有（ADR-167 ④）；没有就先给确认卡。
-    pub rights_confirmed: bool,
 }
 
 /// 一次「让 Lunarca 安装」的结果（PRD-05-007 修订：一次点击装齐 yt-dlp + 必要的 JS 运行时）。
@@ -517,7 +582,7 @@ pub(crate) struct FetchInstallComponentDto {
 /// 「让 Lunarca 安装」在**点击之前**的完整计划（PRD-05-007 2026-10-08 修订）。
 ///
 /// 不联网：组件取舍只看本机文件，体积是约数。两个安装入口（「从链接导入」对话框与
-/// 「外部工具」面板）都渲染它，并把看过的组件 id 原样交回 `install_fetch_tool` 核对。
+/// 应用页）都渲染它，并把看过的组件 id 原样交回 `install_fetch_tool` 核对。
 #[derive(Debug, Serialize, Deserialize, Type)]
 pub(crate) struct FetchInstallPlanDto {
     /// 将要下载的组件（按安装顺序）。
@@ -762,10 +827,6 @@ pub(crate) async fn fetch_tool_status(
         probe_timed_out: status.probe_timed_out,
         managed_version: crate::fetch_tool::installed_version(&models_root),
         managed_js_version: crate::fetch_tool::installed_js_runtime_version(&models_root),
-        rights_confirmed: state
-            .settings_snapshot()
-            .get_bool(LINK_IMPORT_RIGHTS_KEY)
-            .unwrap_or(false),
         using_managed,
         js_runtime: status.js_runtime.as_ref().map(|rt| rt.name.clone()),
         js_runtime_path: status
@@ -987,32 +1048,6 @@ pub(crate) async fn probe_media_url(
     })
 }
 
-use luna_config::apps::LINK_IMPORT_RIGHTS_KEY;
-
-/// 「从链接导入」第一次使用前的权利声明：用户在确认卡上点「我确认」后记下（ADR-167 ④）。
-///
-/// # Errors
-/// 写设置失败时返回错误。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn confirm_link_import_rights(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    super::settings::set_setting_value(
-        state.copy(),
-        &state.settings,
-        &state.settings_persistence,
-        LINK_IMPORT_RIGHTS_KEY,
-        super::settings::SettingValueDto::Bool(true),
-    )?;
-    let _ = SettingsChanged {
-        key: LINK_IMPORT_RIGHTS_KEY.to_owned(),
-    }
-    .emit(&app);
-    Ok(())
-}
-
 /// 把探测清单里用户勾选的条目入队抓取（PRD-05-006）。返回入队件数。
 ///
 /// 每条 = 一件 `Fetch` 任务，走**同一条队列**（单 worker 顺序处理）：抓取只是导入多出来的
@@ -1034,18 +1069,6 @@ pub(crate) async fn enqueue_media_url(
     home: Option<String>,
 ) -> Result<u32, String> {
     super::require_app(&app, &state, luna_config::apps::LINK_IMPORT_APP.id)?;
-    // 第一次用之前要确认过一次权利声明（ADR-167 ④）：界面先问，这里兜底。
-    if !state
-        .settings_snapshot()
-        .get_bool(LINK_IMPORT_RIGHTS_KEY)
-        .unwrap_or(false)
-    {
-        return Err(coded_error(
-            &app,
-            "LINK_IMPORT_RIGHTS_UNCONFIRMED",
-            "link-import-rights-unconfirmed",
-        ));
-    }
     // 从创作项目「添加来源」来的：建进项目的素材文件夹并链进研究笔记（ADR-167 ④）。
     let (folder, link_from) = match &home {
         Some(home) => {
@@ -1054,7 +1077,7 @@ pub(crate) async fn enqueue_media_url(
                 super::creator_quote::material_target(&app, &window, &state, home)?;
             (Some(folder), Some(research))
         }
-        None => (None, None),
+        None => (state.current_space_dir(NoteType::Transcript), None),
     };
     if state.strict_local() {
         if let Some(center) = app.try_state::<NotificationCenter>() {
@@ -1249,6 +1272,68 @@ pub(crate) async fn refetch_note_media(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 确认卡上的大小 = 缺的那几个合计、扣掉断点；下不了时说清是哪一种。
+    #[test]
+    fn the_diarize_download_adds_up_what_is_missing_or_says_why_it_cannot_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let plans = |strict_local, free: u64| -> Vec<ModelInstallPlanDto> {
+            let store = ModelStore::load(temp.path());
+            SherpaDiarizeProvider::missing_models(temp.path())
+                .iter()
+                .map(|spec| {
+                    let entry = store.entry(&spec.id).unwrap();
+                    super::models::install_plan_from_entry(entry, strict_local, Some(free))
+                })
+                .collect()
+        };
+        let whole: u64 = SherpaDiarizeProvider::missing_models(temp.path())
+            .iter()
+            .map(|spec| spec.weights.size_bytes)
+            .sum();
+        assert_eq!(
+            diarize_download_bytes(&plans(false, u64::MAX)),
+            Ok(whole as f64)
+        );
+
+        let staging = crate::model_store::install_staging_dir(
+            temp.path(),
+            crate::model_store::DIARIZE_EMBEDDING_ZH_REMOTE_ID,
+        );
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(
+            staging.join(crate::model_store::INSTALL_PART_FILE),
+            [0; 1000],
+        )
+        .unwrap();
+        assert_eq!(
+            diarize_download_bytes(&plans(false, u64::MAX)),
+            Ok((whole - 1000) as f64)
+        );
+
+        assert_eq!(
+            diarize_download_bytes(&plans(true, u64::MAX)),
+            Err("strict-local-blocked-install")
+        );
+        assert_eq!(
+            diarize_download_bytes(&plans(false, 0)),
+            Err("diarize-disk-full")
+        );
+    }
+
+    #[test]
+    fn regrouping_speakers_moves_one_step_and_stops_at_the_ends() {
+        let mut settings = luna_config::Settings::default();
+        let mut step = |now: i64, adjust| {
+            settings.set("diarize.cluster_threshold", now);
+            adjusted_threshold(&settings, adjust)
+        };
+        assert_eq!(step(70, DiarizeAdjustDto::FewerSpeakers), 75);
+        assert_eq!(step(70, DiarizeAdjustDto::MoreSpeakers), 65);
+        assert_eq!(step(95, DiarizeAdjustDto::FewerSpeakers), 95);
+        // 有效范围以外的旧值按边界算，不会先空走几步。
+        assert_eq!(step(10, DiarizeAdjustDto::FewerSpeakers), 35);
+    }
 
     /// 没列出的文件跟随设置；列出的按它自己的来；认不得的语言、没装的模型当没选，不会带进任务。
     #[test]

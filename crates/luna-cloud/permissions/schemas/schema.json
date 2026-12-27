@@ -655,18 +655,6 @@
           "markdownDescription": "Denies the billing_verify_card command without any pre-configured scope."
         },
         {
-          "description": "Enables the catalog_status command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-catalog-status",
-          "markdownDescription": "Enables the catalog_status command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the catalog_status command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-catalog-status",
-          "markdownDescription": "Denies the catalog_status command without any pre-configured scope."
-        },
-        {
           "description": "Enables the device_revoke command without any pre-configured scope.",
           "type": "string",
           "const": "allow-device-revoke",
@@ -701,18 +689,6 @@
           "type": "string",
           "const": "deny-entitlements",
           "markdownDescription": "Denies the entitlements command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the prompt_catalog_status command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-prompt-catalog-status",
-          "markdownDescription": "Enables the prompt_catalog_status command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the prompt_catalog_status command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-prompt-catalog-status",
-          "markdownDescription": "Denies the prompt_catalog_status command without any pre-configured scope."
         },
         {
           "description": "Enables the spend_cap_set command without any pre-configured scope.",
@@ -763,10 +739,10 @@
           "markdownDescription": "Denies the usage command without any pre-configured scope."
         },
         {
-          "description": "Lunarca 云客户端：账户与登录、设备管理、账户数据导出与注销、权益、用量与月度上限、收单与签名模型目录。\n#### This default permission set includes:\n\n- `allow-account-state`\n- `allow-account-sign-in-begin`\n- `allow-account-sign-in-password`\n- `allow-account-sign-in-code`\n- `allow-account-sign-in-set-password`\n- `allow-account-sign-in-request-code`\n- `allow-account-change-password`\n- `allow-account-sign-in-browser`\n- `allow-account-sign-in-reopen-browser`\n- `allow-account-sign-in-cancel`\n- `allow-account-sign-in-resolve-device-limit`\n- `allow-account-sign-out`\n- `allow-devices-list`\n- `allow-device-revoke`\n- `allow-account-web-access`\n- `allow-account-set-web-access`\n- `allow-account-web-sessions`\n- `allow-account-revoke-web-session`\n- `allow-account-revoke-all-web-sessions`\n- `allow-account-voices`\n- `allow-account-delete-voice`\n- `allow-account-connected-apps`\n- `allow-account-issue-access-key`\n- `allow-account-disconnect-app`\n- `allow-account-deletion-preview`\n- `allow-account-delete`\n- `allow-account-export`\n- `allow-entitlements`\n- `allow-usage`\n- `allow-spend-cap-set`\n- `allow-billing-offer`\n- `allow-billing-available`\n- `allow-billing-checkout`\n- `allow-billing-portal`\n- `allow-billing-verify-card`\n- `allow-catalog-status`\n- `allow-prompt-catalog-status`\n- `allow-trust-status`\n- `allow-trust-confirm-change`",
+          "description": "Lunarca 云客户端：账户与登录、设备管理、账户数据导出与注销、权益、用量与月度上限、收单与签名模型目录。\n#### This default permission set includes:\n\n- `allow-account-state`\n- `allow-account-sign-in-begin`\n- `allow-account-sign-in-password`\n- `allow-account-sign-in-code`\n- `allow-account-sign-in-set-password`\n- `allow-account-sign-in-request-code`\n- `allow-account-change-password`\n- `allow-account-sign-in-browser`\n- `allow-account-sign-in-reopen-browser`\n- `allow-account-sign-in-cancel`\n- `allow-account-sign-in-resolve-device-limit`\n- `allow-account-sign-out`\n- `allow-devices-list`\n- `allow-device-revoke`\n- `allow-account-web-access`\n- `allow-account-set-web-access`\n- `allow-account-web-sessions`\n- `allow-account-revoke-web-session`\n- `allow-account-revoke-all-web-sessions`\n- `allow-account-voices`\n- `allow-account-delete-voice`\n- `allow-account-connected-apps`\n- `allow-account-issue-access-key`\n- `allow-account-disconnect-app`\n- `allow-account-deletion-preview`\n- `allow-account-delete`\n- `allow-account-export`\n- `allow-entitlements`\n- `allow-usage`\n- `allow-spend-cap-set`\n- `allow-billing-offer`\n- `allow-billing-available`\n- `allow-billing-checkout`\n- `allow-billing-portal`\n- `allow-billing-verify-card`\n- `allow-trust-status`\n- `allow-trust-confirm-change`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lunarca 云客户端：账户与登录、设备管理、账户数据导出与注销、权益、用量与月度上限、收单与签名模型目录。\n#### This default permission set includes:\n\n- `allow-account-state`\n- `allow-account-sign-in-begin`\n- `allow-account-sign-in-password`\n- `allow-account-sign-in-code`\n- `allow-account-sign-in-set-password`\n- `allow-account-sign-in-request-code`\n- `allow-account-change-password`\n- `allow-account-sign-in-browser`\n- `allow-account-sign-in-reopen-browser`\n- `allow-account-sign-in-cancel`\n- `allow-account-sign-in-resolve-device-limit`\n- `allow-account-sign-out`\n- `allow-devices-list`\n- `allow-device-revoke`\n- `allow-account-web-access`\n- `allow-account-set-web-access`\n- `allow-account-web-sessions`\n- `allow-account-revoke-web-session`\n- `allow-account-revoke-all-web-sessions`\n- `allow-account-voices`\n- `allow-account-delete-voice`\n- `allow-account-connected-apps`\n- `allow-account-issue-access-key`\n- `allow-account-disconnect-app`\n- `allow-account-deletion-preview`\n- `allow-account-delete`\n- `allow-account-export`\n- `allow-entitlements`\n- `allow-usage`\n- `allow-spend-cap-set`\n- `allow-billing-offer`\n- `allow-billing-available`\n- `allow-billing-checkout`\n- `allow-billing-portal`\n- `allow-billing-verify-card`\n- `allow-catalog-status`\n- `allow-prompt-catalog-status`\n- `allow-trust-status`\n- `allow-trust-confirm-change`"
+          "markdownDescription": "Lunarca 云客户端：账户与登录、设备管理、账户数据导出与注销、权益、用量与月度上限、收单与签名模型目录。\n#### This default permission set includes:\n\n- `allow-account-state`\n- `allow-account-sign-in-begin`\n- `allow-account-sign-in-password`\n- `allow-account-sign-in-code`\n- `allow-account-sign-in-set-password`\n- `allow-account-sign-in-request-code`\n- `allow-account-change-password`\n- `allow-account-sign-in-browser`\n- `allow-account-sign-in-reopen-browser`\n- `allow-account-sign-in-cancel`\n- `allow-account-sign-in-resolve-device-limit`\n- `allow-account-sign-out`\n- `allow-devices-list`\n- `allow-device-revoke`\n- `allow-account-web-access`\n- `allow-account-set-web-access`\n- `allow-account-web-sessions`\n- `allow-account-revoke-web-session`\n- `allow-account-revoke-all-web-sessions`\n- `allow-account-voices`\n- `allow-account-delete-voice`\n- `allow-account-connected-apps`\n- `allow-account-issue-access-key`\n- `allow-account-disconnect-app`\n- `allow-account-deletion-preview`\n- `allow-account-delete`\n- `allow-account-export`\n- `allow-entitlements`\n- `allow-usage`\n- `allow-spend-cap-set`\n- `allow-billing-offer`\n- `allow-billing-available`\n- `allow-billing-checkout`\n- `allow-billing-portal`\n- `allow-billing-verify-card`\n- `allow-trust-status`\n- `allow-trust-confirm-change`"
         }
       ]
     }

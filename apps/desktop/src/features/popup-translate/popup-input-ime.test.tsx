@@ -74,7 +74,9 @@ async function mount() {
 
 beforeEach(() => {
   resetBindingsDouble();
+  setCommandReply("listSettings", { status: "ok", data: [] });
   setCommandReply("popupSessionState", EMPTY_INPUT_SESSION);
+  setCommandReply("listSettings", { status: "ok", data: [] });
 });
 
 afterEach(() => {

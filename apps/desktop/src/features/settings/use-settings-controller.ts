@@ -13,15 +13,11 @@ import {
   events,
   type SettingSpecDto,
   type SettingValueDto,
-  type ResetScope,
+  type ShortcutDiagnosticDto,
 } from "../../ipc/bindings";
 import { SETTINGS_CHANGED_EVENT } from "./use-settings";
-import {
-  modifiedCountByPage,
-  orderedPages,
-  visibleSpecs,
-} from "./settings-filter";
-import { type SettingsPageId } from "./settings-information-architecture";
+import { visibleSpecs } from "./settings-filter";
+import { SETTINGS_PAGES, type SettingsPageId } from "./settings-information-architecture";
 import { vaultErrorText } from "../../lib/vault-error";
 
 /** 「已保存」微反馈的驻留时长（ms）：够看清、不拖泥带水。 */
@@ -30,21 +26,12 @@ const SAVED_FLASH_MS = 1600;
 export interface SettingsController {
   /** 用户可见的设置项（已剔除内部状态与未启用能力）。 */
   specs: SettingSpecDto[];
-  /** 完整注册表快照。只用于搜索高级命中与切换显示投影，不是第二份配置。 */
-  allSpecs: SettingSpecDto[];
-  advancedMode: boolean;
-  setAdvancedMode: (enabled: boolean) => Promise<boolean>;
-  /** 有内容的页（按信息架构顺序；标准投影下只剩高级内容的页不在其中）。 */
-  pages: SettingsPageId[];
   /** 当前页；`""` = 规格尚未载入、还没落到任何一页。 */
   activePage: SettingsPageId | "";
   /** 切到某页。 */
   selectPage: (page: SettingsPageId) => void;
   query: string;
   setQuery: (query: string) => void;
-  /** 各页已改动项数（页头「恢复…」按钮及其确认文案、侧栏右键菜单的可用性）。 */
-  modifiedByPage: Partial<Record<SettingsPageId, number>>;
-  /** 逐项写入错误（key → Rust 错误串，含稳定 code）。 */
   /**
    * 写不进去的那些行：错误串 + 这次试的是什么值。带上 `attempted` 是因为写失败时行上显示
    * 的仍是旧值，只说"冲突了"用户找不到那句话在讲谁。
@@ -56,26 +43,21 @@ export interface SettingsController {
   savedKeys: Record<string, boolean>;
   pendingKeys: Record<string, boolean>;
   resetEpochs: Record<string, number>;
-  modifiedOnly: boolean;
-  setModifiedOnly: (enabled: boolean) => void;
   /** 快捷键运行诊断（key → code，PRD-09-003 ②③）。 */
-  diagnostics: Record<string, string>;
+  diagnostics: Record<string, ShortcutDiagnosticDto>;
   loading: boolean;
   /** 取数失败（整页级）。 */
   error: string | null;
   setValue: (key: string, value: SettingValueDto) => Promise<SettingValueDto | null>;
   reset: (key: string) => Promise<void>;
-  /** 恢复一整页（范围默认随当前模式：标准 → 常用项，高级 → 全部项）；返回恢复条数。 */
-  resetPage: (page: SettingsPageId, scope: ResetScope, fingerprint: string) => Promise<number | null>;
   refresh: () => Promise<void>;
 }
 
 export function useSettingsController(enabled: boolean): SettingsController {
   const [rawSpecs, setRawSpecs] = useState<SettingSpecDto[]>([]);
-  const [diagnostics, setDiagnostics] = useState<Record<string, string>>({});
+  const [diagnostics, setDiagnostics] = useState<Record<string, ShortcutDiagnosticDto>>({});
   const [loading, setLoading] = useState(true);
-  // 注册表至少成功读回过一次。在此之前 `pages` 只剩面板型页（它们不靠设置行也照常呈现），
-  // 拿它挑「首页」会落到「AI 服务」而不是「通用」（真机 2026-11-03）。
+  // 注册表至少成功读回过一次；在此之前不落到任何一页。
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errors, setErrors] = useState<
@@ -85,8 +67,6 @@ export function useSettingsController(enabled: boolean): SettingsController {
   const [pendingKeys, setPendingKeys] = useState<Record<string, boolean>>({});
   const [resetEpochs, setResetEpochs] = useState<Record<string, number>>({});
   const pending = useRef(new Set<string>());
-  const resettingPage = useRef(false);
-  const [modifiedOnly, setModifiedOnly] = useState(false);
   const [query, setQueryState] = useState("");
   const [activePage, setActivePage] = useState<SettingsPageId | "">("");
   const savedTimers = useRef(new Map<string, number>());
@@ -104,12 +84,12 @@ export function useSettingsController(enabled: boolean): SettingsController {
     if (list.status === "ok") {
       setRawSpecs(list.data);
       setLoaded(true);
-      setError((current) => current === "SETTING_RESET_STALE" ? current : null);
+      setError(null);
     } else {
       setError(vaultErrorText(list.error));
     }
     if (diag.status === "ok") {
-      setDiagnostics(Object.fromEntries(diag.data.map((item) => [item.key, item.code])));
+      setDiagnostics(Object.fromEntries(diag.data.map((item) => [item.key, item])));
     }
     setLoading(false);
   }, []);
@@ -139,7 +119,7 @@ export function useSettingsController(enabled: boolean): SettingsController {
     const onFocus = () => {
       void commands.shortcutDiagnostics().then((diag) => {
         if (diag.status === "ok") {
-          setDiagnostics(Object.fromEntries(diag.data.map((item) => [item.key, item.code])));
+          setDiagnostics(Object.fromEntries(diag.data.map((item) => [item.key, item])));
         }
       });
     };
@@ -155,26 +135,13 @@ export function useSettingsController(enabled: boolean): SettingsController {
     };
   }, []);
 
-  const specs = useMemo(
-    () =>
-      visibleSpecs(rawSpecs, {
-        advancedMode:
-          rawSpecs.find((spec) => spec.key === "settings.advanced_mode")?.current_value.value === true,
-      }),
-    [rawSpecs],
-  );
-  const advancedMode = rawSpecs.find((spec) => spec.key === "settings.advanced_mode")?.current_value.value === true;
-  const pages = useMemo(() => orderedPages(specs), [specs]);
-  const modifiedByPage = useMemo(() => modifiedCountByPage(specs), [specs]);
+  const specs = useMemo(() => visibleSpecs(rawSpecs), [rawSpecs]);
 
-  // 首次载入落到第一页；当前页消失（如关掉高级模式后「系统」整页退出标准投影）时回落，
-  // 绝不停在空白页。**等注册表读回来再挑**：控制器随工作区一起挂载，早于第一次取数，
-  // 那时的页面清单不是真的清单。函数式更新：子视图的深链切页先于本 effect 执行，
-  // 闭包里的 activePage 还是旧值，按它判断会把刚切好的页盖回首页。
+  // 首次载入落到第一页。函数式更新：深链切页先于本 effect 执行，按闭包里的旧值判断会把刚切好的
+  // 页盖回首页。
   useEffect(() => {
-    if (!loaded || pages.length === 0) return;
-    setActivePage((current) => (pages.includes(current as SettingsPageId) ? current : pages[0]));
-  }, [loaded, pages, activePage]);
+    if (loaded) setActivePage((current) => current || SETTINGS_PAGES[0]);
+  }, [loaded]);
 
   const selectPage = useCallback((page: SettingsPageId) => {
     setActivePage(page);
@@ -203,7 +170,7 @@ export function useSettingsController(enabled: boolean): SettingsController {
 
   const setValue = useCallback(
     async (key: string, value: SettingValueDto): Promise<SettingValueDto | null> => {
-      if (resettingPage.current || pending.current.has(key)) return null;
+      if (pending.current.has(key)) return null;
       pending.current.add(key);
       revision.current++;
       setPendingKeys((current) => ({ ...current, [key]: true }));
@@ -244,7 +211,7 @@ export function useSettingsController(enabled: boolean): SettingsController {
 
   const reset = useCallback(
     async (key: string) => {
-      if (resettingPage.current || pending.current.has(key)) return;
+      if (pending.current.has(key)) return;
       pending.current.add(key);
       revision.current++;
       setPendingKeys((current) => ({ ...current, [key]: true }));
@@ -276,80 +243,26 @@ export function useSettingsController(enabled: boolean): SettingsController {
     [clearError, flashSaved, refresh],
   );
 
-  const resetPage = useCallback(
-    async (
-      page: SettingsPageId,
-      scope: ResetScope,
-      fingerprint: string,
-    ): Promise<number | null> => {
-      if (resettingPage.current || pending.current.size > 0) return null;
-      resettingPage.current = true;
-      setError(null);
-      setPendingKeys(Object.fromEntries(rawSpecs.map((spec) => [spec.key, true])));
-      revision.current++;
-      try {
-      const result = await commands.resetSettingGroup(page, scope, fingerprint);
-      if (result.status === "error") {
-        setError(result.error.startsWith("SETTING_RESET_STALE") ? "SETTING_RESET_STALE" : vaultErrorText(result.error));
-        return null;
-      }
-      setErrors({});
-      setResetEpochs((current) => {
-        const next = { ...current };
-        for (const spec of rawSpecs.filter((item) => item.group === page)) {
-          next[spec.key] = (next[spec.key] ?? 0) + 1;
-        }
-        return next;
-      });
-      window.dispatchEvent(new Event(SETTINGS_CHANGED_EVENT));
-      return result.data;
-      } catch (cause) {
-        setError(vaultErrorText(String(cause)));
-        return null;
-      } finally {
-        resettingPage.current = false;
-        setPendingKeys({});
-        revision.current++;
-        await refresh();
-      }
-    },
-    [rawSpecs, refresh],
-  );
-
-  const setAdvancedMode = useCallback(
-    async (enabled: boolean) =>
-      (await setValue("settings.advanced_mode", { kind: "bool", value: enabled })) !== null,
-    [setValue],
-  );
-
   const setQuery = useCallback((nextQuery: string) => {
     setQueryState(nextQuery);
   }, []);
 
   return {
     specs,
-    allSpecs: rawSpecs,
-    advancedMode,
-    setAdvancedMode,
-    pages,
     activePage,
     selectPage,
     query,
     setQuery,
-    modifiedByPage,
     errors,
     clearError,
     savedKeys,
     pendingKeys,
     resetEpochs,
-    modifiedOnly,
-    setModifiedOnly,
     diagnostics,
     loading,
     error,
     setValue,
     reset,
-    resetPage,
     refresh,
   };
 }

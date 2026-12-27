@@ -9,10 +9,11 @@
  */
 
 import type { VoiceInputStatus } from "../../ipc/bindings";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { failureMessage, hasFailureMessage } from "../../i18n/failure";
 
 /** `voice-input` 命名空间的 `t`。 */
-export type Translate = (key: string) => string;
+export type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 export function keyToMessage(
   key: string | null | undefined,
@@ -34,7 +35,7 @@ export function keyToMessage(
     case "voice:status.copied":
       return t("status.copied");
     case "voice:status.copied_fallback":
-      return t("status.copied_fallback");
+      return t("status.copied_fallback", { shortcut: formatShortcut("cmd_or_ctrl+v") });
     case "voice:status.injected":
       return t("status.injected");
     case "voice:status.injected_clipboard_not_restored":

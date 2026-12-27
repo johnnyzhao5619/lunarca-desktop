@@ -8,7 +8,6 @@
  */
 
 import { useTranslation } from "react-i18next";
-import { goTo } from "../../lib/navigate";
 import type {
   CaptionAppearanceControls,
   CaptionFontSize,
@@ -145,13 +144,6 @@ export function CaptionAppearancePanel({ appearance, session }: CaptionAppearanc
           }
         />
       </label>
-      <button
-        type="button"
-        className="luna-caption__appearance-more"
-        onClick={() => goTo("settings://translate")}
-      >
-        {t("appearance.moreSettings")}
-      </button>
     </div>
   );
 }

@@ -10,9 +10,11 @@ import { useEffect, useState } from "react";
 import { useTablistNavigation } from "../../hooks/use-tablist-navigation";
 import { useTranslation } from "react-i18next";
 import { DiffView } from "@lunarca/editor-core/DiffView";
-import { formatRelativeTime } from "../../lib/format-relative-time";
+import { formatRelativeTime } from "@lunarca/editor-core/format-relative-time";
 import { ClockIcon } from "@lunarca/editor-core/Icon";
 import { useVersionHistory, VERSION_VIEW_MODES, type VersionEntry } from "./use-version-history";
+import { Loading } from "../../components/ui/Loading";
+import { EmptyState } from "../../components/ui/EmptyState";
 
 export interface VersionHistoryPanelProps {
   path: string | null;
@@ -64,13 +66,9 @@ export function VersionHistoryPanel({ path, onClose }: VersionHistoryPanelProps)
           {error}
         </p>
       ) : null}
-      {loading ? <p className="luna-empty">{t("loading")}</p> : null}
+      {loading ? <Loading /> : null}
       {!loading && entries.length === 0 ? (
-        <div className="luna-version-history__empty">
-          <ClockIcon size={24} />
-          <p className="luna-empty">{t("version.empty")}</p>
-          <p className="luna-version-history__empty-hint">{t("version.emptyHint")}</p>
-        </div>
+        <EmptyState icon={<ClockIcon size={24} />} title={t("version.empty")} description={t("version.emptyHint")} />
       ) : null}
       {entries.length > 0 ? (
         <div className="luna-version-history__grid">

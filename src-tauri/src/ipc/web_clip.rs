@@ -1,5 +1,6 @@
-//! 网页剪藏（ADR-164 ⑦，PRD-19-008）：用户点了才发生的一次联网——抓一页、抽正文、存成项目「素材」
-//! 里的文档资料笔记，整页 HTML 作快照，链进研究笔记「来源」一节。
+//! 网页剪藏（ADR-164 ⑦，PRD-06-065 / PRD-19-008）：用户点了才发生的一次联网——抓一页、抽正文、存成
+//! 文档资料笔记，整页 HTML 作快照。从「导入」来的放进选好的文件夹；从创作项目来的放进「素材」，并链进
+//! 研究笔记「来源」一节。
 //!
 //! 护栏两道：严格本地模式（入队与开跑各查一次）与设备级开关 `privacy.web_clip`。只请求用户给的那个
 //! 地址与正文里的图片，不带 cookie、不执行脚本；日志只出脱敏主机名。
@@ -11,13 +12,13 @@ use luna_core::cancel::TaskCancel;
 use luna_vault::{NoteType, OriginalFile, WebClip};
 use tauri::Manager as _;
 
-use super::backend_copy::{backend_copy_arc, coded_error, coded_error_args};
+use super::backend_copy::{backend_copy_arc, coded_error, coded_error_args, coded_error_with};
 use super::doc_import::{rollback, unique_asset, warning_text, Written};
 use super::notes::{create_unique_note, vault_err};
 use super::processing::safe_media_stem;
 use super::transcribe::{emit_processing_queue, start_processing_worker_if_idle};
 use super::workspace::media_asset_dir;
-use super::{emit_vault_changed, AppState};
+use super::{emit_vault_changed, note_type_dir, AppState};
 use crate::notifications::{NotificationCenter, NotificationEvent};
 use crate::processing_queue::{ProcPhase, ProcTaskKind};
 
@@ -43,7 +44,7 @@ pub(crate) struct ClipDone {
     pub(crate) title: String,
 }
 
-/// 两道联网护栏：严格本地优先，其次是「网页剪藏」开关。
+/// 两道联网护栏：严格本地优先，其次是「导入网页」开关。
 fn network_guard(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
     if state.strict_local() {
         if let Some(center) = app.try_state::<NotificationCenter>() {
@@ -80,9 +81,20 @@ pub(crate) fn creator_clip_web(
     url: String,
 ) -> Result<(), String> {
     let url = luna_fetch::url::normalize(&url)
-        .map_err(|_| coded_error(&app, "URL_REJECTED", "url-rejected"))?;
+        .map_err(|_| coded_error(&app, "WEB_CLIP_URL", "web-clip-url"))?;
     network_guard(&app, &state)?;
     let (folder, research) = super::creator_quote::material_target(&app, &window, &state, &home)?;
+    enqueue_clip(&app, &state, url, folder, Some(research));
+    Ok(())
+}
+
+fn enqueue_clip(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    url: String,
+    folder: String,
+    link_from: Option<String>,
+) {
     let host = luna_fetch::url::host_of(&url);
     let label = if host.is_empty() {
         "web".to_owned()
@@ -93,13 +105,51 @@ pub(crate) fn creator_clip_web(
         ProcTaskKind::ClipWeb {
             url,
             folder,
-            link_from: Some(research),
+            link_from,
         },
         label,
     );
-    emit_processing_queue(&app);
-    start_processing_worker_if_idle(&app);
+    emit_processing_queue(app);
+    start_processing_worker_if_idle(app);
+}
+
+/// 「导入 ▸ 网页链接…」（PRD-06-065）：存成一篇普通的资料笔记，不属于任何创作项目。
+///
+/// # Errors
+/// 地址不是 http(s)、是视频页、`into` 的名字不能用、严格本地开着或「导入网页」关着时返回错误。
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn import_web_page(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    into: Option<String>,
+) -> Result<(), String> {
+    let (url, folder) = web_page_target(&state, &url, into)?;
+    network_guard(&app, &state)?;
+    enqueue_clip(&app, &state, url, folder, None);
     Ok(())
+}
+
+/// 一次「导入 ▸ 网页链接…」存哪个地址、放进哪个文件夹（库相对路径）。
+fn web_page_target(
+    state: &AppState,
+    url: &str,
+    into: Option<String>,
+) -> Result<(String, String), String> {
+    let url = luna_fetch::url::normalize(url)
+        .map_err(|_| coded_error_with(state.copy(), "WEB_CLIP_URL", "web-clip-url"))?;
+    if luna_fetch::url::is_video_page(&url) {
+        return Err(coded_error_with(
+            state.copy(),
+            "WEB_CLIP_VIDEO",
+            "web-clip-video",
+        ));
+    }
+    let folder = super::folder_import::checked_destination(state, into)?
+        .unwrap_or_else(|| note_type_dir(&state.landing_settings("main"), NoteType::Document));
+    Ok((url, folder))
 }
 
 /// 处理一件剪藏。
@@ -426,31 +476,26 @@ async fn fill_clip_note(
     let snapshot_rel = unique_asset(root, &asset_dir, &note_stem, "html");
     write_file(root, &snapshot_rel, page, written)?;
 
-    // 正文图片：按「本地化远程图片」那一项下载（ADR-164 ⑦）。
+    // 正文图片存进库里（ADR-164 ⑦）：原站撤了图，笔记里还在。
     let mut images: Vec<(String, String)> = Vec::new();
-    if settings
-        .get_bool("editor.localize_remote_images")
-        .unwrap_or(true)
-    {
-        let total = article.images.len().min(MAX_IMAGES);
-        for (index, url) in article.images.iter().take(MAX_IMAGES).enumerate() {
-            cancel.bail_if_cancelled()?;
-            progress(
-                ProcPhase::Fetching,
-                u32::try_from(index).unwrap_or(u32::MAX),
-                u32::try_from(total).unwrap_or(u32::MAX),
-            );
-            let Some((bytes, ext)) = fetch_image(client, url, &article.canonical_url, cancel).await
-            else {
-                continue;
-            };
-            let rel = unique_asset(root, &asset_dir, &format!("{note_stem}-{}", index + 1), ext);
-            write_file(root, &rel, &bytes, written)?;
-            let link = luna_vault::encode_link_target(&luna_sync_core::links::relative_link_path(
-                note_rel, &rel,
-            ));
-            images.push((url.clone(), link));
-        }
+    let total = article.images.len().min(MAX_IMAGES);
+    for (index, url) in article.images.iter().take(MAX_IMAGES).enumerate() {
+        cancel.bail_if_cancelled()?;
+        progress(
+            ProcPhase::Fetching,
+            u32::try_from(index).unwrap_or(u32::MAX),
+            u32::try_from(total).unwrap_or(u32::MAX),
+        );
+        let Some((bytes, ext)) = fetch_image(client, url, &article.canonical_url, cancel).await
+        else {
+            continue;
+        };
+        let rel = unique_asset(root, &asset_dir, &format!("{note_stem}-{}", index + 1), ext);
+        write_file(root, &rel, &bytes, written)?;
+        let link = luna_vault::encode_link_target(&luna_sync_core::links::relative_link_path(
+            note_rel, &rel,
+        ));
+        images.push((url.clone(), link));
     }
     progress(ProcPhase::Converting, 0, 0);
     let content = luna_docimport::rewrite_images(&article.content_html, &images);
@@ -573,7 +618,36 @@ fn write_file(root: &Path, rel: &str, bytes: &[u8], written: &mut Written) -> Re
 
 #[cfg(test)]
 mod tests {
+    use super::super::spaces::tests::state_with_spaces;
     use super::*;
+
+    #[tokio::test]
+    async fn a_web_page_goes_to_the_chosen_folder_or_the_documents_of_the_current_space() {
+        let (_dir, state) = state_with_spaces();
+        let page = "https://example.com/article";
+        let target = |into: Option<&str>| web_page_target(&state, page, into.map(str::to_owned));
+        let saved = |folder: &str| Ok((page.to_owned(), folder.to_owned()));
+        assert_eq!(target(None), saved("Documents"));
+        assert_eq!(target(Some("工作/合同")), saved("工作/合同"));
+        state.switch_space(Some("工作".into())).unwrap();
+        assert_eq!(target(None), saved("工作/Documents"));
+        assert!(target(Some("工作/.藏"))
+            .unwrap_err()
+            .starts_with("IMPORT_DESTINATION: "));
+    }
+
+    #[tokio::test]
+    async fn a_web_page_import_turns_away_what_is_not_a_web_page() {
+        let (_dir, state) = state_with_spaces();
+        for (url, code) in [
+            ("example.com", "WEB_CLIP_URL: "),
+            ("file:///etc/passwd", "WEB_CLIP_URL: "),
+            ("https://youtu.be/dQw4w9WgXcQ", "WEB_CLIP_VIDEO: "),
+        ] {
+            let error = web_page_target(&state, url, None).unwrap_err();
+            assert!(error.starts_with(code), "{url} {error}");
+        }
+    }
 
     #[test]
     fn page_charset_comes_from_the_header_then_falls_back_to_guessing() {

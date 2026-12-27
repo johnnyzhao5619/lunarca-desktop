@@ -64,7 +64,6 @@ pub(crate) fn vault_move_into(
 ) -> Result<VaultMoveResultDto, String> {
     let target_dir = target_dir.trim_end_matches('/').to_owned();
     let mut result = VaultMoveResultDto::default();
-    let mut metric_moves: Vec<(String, String)> = Vec::new();
     let mut relinked: Vec<String> = Vec::new();
     let mut receipt = RelocationReceiptDto::default();
     let (root, changes) = {
@@ -87,19 +86,12 @@ pub(crate) fn vault_move_into(
             return Ok(result);
         }
 
-        // 手工链接度量的路径重映射：整批只扫一次库（每项各扫一遍等于把一次遍历乘以选中项数）。
-        let leaf_paths = vault
-            .knowledge_metrics_facts()
-            .map_err(vault_err)?
-            .leaf_paths;
         let mut changes: Vec<(String, bool)> = Vec::new();
         for (from, to) in plan {
-            let moves = remapped_leaf_paths(&leaf_paths, &from, &to);
             match vault.move_with_report(&from, &to) {
                 Ok(report) => {
                     relinked.extend(report.rewritten.iter().cloned());
                     receipt.absorb(report);
-                    metric_moves.extend(moves);
                     changes.push((from.clone(), true));
                     changes.push((to.clone(), false));
                     result.moved.push(MovedPathDto { from, to });
@@ -112,11 +104,11 @@ pub(crate) fn vault_move_into(
         }
         (root, changes)
     };
-    // 度量落库与广播都在**锁外**：它们是写 sqlite 与唤起派生刷新，把它们留在锁内
-    // 等于让每一个想读库的人排在这次批量后面（`emit_vault_changes` 记的那次真机故障）。
-    record_local_knowledge_metric_moves(&app, &root, metric_moves);
+    // 广播在**锁外**：它唤起派生刷新，留在锁内等于让每一个想读库的人排在这次批量后面
+    // （`emit_vault_changes` 记的那次真机故障）。
     emit_vault_changes(&app, changes);
     broadcast_relinked(&app, "main", &root, &relinked);
+    follow_moved_dirs(&app, &state, "main", &result.moved);
     result.receipt = receipt;
     Ok(result)
 }
@@ -131,6 +123,77 @@ pub(crate) fn vault_move_into(
 pub(crate) struct MovedPathDto {
     pub from: String,
     pub to: String,
+}
+
+/// 一个库内路径在这次搬动之后的新位置；没牵动到就是原样。
+pub(crate) fn moved_path(path: &str, moved: &[MovedPathDto]) -> String {
+    let mut path = path.to_owned();
+    for MovedPathDto { from, to } in moved {
+        if let Some(rest) = path.strip_prefix(from.as_str()) {
+            if rest.is_empty() || rest.starts_with('/') {
+                path = format!("{to}{rest}");
+            }
+        }
+    }
+    path
+}
+
+/// 这次搬动牵动了哪些归档位置：指着被搬文件夹（或它里面）的库内目录设置，各自的新值。
+fn moved_dir_settings(settings: &Settings, moved: &[MovedPathDto]) -> Vec<(&'static str, String)> {
+    luna_config::SETTINGS
+        .iter()
+        .filter(|spec| spec.key.starts_with("vault.") && spec.key.ends_with("_dir"))
+        .filter_map(|spec| {
+            let before = settings.get_str(spec.key)?;
+            let dir = moved_path(&before, moved);
+            (dir != before).then_some((spec.key, dir))
+        })
+        .collect()
+}
+
+/// 改名、移动或撤销之后，指着那个文件夹的归档位置跟着走（PRD-09 §5）：录音、速记等各放在哪
+/// 没有设置行，在文件树里改名就是改位置；欠着标签的笔记也跟到新路径。副库窗口动的是它自己的库，
+/// 不碰主库的。
+pub(crate) fn follow_moved_dirs(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    window_label: &str,
+    moved: &[MovedPathDto],
+) {
+    if AppState::is_secondary_window(window_label) {
+        return;
+    }
+    graph::follow_untagged(state, moved);
+    follow_current_space(state, moved);
+    state
+        .processing
+        .follow_moved_folders(|folder| moved_path(folder, moved));
+    emit_processing_queue(app);
+    let changed = moved_dir_settings(&state.settings_snapshot(), moved);
+    if changed.is_empty() {
+        return;
+    }
+    for (key, dir) in &changed {
+        // 写不进去就维持原值：下次写入会按原位置重新建目录，文件一个都不会丢。
+        if let Err(error) = set_setting_value(
+            state.copy(),
+            &state.settings,
+            &state.settings_persistence,
+            key,
+            SettingValueDto::Str(dir.clone()),
+        ) {
+            eprintln!("[vault] 归档位置未能跟随改名（{key}）：{error}");
+        }
+    }
+    if let Err(error) = persist_vault_settings(state) {
+        eprintln!("[vault] 归档位置未能存盘：{error}");
+    }
+    for (key, _) in changed {
+        let _ = SettingsChanged {
+            key: key.to_owned(),
+        }
+        .emit(app);
+    }
 }
 
 /// 批量动作里**没做成的那一项**：是哪一个、为什么。
@@ -166,6 +229,24 @@ pub(crate) struct VaultDeleteResultDto {
     /// 清选中：报得多了会关掉一篇还在的笔记，报得少了会留下一个点不开的标签。
     pub deleted: Vec<String>,
     pub failed: Vec<VaultActionFailureDto>,
+    /// 撤销这一次删除所需的全部事实；原样交回 [`vault_undo_delete`]。
+    pub undo: DeletionUndoDto,
+}
+
+/// 撤销一次删除的凭据。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+pub(crate) struct DeletionUndoDto {
+    /// 回收站里的条目 id；空 = 没有可撤销的（本来就都不在了）。
+    pub trash_ids: Vec<String>,
+    /// 删除时从项目研究笔记里去掉的索引行。
+    pub research_links: Vec<ResearchLinkDto>,
+}
+
+/// 项目研究笔记「素材」一节里指向某篇笔记的那一行。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub(crate) struct ResearchLinkDto {
+    pub research: String,
+    pub note: String,
 }
 
 /// 这一批**没法开始**的原因（都是选择本身就能判定的，故整批拒绝）。
@@ -238,22 +319,6 @@ pub(crate) fn prune_selection(paths: &[String]) -> Vec<String> {
                 .any(|other| *other != **path && path.starts_with(&format!("{other}/")))
         })
         .cloned()
-        .collect()
-}
-
-/// `from → to` 这一次移动带走的度量叶子路径（目录移动时按前缀整体重映射）。
-fn remapped_leaf_paths(leaf_paths: &[String], from: &str, to: &str) -> Vec<(String, String)> {
-    let prefix = format!("{from}/");
-    leaf_paths
-        .iter()
-        .filter_map(|path| {
-            if path == from {
-                Some((path.clone(), to.to_owned()))
-            } else {
-                path.strip_prefix(&prefix)
-                    .map(|suffix| (path.clone(), format!("{to}/{suffix}")))
-            }
-        })
         .collect()
 }
 
@@ -358,15 +423,20 @@ pub(crate) fn vault_rename(
     let relinked = report.rewritten.clone();
     let mut receipt = RelocationReceiptDto::default();
     receipt.absorb(report);
-    if change_scope.affects_active_vault() {
-        if let Some(root) = state.vault_root() {
-            record_local_knowledge_metric_moves(&app, &root, [(path.clone(), target.clone())]);
-        }
-    }
     // 一次改名是**一个**动作：旧路径与新路径逐条广播（消费者按路径过滤），派生刷新只
     // 做一次（见 `emit_vault_changes`）。
+    let path_before = path.clone();
     emit_vault_changes_in_scope(&app, [(path, true), (target.clone(), false)], change_scope);
     broadcast_relinked(&app, window.label(), &root, &relinked);
+    follow_moved_dirs(
+        &app,
+        &state,
+        window.label(),
+        &[MovedPathDto {
+            from: path_before,
+            to: target.clone(),
+        }],
+    );
     Ok(VaultRenameDto {
         path: target,
         receipt,
@@ -392,27 +462,14 @@ pub(crate) fn renamed_entry_path(
     })
 }
 
-/// 当前生效的删除策略（PRD-06-009 回收站三态 + 删除确认文案）。
+/// 删除若干 Vault 对象（PRD-06-005）：一律进库内回收站，结果带上可撤销的凭据。
 ///
-/// **判定不下放到前端**：策略是 `vault.delete_mode` 经 `vault_delete_mode_from_settings`
-/// 归一化的结果（`vault-trash` 连字符写法、缺省回落都在那一处），前端拿到的是一枚已经
-/// 定好的值，只负责按它渲染（ADR-003）。回收站页据此在「库内清单 / 指向系统废纸篓 /
-/// 永久删除警示」三态间选择，删除确认卡据此说出这一刀删到哪里去。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn vault_delete_mode(state: tauri::State<'_, AppState>) -> DeleteModeDto {
-    vault_delete_mode_from_settings(&state.settings_snapshot()).into()
-}
-
-/// 删除若干 Vault 对象；`mode=None` 时走 registry 默认策略（PRD-06-009）。
-///
-/// **N=1 不是特例**：多选删除若另起一条命令，"走系统回收站还是库内 `.trash`"这类
-/// 策略迟早在两条路上各说一次。选择集先剪枝（去重 + 丢掉已被选中目录覆盖的子孙），
+/// **N=1 不是特例**：多选删除不另起命令。选择集先剪枝（去重 + 丢掉已被选中目录覆盖的子孙），
 /// 再逐项删。
 ///
 /// **已经不存在的对象按「已达成」计入 `deleted`**：删除表达的是"让它不在"，而多选删除
-/// 与外部改动（另一个窗口、Finder）天然会撞上这一种。真实失败（权限、系统回收站不可用）
-/// **只属于那一项**，逐项交代且不中止整批——已删掉的不回滚，它们在回收站里。
+/// 与外部改动（另一个窗口、Finder）天然会撞上这一种。真实失败（权限、只读盘）**只属于
+/// 那一项**，逐项交代且不中止整批——已删掉的不回滚，它们在回收站里。
 ///
 /// 广播在锁外、整批只触发一次派生刷新（`emit_vault_changes`）。
 #[tauri::command(async)]
@@ -421,39 +478,24 @@ pub(crate) fn vault_delete(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     paths: Vec<String>,
-    mode: Option<DeleteModeDto>,
 ) -> Result<VaultDeleteResultDto, String> {
-    let delete_mode = mode
-        .map(Into::into)
-        .unwrap_or_else(|| vault_delete_mode_from_settings(&state.settings_snapshot()));
     let targets = prune_selection(&paths);
     let mut result = VaultDeleteResultDto::default();
-    let mut orphan_leaves: Vec<String> = Vec::new();
     let i18n = backend_copy_arc(&app);
-    let (root, research_links) = {
+    let research_links = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         // 删之前记下哪些项目研究笔记的「素材」索引链着它们：删完一并去掉那一行（ADR-167 ③）。
         let research_links =
             super::creator_sources::research_links_to(vault, i18n.as_deref(), &targets);
-        let leaf_paths = vault
-            .knowledge_metrics_facts()
-            .map(|facts| facts.leaf_paths)
-            .unwrap_or_default();
         for path in targets {
             if !vault.exists(&path) {
                 result.deleted.push(path);
                 continue;
             }
-            let target = Path::new(&path);
-            match vault.delete(&path, delete_mode) {
-                Ok(()) => {
-                    orphan_leaves.extend(
-                        leaf_paths
-                            .iter()
-                            .filter(|leaf| Path::new(leaf).starts_with(target))
-                            .cloned(),
-                    );
+            match vault.delete(&path, DeleteMode::VaultTrash) {
+                Ok(trash_id) => {
+                    result.undo.trash_ids.extend(trash_id);
                     result.deleted.push(path);
                 }
                 Err(error) => result.failed.push(VaultActionFailureDto {
@@ -462,16 +504,55 @@ pub(crate) fn vault_delete(
                 }),
             }
         }
-        (vault.root().to_path_buf(), research_links)
+        research_links
     };
-    record_local_knowledge_metric_deletions(&app, &root, orphan_leaves);
-    for (research, note) in &research_links {
-        if result.deleted.contains(note) {
-            super::creator_quote::unlink_material(&app, research, note);
+    for (research, note) in research_links {
+        if result.deleted.contains(&note)
+            && super::creator_quote::unlink_material(&app, &research, &note)
+        {
+            result
+                .undo
+                .research_links
+                .push(ResearchLinkDto { research, note });
         }
     }
     emit_vault_changes(&app, result.deleted.iter().map(|path| (path.clone(), true)));
     Ok(result)
+}
+
+/// 撤销一次删除：按凭据把条目从回收站放回原处，并把随之去掉的研究索引行补回来。
+///
+/// 原位置这期间又被占了就还原成副本——撤销的人要的是「东西回来」，不该在这时被问一句。
+/// 某一条放不回去只属于那一条（它仍在回收站里），其余照放。返回实际落点。
+#[tauri::command(async)]
+#[specta::specta]
+pub(crate) fn vault_undo_delete(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    undo: DeletionUndoDto,
+) -> Result<Vec<String>, String> {
+    let mut restored = Vec::new();
+    let mut failure = None;
+    {
+        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
+        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+        for id in &undo.trash_ids {
+            match vault.restore(id, RestoreConflict::KeepBoth) {
+                Ok(path) => restored.push(path),
+                Err(error) => failure = failure.or(Some(vault_err(error))),
+            }
+        }
+    }
+    for link in &undo.research_links {
+        if restored.contains(&link.note) {
+            super::creator_quote::link_material(&app, &link.research, &link.note);
+        }
+    }
+    emit_vault_changes(&app, restored.iter().map(|path| (path.clone(), false)));
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(restored),
+    }
 }
 
 /// 列出一篇笔记的快照。
@@ -512,33 +593,11 @@ pub(crate) fn restore_snapshot(
     path: String,
     id: String,
 ) -> Result<(), String> {
-    let (root, current_fingerprint, target_fingerprint) = {
+    {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        let current = vault.read(&path).map_err(vault_err)?.content;
-        let target = vault.read_snapshot(&path, &id).map_err(vault_err)?;
-        let facts = (
-            vault.root().to_path_buf(),
-            luna_vault::knowledge_body_hash(luna_vault::body_of(&current)),
-            luna_vault::knowledge_body_hash(luna_vault::body_of(&target)),
-        );
         vault.restore_snapshot(&path, &id).map_err(vault_err)?;
-        facts
-    };
-    let _ = app
-        .try_state::<crate::metrics::LocalKnowledgeMetrics>()
-        .and_then(|metrics| {
-            let grant = metrics.begin()?;
-            metrics.with_store(grant, |store| {
-                store.observe_restore(
-                    &root.display().to_string(),
-                    &path,
-                    &current_fingerprint,
-                    &target_fingerprint,
-                    metric_now_ms(),
-                )
-            })
-        });
+    }
     emit_vault_changed(&app, &path, false);
     Ok(())
 }
@@ -682,7 +741,7 @@ pub(crate) fn save_ai_result_to_note(
     if body.trim().is_empty() {
         return Err(coded_error(&app, "EMPTY_RESULT", "empty-result-note"));
     }
-    let settings = state.settings_snapshot();
+    let settings = state.landing_settings("main");
     let rel = ai_artifact_rel_path(&settings, &format!("result-{}", luna_core::JobId::new()));
     let intent = knowledge::prepare_knowledge_write(&app, &rel, &body, "chat_writeback", false)?;
     let write_result = (|| -> Result<NoteDoc, String> {
@@ -725,14 +784,14 @@ pub(crate) fn save_translate_space_result_to_note(
     let source = {
         let session = state.popup.lock().map_err(|_| "会话锁中毒".to_string())?;
         if !session.save_to_translate_space() {
-            return Err("当前翻译结果并非来自译境捕捉。".to_owned());
+            return Err("当前翻译结果不是屏幕翻译得到的。".to_owned());
         }
         session
             .source_text()
             .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| "译境原文不可用，无法存入笔记。".to_owned())?
+            .ok_or_else(|| "屏幕翻译的原文不在了，无法存入笔记。".to_owned())?
     };
-    let settings = state.settings_snapshot();
+    let settings = state.landing_settings("main");
     let dir = safe_vault_relative_dir(&settings, "vault.translate_space_dir", "TranslateSpace");
     let rel = format!("{dir}/translate-space-{}.md", luna_core::JobId::new());
     let body = translate_space_note_body(&source, &translation);
@@ -773,13 +832,9 @@ pub(crate) fn vault_link_note_target(
     note_path: String,
     href: String,
 ) -> Result<Option<String>, String> {
-    // 带 scheme 的（http/mailto/…）不是库内链接，交给外部打开那条路。
-    if href.contains("://") || href.starts_with("mailto:") || href.starts_with('#') {
+    let Some(decoded) = vault_link_path(&href) else {
         return Ok(None);
-    }
-    // 片段（`#L12` / `#t=83456`，ADR-162 ⑭）只决定落到哪里，不影响指向哪一篇。
-    let href = href.split_once('#').map_or(href.as_str(), |(path, _)| path);
-    let decoded = percent_decode(href);
+    };
     if !decoded.to_ascii_lowercase().ends_with(".md") {
         // 只回答"指向哪一篇笔记"。附件、目录与外链各有各的路，这里不替它们决定。
         return Ok(None);
@@ -801,6 +856,66 @@ pub(crate) fn vault_link_note_target(
         .strip_prefix(&canonical_root)
         .ok()
         .map(|rel| rel.to_string_lossy().replace('\\', "/")))
+}
+
+/// 库内链接指向的路径（相对这篇笔记，已去掉片段、解开百分号编码）；不是库内链接为 `None`。
+fn vault_link_path(href: &str) -> Option<String> {
+    // 带 scheme 的（http/mailto/…）不是库内链接，交给外部打开那条路。
+    if href.contains("://") || href.starts_with("mailto:") || href.starts_with('#') {
+        return None;
+    }
+    // 片段（`#L12` / `#t=83456` / `#page=2`）只决定落到哪里，不影响指向哪一份文件。
+    let path = href.split_once('#').map_or(href, |(path, _)| path);
+    Some(percent_decode(path))
+}
+
+/// 点了却没能打开的原文件。
+#[derive(Debug, Clone, Serialize, Type)]
+pub(crate) struct UnopenedDocumentDto {
+    pub title: String,
+    /// 真 = 文件不在了；假 = 系统没能打开它。
+    pub missing: bool,
+}
+
+/// 点了指向原文件的链接（PDF 的「第 N 页」、「导入自 ○○」，PRD-19-008）：用系统默认程序打开。
+/// 打开了、或链接指的不是文档，回 `None`。
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn open_linked_document(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    note_path: String,
+    href: String,
+) -> Result<Option<UnopenedDocumentDto>, String> {
+    let root = state.with_vault(window.label(), |vault| Ok(vault.root().to_path_buf()))?;
+    let Some((title, path)) = linked_document(&root, &note_path, &href) else {
+        return Ok(None);
+    };
+    let missing = path.is_none();
+    let opened = path.is_some_and(|path| open_link_with_system(path).is_ok());
+    Ok((!opened).then_some(UnopenedDocumentDto { title, missing }))
+}
+
+/// 链接指的是库里哪份文档：文件名 + 绝对路径（`None` = 不在了或在库外）。
+///
+/// 只认能导入的文档格式：笔记里的链接不能借此让系统启动别的文件（脚本、安装包）。按解析后的
+/// 真实文件再认一次，名字像文档的软链接也骗不过去。
+fn linked_document(root: &Path, note_path: &str, href: &str) -> Option<(String, Option<PathBuf>)> {
+    let is_document = |path: &Path| {
+        luna_docimport::DocFormat::from_path(path)
+            .is_some_and(|format| format != luna_docimport::DocFormat::Markdown)
+    };
+    let relative = vault_link_path(href)?;
+    let name = Path::new(&relative);
+    if !is_document(name) {
+        return None;
+    }
+    let title = name.file_name()?.to_string_lossy().into_owned();
+    let path = crate::media_server::resolve_note_relative_asset(root, note_path, &relative)
+        .ok()
+        .filter(|path| is_document(path));
+    Some((title, path))
 }
 
 /// 点击一条标准 md 链接要去的地方（ADR-162 ⑭）：哪一篇、到哪一行、从哪一刻播放。
@@ -1022,6 +1137,78 @@ mod tests {
 
     fn dirs(list: &[&str]) -> Vec<String> {
         list.iter().map(|d| (*d).to_owned()).collect()
+    }
+
+    /// 归档位置跟着文件夹改名走：本身、在它里面的都跟，名字只是同前缀的不跟，撤销即还原。
+    #[test]
+    fn archive_locations_follow_a_renamed_folder() {
+        let mut settings = Settings::with_defaults();
+        settings.set("vault.notes_dir", "Work");
+        settings.set("vault.recordings_dir", "Work/Audio");
+        settings.set("vault.chats_dir", "Workshop");
+        let moved = |from: &str, to: &str| {
+            [MovedPathDto {
+                from: from.into(),
+                to: to.into(),
+            }]
+        };
+        assert_eq!(
+            moved_dir_settings(&settings, &moved("Work", "Archive/Work")),
+            vec![
+                ("vault.notes_dir", "Archive/Work".to_owned()),
+                ("vault.recordings_dir", "Archive/Work/Audio".to_owned()),
+            ]
+        );
+        assert!(moved_dir_settings(&settings, &moved("Work/a.md", "b.md")).is_empty());
+    }
+
+    /// 点「第 N 页」「导入自 ○○」打开原文件（PRD-19-008）；笔记里的链接不能借此启动别的文件。
+    #[test]
+    fn a_link_opens_only_documents_inside_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(root.join("工作/assets")).unwrap();
+        for name in [
+            "合同 v2.pdf",
+            "页面.HTML",
+            "脚本.command",
+            "说明.md",
+            "图.png",
+        ] {
+            std::fs::write(root.join("工作/assets").join(name), b"x").unwrap();
+        }
+        std::fs::write(dir.path().join("库外.pdf"), b"x").unwrap();
+        let open = |href: &str| linked_document(&root, "工作/合同.md", href);
+        let found = |name: &str| {
+            let path = root.canonicalize().unwrap().join("工作/assets").join(name);
+            Some((name.to_owned(), Some(path)))
+        };
+        let unopened = |name: &str| Some((name.to_owned(), None));
+
+        assert_eq!(
+            open("assets/%E5%90%88%E5%90%8C%20v2.pdf#page=2"),
+            found("合同 v2.pdf")
+        );
+        assert_eq!(open("assets/页面.HTML"), found("页面.HTML"));
+        // 不是文档的一概不管：笔记走自己那条路，脚本绝不交给系统。
+        for other in [
+            "assets/说明.md",
+            "assets/图.png",
+            "assets/脚本.command",
+            "#page=2",
+            "https://a.b/c.pdf",
+            "file:///c.pdf",
+        ] {
+            assert_eq!(open(other), None, "{other}");
+        }
+        assert_eq!(open("assets/没了.pdf"), unopened("没了.pdf"));
+        assert_eq!(open("../../库外.pdf"), unopened("库外.pdf"));
+        // 名字像文档、实际指向脚本的软链接也不开。
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("脚本.command", root.join("工作/assets/假.pdf")).unwrap();
+            assert_eq!(open("assets/假.pdf"), unopened("假.pdf"));
+        }
     }
 
     /// 百分号解码：链接是 Rust 自己写出去的（`encode_md_link`），解也归它。

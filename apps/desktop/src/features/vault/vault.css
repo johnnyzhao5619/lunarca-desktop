@@ -110,6 +110,10 @@
   color: var(--color-text-primary);
 }
 
+.luna-vault-switcher__trigger svg {
+  flex-shrink: 0;
+}
+
 .luna-vault-switcher__label {
   overflow: hidden;
   text-overflow: ellipsis;

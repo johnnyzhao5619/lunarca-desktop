@@ -46,14 +46,15 @@ import { goTo } from "../../lib/navigate";
 import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
 import { buildSubtitleView } from "./live-subtitle";
 import { LiveSubtitleView } from "./LiveSubtitleView";
-import { SubtitleLangFlow } from "./SubtitleLangFlow";
+import { TranscribeLangSelect } from "./TranscribeLangSelect";
+import { TranslateTargetSelect } from "./TranslateTargetSelect";
 import { RecordingSoundCheck } from "./RecordingSoundCheck";
 import { useTranslationMirror } from "./use-translation-mirror";
-import { pickRecordingBanner } from "./recording-banner";
+import { RecordingBannerBar } from "./RecordingBannerBar";
 import { TranscriptionOffer } from "../settings/TranscriptionOffer";
 import { bookmarkAutoDismissMs } from "./bookmark-toast-policy";
 import { vaultErrorText } from "../../lib/vault-error";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
@@ -88,6 +89,8 @@ const RECORDING_METER_FRAMES = 16;
 // 卡片档只给最近两条 cue（ADR-137 H5）：录音 HUD 是控制条，字幕是「它在听」的证据；
 // 要回看就去实时字幕窗或录音详情。
 const RECORDING_MAX_CUES = 2;
+/** 开录前缺了一项、停在「会前检查」的两种错误。 */
+const START_BLOCKS = ["recording:error.microphone_permission", "recording:error.system_audio_preparation"];
 
 // ─── 组件 ─────────────────────────────────────────────────────────────────────
 
@@ -97,7 +100,7 @@ export function RecordingHud() {
   const { t: tSettings } = useTranslation("settings");
   const startBlocked = useRef(false);
   const {
-    state,
+    state: session,
     levels,
     systemLevels,
     degradedTier,
@@ -110,9 +113,11 @@ export function RecordingHud() {
     hypotheses,
     translations,
     microphoneMuted,
+    askingMicrophone,
     microphoneFallback,
     archivedNote,
     meetingSession,
+    withTwin,
     clearArchivedNote,
     transcribeEnabled: sessionTranscription,
     translateEnabled,
@@ -137,6 +142,12 @@ export function RecordingHud() {
     () => buildSubtitleView(transcript, hypotheses, translations, RECORDING_MAX_CUES),
     [transcript, hypotheses, translations],
   );
+
+  const [preflight, setPreflight] = useState<RecordingAudioPreflight | null>(null);
+  const startBlock = session.status === "error" && START_BLOCKS.includes(session.message_key ?? "");
+  // 缺的那项备齐了，「还不能开始」的红字就撤掉。
+  const state: typeof session = startBlock && preflight && !preflight.microphone_required && !preflight.fallback_requires_confirmation
+    ? { ...session, status: "idle", message_key: null } : session;
 
   const [pending, setPending] = useState<MeetingCountdown>(null);
   const active = isRecordingActive(state.status);
@@ -163,15 +174,14 @@ export function RecordingHud() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [soundCheckOpen, setSoundCheckOpen] = useState(false);
   const [checkingSound, setCheckingSound] = useState(false);
-  const [preflight, setPreflight] = useState<RecordingAudioPreflight | null>(null);
   const preflightRequest = useRef(0);
   startBlocked.current = checkingSound;
   const refreshPreflight = useCallback(() => {
     const request = ++preflightRequest.current;
-    void commands.recordingAudioPreflight().then((result) => {
+    void commands.recordingAudioPreflight(withTwin).then((result) => {
       if (request === preflightRequest.current) setPreflight(result);
     }).catch(() => {});
-  }, []);
+  }, [withTwin]);
 
   useEffect(() => {
     refreshPreflight();
@@ -197,10 +207,15 @@ export function RecordingHud() {
   }, [refreshPreflight]);
 
   useEffect(() => {
-    if (state.status === "error") refreshPreflight();
-  }, [refreshPreflight, state.status, state.message_key]);
+    if (session.status !== "error") return;
+    refreshPreflight();
+    if (startBlock) setSoundCheckOpen(true);
+  }, [refreshPreflight, session.status, session.message_key, startBlock]);
 
-  const needsMicrophone = preflight?.microphone_required ?? (state.message_key === "recording:error.microphone_permission");
+  // 还没问过的，点「开始录音」当场问（会议除外）；只有拒绝过的才要先去会前检查。
+  const asksOnStart = !meetingSession && preflight?.microphone === "not_determined";
+  const needsMicrophone = !asksOnStart &&
+    (preflight?.microphone_required ?? (state.message_key === "recording:error.microphone_permission"));
   const microphoneFallbackAvailable = preflight?.microphone_fallback === true;
   const captureSourceLabel = tSettings(`option.recording.capture_source.${captureSource}`);
   const processingLabel = translateActive
@@ -214,18 +229,6 @@ export function RecordingHud() {
     source: captureSourceLabel,
     processing: processingLabel,
   });
-
-  // 同一时刻至多一条非阻断横幅：按优先级取最高的一条，其余折进它的悬停说明。
-  const { shown: banner, folded: foldedBanners } = pickRecordingBanner({
-    transcribeStopped,
-    transcribeReconnecting,
-    translateStopped,
-    translateEnabled,
-    degradedTier,
-    degradedReason,
-  });
-  const bannerText = (key: string, fallbackKey: string) =>
-    t(key, { defaultValue: t(fallbackKey) });
 
   // 书签确认反馈（PRD-04-005）：点击后显示「已打点」+ 时刻 + 一格备注输入；空着且没在编辑
   // 才 6s 自动收起（`bookmark-toast-policy.ts`）；Enter 提交、Esc 只失焦、✕ 才关。打点本身
@@ -367,13 +370,13 @@ export function RecordingHud() {
       <button
         type="button"
         className="luna-btn luna-btn--primary luna-rec-hud__start"
-        disabled={checkingSound}
+        disabled={checkingSound || askingMicrophone}
         onClick={() => {
           if (needsMicrophone) setSoundCheckOpen(true);
           else void actions.start(microphoneFallbackAvailable);
         }}
       >
-        <MicIcon size={15} />
+        {askingMicrophone ? <span className="luna-spinner" aria-hidden="true" /> : <MicIcon size={15} />}
         {t(needsMicrophone ? "sound_check.prepare_microphone" :
           microphoneFallbackAvailable ? "sound_check.start_microphone_only" : "action.start")}
       </button>
@@ -501,7 +504,8 @@ export function RecordingHud() {
     ? { kind: "error", message: t("error.control_failed"), detail: controlError }
     : bookmarkError
       ? { kind: "error", message: t("bookmark.failed"), detail: bookmarkError }
-      : state.status === "error"
+      // 还不能开始：原因已在开始键旁、办法在会前检查里，底部不再说一遍。
+      : state.status === "error" && !(startBlock && soundCheckOpen)
         ? { kind: "error", message, detail: state.message_detail }
         : archivedNote && !sessionOpen
           ? {
@@ -581,26 +585,16 @@ export function RecordingHud() {
       )}
 
       {/* 非阻断横幅（PRD-04-061 / ADR-083 ⑧ / ADR-038 ⑧）：录音**继续**，只是实时字幕
-          或译文停了、或负载降级。四类文案各自独立（说的是不同的后果），但同一时刻只上屏
-          一条；被折叠的几条列在 title 里。 */}
-      {banner && (
-        <aside
-          className="luna-rec-hud__banner"
-          role="status"
-          data-tier={banner.tier}
-          title={
-            foldedBanners.length > 0
-              ? foldedBanners.map((b) => bannerText(b.key, b.fallbackKey)).join("\n")
-              : undefined
-          }
-        >
-          <span className="luna-rec-hud__flat-marker" aria-hidden="true" />
-          <span>{bannerText(banner.key, banner.fallbackKey)}</span>
-          {foldedBanners.length > 0 && (
-            <small className="luna-rec-hud__banner-more">+{foldedBanners.length}</small>
-          )}
-        </aside>
-      )}
+          或译文停了、或变慢；一次一条，原因点开看。 */}
+      <RecordingBannerBar
+        transcribeStopped={transcribeStopped}
+        transcribeReconnecting={transcribeReconnecting}
+        translateStopped={translateStopped}
+        translateEnabled={translateEnabled}
+        onRetryTranslate={() => void actions.retryTranslate()}
+        degradedTier={degradedTier}
+        degradedReason={degradedReason}
+      />
 
       {/* 会议按本场授权执行，普通录音沿用首次云端转写提示。 */}
       {sessionOpen && !meetingSession && !settingsOpen ? <TranscriptionOffer /> : null}
@@ -633,7 +627,7 @@ export function RecordingHud() {
         </section>
       )}
 
-      {/* 设置（面板档，ADR-137 H5）：采集源、麦克风只在空闲可改；转写 / 转译 / 语言可录音中
+      {/* 设置（面板档，ADR-137 H5）：声音来源、麦克风只在空闲可改；语言 / 字幕 / 翻译可录音中
           现场切换（PRD-04-041）。由空闲行的配置摘要或「⋯ → 录音设置」打开，Esc 先收它。 */}
       {settingsOpen && !countdown && (
         <div className="luna-rec-hud__options" role="group" aria-label={t("aria.settings")}>
@@ -641,7 +635,7 @@ export function RecordingHud() {
           {!active && (
             <label className="luna-rec-hud__device">
               <span>{t("option.captureSource")}</span>
-              {/* 采集源三选（PRD-04-052）：标签与设置页共用 settings ns（单一标签源，DRY）。 */}
+              {/* 声音来源三选（PRD-04-052）：标签与录音页共用 settings ns。 */}
               <SelectBox
                 className="luna-rec-hud__device-select"
                 value={captureSource}
@@ -676,6 +670,19 @@ export function RecordingHud() {
               </SelectBox>
             </label>
           )}
+          <label className="luna-rec-hud__device">
+            <span>{t("option.transcribeLang")}</span>
+            <TranscribeLangSelect
+              value={captureSource === "both" ? "auto" : transcribeLang}
+              detectedLang={detectedLang}
+              onChange={actions.setTranscribeLang}
+              disabled={meetingSession || captureSource === "both"}
+              ariaLabel={t("option.transcribeLang")}
+            />
+            {captureSource === "both" ? (
+              <small className="luna-rec-hud__dual-lang-note">{t("option.dualAuto")}</small>
+            ) : null}
+          </label>
           <button
             type="button"
             className="luna-hud-toggle"
@@ -686,37 +693,19 @@ export function RecordingHud() {
             {transcribeEnabled ? <CheckSquareIcon size={14} /> : <SquareIcon size={14} />}
             <span>{t("option.transcribe")}</span>
           </button>
-          {/* 实时转译（PRD-04-011，TDD-08）：依赖实时转写（committed 段是翻译输入源） */}
-          <button
-            type="button"
-            className="luna-hud-toggle"
-            aria-pressed={translateEnabled}
-            disabled={meetingSession || !transcribeEnabled}
-            title={transcribeEnabled ? undefined : t("option.translateNeedsTranscribe")}
-            onClick={() => actions.setTranslate(!translateEnabled)}
-          >
-            {translateActive ? <CheckSquareIcon size={14} /> : <SquareIcon size={14} />}
-            <span>{t("option.translate")}</span>
-          </button>
-          {/* 语言流条（PRD-04-046，Chrome Live Caption 对标）：转写源语言（默认自动检测，
-              引擎锁定后回显）→ 转译目标外语（PRD-04-041，仅转译开启时显示） */}
+          {/* 与录音页的「同时翻译成」同一项（PRD-04-011 / 041）：字幕关着也算数，停录后的文稿带译文。 */}
           <label className="luna-rec-hud__device">
-            <span>{t("option.language")}</span>
-            <SubtitleLangFlow
-              transcribeLang={captureSource === "both" ? "auto" : transcribeLang}
-              detectedLang={detectedLang}
-              onTranscribeLangChange={actions.setTranscribeLang}
-              targetDisabled={meetingSession}
-              transcribeDisabled={meetingSession || !transcribeEnabled || captureSource === "both"}
-              translateActive={translateActive}
-              translateTarget={translateTarget}
-              onTranslateTargetChange={actions.setTranslateTarget}
-              sourceAriaLabel={t("option.transcribeLang")}
-              targetAriaLabel={t("option.translateTarget")}
+            <span>{t("option.translateTo")}</span>
+            <TranslateTargetSelect
+              value={translateEnabled ? translateTarget : null}
+              onChange={(lang) => {
+                if (lang !== null) actions.setTranslateTarget(lang);
+                if ((lang !== null) !== translateEnabled) actions.setTranslate(lang !== null);
+              }}
+              noneLabel={t("option.noTranslation")}
+              disabled={meetingSession}
+              ariaLabel={t("option.translateTo")}
             />
-            {captureSource === "both" ? (
-              <small className="luna-rec-hud__dual-lang-note">{t("option.dualAuto")}</small>
-            ) : null}
           </label>
           {/* 译文独立窗（PRD-04-044 录音扩展）：译文移交镜像窗大字呈现，HUD 保持紧凑仅显原文 */}
           {translateActive && (
@@ -734,7 +723,7 @@ export function RecordingHud() {
         </div>
       )}
 
-      {/* 最近两条字幕只在「实时转写」开着时存在（ADR-112 ④）；会话中首句到达前给单行等待
+      {/* 最近两条字幕只在「实时字幕」开着时存在（ADR-112 ④）；会话中首句到达前给单行等待
           占位，空闲态给引导。字幕滚动不进读屏 live 区（announce=false）。 */}
       {transcribeEnabled && !settingsOpen && (
         <section className="luna-rec-hud__live-text" data-no-drag>

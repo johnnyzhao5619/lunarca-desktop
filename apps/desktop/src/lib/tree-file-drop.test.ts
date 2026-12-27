@@ -53,15 +53,12 @@ describe("tree-file-drop", () => {
     expect(tree.dataset.fileDrop).toBeUndefined();
   });
 
-  it("hands the drop to the tree, and declines drops outside it", () => {
+  it("hands the drop to the tree with the folder that was hit", () => {
     const { tree, byId } = mountTree();
     const received: TreeFileDrop[] = [];
     tree.addEventListener(TREE_FILE_DROP_EVENT, (event) => received.push((event as CustomEvent<TreeFileDrop>).detail));
     pointAt(byId("note"));
-    expect(dropOnTree(["/Users/me/Desktop/计划.md"], 0, 0)).toBe(true);
+    dropOnTree(["/Users/me/Desktop/计划.md"], treeDropAt(0, 0)!);
     expect(received).toEqual([{ paths: ["/Users/me/Desktop/计划.md"], folder: "项目" }]);
-    pointAt(byId("elsewhere"));
-    expect(dropOnTree(["/x.md"], 0, 0)).toBe(false);
-    expect(received).toHaveLength(1);
   });
 });

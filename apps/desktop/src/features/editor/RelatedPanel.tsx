@@ -11,30 +11,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, events, type RelatedNotesDto } from "../../ipc/bindings";
-import { LinkIcon, SparklesIcon, WikiLinkIcon } from "@lunarca/editor-core/Icon";
-import { EmptyState } from "../../components/ui/EmptyState";
+import { LinkIcon, WikiLinkIcon } from "@lunarca/editor-core/Icon";
 import { notePathLabel } from "../../lib/note-path";
 
 interface RelatedPanelProps {
-  path: string | null;
-  onOpenPath?: (path: string) => void;
+  path: string;
+  onOpenPath: (path: string) => void;
 }
 
 export function RelatedPanel({ path, onOpenPath }: RelatedPanelProps) {
   const { t } = useTranslation("workspace");
   const [data, setData] = useState<RelatedNotesDto | null>(null);
-  const [loading, setLoading] = useState(false);
   const [linking, setLinking] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
-    if (!path) {
-      setData(null);
-      return;
-    }
-    setLoading(true);
     const result = await commands.relatedNotes(path);
     setData(result.status === "ok" ? result.data : null);
-    setLoading(false);
   }, [path]);
 
   useEffect(() => {
@@ -55,7 +47,7 @@ export function RelatedPanel({ path, onOpenPath }: RelatedPanelProps) {
 
   const link = useCallback(
     async (mentionIndex: number) => {
-      if (!path || !data) {
+      if (!data) {
         return;
       }
       const mention = data.mentions[mentionIndex];
@@ -67,19 +59,9 @@ export function RelatedPanel({ path, onOpenPath }: RelatedPanelProps) {
     [data, path, reload],
   );
 
-  if (!path) {
-    return <EmptyState icon={<SparklesIcon size={24} />} title={t("panel.noSelection")} />;
-  }
-  if (loading && !data) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
-  }
-  if (!data) {
-    return <EmptyState icon={<SparklesIcon size={24} />} title={t("panel.empty")} />;
-  }
-
-  const nothing = data.mentions.length === 0 && data.related.length === 0;
-  if (nothing) {
-    return <EmptyState icon={<SparklesIcon size={24} />} title={t("related.empty")} />;
+  // 没有发现就不占位：它上面还有反向链接与外链两段。
+  if (!data || (data.mentions.length === 0 && data.related.length === 0)) {
+    return null;
   }
 
   return (
@@ -129,7 +111,7 @@ export function RelatedPanel({ path, onOpenPath }: RelatedPanelProps) {
                   type="button"
                   className="luna-panel-link-list__item"
                   title={ref.path}
-                  onClick={() => onOpenPath?.(ref.path)}
+                  onClick={() => onOpenPath(ref.path)}
                 >
                   <span>{notePathLabel(ref.path)}</span>
                 </button>

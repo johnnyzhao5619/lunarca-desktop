@@ -99,6 +99,11 @@
   background-color: var(--editor-active-line) !important;
 }
 
+/* 编辑器没有焦点时不画活动行底色：只是打开来读，第一行不该像被选中的色带。 */
+.luna-md-surface .cm-editor:not(.cm-focused) {
+  --editor-active-line: transparent;
+}
+
 /* **装订线列的底色与竖线归零**：CM6 的浅色主题给 `.cm-gutters` 注入 `background-color` /
    `border-right` / `color`（无层，压过本仓库任何层内声明）。本仓库唯一的装订线是时间戳行
    的播放键列，它应当与正文同一张纸——真机 2026-09-08 上报的"编辑器左侧意义不明的白条"
@@ -144,7 +149,6 @@
 .luna-md-surface .cm-panel.cm-search input[type="checkbox"] {
   /* 被压：`& input { margin }` + `& input[type=checkbox] { margin-right }` */
   margin: var(--space-0) !important;
-  accent-color: var(--color-accent);
 }
 
 .luna-md-surface .cm-panel.cm-search .cm-textfield {
@@ -232,9 +236,8 @@
   color: var(--color-accent) !important;
 }
 
-/* 编辑器聚焦轮廓：CM 基础主题的虚线换成设计 Token 的聚焦描边（桌面与网页同一份）。 */
+/* 写作区聚焦时不画整块描边：光标在闪就是焦点，写字时一直框着是噪声（桌面与网页同一份）。 */
 .luna-md-surface .cm-editor.cm-focused {
   /* 被压：`&.cm-focused { outline: 1px dotted #212121 }`（基础主题不在任何层里，层内规则须 !important） */
-  outline: var(--outline-width-focus) solid var(--color-border-focus) !important;
-  outline-offset: calc(-1 * var(--outline-width-focus));
+  outline: none !important;
 }

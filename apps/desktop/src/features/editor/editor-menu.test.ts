@@ -31,6 +31,8 @@ function build(
     onAction: () => {},
     onAiActions: () => {},
     onReadSelection: () => {},
+    onRelated: hasSelection ? () => {} : null,
+    onSaveQuote: hasSelection ? () => {} : null,
     glossaryTerm,
     onAddToGlossary: () => {},
     onTidyListLevels: () => {},
@@ -85,6 +87,15 @@ describe("editorContextMenuItems", () => {
     expect(format.find((item) => item.id === "strike")?.shortcut).toBeUndefined();
     const insert = submenu(items, "insert");
     expect(insert.find((item) => item.id === "codeBlock")?.shortcut).toBeUndefined();
+  });
+});
+
+describe("只在右键里的选区动作", () => {
+  it("有选区才有「相关笔记」「存为引文」，没有就不渲染", () => {
+    const ids = (hasSelection: boolean) => build(PLAIN, hasSelection).map((item) => item.id);
+    expect(ids(true)).toEqual(expect.arrayContaining(["related", "saveQuote"]));
+    expect(ids(false)).not.toEqual(expect.arrayContaining(["related"]));
+    expect(ids(false)).not.toContain("saveQuote");
   });
 });
 
@@ -156,6 +167,8 @@ describe("拼写建议（W6a）", () => {
       onAction: () => {},
       onAiActions: () => {},
       onReadSelection: () => {},
+      onRelated: null,
+      onSaveQuote: null,
       glossaryTerm: null,
       onAddToGlossary: () => {},
       onTidyListLevels: () => {},

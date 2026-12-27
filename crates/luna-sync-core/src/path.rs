@@ -16,6 +16,30 @@ pub fn name_key(text: &str) -> String {
     nfc(text).to_lowercase()
 }
 
+/// 同步范围里 `.luna/` 下要带上的东西（TDD-12 §10.2 数据范围）：库级设置与随库边车。
+pub const LUNA_SYNCED_FILE: &str = ".luna/settings.toml";
+pub const LUNA_SYNCED_DIR: &str = ".luna/sidecars";
+
+/// 同步只碰同步范围内的路径：点开头的路径段一律不碰（`.trash/`、`.obsidian/`、临时文件），
+/// `.luna/` 下只许库级设置与边车。
+///
+/// 放宽范围时，各设备要忘掉游标重新对账一次：此前跳过的云端条目已经在游标之前，不会再来。
+#[must_use]
+pub fn in_sync_scope(rel: &str) -> bool {
+    // `settings.toml` 要单独判：此前与边车目录共用「截掉目录前缀再查点开头」，按边车目录的
+    // 长度截它得到 `.toml`，于是扫描列进来的文件读时被判越界，整轮中止（2026-10-11 真机）。
+    if rel == LUNA_SYNCED_FILE {
+        return true;
+    }
+    if let Some(rest) = rel.strip_prefix(&format!("{LUNA_SYNCED_DIR}/")) {
+        return !rest
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.'));
+    }
+    !rel.split('/')
+        .any(|part| part.is_empty() || part.starts_with('.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

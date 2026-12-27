@@ -1,7 +1,7 @@
 /**
  * 「添加来源」（ADR-167 ③④，PRD-19-044；对标 NotebookLM 的添加来源）：一个对话框、五种来源——
  * 文件（选择或拖进来；音视频转写、文档转换，与原「导入素材」同一条管线）、网页链接（剪藏）、
- * 视频链接（「从链接导入」应用启用后才有；第一次用前确认一次权利声明，下载转写后建进项目的素材
+ * 视频链接（「从链接导入」应用启用后才有；下载转写后建进项目的素材
  * 文件夹）、粘贴文字（存成「素材」里的一篇）、库里已有的笔记（链进项目，不复制）。
  *
  * 状态与命令都在 `useMaterialImport`（页头主动作与概览共用一份）；建在哪、链进哪篇、能不能剪藏
@@ -16,7 +16,6 @@ import { commands, type SearchHitDto } from "../../ipc/bindings";
 import { useAppEnabled } from "../../hooks/use-apps";
 import { fetchErrorKey, unknownFetchErrorKey } from "../../lib/task-failure";
 import { FETCH_MEDIA_CHOICES, useUrlImport, type FetchMediaChoice } from "../transcribe/use-url-import";
-import { useLinkImportRights } from "../transcribe/use-link-import-rights";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { useTablistNavigation } from "../../hooks/use-tablist-navigation";
 import { goTo } from "../../lib/navigate";
@@ -35,9 +34,6 @@ const LINK_IMPORT_ROUTE = appDetailRoute("link_import");
 /** 「从库里选」一次列多少篇（按修改时间，新的在前）。 */
 const VAULT_PICK_LIMIT = 30;
 
-/** 「网页剪藏」开关在设置里的位置（关着时从提示直达，PRD-09-087）。 */
-const WEB_CLIP_SETTING_ROUTE = "settings://privacy/privacy.web_clip";
-
 export interface AddSourcesDialogProps {
   home: string;
   materials: MaterialImport;
@@ -51,7 +47,6 @@ export function AddSourcesDialog({ home, materials }: AddSourcesDialogProps) {
   const [tab, setTab] = useState<SourceTab>("file");
   const [videoUrl, setVideoUrl] = useState("");
   const video = useUrlImport(home);
-  const ensureRights = useLinkImportRights();
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
@@ -70,7 +65,7 @@ export function AddSourcesDialog({ home, materials }: AddSourcesDialogProps) {
       void commands
         .search({
           text: null,
-          note_type: null,
+          note_types: [],
           tag: null,
           path_prefix: null,
           name_like: query.trim() === "" ? null : query.trim(),
@@ -255,7 +250,6 @@ export function AddSourcesDialog({ home, materials }: AddSourcesDialogProps) {
                       </label>
                     ))}
                   </fieldset>
-                  <p className="luna-creator-page__hint">{tTranscribe("fetch.consent")}</p>
                   <div className="luna-dialog__actions">
                     <button
                       type="button"
@@ -263,7 +257,6 @@ export function AddSourcesDialog({ home, materials }: AddSourcesDialogProps) {
                       disabled={video.submitting || video.selected.size === 0}
                       onClick={() =>
                         void (async () => {
-                          if (!(await ensureRights())) return;
                           const count = await video.submit();
                           if (count > 0) {
                             setVideoUrl("");
@@ -387,9 +380,9 @@ export function AddSourcesDialog({ home, materials }: AddSourcesDialogProps) {
               <button
                 type="button"
                 className="luna-btn luna-btn--secondary luna-btn--sm"
-                onClick={() => goTo(WEB_CLIP_SETTING_ROUTE)}
+                onClick={() => void materials.enableClip()}
               >
-                {t("creator.addSources.openClipSetting")}
+                {t("creator.addSources.enableClip")}
               </button>
             ) : null}
           </p>

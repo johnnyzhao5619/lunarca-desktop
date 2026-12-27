@@ -139,6 +139,7 @@ pub(crate) fn vault_undo_relocation(
     };
     emit_vault_changes_in_scope(&app, changes, change_scope);
     broadcast_relinked(&app, window.label(), &root, &done.restored);
+    super::vault_files::follow_moved_dirs(&app, &state, window.label(), &done.moved_back);
     Ok(done)
 }
 

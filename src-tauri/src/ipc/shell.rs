@@ -163,62 +163,6 @@ pub(crate) fn reveal_vault_path(
     reveal_local_path(&abs)
 }
 
-/// 在系统文件管理器里打开**系统回收站**（PRD-06-009：`trash` 策略下不在应用内重复实现）。
-///
-/// **这是"回收站"这条安全网在默认策略下的唯一落点**：`vault.delete_mode` 默认是系统
-/// 废纸篓，删掉的东西根本不进库内 `.trash/`，应用内再画一份列表既是重复实现、也会与
-/// 访达的真实内容分叉（用户在访达里还原了，我们的列表并不知道）。故这一格只负责把人
-/// 送到系统那一处。
-///
-/// 不接受任何入参——目标由平台固定（macOS `~/.Trash`、Windows 回收站、其余 `trash:///`），
-/// 没有可被注入的路径面。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn open_system_trash(app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let outcome = {
-        let trash = app
-            .path()
-            .home_dir()
-            .map_err(|e| format!("打开系统废纸篓失败：{e}"))?
-            .join(".Trash");
-        match std::process::Command::new("/usr/bin/open")
-            .arg(&trash)
-            .status()
-        {
-            Ok(code) if code.success() => Ok(()),
-            Ok(code) => Err(format!("打开系统废纸篓失败：exit={code}")),
-            Err(e) => Err(format!("打开系统废纸篓失败：{e}")),
-        }
-    };
-    // `explorer` 打开 shell 文件夹时同样返回非零退出码（与 `reveal_local_path` 同因），
-    // 故只判进程能否启动。
-    #[cfg(target_os = "windows")]
-    let outcome = {
-        let _ = &app;
-        match std::process::Command::new("explorer")
-            .arg("shell:RecycleBinFolder")
-            .spawn()
-        {
-            Ok(_) => Ok(()),
-            Err(e) => Err(format!("打开系统回收站失败：{e}")),
-        }
-    };
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let outcome = {
-        let _ = &app;
-        match std::process::Command::new("xdg-open")
-            .arg("trash:///")
-            .status()
-        {
-            Ok(code) if code.success() => Ok(()),
-            Ok(code) => Err(format!("打开系统回收站失败：exit={code}")),
-            Err(e) => Err(format!("打开系统回收站失败：{e}")),
-        }
-    };
-    outcome
-}
-
 /// 显式打开用户模板目录。只有这个用户操作会创建缺失目录，模板枚举保持严格只读。
 #[tauri::command]
 #[specta::specta]

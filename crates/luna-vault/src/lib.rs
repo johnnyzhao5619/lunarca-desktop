@@ -64,6 +64,7 @@ pub mod script;
 pub mod semantic;
 pub mod sidecar;
 pub mod snapshot;
+pub mod spaces;
 pub mod speaking_rate;
 pub mod suppress;
 pub mod swipe;
@@ -90,8 +91,8 @@ pub use chunk::{
 pub use conflicts::{ConflictCopy, ConflictKind};
 pub use creator::{
     display_column, first_visible_stage, next_action, resolve_publish_date, BoardLayout,
-    NextAction, OverviewGroup, OverviewItem, ProjectCard, ProjectChild, ProjectDeletion,
-    ProjectLayout, ProjectOverview, ProjectStage, PublishSource, SourceKind, PUBLISH_DATE_FORMAT,
+    NextAction, OverviewGroup, OverviewItem, ProjectCard, ProjectChild, ProjectLayout,
+    ProjectOverview, ProjectStage, PublishSource, SourceKind, PUBLISH_DATE_FORMAT,
 };
 pub use embedding_profile::{
     embedding_profile, engine_entry_profile_key, normalize_embedding_vectors,
@@ -114,10 +115,9 @@ pub use graph::{
 };
 pub use identity::VaultId;
 pub use index::{
-    DraftFilter, DraftInboxEntry, DraftInboxQuery, EmbeddingIndexIdentity, EmbeddingRow, Index,
-    KnowledgeMetricsFacts, ListPage, ListSort, NoteListEntry, Query, RecentSource, SearchHit,
-    TagCount, TagNeighbor, TagSummary, TopicCitationDependency, LIST_PAGE_SIZE,
-    SERVER_DIGEST_PREFIX,
+    DraftFilter, DraftInboxEntry, DraftInboxQuery, EmbeddingIndexIdentity, EmbeddingRow,
+    EmbeddingSet, Index, ListPage, ListSort, NoteListEntry, Query, SearchHit, TagCount,
+    TagNeighbor, TagSummary, TopicCitationDependency, LIST_PAGE_SIZE, SERVER_DIGEST_PREFIX,
 };
 pub use knowledge_draft::{DraftClaim, TopicDraft, TopicDraftPublished};
 pub use knowledge_evidence::{
@@ -129,10 +129,11 @@ pub use knowledge_evidence::{
 };
 pub use knowledge_generation::{
     has_authoritative_transcript, has_transcript_text, parse_topic_generation, parse_topic_update,
-    topic_generation_payload, topic_update_payload, validate_topic_generation_input,
-    DiscardedModelId, GroundedClaim, GroundedUpdate, SourceCoverage, TopicEvidenceBatch,
-    TopicEvidenceInput, TopicEvidenceKind, TopicGeneratedClaim, TopicGeneration,
-    TopicGenerationError, TopicModelOutput, TopicUpdate, TopicUpdateClaim,
+    topic_generation_payload, topic_update_payload, transcript_state,
+    validate_topic_generation_input, DiscardedModelId, GroundedClaim, GroundedUpdate,
+    SourceCoverage, TopicEvidenceBatch, TopicEvidenceInput, TopicEvidenceKind, TopicGeneratedClaim,
+    TopicGeneration, TopicGenerationError, TopicModelOutput, TopicUpdate, TopicUpdateClaim,
+    TranscriptState,
 };
 pub use knowledge_map::{
     first_meaningful_paragraph, group_topics, recent_topics, related_topics, render_knowledge_map,
@@ -145,12 +146,12 @@ pub use knowledge_plan::{
 };
 pub use knowledge_reading::{
     ClaimCitationView, ClaimFilter, ConflictPeerView, EvidenceTally, SourceAttention,
-    TopicClaimView, TopicClaimsAdded, TopicReadingSummary, MAX_ATTENTION_SOURCES,
-    MAX_FILTERED_CLAIMS,
+    TopicClaimView, TopicReadingSummary, MAX_ATTENTION_SOURCES, MAX_FILTERED_CLAIMS,
 };
 pub use knowledge_upgrade::{
     TopicUpgradeOutcome, TopicUpgradePreview, TopicUpgradeRejection, TopicUpgradeRejectionCode,
 };
+pub use luna_sync_core::links::encode_link_target;
 pub use merge::{
     dedup_by_object, merge_block, merge_input, MergeBlock, MergeFingerprint, MergeSource,
     MergeSourceError,
@@ -162,20 +163,20 @@ pub use orphans::{OrphanAsset, OrphanRemoval};
 pub use parse::{
     clean_for_fts, due_state, extract_links, link_spans, todo_stats, DueState, TodoStats,
 };
-pub use pathutil::{encode_link_target, markdown_link};
+pub use pathutil::markdown_link;
 pub use pinyin_keys::pinyin_keys;
 pub use presets::{parse_pack_preset, AiPreset};
 pub use retrieve::{
-    allows_grounding, in_scope, pack_passages, question_terms, resolve_anchor, score_note, Anchor,
-    AnchorHit, ClaimNotices, Passage, QueryTerms, Retrieval, RetrieveOptions, RetrieveScope,
-    DEFAULT_CHAR_BUDGET,
+    allows_grounding, asks_across, has_content_words, in_scope, question_terms, resolve_anchor,
+    retrieval_query, Anchor, AnchorHit, ClaimNotices, Passage, PassageDate, QueryTerms, Retrieval,
+    RetrieveOptions, RetrieveScope, DEFAULT_CHAR_BUDGET,
 };
 pub use script::{
-    broll_shots, insert_retake_marks, move_section, normalize_pasted_script, parse_cues,
-    prompter_blocks, relocate_line, retake_notes, script_language, script_outline, script_title_of,
-    section_body, set_broll_done, spoken_millis, upsert_section, BrollShot, PrompterBlock,
-    PrompterLine, PrompterSpan, RetakeMark, RetakeNote, ScriptOutline, ScriptSection, SpeakingRate,
-    CUE_CALLOUT, PAUSE_MILLIS, RETAKE_CALLOUT,
+    broll_shots, insert_retake_marks, move_section, narration_passages, normalize_pasted_script,
+    parse_cues, prompter_blocks, relocate_line, retake_notes, script_language, script_outline,
+    script_title_of, section_body, set_broll_done, spoken_millis, upsert_section, BrollShot,
+    NarrationPassage, PrompterBlock, PrompterLine, PrompterSpan, RetakeMark, RetakeNote,
+    ScriptOutline, ScriptSection, SpeakingRate, CUE_CALLOUT, PAUSE_MILLIS, RETAKE_CALLOUT,
 };
 pub use semantic::{
     dot, near_duplicates, rrf_fuse, NearDuplicate, SemanticHit, VectorMatrix, VectorRow,
@@ -187,6 +188,7 @@ pub use sidecar::{
     transcript_slots, write_sidecar, Sidecar, SidecarLoad, TranscriptSlot, SIDECAR_SCHEMA,
 };
 pub use snapshot::{snapshots_root, SnapshotMeta, SnapshotStore, DEFAULT_MAX_VERSIONS};
+pub use spaces::{is_from_elsewhere, is_topic_ignored, space_of};
 pub use speaking_rate::{RateSample, SavedSpeakingRate};
 pub use suppress::{decide_external_edit, ExternalEditOutcome, WriteGuard};
 pub use switcher::SwitcherEntry;

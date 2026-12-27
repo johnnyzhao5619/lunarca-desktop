@@ -3,8 +3,7 @@
 //!
 //! - **走单一 AI 主干**（ADR-001）：`JobKind::Summarize` + 只回 JSON 的指令，不新增 JobKind；
 //!   结果经本模块的 [`Refinement`]（ResultSchema）校验后才落盘。
-//! - **默认关、失败静默**：开关 `voice_input.quick_note_refine` 默认关闭（默认离线、显式可见）；
-//!   模型不可用 / 回得不像 JSON / 用户已改过正文，一律保留原稿，不打扰、不重试。
+//! - **只在「自动整理」为自动时跑、失败静默**（`knowledge.auto_organize`，默认是先问）：模型不可用 / 回得不像 JSON / 用户已改过正文，一律保留原稿，不打扰、不重试。
 //! - **隐私铁律**：本模块不写任何日志——速记正文不能进日志。
 
 use super::*;
@@ -295,7 +294,7 @@ mod tests {
             },
             JobOrigin::Batch,
         );
-        let assembled = luna_provider::build_chat_messages(luna_core::prompt::registry(), &job);
+        let assembled = luna_core::build_chat_messages(luna_core::prompt::registry(), &job);
         assert_eq!(assembled.messages.len(), 2);
         assert_eq!(assembled.messages[0].role, "system");
         assert!(assembled.messages[0]

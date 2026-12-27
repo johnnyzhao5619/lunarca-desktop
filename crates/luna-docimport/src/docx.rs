@@ -6,151 +6,59 @@
 //! 脚注不带入，记成 [`DocWarning`]。
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
 
-use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::events::BytesStart;
 
-use crate::{push_warning, Converted, DocImportError, DocWarning, EmbeddedImage};
-
-/// 图片在 HTML 里的占位（私用区字符，正文里不会出现）；走完正文再换成真正的链接。
-const IMAGE_MARK: char = '\u{E000}';
-
-/// 浏览器画不出来的图片格式（Windows 图元文件）：只留替代文字。
-const UNRENDERABLE_IMAGES: [&str; 4] = ["emf", "wmf", "emz", "wmz"];
+use crate::ooxml::{
+    attr, escape_attr, escape_text, for_each_node, image_tag, local, render, to_markdown, Block,
+    ImageSink, Node, Package, Para, Rel,
+};
+use crate::{push_warning, Converted, DocImportError, DocWarning};
 
 pub(crate) fn convert(
     bytes: &[u8],
     image_link: &mut dyn FnMut(usize, &str) -> String,
 ) -> Result<Converted, DocImportError> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| DocImportError::Corrupt(e.to_string()))?;
-    let document = read_entry(&mut zip, "word/document.xml")?
+    let mut package = Package::open(bytes)?;
+    let document = package
+        .text("word/document.xml")?
         .ok_or_else(|| DocImportError::Corrupt("word/document.xml".into()))?;
-    let rels = read_entry(&mut zip, "word/_rels/document.xml.rels")?
-        .map(|xml| parse_rels(&xml))
-        .unwrap_or_default();
-    let styles = read_entry(&mut zip, "word/styles.xml")?
+    let rels = package.rels("word/document.xml")?;
+    let styles = package
+        .text("word/styles.xml")?
         .map(|xml| parse_styles(&xml))
         .unwrap_or_default();
-    let numbering = read_entry(&mut zip, "word/numbering.xml")?
+    let numbering = package
+        .text("word/numbering.xml")?
         .map(|xml| parse_numbering(&xml))
         .unwrap_or_default();
-    let title = read_entry(&mut zip, "docProps/core.xml")?.and_then(|xml| parse_title(&xml));
+    let title = package
+        .text("docProps/core.xml")?
+        .and_then(|xml| parse_title(&xml));
 
     let mut walker = Walker::new(&rels);
     walker.run(&document)?;
-    let mut html = render(&walker.blocks, &styles, &numbering);
+    let html = render(
+        &walker.blocks,
+        |style| heading_level(&styles, style),
+        |num_id, level| numbering.ordered(num_id, level),
+    );
     let mut warnings = walker.warnings;
-
-    // 图片：同一张图被引用多次只落一份。
-    let mut images = Vec::new();
-    for (index, rel_id) in walker.image_rels.iter().enumerate() {
-        let mark = format!("{IMAGE_MARK}{index}{IMAGE_MARK}");
-        let resolved = rels
-            .get(rel_id)
-            .filter(|rel| !rel.external)
-            .and_then(|rel| {
-                let path = resolve_part(&rel.target);
-                let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
-                if UNRENDERABLE_IMAGES.contains(&ext.as_str()) {
-                    return None;
-                }
-                let bytes = read_entry_bytes(&mut zip, &path).ok().flatten()?;
-                Some((ext, bytes))
-            });
-        match resolved {
-            Some((ext, bytes)) => {
-                let link = image_link(images.len(), &ext);
-                html = html.replace(&mark, &escape_attr(&link));
-                images.push(EmbeddedImage { link, bytes });
-            }
-            None => {
-                html = html.replace(&mark, "");
-                push_warning(&mut warnings, DocWarning::ImagesOmitted);
-            }
-        }
-    }
-
-    let paste = luna_vault::html_paste::convert_html_with(&html, true);
-    for warning in paste.warnings {
-        match warning {
-            luna_vault::html_paste::PasteWarning::ImagesOmitted => {
-                push_warning(&mut warnings, DocWarning::ImagesOmitted);
-            }
-            luna_vault::html_paste::PasteWarning::ComplexTable => {
-                push_warning(&mut warnings, DocWarning::TableFlattened);
-            }
-            _ => {}
-        }
-    }
+    let mut images = ImageSink::default();
+    let html = images.place(
+        &mut package,
+        html,
+        &walker.image_rels,
+        &rels,
+        "word",
+        image_link,
+        &mut warnings,
+    )?;
     Ok(Converted {
         title,
-        markdown: crate::tidy_escapes(&paste.markdown),
+        markdown: to_markdown(&html, &mut warnings),
         warnings,
-        images,
-    })
-}
-
-fn read_entry(
-    zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-) -> Result<Option<String>, DocImportError> {
-    Ok(read_entry_bytes(zip, name)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
-}
-
-fn read_entry_bytes(
-    zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-) -> Result<Option<Vec<u8>>, DocImportError> {
-    let file = match zip.by_name(name) {
-        Ok(file) => file,
-        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-        Err(e) => return Err(DocImportError::Corrupt(e.to_string())),
-    };
-    // 压缩比没有上限（2 MB 的 docx 能解出 2 GB）：解压只读到上限多一个字节，超了就拒。
-    let mut bytes = Vec::new();
-    file.take(crate::MAX_DOCUMENT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| DocImportError::Corrupt(e.to_string()))?;
-    if bytes.len() as u64 > crate::MAX_DOCUMENT_BYTES {
-        return Err(DocImportError::TooLarge);
-    }
-    Ok(Some(bytes))
-}
-
-/// 关系里的 `Target` 相对 `word/`；以 `/` 开头的是包根路径。
-fn resolve_part(target: &str) -> String {
-    match target.strip_prefix('/') {
-        Some(absolute) => absolute.to_owned(),
-        None => {
-            let mut parts: Vec<&str> = vec!["word"];
-            for segment in target.split('/') {
-                match segment {
-                    ".." => {
-                        parts.pop();
-                    }
-                    "." | "" => {}
-                    other => parts.push(other),
-                }
-            }
-            parts.join("/")
-        }
-    }
-}
-
-// ---- 属性与 XML 小工具 ----
-
-/// 按本地名取属性值（忽略前缀：`w:val` / `r:embed` 等）。
-fn attr(e: &BytesStart<'_>, local: &[u8]) -> Option<String> {
-    e.attributes().flatten().find_map(|a| {
-        (a.key.local_name().as_ref() == local)
-            .then(|| {
-                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .ok()
-                    .map(|v| v.into_owned())
-            })
-            .flatten()
+        images: images.images,
     })
 }
 
@@ -162,95 +70,7 @@ fn toggle_on(e: &BytesStart<'_>) -> bool {
     )
 }
 
-/// 依次交出 XML 事件（开始 / 空元素 / 结束 / 文字）；文字已解开实体。
-/// `Open` / `Close` 的第二个值为真表示空元素（`<a/>`）：它不加深 XML 层级。
-enum Node<'a> {
-    Open(BytesStart<'a>, bool),
-    Close(Vec<u8>, bool),
-    Text(String),
-}
-
-fn for_each_node(xml: &str, mut visit: impl FnMut(Node<'_>)) -> Result<(), DocImportError> {
-    let mut reader = Reader::from_str(xml);
-    loop {
-        let event = reader
-            .read_event()
-            .map_err(|e| DocImportError::Corrupt(e.to_string()))?;
-        match event {
-            Event::Start(e) => visit(Node::Open(e, false)),
-            Event::Empty(e) => {
-                let name = e.name().as_ref().to_vec();
-                visit(Node::Open(e, true));
-                visit(Node::Close(name, true));
-            }
-            Event::End(e) => visit(Node::Close(e.name().as_ref().to_vec(), false)),
-            Event::Text(t) => {
-                let text = t
-                    .xml10_content()
-                    .map_err(|e| DocImportError::Corrupt(e.to_string()))?;
-                visit(Node::Text(text.into_owned()));
-            }
-            Event::CData(t) => {
-                visit(Node::Text(String::from_utf8_lossy(&t).into_owned()));
-            }
-            Event::GeneralRef(r) => {
-                let resolved = match r.resolve_char_ref() {
-                    Ok(Some(ch)) => Some(ch.to_string()),
-                    _ => match r.decode().ok().as_deref() {
-                        Some("lt") => Some("<".into()),
-                        Some("gt") => Some(">".into()),
-                        Some("amp") => Some("&".into()),
-                        Some("quot") => Some("\"".into()),
-                        Some("apos") => Some("'".into()),
-                        _ => None,
-                    },
-                };
-                if let Some(text) = resolved {
-                    visit(Node::Text(text));
-                }
-            }
-            Event::Eof => return Ok(()),
-            _ => {}
-        }
-    }
-}
-
-fn local(name: &[u8]) -> &[u8] {
-    name.rsplit(|b| *b == b':').next().unwrap_or(name)
-}
-
-fn escape_text(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn escape_attr(text: &str) -> String {
-    escape_text(text).replace('"', "&quot;")
-}
-
 // ---- 关系、样式、编号、标题 ----
-
-#[derive(Default)]
-struct Rel {
-    target: String,
-    external: bool,
-}
-
-fn parse_rels(xml: &str) -> HashMap<String, Rel> {
-    let mut rels = HashMap::new();
-    let _ = for_each_node(xml, |node| {
-        if let Node::Open(e, _) = node {
-            if local(e.name().as_ref()) == b"Relationship" {
-                if let (Some(id), Some(target)) = (attr(&e, b"Id"), attr(&e, b"Target")) {
-                    let external = attr(&e, b"TargetMode").as_deref() == Some("External");
-                    rels.insert(id, Rel { target, external });
-                }
-            }
-        }
-    });
-    rels
-}
 
 #[derive(Default)]
 struct Style {
@@ -399,91 +219,6 @@ fn parse_title(xml: &str) -> Option<String> {
 }
 
 // ---- 正文 ----
-
-/// 一段里的一截：同样粗斜体的相邻文字并成一截（Word 常把一句话拆成十几个 run）。
-struct Segment {
-    bold: bool,
-    italic: bool,
-    /// 已转义的 HTML。
-    html: String,
-    /// 链接的起止标签等原样 HTML：不与前后合并、不加粗斜体。
-    raw: bool,
-}
-
-#[derive(Default)]
-struct Para {
-    style: Option<String>,
-    num_id: Option<String>,
-    level: u8,
-    segments: Vec<Segment>,
-}
-
-impl Para {
-    fn push_run(&mut self, bold: bool, italic: bool, html: String) {
-        if html.is_empty() {
-            return;
-        }
-        if let Some(last) = self.segments.last_mut() {
-            if !last.raw && last.bold == bold && last.italic == italic {
-                last.html.push_str(&html);
-                return;
-            }
-        }
-        self.segments.push(Segment {
-            bold,
-            italic,
-            html,
-            raw: false,
-        });
-    }
-
-    fn push_raw(&mut self, html: String) {
-        self.segments.push(Segment {
-            bold: false,
-            italic: false,
-            html,
-            raw: true,
-        });
-    }
-
-    /// 段内 HTML；粗斜体标签收在文字两侧的空白之内（`** a **` 在 Markdown 里不成立）。
-    fn inline_html(&self) -> String {
-        let mut out = String::new();
-        for segment in &self.segments {
-            if segment.raw || !(segment.bold || segment.italic) {
-                out.push_str(&segment.html);
-                continue;
-            }
-            let trimmed = segment.html.trim();
-            if trimmed.is_empty() {
-                out.push_str(&segment.html);
-                continue;
-            }
-            let lead = &segment.html[..segment.html.len() - segment.html.trim_start().len()];
-            let tail = &segment.html[segment.html.trim_end().len()..];
-            out.push_str(lead);
-            let (open, close) = match (segment.bold, segment.italic) {
-                (true, true) => ("<strong><em>", "</em></strong>"),
-                (true, false) => ("<strong>", "</strong>"),
-                _ => ("<em>", "</em>"),
-            };
-            out.push_str(open);
-            out.push_str(trimmed);
-            out.push_str(close);
-            out.push_str(tail);
-        }
-        out.trim().to_owned()
-    }
-}
-
-enum Block {
-    Para {
-        style: Option<String>,
-        list: Option<(String, u8)>,
-        html: String,
-    },
-    Table(Vec<Vec<String>>),
-}
 
 #[derive(Default)]
 struct Run {
@@ -726,7 +461,7 @@ impl<'r> Walker<'r> {
                             self.image_rels.len() - 1
                         }
                     };
-                    format!("<img src=\"{IMAGE_MARK}{index}{IMAGE_MARK}\" alt=\"{alt}\">")
+                    image_tag(index, &alt)
                 }
                 None => alt,
             };
@@ -804,77 +539,9 @@ impl<'r> Walker<'r> {
     }
 }
 
-/// 块 → HTML：列表按 `ilvl` 嵌套，表格首行作表头。
-fn render(blocks: &[Block], styles: &HashMap<String, Style>, numbering: &Numbering) -> String {
-    let mut out = String::new();
-    // 打开着的列表：每层的结束标签。
-    let mut lists: Vec<&'static str> = Vec::new();
-    let close_lists = |out: &mut String, lists: &mut Vec<&'static str>, keep: usize| {
-        while lists.len() > keep {
-            let tag = lists.pop().unwrap_or("</ul>");
-            out.push_str("</li>");
-            out.push_str(tag);
-        }
-    };
-    for block in blocks {
-        match block {
-            Block::Para {
-                style,
-                list: Some((num_id, level)),
-                html,
-            } if style
-                .as_deref()
-                .and_then(|s| heading_level(styles, s))
-                .is_none() =>
-            {
-                let depth = usize::from(*level) + 1;
-                close_lists(&mut out, &mut lists, depth);
-                if lists.len() == depth {
-                    out.push_str("</li>");
-                }
-                while lists.len() < depth {
-                    let lvl = u8::try_from(lists.len()).unwrap_or(u8::MAX);
-                    if numbering.ordered(num_id, lvl) {
-                        out.push_str("<ol>");
-                        lists.push("</ol>");
-                    } else {
-                        out.push_str("<ul>");
-                        lists.push("</ul>");
-                    }
-                }
-                out.push_str("<li>");
-                out.push_str(html);
-            }
-            Block::Para { style, html, .. } => {
-                close_lists(&mut out, &mut lists, 0);
-                match style.as_deref().and_then(|s| heading_level(styles, s)) {
-                    Some(level) => out.push_str(&format!("<h{level}>{html}</h{level}>")),
-                    None => out.push_str(&format!("<p>{html}</p>")),
-                }
-            }
-            Block::Table(rows) => {
-                close_lists(&mut out, &mut lists, 0);
-                out.push_str("<table>");
-                for (index, row) in rows.iter().enumerate() {
-                    let tag = if index == 0 { "th" } else { "td" };
-                    out.push_str("<tr>");
-                    for cell in row {
-                        out.push_str(&format!("<{tag}>{cell}</{tag}>"));
-                    }
-                    out.push_str("</tr>");
-                }
-                out.push_str("</table>");
-            }
-        }
-    }
-    close_lists(&mut out, &mut lists, 0);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
                       xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
@@ -883,23 +550,11 @@ mod tests {
                       xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"";
 
     fn docx(body: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut buf = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut buf);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            let document = format!(
-                "<?xml version=\"1.0\"?><w:document {NS}><w:body>{body}</w:body></w:document>"
-            );
-            zip.start_file("word/document.xml", opts).unwrap();
-            zip.write_all(document.as_bytes()).unwrap();
-            for (name, bytes) in extra {
-                zip.start_file(*name, opts).unwrap();
-                zip.write_all(bytes).unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        buf.into_inner()
+        let document =
+            format!("<?xml version=\"1.0\"?><w:document {NS}><w:body>{body}</w:body></w:document>");
+        let mut parts = vec![("word/document.xml", document.as_bytes())];
+        parts.extend_from_slice(extra);
+        crate::ooxml::zip_of(&parts)
     }
 
     const STYLES: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

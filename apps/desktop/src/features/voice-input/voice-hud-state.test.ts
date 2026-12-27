@@ -11,13 +11,14 @@ import {
   voiceLandingActions,
   voiceFeedbackLabelKey,
   voiceStatusTone,
+  voicePress,
+  VOICE_HOLD_MS,
 } from "./voice-hud-state";
 
 function state(status: VoiceInputState["status"]): VoiceInputState {
   return {
     status,
     landing_mode: "inject",
-    input_mode: "hold",
     auto_refine: true,
     translate_enabled: false,
     translate_target_lang: "en",
@@ -26,6 +27,27 @@ function state(status: VoiceInputState["status"]): VoiceInputState {
     result_pending: false,
   };
 }
+
+describe("说话键：按住说话，或点一下开始、再点一下结束（PRD-02-017）", () => {
+  it("按住够久，松开就结束", () => {
+    const down = voicePress("pressed", { active: false, pressedAt: null, now: 1000 });
+    expect(down).toEqual({ effect: "start", pressedAt: 1000 });
+    expect(
+      voicePress("released", { active: true, pressedAt: 1000, now: 1000 + VOICE_HOLD_MS }),
+    ).toEqual({ effect: "stop", pressedAt: null });
+  });
+
+  it("点一下松开后继续录，再按一下才结束；那一下的松开不再起作用", () => {
+    expect(voicePress("released", { active: true, pressedAt: 1000, now: 1100 }).effect).toBeNull();
+    const second = voicePress("pressed", { active: true, pressedAt: null, now: 5000 });
+    expect(second).toEqual({ effect: "stop", pressedAt: null });
+    expect(voicePress("released", { active: false, pressedAt: null, now: 9000 }).effect).toBeNull();
+  });
+
+  it("只收到按下（双击修饰键）时，第二次按下结束", () => {
+    expect(voicePress("pressed", { active: true, pressedAt: 1000, now: 3000 }).effect).toBe("stop");
+  });
+});
 
 describe("voice HUD state projection", () => {
   it("starts from idle instead of rendering an inert finish button", () => {
@@ -126,22 +148,20 @@ describe("voice HUD state projection", () => {
     const current: VoiceInputState = {
       ...state("idle"),
       landing_mode: "clipboard",
-      input_mode: "toggle",
       auto_refine: false,
       translate_enabled: true,
       translate_target_lang: "ja",
     };
 
-    expect(applyVoiceModePatch(current, { inputMode: "hold" })).toMatchObject({
+    expect(applyVoiceModePatch(current, { translateEnabled: true })).toMatchObject({
       landingMode: "clipboard",
-      inputMode: "hold",
       autoRefine: false,
       translateEnabled: true,
       translateTargetLang: "ja",
     });
     expect(applyVoiceModePatch(current, { landingMode: "quick_note" })).toMatchObject({
       landingMode: "quick_note",
-      inputMode: "toggle",
+      autoRefine: false,
     });
   });
 

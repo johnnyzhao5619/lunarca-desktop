@@ -43,6 +43,7 @@ export function FirstSyncPrompt() {
       vaultPath={offer.vault_path}
       vaultName={offer.vault_name}
       takeOver={false}
+      driveAccepted={false}
       localBytes={offer.local_bytes}
       remainingBytes={remainingBytes}
       linkedRemotes={overview.vaults.map((v) => v.remote_vault_id).filter((id): id is string => id !== null)}

@@ -15,6 +15,7 @@
 
 import { useTranslation } from "react-i18next";
 
+import { Loading } from "../../components/ui/Loading";
 import type {
   AccountDeletionPreviewDto,
   CloudError,
@@ -112,11 +113,7 @@ export const DELETION_ROUTE = `settings://account/${DELETION_SECTION}`;
 export function DeletionConsequences({ preview }: { preview: DeletionPreviewState }) {
   const { t, i18n } = useTranslation("cloud");
   if (preview.state === "loading") {
-    return (
-      <p className="luna-settings-panel__hint" role="status">
-        {t("delete.preview_loading")}
-      </p>
-    );
+    return <Loading />;
   }
   const local = <li>{t("delete.consequence_local")}</li>;
   if (preview.state === "failed") {

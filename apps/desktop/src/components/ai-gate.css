@@ -1,0 +1,14 @@
+/* 缺 AI 时的下一步（`components/AiGate.tsx`）：一句缺什么，一排去处。 */
+
+.luna-ai-gate__hint {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.luna-ai-gate__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}

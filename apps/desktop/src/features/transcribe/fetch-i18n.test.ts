@@ -48,14 +48,13 @@ describe("从链接导入的动态文案（PRD-05-006）", () => {
     }
   });
 
-  it("仅存链接的回放降级态文案齐备（说明 + 三个动作）", () => {
+  it("仅存链接的回放降级态文案齐备（说明 + 取回的两个动作）", () => {
     // 无媒体时播放控件整块被这几句替换掉——缺任何一条界面上就是裸 key。
     for (const key of [
       "linkOnly.playbackHint",
       "linkOnly.fetchAudio",
       "linkOnly.fetchVideo",
       "linkOnly.fetching",
-      "linkOnly.openSource",
     ]) {
       for (const bundle of [zh, en] as unknown as Dict[]) {
         expect(lookup(bundle, key), `缺 ${key}`).toBeTruthy();

@@ -53,7 +53,7 @@ describe("ExternalRenameBar", () => {
         />,
       ),
     );
-    expect(screen.getByRole("status").textContent).toContain("检测到批量外部变动（140 处），其中 2 篇改名后有 4 处链接仍指向旧名");
+    expect(screen.getByRole("status").textContent).toContain("外部改动 140 处，2 篇改了名，4 处链接仍指向旧名");
     fireEvent.click(screen.getByRole("button", { name: "忽略" }));
     expect(commandMock("dismissExternalRenames")).toHaveBeenCalledTimes(1);
     expect(commandMock("repairExternalRenames")).not.toHaveBeenCalled();

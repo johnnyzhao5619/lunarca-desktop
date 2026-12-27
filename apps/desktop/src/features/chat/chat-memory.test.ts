@@ -20,6 +20,8 @@ const retrieval = {
   semantic: "ready",
   failed: false,
   withheld_local_only: false,
+  space: null,
+  entire_library: true,
 } as RetrievalInfoDto;
 
 describe("记忆透明行的重答快照", () => {
@@ -28,6 +30,7 @@ describe("记忆透明行的重答快照", () => {
       includeChat: false,
       excludeDrafts: false,
       excluded: [],
+      entireLibrary: false,
       excludedMemory: ["a"],
     });
   });
@@ -37,6 +40,7 @@ describe("记忆透明行的重答快照", () => {
       includeChat: true,
       excludeDrafts: true,
       excluded: ["Notes/x.md"],
+      entireLibrary: true,
       excludedMemory: ["a", "b"],
     });
   });

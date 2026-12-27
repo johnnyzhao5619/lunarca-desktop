@@ -7,7 +7,7 @@
 //!
 //! 精确边界（散文易夸大，故在此写死）：
 //! - **启动、面板挂载、后台**：未登录时零云请求。插件 `setup` 只构造 client 不发请求；
-//!   `account_state` 读钥匙链、`catalog_status` 读本地状态；唯一的后台任务（`luna-cloud`
+//!   `account_state` 读钥匙链；唯一的后台任务（`luna-cloud`
 //!   的目录同步循环）每次醒来先问 `ConnectedProbe`，未登录就一个字节也不发。
 //!   > 已登录时，启动装配（[`reconfigure_cloud_stack`]）会为对话上下文窗拉一次服务端
 //!   > 模型清单，并触发一次目录同步（[`spawn_catalog_sync`]，超龄才真的拉）；之后目录同步
@@ -155,6 +155,17 @@ pub fn reconfigure_cloud_stack(app: &AppHandle, state: &crate::ipc::AppState) {
         spawn_capabilities_refresh(&app_for_catalogs);
         spawn_usage_refresh(&app_for_catalogs);
     }
+    resume_live_translation(&app_for_catalogs);
+}
+
+/// 能用的算力变了（登录回来、额度恢复、本机模型装好）：正在录音、译文停着的，自己接着译
+/// （PRD-04-003）。没在录、没停过，什么都不做。
+pub(crate) fn resume_live_translation(app: &AppHandle) {
+    if let Some(state) = app.try_state::<crate::ipc::AppState>() {
+        if let Err(error) = state.recording().retry_translate(None) {
+            eprintln!("[cloud] 实时译文没能接上：{error}");
+        }
+    }
 }
 
 /// 登录态下后台取一次权益，记下账户可用的 AI 能力（R4b）。清单变了由
@@ -203,6 +214,7 @@ pub(crate) fn apply_compute_facts(app: &AppHandle) {
     crate::ipc::chat::spawn_chat_context_window_refresh(app);
     crate::ipc::create_actions::publish_create_action_states(app);
     crate::ipc::emit_compute_status_changed(app);
+    resume_live_translation(app);
 }
 
 /// 服务端以额度为由拒绝过一次，就重取用量：状态只认服务端的答复，这里只负责去问。
@@ -276,24 +288,20 @@ struct UsageNoticeMarker {
 /// 要发的一条用量阈值通知：关于哪一类、到了哪一档。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UsageNotice {
-    /// `subscription` / `prepaid` / `spend_cap`（通知种类名的中段）。
+    /// `subscription` / `prepaid` / `spend_cap`（选正文变体）。
     subject: &'static str,
     level: luna_cloud::client::UsageAlertDto,
 }
 
 impl UsageNotice {
     fn event(self) -> crate::notifications::NotificationEvent {
-        let kind = format!("usage_{}_{}", self.subject, self.level.as_str());
-        let section = if self.subject == "spend_cap" {
-            "spend_cap"
-        } else {
-            "usage"
+        use luna_cloud::client::UsageAlertDto as Level;
+        let percent = match self.level {
+            Level::P80 => Some(80),
+            Level::P95 => Some(95),
+            _ => None,
         };
-        crate::notifications::NotificationEvent::usage_threshold(
-            &kind,
-            self.level >= luna_cloud::client::UsageAlertDto::P95,
-            section,
-        )
+        crate::notifications::NotificationEvent::usage_threshold(self.subject, percent)
     }
 }
 
@@ -442,7 +450,7 @@ pub fn notice_usage_alerts(app: &AppHandle) {
     }
     if restored {
         center.publish(
-            crate::notifications::NotificationEvent::usage_restored(),
+            crate::notifications::NotificationEvent::cloud_restored("usage"),
             app,
         );
     }
@@ -545,7 +553,9 @@ pub fn notice_billing_standing(app: &AppHandle) {
             )
         }
         BillingNotice::Frozen => crate::notifications::NotificationEvent::billing_frozen(),
-        BillingNotice::Restored => crate::notifications::NotificationEvent::billing_restored(),
+        BillingNotice::Restored => {
+            crate::notifications::NotificationEvent::cloud_restored("billing")
+        }
     };
     if let Some(center) = app.try_state::<crate::notifications::NotificationCenter>() {
         center.publish(event, app);
@@ -1033,7 +1043,11 @@ mod tests {
         }
         .event();
         let dto = crate::notifications::NotificationEventDto::from(event);
-        assert_eq!(dto.i18n_key, "notifications:usage_spend_cap_exhausted");
+        assert_eq!(dto.i18n_key, "notifications:usage_exhausted");
+        assert_eq!(
+            dto.params.get("context").map(String::as_str),
+            Some("spend_cap")
+        );
         assert_eq!(dto.class, "user_action");
         assert_eq!(dto.target.as_deref(), Some("settings://account/spend_cap"));
         let info = crate::notifications::NotificationEventDto::from(
@@ -1043,14 +1057,15 @@ mod tests {
             }
             .event(),
         );
+        assert_eq!(info.i18n_key, "notifications:usage_low");
+        assert_eq!(info.params.get("percent").map(String::as_str), Some("80"));
         assert_eq!(info.class, "info");
         assert_eq!(info.target.as_deref(), Some("settings://account/usage"));
     }
 
-    /// 用量通知的各个种类在中英两份通知文案里都齐（标题、正文、动作）——种类名是 Rust 拼的，
-    /// 缺一条的表现是通知中心落回通用兜底句，而中英 parity 守护看不出两边**同样地**缺。
+    /// 用量通知的每个正文变体在中英两份文案里都有——变体名来自 Rust，缺了只会静默落回通用那句。
     #[test]
-    fn every_usage_notice_kind_has_copy_in_both_locales() {
+    fn every_usage_notice_context_has_copy_in_both_locales() {
         use super::UsageNotice;
         use luna_cloud::client::UsageAlertDto as L;
         for locale in ["zh-CN", "en-US"] {
@@ -1067,19 +1082,16 @@ mod tests {
                     [L::P80, L::P95, L::Exhausted]
                         .map(|level| UsageNotice { subject, level }.event())
                 });
-            let others = [
-                crate::notifications::NotificationEvent::usage_prepare_local_model("1.9 GiB"),
-                crate::notifications::NotificationEvent::usage_restored(),
-            ];
-            for event in thresholds.chain(others) {
+            let prepare =
+                crate::notifications::NotificationEvent::usage_prepare_local_model("1.9 GiB");
+            for event in thresholds.chain([prepare]) {
                 let dto = crate::notifications::NotificationEventDto::from(event);
                 let kind = dto.i18n_key.trim_start_matches("notifications:");
-                for field in ["title", "body", "action"] {
-                    assert!(
-                        json[kind][field].is_string(),
-                        "{locale}/notifications.json 缺 {kind}.{field}"
-                    );
-                }
+                let body = format!("body_{}", dto.params["context"]);
+                assert!(
+                    json[kind][&body].is_string(),
+                    "{locale}/notifications.json 缺 {kind}.{body}"
+                );
             }
         }
     }

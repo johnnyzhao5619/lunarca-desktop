@@ -23,6 +23,7 @@ import {
   type PlaybackMediaKind,
   type SegmentEditDto,
   type SpeakerStatDto,
+  type TranscriptStateDto,
 } from "../../ipc/bindings";
 import {
   findActiveCueIndex,
@@ -82,6 +83,8 @@ export interface PlaybackState {
    * 事实源 = 笔记 frontmatter `luna.source_url`，故随笔记迁移不丢。
    */
   sourceUrl: string | null;
+  /** 文稿状态：没有字幕行时，分得开「还没有文稿」与「没有听到说话声」；后端判定。 */
+  transcript: TranscriptStateDto;
   /**
    * 是否有**本地媒体**可播（PRD-05-006「仅存链接」的转写没有）。
    * 由后端的分片表派生——前端不猜，也不靠"音源加载失败"事后判断。
@@ -160,6 +163,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
   const [nextSpeakerId, setNextSpeakerId] = useState("speaker:1");
   const [mediaKind, setMediaKind] = useState<PlaybackMediaKind>("audio");
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptStateDto>("missing");
   const [hasMedia, setHasMedia] = useState(true);
   const [loadedNote, setLoadedNote] = useState<string | null>(null);
   /** 重试代数：自增触发聚合包 + 音源重载。 */
@@ -230,6 +234,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
         return;
       }
       const pack = result.data;
+      setTranscript(pack.transcript);
       setCues(normaliseCues(pack.cues));
       setSegments(normaliseCues(pack.segments));
       // specta f64 → number|null（NaN 序列化语义）：过滤 null 后升序；备注随行带上。
@@ -503,6 +508,7 @@ export function usePlayback(noteRel: string | null): UsePlaybackResult {
   return {
     playbackState: {
       cues,
+      transcript,
       segments,
       bookmarks,
       activeCueIndex,

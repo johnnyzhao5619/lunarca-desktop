@@ -18,7 +18,7 @@ vi.mock("../ipc/bindings", () => ({
   commands: { openWorkspaceRoute: (route: string) => openWorkspaceRoute(route) },
 }));
 
-const { goTo, openNote, navigationHandled, NAVIGATE_EVENT } = await import("./navigate");
+const { goTo, openNewNote, openNote, navigationHandled, NAVIGATE_EVENT } = await import("./navigate");
 
 /** 装一个「工作区壳」：收下导航并声明自己接了。 */
 function withHandler(run: () => void): string[] {
@@ -59,5 +59,7 @@ describe("应用内导航", () => {
 
   it("`openNote` 就是拼 `notes://` 的那一句，省得各处各拼一次", () => {
     expect(withHandler(() => openNote("Notes/买菜.md"))).toEqual(["notes://Notes/买菜.md"]);
+    // 刚建出来的那一篇另带 `#new`：只有它打开就请人起名。
+    expect(withHandler(() => openNewNote("Notes/新.md"))).toEqual(["notes://Notes/新.md#new"]);
   });
 });

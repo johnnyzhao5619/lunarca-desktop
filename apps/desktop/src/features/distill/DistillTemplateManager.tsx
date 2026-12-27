@@ -154,7 +154,7 @@ export function DistillTemplateManager({ onClose, onChanged }: DistillTemplateMa
               ))}
             </ul>
             {templates.length === 0 && (
-              <p className="luna-distill-templates__empty">{t("distill.noCustomTemplates")}</p>
+              <p className="luna-empty">{t("distill.noCustomTemplates")}</p>
             )}
             <div className="luna-distill-templates__actions">
               <button type="button" className="luna-btn luna-btn--secondary" onClick={onClose}>

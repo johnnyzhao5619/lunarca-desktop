@@ -12,15 +12,20 @@
 import { createElement, type ReactNode } from "react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInstance, type i18n as I18nInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
+
+vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import workspace from "../../i18n/locales/zh-CN/workspace.json";
 import transcribe from "../../i18n/locales/zh-CN/transcribe.json";
 import common from "../../i18n/locales/zh-CN/common.json";
 import type { ProcStatus, ProcTaskDto } from "../../ipc/bindings";
+import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
+import { refreshComputeStatus } from "../../hooks/use-compute-status";
 import { ConfirmHost } from "../../components/ConfirmHost";
 import { ProcessingQueuePanel } from "./ProcessingQueuePanel";
 
@@ -39,21 +44,18 @@ function task(id: string, status: ProcStatus, label = `note-${id}`): ProcTaskDto
     kind: "merge",
     label,
     note_rel: null,
+    folder: null,
     status,
     executed_by: null,
     queue: null,
     held: null,
     restored: false,
-    notify_in_background: null,
     asr_model_fallback: false,
+    folder_import: null,
   };
 }
 
 const noop = () => {};
-const visit = {
-  markInteracted: noop,
-  interactionProps: {},
-} as unknown as React.ComponentProps<typeof ProcessingQueuePanel>["visit"];
 
 function mount(items: ProcTaskDto[], overrides: Partial<React.ComponentProps<typeof ProcessingQueuePanel>> = {}) {
   const wrap = (children: ReactNode) =>
@@ -61,7 +63,11 @@ function mount(items: ProcTaskDto[], overrides: Partial<React.ComponentProps<typ
   return render(
     wrap(
       createElement(ProcessingQueuePanel, {
+        view: "now",
+        onViewChange: noop,
         items,
+        folderImports: [],
+        onStopFolder: noop,
         onReorder: noop,
         onRemove: noop,
         onCancel: noop,
@@ -71,7 +77,6 @@ function mount(items: ProcTaskDto[], overrides: Partial<React.ComponentProps<typ
         onClearUnsuccessful: noop,
         onSelectNote: noop,
         onClose: noop,
-        visit,
         ...overrides,
       }),
     ),
@@ -94,6 +99,46 @@ describe("处理队列面板（三段）", () => {
     expect(reason.getAttribute("title")).not.toContain("QUOTA_EXHAUSTED");
     expect(text).toContain(reason.getAttribute("title") ?? "∅");
     expect(reason.querySelector("code")?.textContent).toBe("DISTILL_JOB: QUOTA_EXHAUSTED");
+  });
+
+  it("因缺 AI 没成的：第一行给去登录与下载，重试照旧；翻译按翻译要的模型判断，补齐了就不给", async () => {
+    const missing: ProcStatus = {
+      state: "failed",
+      data: { code: "DISTILL_JOB: PROVIDER_NOT_CONFIGURED", retryable: true, retry_charges_again: false },
+    };
+    const steps = () =>
+      [...document.querySelectorAll(".luna-ai-gate__steps button")].map((el) => [el.textContent, el.closest("[data-state]")?.textContent?.includes("note-2")]);
+    const compute = async (list: string[]) => {
+      setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture({ missing: list }) });
+      await act(() => refreshComputeStatus());
+    };
+    const items = [task("1", failed), task("2", missing), task("3", missing)];
+    await compute(["chat"]);
+    mount(items);
+    expect(steps()).toEqual([
+      [common.failure.action.sign_in, true],
+      [common.failure.action.download_model, true],
+    ]);
+    expect(document.querySelectorAll(".luna-btn--primary")).toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: workspace.processing.retry })).toHaveLength(3);
+    cleanup();
+    mount([{ ...task("2", missing), kind: "translate" }]);
+    expect(steps()).toEqual([]);
+    cleanup();
+    // 上次会话留下的历史不能重试，补齐了也救不回它。
+    mount([{ ...task("2", missing), restored: true }]);
+    expect(steps()).toEqual([]);
+    cleanup();
+    mount(items);
+    await compute([]);
+    expect(steps()).toEqual([]);
+    resetBindingsDouble();
+  });
+
+  it("后端已经写好的原因只说一遍：诊断码那格只留码", () => {
+    mount([task("1", { state: "failed", data: { code: "DOC_CORRUPT: 文件打不开。", retryable: false, retry_charges_again: false } })]);
+    const reason = document.querySelector(".luna-proc-queue__reason") as HTMLElement;
+    expect(reason.textContent).toBe("文件打不开。 DOC_CORRUPT");
   });
 
   it("结果取不回的失败：重试按钮自己说出会再次计费（判据来自 Rust）", () => {
@@ -120,24 +165,24 @@ describe("处理队列面板（三段）", () => {
     expect(within(plain!).getByText(workspace.processing.done)).toBeTruthy();
   });
 
-  it("等云端额度的排队项写明在等什么，并给出准备本地模型；普通排队项没有（PRD-04-055）", () => {
+  it("等云端额度的排队项写明在等什么，并给出准备本机模型；普通排队项没有（PRD-04-055）", () => {
     const { container } = mount([
       { ...task("1", { state: "queued" } as ProcStatus), held: "quota" },
       task("2", { state: "queued" } as ProcStatus),
     ]);
     const [held, plain] = Array.from(container.querySelectorAll("li"));
     expect(within(held!).getByText("等云端额度恢复")).toBeTruthy();
-    expect(within(held!).getByRole("button", { name: "准备本地模型" })).toBeTruthy();
-    expect(within(plain!).queryByRole("button", { name: "准备本地模型" })).toBeNull();
+    expect(within(held!).getByRole("button", { name: "准备本机模型" })).toBeTruthy();
+    expect(within(plain!).queryByRole("button", { name: "准备本机模型" })).toBeNull();
   });
 
-  it("二次翻译等额度时不提示准备本地模型，给去账户的按钮（ADR-193 ③）", () => {
+  it("翻译等额度时不提示准备本机模型，给去账户的按钮（ADR-193 ③）", () => {
     const { container } = mount([
       { ...task("1", { state: "queued" } as ProcStatus), kind: "translate", held: "quota" },
     ]);
     const held = within(container.querySelector("li")!);
     expect(held.getByRole("button", { name: "打开账户设置" })).toBeTruthy();
-    expect(held.queryByRole("button", { name: "准备本地模型" })).toBeNull();
+    expect(held.queryByRole("button", { name: "准备本机模型" })).toBeNull();
   });
 
   it("因本机忙等着的排队项可以改由云端现在就做（ADR-193 ⑤）", () => {
@@ -160,13 +205,13 @@ describe("处理队列面板（三段）", () => {
     expect(titles).toEqual(["未成功", "已完成"]);
     // 两枚「清除」收进页头「⋯」（ADR-137 H8）；「清除未成功」是危险项。关闭走 IconButton 原语。
     expect(screen.getByRole("button", { name: "关闭" }).className).toContain("luna-icon-btn");
-    fireEvent.click(screen.getByRole("button", { name: "整理队列" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
     expect(screen.getByRole("menuitem", { name: "清除已完成" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "清除未成功" }).getAttribute("data-tone")).toBe("danger");
     cleanup();
 
     const second = mount([task("4", failed)]);
-    fireEvent.click(within(second.container).getByRole("button", { name: "整理队列" }));
+    fireEvent.click(within(second.container).getByRole("button", { name: "更多" }));
     expect(within(second.container).queryByRole("menuitem", { name: "清除已完成" })).toBeNull();
     expect(within(second.container).getByRole("menuitem", { name: "清除未成功" })).toBeTruthy();
   });
@@ -202,6 +247,14 @@ describe("处理队列面板（三段）", () => {
     expect(css).not.toContain("rotate(180deg)");
     // 状态位不再截断长句：原因走独立一行，状态位只放短标签。
     expect(css).not.toMatch(/__item-status[\s\S]*?max-inline-size: 45%/);
+  });
+
+  it("失败原因全文换行显示：不跟状态栏的不换行，也不限行数", () => {
+    const css = readFileSync(resolve(__dirname, "processing.css"), "utf8");
+    const rule = (name: string) => css.match(new RegExp(`\\n\\.${name} \\{([^}]*)\\}`, "u"))?.[1] ?? "";
+    expect(rule("luna-proc-queue")).toContain("white-space: normal");
+    expect(rule("luna-proc-queue__reason")).toContain("overflow-wrap: anywhere");
+    expect(rule("luna-proc-queue__reason")).not.toMatch(/line-clamp|overflow: hidden/);
   });
 
   it("入口用托盘字形，不再借用「重试」的旋转箭头", () => {

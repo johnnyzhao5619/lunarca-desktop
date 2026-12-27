@@ -1,7 +1,7 @@
 /**
  * 新建主题页的承接对话框（PRD-16-016/017/045/046，ADR-134 证据格式）。
  *
- * **先预览、再确认**：收到 `requestTopicDraft(tag)` 后调用 Rust `prepare_topic_draft`——候选来源、
+ * **先预览、再确认**：收到 `requestTopicDraft(tag, space)` 后调用 Rust `prepare_topic_draft`——候选来源、
  * 证据、模型调用、封闭解析与封存全在 Rust；这里逐条展示将写入的内容与出处标题，用户按「创建
  * 主题页」时只把 operation ID 与预览指纹交回 `confirm_topic_draft`，发布的就是看到的那份字节。
  * 标签已有主题页时不另造，直接给「打开」；失效或模型输出不可用时按 Rust 的 `can_replan`
@@ -36,16 +36,16 @@ type Stage =
 let taughtThisRun = false;
 
 export function TopicDraftHost() {
-  const [tag, setTag] = useState<string | null>(null);
+  const [target, setTarget] = useState<TopicDraftRequestDetail | null>(null);
   /** 自增请求序号：关掉或换了标签后，迟到的结果不落地（其封存载荷清理掉）。 */
   const requestRef = useRef(0);
   const [stage, setStage] = useState<Stage>({ kind: "preparing" });
   const [teach, setTeach] = useState<string | null>(null);
 
-  const prepare = (target: string) => {
+  const prepare = (next: TopicDraftRequestDetail) => {
     const request = ++requestRef.current;
     setStage({ kind: "preparing" });
-    void commands.prepareTopicDraft(target).then((result) => {
+    void commands.prepareTopicDraft(next.tag, next.space).then((result) => {
       if (request !== requestRef.current) {
         if (result.status === "ok" && result.data.status === "planned") {
           void commands.discardTopicDraft(result.data.operation_id);
@@ -61,23 +61,23 @@ export function TopicDraftHost() {
   };
 
   /** 先看后台有没有现成的初稿；没有（或读不出）才当场准备。 */
-  const open = (target: string) => {
+  const open = (next: TopicDraftRequestDetail) => {
     const request = ++requestRef.current;
     setStage({ kind: "preparing" });
-    void commands.topicDraftReady(target).then((result) => {
+    void commands.topicDraftReady(next.tag, next.space).then((result) => {
       if (request !== requestRef.current) return;
       if (result.status === "ok" && result.data !== null) {
         setStage({ kind: "result", plan: result.data, prepared: true });
       } else {
-        prepare(target);
+        prepare(next);
       }
     });
   };
 
   useEffect(() => {
     const onRequest = (event: Event) => {
-      const next = (event as CustomEvent<TopicDraftRequestDetail>).detail.tag;
-      setTag(next);
+      const next = (event as CustomEvent<TopicDraftRequestDetail>).detail;
+      setTarget(next);
       setTeach(null);
       open(next);
     };
@@ -90,7 +90,7 @@ export function TopicDraftHost() {
     if (stage.kind === "result" && !stage.prepared && stage.plan.status === "planned") {
       void commands.discardTopicDraft(stage.plan.operation_id);
     }
-    setTag(null);
+    setTarget(null);
   };
 
   const discard = () => {
@@ -100,7 +100,7 @@ export function TopicDraftHost() {
         if (stage.prepared) announceTopicDirectoryStale();
       });
     }
-    setTag(null);
+    setTarget(null);
   };
 
   const publish = (plan: Extract<TopicDraftPlanDto, { status: "planned" }>) => {
@@ -113,7 +113,7 @@ export function TopicDraftHost() {
       } else if (result.data.status === "published") {
         const path = result.data.path;
         goTo(`topics://${path}`);
-        setTag(null);
+        setTarget(null);
         if (!taughtThisRun) {
           taughtThisRun = true;
           setTeach(path);
@@ -130,13 +130,13 @@ export function TopicDraftHost() {
 
   return (
     <>
-      {tag !== null && (
+      {target !== null && (
         <TopicDraftDialog
-          tag={tag}
+          tag={target.tag}
           stage={stage}
           onClose={close}
           onDiscard={discard}
-          onRetry={() => prepare(tag)}
+          onRetry={() => prepare(target)}
           onPublish={publish}
         />
       )}

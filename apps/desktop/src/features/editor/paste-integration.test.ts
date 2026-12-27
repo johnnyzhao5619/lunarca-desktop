@@ -14,7 +14,7 @@ function mount(doc = "abcd", anchor = 2) {
   views.push(view); return view;
 }
 function context(): PasteAssetsContext {
-  return { getNotePath: () => "test.md", ensureNotePath: async () => "test.md", localizeRemoteImages: () => false,
+  return { getNotePath: () => "test.md", ensureNotePath: async () => "test.md",
     onStatus: vi.fn(), richTextEnabled: () => true, confirmConversion: vi.fn(async () => null),
     messages: { saving: "saving", saveFirst: "saveFirst", failed: () => "failed", downloading: "downloading", converting: "converting", cancelled: "cancelled", conversionFailed: "failed", readFailed: "read failed" } };
 }
@@ -50,7 +50,7 @@ describe("structured paste integration", () => {
     await Promise.resolve(); view.dispatch({ selection: { anchor: 4 } });
     resolve({ status: "ok", data: { markdown: "## heading", warnings: [], block: true, header_markdown: null, table_cells: null } }); await pending;
     expect(view.state.doc.toString()).toBe("ab\n\n## heading\n\ncd");
-    const url = mount(); ctx.localizeRemoteImages = () => true;
+    const url = mount();
     await pasteContent(url, "https://example.com/image.png", null, ctx, "markdown");
     expect(url.state.doc.toString()).toBe("abhttps://example.com/image.pngcd");
   });
@@ -93,7 +93,7 @@ describe("structured paste integration", () => {
     await pasteContent(view, "https://example.com", null, context());
     expect(view.state.doc.toString()).toBe("a[bc](https://example.com)d");
     const source = mount(); source.dispatch({ selection: { anchor: 1, head: 3 } });
-    const ctx = context(); ctx.richTextEnabled = () => false; ctx.localizeRemoteImages = () => true;
+    const ctx = context(); ctx.richTextEnabled = () => false;
     await pasteContent(source, "https://example.com/test.png", null, ctx);
     expect(source.state.doc.toString()).toBe("ahttps://example.com/test.pngd");
     expect(commands.convertClipboardHtml).not.toHaveBeenCalled();

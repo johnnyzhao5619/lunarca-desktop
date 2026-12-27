@@ -3,6 +3,7 @@
 // `/api/*` 去掉前缀转发给服务端，与页面同源（refresh Cookie 是 `__Host-` 前缀，刷新接口必须同源）。
 //
 // 用法：LUNARCA_API=http://127.0.0.1:8080 PORT=4173 node scripts/preview-server.mjs
+// WebSocket 升级（语音合成流）转给 LUNARCA_WS_API，缺省同 LUNARCA_API（端到端用它把合成流接到桩上）。
 // 线上由 vps-edge 的入口站点按同一份响应头与白名单提供；这里只给本地验证与端到端用。
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
@@ -12,6 +13,7 @@ import { fileURLToPath } from "node:url";
 const webRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dist = join(webRoot, "dist");
 const api = new URL(process.env.LUNARCA_API ?? "http://127.0.0.1:8080");
+const wsApi = new URL(process.env.LUNARCA_WS_API ?? api.href);
 const port = Number.parseInt(process.env.PORT ?? "4173", 10);
 const host = process.env.HOST ?? "127.0.0.1";
 
@@ -19,7 +21,8 @@ const COMMON_HEADERS = {
   "Strict-Transport-Security": "max-age=31536000",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  // 麦克风只随语音克隆一起放开给本站（TDD-17 §5.8）。
+  "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
   "Cross-Origin-Opener-Policy": "same-origin",
 };
 
@@ -30,7 +33,7 @@ export const SECURITY_HEADERS = {
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self'",
     "img-src 'self' blob:",
-    "media-src 'none'",
+    "media-src blob:",
     "connect-src 'self'",
     "worker-src 'self'",
     "font-src 'self'",
@@ -77,7 +80,19 @@ export const SANDBOX_HEADERS = {
 const ASSET_HEADERS = { "Access-Control-Allow-Origin": "*" };
 
 /** 入口白名单（TDD-17 §6.3）：只有这几组转发给服务端，其余 `/api/` 一律 404。 */
-const API_ALLOW = [/^\/v1\/web\//, /^\/v1\/account\/web-access$/, /^\/v1\/entitlements$/, /^\/sync\/v1\/vaults(?:\/|$|\?)/];
+const API_ALLOW = [
+  /^\/v1\/web\//,
+  /^\/v1\/account\/web-access$/,
+  /^\/v1\/(?:entitlements|usage)$/,
+  /^\/sync\/v1\/vaults(?:\/|$|\?)/,
+  /^\/inference\/v1\/jobs(?:\/|$)/,
+  // 语音克隆（TDD-17 §5.8）：声音、素材库与合成（票据与流）。
+  /^\/inference\/v1\/(?:voices|voice-bank)(?:\/|$)/,
+  /^\/inference\/v1\/speak\//,
+];
+
+/** WebSocket 升级只放行合成流（票据在查询串里，Bearer 不经这里）。 */
+const WS_ALLOW = /^\/inference\/v1\/speak\/stream$/;
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -143,6 +158,42 @@ export const server = createServer((req, res) => {
   }
   // SPA：其余路径回入口 HTML。
   serveFile(res, join(dist, "index.html"));
+});
+
+// WebSocket：同一白名单剥去 `/api` 前缀后原样转发升级请求，再双向接通两条连接。
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url ?? "/", "http://local");
+  const rest = url.pathname.startsWith("/api/") ? url.pathname.slice(4) : "";
+  if (!WS_ALLOW.test(rest)) {
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    return;
+  }
+  const upstream = httpRequest({
+    protocol: wsApi.protocol,
+    hostname: wsApi.hostname,
+    port: wsApi.port,
+    method: req.method,
+    path: `${rest}${url.search}`,
+    headers: { ...req.headers, host: wsApi.host },
+  });
+  upstream.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+    const lines = [`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage}`];
+    for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
+    socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+    if (upstreamHead.length > 0) socket.write(upstreamHead);
+    if (head.length > 0) upstreamSocket.write(head);
+    upstreamSocket.pipe(socket).pipe(upstreamSocket);
+    upstreamSocket.on("error", () => socket.destroy());
+    socket.on("error", () => upstreamSocket.destroy());
+  });
+  // 上游没升级（401 / 403 / 404…）：把它的应答原样交回，浏览器据此判握手失败。
+  upstream.on("response", (upstreamRes) => {
+    socket.write(`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage}\r\nConnection: close\r\n\r\n`);
+    socket.end();
+  });
+  upstream.on("error", () => socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"));
+  socket.on("error", () => upstream.destroy());
+  upstream.end();
 });
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

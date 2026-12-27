@@ -25,6 +25,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands } from "../../ipc/bindings";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
 import { useNoteDraftState } from "./use-note-draft-state";
 
 interface DraftBadgeProps {
@@ -35,7 +36,7 @@ interface DraftBadgeProps {
 }
 
 export function DraftBadge({ notePath, onSettled }: DraftBadgeProps) {
-  const { t } = useTranslation("workspace");
+  const { t } = useTranslation(["workspace", "common"]);
   const { draft, refresh } = useNoteDraftState(notePath);
   const [busy, setBusy] = useState(false);
 
@@ -50,7 +51,11 @@ export function DraftBadge({ notePath, onSettled }: DraftBadgeProps) {
       title={t("draft.badgeHint")}
       onClick={() => {
         setBusy(true);
-        void commands.settleNoteAsKnowledge(notePath).then((result) => {
+        // 速记转正会搬动文件：正在编辑的内容先落盘。
+        void afterEditorsSaved(
+          () => commands.settleNoteAsKnowledge(notePath),
+          () => ({ status: "error" as const, error: t("common:saveBlocksMove") }),
+        ).then((result) => {
           setBusy(false);
           if (result.status === "error") {
             return;

@@ -56,14 +56,17 @@ pub fn page_at_line(content: &str, line: u32) -> Option<u32> {
         .get(..=last.min(lines.len().checked_sub(1)?))?
         .iter()
         .rev()
-        .find_map(|line| {
-            let line = line.trim();
-            if !line.starts_with('[') {
-                return None;
-            }
-            let (_, rest) = line.rsplit_once("#page=")?;
-            rest.strip_suffix(')')?.parse().ok()
-        })
+        .find_map(|line| page_mark(line))
+}
+
+/// 这一行是页标的话，标的是第几页。
+pub(crate) fn page_mark(line: &str) -> Option<u32> {
+    let line = line.trim();
+    if !line.starts_with('[') {
+        return None;
+    }
+    let (_, rest) = line.rsplit_once("#page=")?;
+    rest.strip_suffix(')')?.parse().ok()
 }
 
 /// 时刻 `ms` 落在哪一行：起点不晚于它的最后一个时间码行（1 起，含 frontmatter）。没有时间码行

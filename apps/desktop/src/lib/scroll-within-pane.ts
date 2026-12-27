@@ -1,9 +1,7 @@
 /**
  * 把目标滚到**它所在的滚动窗格**里看得见的位置——只动最近的可滚动祖先。
  *
- * 不用 `scrollIntoView`：它会一路滚动**每一层**祖先，包括 `overflow: hidden` 的应用外壳
- * ——那一层本不该滚，但程序式滚动照样生效。真机 2026-09-07：算力卡片「更改」深链到模型
- * 分配槽后，整个窗口内容上移、状态栏下面露出一块空白，切页才恢复。
+ * 不用 `scrollIntoView`：它会一路滚动**每一层**祖先，`overflow: hidden` 的容器也照滚不误。
  */
 export function scrollWithinPane(element: HTMLElement): void {
   let pane: HTMLElement | null = element.parentElement;

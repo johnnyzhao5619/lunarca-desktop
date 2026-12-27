@@ -113,10 +113,11 @@ impl Vault {
     /// 增删一条排除规则，返回更新后的完整清单（前端据此就地刷新）。
     ///
     /// # Errors
-    /// 路径为空（根即全库，不是一条排除规则）、越界（`..` / 绝对路径）或写入失败。
+    /// 路径为空（根即全库，不是一条排除规则）、越界（`..` / 绝对路径）、现有规则读不出来或写入失败。
     pub fn set_excluded(&self, path: &str, excluded: bool) -> Result<Vec<String>> {
         let path = Self::validate_scope_folder(path)?;
-        let mut rules = self.exclusions().rules;
+        // 不走 `exclusions()`：它读坏了按空清单算，写回去就丢了其余规则。
+        let mut rules: Vec<String> = crate::meta::read_meta(self.root(), EXCLUDED_PATHS_META)?;
         if excluded {
             rules.push(path);
         } else {
@@ -216,6 +217,20 @@ mod tests {
             vault.set_excluded("归档", false).unwrap(),
             vec!["日记/私密.md"]
         );
+    }
+
+    /// 规则读坏了：显示时按没有排除处理，但不能拿空清单写回去。
+    #[test]
+    fn rules_that_cannot_be_read_are_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault.set_excluded("归档", true).unwrap();
+        let file = dir.path().join(".luna/excluded_paths.json");
+        std::fs::write(&file, b"{ broken").unwrap();
+
+        assert!(vault.exclusions().is_empty());
+        assert!(vault.set_excluded("日记", true).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ broken");
     }
 
     #[test]

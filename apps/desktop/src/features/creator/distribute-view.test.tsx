@@ -6,13 +6,16 @@
  */
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { ChannelDto, DistributionDto, PublishSourceDto } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { refreshComputeStatus } from "../../hooks/use-compute-status";
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
+import { ContextMenuHost } from "../../components/ContextMenuHost";
 import { DistributeView } from "./DistributeView";
 
 const HOME = "Creator/P/P.md";
@@ -37,16 +40,22 @@ function show(
   targets: DistributionDto["targets"] = GENERIC,
   outputs: DistributionDto["outputs"] = [{ kind: "blog", channel: null, path: "Creator/P/P-博客.md", issues: [] }],
 ) {
-  setCommandReply("creatorDistribution", { status: "ok", data: { script, targets, outputs } });
+  setCommandReply("creatorDistribution", { status: "ok", data: { script, targets, outputs, channels: ["x"] } });
   setCommandReply("creatorChannels", { status: "ok", data: CATALOG });
   setCommandReply("creatorPublishSources", { status: "ok", data: sources });
   const onOpenNote = vi.fn();
   const onGoToPublish = vi.fn();
-  render(withI18n(createElement(DistributeView, { home: HOME, onOpenNote, onGoToPublish })));
+  render(
+    withI18n(createElement(ContextMenuHost, null, createElement(DistributeView, { home: HOME, onOpenNote, onGoToPublish }))),
+  );
   return { onOpenNote, onGoToPublish };
 }
 
-beforeEach(resetBindingsDouble);
+beforeEach(async () => {
+  resetBindingsDouble();
+  setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture() });
+  await refreshComputeStatus();
+});
 afterEach(cleanup);
 
 describe("分发页签", () => {
@@ -65,6 +74,28 @@ describe("分发页签", () => {
     expect(onOpenNote).toHaveBeenLastCalledWith("Creator/P/P-博客.md");
   });
 
+  it("顶上就能改渠道（与「发布」页同一份）：写回后按新渠道重取这一页", async () => {
+    setCommandReply("creatorSetChannels", { status: "ok", data: null });
+    setCommandReply("creatorChannelFavorites", { status: "ok", data: [] });
+    show("Creator/P/P-脚本.md", [CUT]);
+    const channels = within(await screen.findByRole("group", { name: t("workspace:creator.channels.label") }));
+    fireEvent.click(channels.getByRole("button", { name: t("workspace:creator.channels.add") }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.channelFormat.post") }));
+    const asked = commandMock("creatorDistribution").mock.calls.length;
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.channel.linkedin") }));
+    await waitFor(() => expect(commandMock("creatorSetChannels")).toHaveBeenCalledWith(HOME, ["x", "linkedin"]));
+    await waitFor(() => expect(commandMock("creatorDistribution").mock.calls.length).toBe(asked + 1));
+  });
+
+  it("缺 AI：说清缺什么并给去处，不摆点了必败的「生成」；已有的那份仍能打开", async () => {
+    setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture({ missing: ["chat"] }) });
+    await refreshComputeStatus();
+    show("Creator/P/P-脚本.md", [CUT]);
+    expect(await screen.findByText(t("common:aiGate.signIn", { what: t("workspace:creator.distribute.rewrite") }))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("workspace:creator.distribute.generate") })).toBeNull();
+    expect(screen.getByRole("button", { name: "P-博客" })).toBeTruthy();
+  });
+
   it("改从成片转写改写；短视频总是从成片转写挑", async () => {
     setCommandReply("creatorDistribute", { status: "ok", data: "Creator/P/P-短视频.md" });
     show("Creator/P/P-脚本.md", [CUT]);
@@ -80,12 +111,21 @@ describe("分发页签", () => {
     );
   });
 
-  it("没有成片：短视频不可生成，写明要先导入并给去处；失败如实说", async () => {
+  it("还没有原稿：只说缺什么，不摆点不动的「生成」；生成过的那份仍能打开", async () => {
+    const { onOpenNote } = show(null, []);
+    await screen.findByText(t("workspace:creator.distribute.noSource"));
+    expect(screen.queryByRole("button", { name: t("workspace:creator.distribute.generate") })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: t("workspace:creator.extra.label") })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "P-博客" }));
+    expect(onOpenNote).toHaveBeenCalledWith("Creator/P/P-博客.md");
+  });
+
+  it("没有成片：短视频不摆「生成」，写明要先导入并给去处；失败如实说", async () => {
     setCommandReply("creatorDistribute", { status: "error", error: "MODEL_UNAVAILABLE: x" });
     const { onGoToPublish } = show("Creator/P/P-脚本.md", []);
     await screen.findByText(t("workspace:creator.distribute.needsCut"));
     const buttons = screen.getAllByRole("button", { name: t("workspace:creator.distribute.generate") });
-    expect((buttons[3] as HTMLButtonElement).disabled).toBe(true);
+    expect(buttons).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.distribute.goToPublish") }));
     expect(onGoToPublish).toHaveBeenCalledTimes(1);
     fireEvent.click(buttons[2]);

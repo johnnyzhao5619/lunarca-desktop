@@ -5,10 +5,11 @@
   "quick_switcher": {
     "recent": "Recently opened",
     "hint": "{{create}} create “{{name}}” · {{split}} open in split",
-    "title": "Quick Switcher",
+    "title": "Search",
     "placeholder": "Search note titles, paths, or full text…",
     "search_label": "Search notes",
-    "empty": "No matching notes"
+    "empty": "No matching notes",
+    "search_content": "Search all text for “{{query}}”"
   },
   "vault_search": {
     "title": "Search the vault"
@@ -27,9 +28,6 @@
   "new_note": {
     "title": "New note"
   },
-  "open_overview": {
-    "title": "Open overview"
-  },
   "text_quick_note": {
     "title": "New text quick note"
   },
@@ -39,7 +37,6 @@
     "knowledge": "Go to: Knowledge",
     "quick_notes": "Go to: Quick Notes",
     "recordings": "Go to: Recordings",
-    "transcripts": "Go to: Transcripts",
     "chat": "Go to: AI chat",
     "creator": "Go to: Create",
     "teleprompter": "Go to: Teleprompter",
@@ -64,5 +61,13 @@
     "open_current": "Teleprompter: Open this note in the teleprompter",
     "new_draft": "Teleprompter: New script",
     "from_clipboard": "Teleprompter: New script from clipboard"
+  },
+  "rebuild_note_index": {
+    "title": "Rebuild note index"
+  },
+  "tool": {
+    "semantic": "Semantic index…",
+    "orphans": "Clean up unused attachments…",
+    "backup": "Export or import settings…"
   }
 }

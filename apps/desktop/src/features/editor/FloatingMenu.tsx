@@ -30,6 +30,7 @@ import {
   type SearchHitDto,
 } from "../../ipc/bindings";
 import { FilteredList } from "../command/FilteredList";
+import { IconButton } from "../../components/ui/IconButton";
 import {
   BookmarkIcon,
   FilmIcon,
@@ -45,18 +46,22 @@ import {
   SpeakIcon,
   TableIcon,
   TagsIcon,
+  TrashIcon,
 } from "@lunarca/editor-core/Icon";
-import { sentenceAround, type DiffChange } from "./ai-diff";
-import { AiComposer, type ComposerItem } from "./AiComposer";
-import { AiResultPanel, orderedLandings } from "./AiResultPanel";
+import { sentenceAround, type DiffChange } from "@lunarca/editor-core/ai-diff";
+import { AiComposer, type ComposerItem } from "@lunarca/editor-core/AiComposer";
+import { orderedLandings } from "@lunarca/editor-core/ai-landing";
 import {
   clampPanelPosition,
   FLOATING_MENU_GAP,
   placeFloatingMenu,
   type EditorBox,
   type SelectionBox,
-} from "./floating-menu-position";
-import { NO_OPTIONS, useFloatingMenu, type FloatingMenuContext } from "./use-floating-menu";
+} from "@lunarca/editor-core/floating-menu-position";
+import { NO_OPTIONS, TRANSLATE_TARGET_LANGS } from "@lunarca/editor-core/floating-menu-state";
+import { AiResultPanel } from "./AiResultPanel";
+import { desktopEditorUi } from "./editor-ui";
+import { useFloatingMenu, type FloatingMenuContext } from "./use-floating-menu";
 
 /** 宿主键位（⌘↩ 接受 / Esc 停止或关闭）经此 ref 转进面板——结果态只有面板知道。 */
 export interface FloatingMenuControls {
@@ -117,9 +122,6 @@ const PROMPTER_FIT_SECONDS = [30, 60, 90] as const;
 /** 首帧占位尺寸（layout effect 量到真实值后同帧重算）。 */
 const FALLBACK_SIZE = { width: 420, height: 240 };
 
-/** 翻译子菜单的目标语言（与设置页翻译目标语言同一张表，`luna-config::TRANSLATE_TARGET_LANGS`）。 */
-const TRANSLATE_TARGET_LANGS = ["zh", "en", "ja", "ko", "fr", "de", "es", "pt", "ru", "it"] as const;
-
 export function FloatingMenu({
   scope,
   aiShortcut,
@@ -164,6 +166,8 @@ export function FloatingMenu({
     reset,
   } = useFloatingMenu();
   const [graphTags, setGraphTags] = useState<GraphTagsState>({ status: "idle" });
+  /** 指令要不要先到笔记库里找参考：选了一段多半是改写它，默认不找；起草与整篇默认找。 */
+  const [useLibrary, setUseLibrary] = useState(scope !== "selection");
   /** 对话 / 改写能力此刻是否在服务端跑；`null` = 尚未查到。 */
   const [onServer, setOnServer] = useState<boolean | null>(null);
   /** 提交前长文预检（PRD-06-025）。 */
@@ -465,6 +469,7 @@ export function FloatingMenu({
       noteRel: notePath,
       instruction,
       context: contextEnabled ? context : null,
+      options: { ...NO_OPTIONS, use_library: useLibrary },
     });
   }
 
@@ -514,7 +519,15 @@ export function FloatingMenu({
       preset.pack_name === null ? preset.name : t("floating.presets.fromPack", { name: preset.name, pack: preset.pack_name }),
     icon: <BookmarkIcon size={14} />,
     run: () => ask(preset.instruction),
-    onRemove: preset.layer === "vault" ? () => deletePreset(preset.id) : undefined,
+    trailing:
+      preset.layer === "vault" ? (
+        <IconButton
+          className="luna-floating-menu__item-remove"
+          label={t("floating.presets.delete")}
+          icon={<TrashIcon size={12} />}
+          onClick={() => deletePreset(preset.id)}
+        />
+      ) : undefined,
   }));
   // 预设一组的末尾：在线模板目录可用时给「获取更多模板」（AI 预设也来自模板包，PRD-18-004 / 006）。
   if (templateMarket !== null && templateMarket !== undefined) {
@@ -534,14 +547,14 @@ export function FloatingMenu({
       {
         id: "optimize",
         group: "edit",
-        label: t("floating.action.optimize"),
+        label: t("editor-core:floating.action.optimize"),
         icon: <PencilIcon size={14} />,
         run: () => runAction("optimize"),
       },
       {
         id: "proofread",
         group: "edit",
-        label: t("floating.action.proofread"),
+        label: t("editor-core:floating.action.proofread"),
         icon: <CheckIcon size={14} />,
         run: () => runAction("proofread"),
       },
@@ -555,12 +568,12 @@ export function FloatingMenu({
       {
         id: "tone",
         group: "edit",
-        label: t("floating.action.tone"),
+        label: t("editor-core:floating.action.tone"),
         icon: <SpeakIcon size={14} />,
         children: (["formal", "casual", "concise"] as const).map((tone) => ({
           id: `tone-${tone}`,
           group: "edit" as const,
-          label: t(`floating.tone.${tone}`),
+          label: t(`editor-core:floating.tone.${tone}`),
           icon: <SpeakIcon size={14} />,
           run: () =>
             runAction(
@@ -621,7 +634,7 @@ export function FloatingMenu({
     items.push({
       id: "continue",
       group: "generate",
-      label: t("floating.action.continue"),
+      label: t("editor-core:floating.action.continue"),
       icon: <PlusIcon size={14} />,
       run: () => runAction("continue"),
     });
@@ -630,14 +643,18 @@ export function FloatingMenu({
     items.push({
       id: "summarize",
       group: "understand",
-      label: t("floating.action.summarize"),
+      label: t("editor-core:floating.action.summarize"),
       icon: <SparklesIcon size={14} />,
       children: (["bullets", "paragraph", "one_line"] as const).map((style) => ({
         id: `summary-${style}`,
         group: "understand" as const,
-        label: t(`floating.summary.${style}`),
+        label: t(`editor-core:floating.summary.${style}`),
         icon: <SparklesIcon size={14} />,
-        run: () => runAction("summarize", { ...NO_OPTIONS, summary_style: style }),
+        run: () => {
+          // 记作上次的选择：没指明样式的总结（后台任务）用它。
+          void commands.setSetting("editor.floating_summary_style", { kind: "str", value: style });
+          runAction("summarize", { ...NO_OPTIONS, summary_style: style });
+        },
       })),
     });
   }
@@ -646,7 +663,7 @@ export function FloatingMenu({
       {
         id: "translate",
         group: "understand",
-        label: t("floating.action.translate"),
+        label: t("editor-core:floating.action.translate"),
         icon: <LanguagesIcon size={14} />,
         children: [
           {
@@ -659,7 +676,7 @@ export function FloatingMenu({
           ...TRANSLATE_TARGET_LANGS.map((code) => ({
             id: `translate-${code}`,
             group: "understand" as const,
-            label: t(`common:lang.${code}`),
+            label: t(`editor-core:lang.${code}`),
             icon: <LanguagesIcon size={14} />,
             run: () => runAction("translate", { ...NO_OPTIONS, target_lang: code }),
           })),
@@ -762,7 +779,7 @@ export function FloatingMenu({
           : undefined
       }
       role="dialog"
-      aria-label={t("floating.title")}
+      aria-label={t("editor-core:floating.title")}
       onKeyDown={handleKeyDown}
     >
       <header
@@ -772,14 +789,14 @@ export function FloatingMenu({
       >
         <span className="luna-floating-menu__title">
           <SparklesIcon size={14} className="luna-floating-menu__title-icon" />
-          <span className="luna-floating-menu__scope">{t(`floating.scope.${scope}`)}</span>
+          <span className="luna-floating-menu__scope">{t(`editor-core:floating.scope.${scope}`)}</span>
         </span>
         <button
           type="button"
           className="luna-floating-menu__close"
           onClick={handleClose}
-          title={t(running ? "floating.action.stop_close" : "floating.action.close")}
-          aria-label={t(running ? "floating.action.stop_close" : "floating.action.close")}
+          title={t(running ? "editor-core:floating.action.stop_close" : "editor-core:floating.action.close")}
+          aria-label={t(running ? "editor-core:floating.action.stop_close" : "editor-core:floating.action.close")}
         >
           <CloseIcon size={14} />
         </button>
@@ -815,11 +832,12 @@ export function FloatingMenu({
         />
       ) : searchActive ? null : (
         <AiComposer
+          ui={desktopEditorUi}
           items={tableTask?.kind === "fill_column" ? [] : items}
           placeholder={
             tableTask?.kind === "fill_column"
               ? t("floating.table.fill_placeholder", { column: tableTask.header })
-              : t("floating.ask_placeholder")
+              : t("editor-core:floating.ask_placeholder")
           }
           routeLabel={composerRouteLabel}
           contextToggle={
@@ -827,10 +845,13 @@ export function FloatingMenu({
               ? { enabled: contextEnabled, onToggle: onToggleContext }
               : null
           }
+          libraryToggle={
+            tableTask ? null : { enabled: useLibrary, onToggle: () => setUseLibrary((on) => !on) }
+          }
           hint={
             toggleShortcut
-              ? t("floating.hint", { toggle: toggleShortcut, accept: acceptShortcut })
-              : t("floating.hint_no_toggle", { accept: acceptShortcut })
+              ? t("editor-core:floating.hint", { toggle: toggleShortcut, accept: acceptShortcut })
+              : t("editor-core:floating.hint_no_toggle", { accept: acceptShortcut })
           }
           notice={status ?? preflightNotice}
           onAsk={ask}
@@ -847,7 +868,7 @@ export function FloatingMenu({
           {graphTags.status === "failed" ? (
             <>
               <p className="luna-floating-menu__status" role="status">
-                {t("floating.status.failed")}: {graphTags.message}
+                {t("editor-core:floating.status.failed")}: {graphTags.message}
               </p>
               <div className="luna-floating-menu__landing">
                 <button
@@ -857,14 +878,14 @@ export function FloatingMenu({
                     void runGraphTags();
                   }}
                 >
-                  {t("floating.action.retry")}
+                  {t("editor-core:floating.action.retry")}
                 </button>
                 <button
                   type="button"
                   className="luna-btn luna-btn--secondary"
                   onClick={() => setGraphTags({ status: "idle" })}
                 >
-                  {t("floating.action.reject")}
+                  {t("editor-core:floating.action.reject")}
                 </button>
               </div>
             </>

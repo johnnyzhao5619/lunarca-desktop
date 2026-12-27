@@ -5,7 +5,7 @@
 
 import { useTranslation } from "react-i18next";
 
-import { PauseIcon, PlayIcon, StopIcon } from "@lunarca/editor-core/Icon";
+import { PauseIcon, PlayIcon, ScrollTextIcon, StopIcon } from "@lunarca/editor-core/Icon";
 import type { TtsStateChanged } from "../../ipc/bindings";
 import { SelectBox } from "../../components/ui/SelectBox";
 
@@ -18,6 +18,9 @@ type ReadAloudControlsProps = {
   onPauseResume: () => void;
   onStop: () => void;
   onRateChange: (ratePct: number) => void;
+  /** 正文里跟着标出正在读的那一句。 */
+  highlight: boolean;
+  onHighlightChange: (next: boolean) => void;
 };
 
 export function ReadAloudControls({
@@ -26,6 +29,8 @@ export function ReadAloudControls({
   onPauseResume,
   onStop,
   onRateChange,
+  highlight,
+  onHighlightChange,
 }: ReadAloudControlsProps) {
   const { t } = useTranslation("editor");
   const speaking = state.status === "speaking";
@@ -73,6 +78,16 @@ export function ReadAloudControls({
           </option>
         ))}
       </SelectBox>
+      <button
+        type="button"
+        className="luna-read-aloud__btn"
+        aria-pressed={highlight}
+        aria-label={t("read.highlight")}
+        title={t("read.highlight")}
+        onClick={() => onHighlightChange(!highlight)}
+      >
+        <ScrollTextIcon size={15} />
+      </button>
     </div>
   );
 }

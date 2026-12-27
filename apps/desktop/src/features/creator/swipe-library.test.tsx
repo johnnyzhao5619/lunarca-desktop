@@ -5,12 +5,14 @@
 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { SwipeItemDto } from "../../ipc/bindings";
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
+import { refreshComputeStatus } from "../../hooks/use-compute-status";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { SwipeLibrary } from "./SwipeLibrary";
 
@@ -24,11 +26,12 @@ const item = (title: string, why: string | null = null): SwipeItemDto => ({
   why,
 });
 
-function renderLibrary(onOpenNote: (path: string) => void = () => {}) {
+function renderLibrary(onOpenNote: (path: string) => void = () => {}, missing = 0) {
   setCommandReply("creatorSwipeLibrary", {
     status: "ok",
     data: {
       total: 3,
+      missing_to_group: missing,
       groups: [
         { name: "悬念", items: [item("好开头", "先立一个错的常识。")] },
         { name: null, items: [item("反问"), item("清单体")] },
@@ -36,7 +39,7 @@ function renderLibrary(onOpenNote: (path: string) => void = () => {}) {
     },
   });
   return render(
-    withI18n(createElement(SwipeLibrary, { onBack: () => {}, onOpenNote, onCreateSwipe: () => {} })),
+    withI18n(createElement(SwipeLibrary, { onBack: () => {}, onOpenNote, onSwipeMenu: () => {}, onCreateSwipe: () => {} })),
   );
 }
 
@@ -49,6 +52,18 @@ describe("灵感库页", () => {
     const loose = within(screen.getByRole("region", { name: t("workspace:creator.swipeLibrary.loose") }));
     fireEvent.click(loose.getByText("反问"));
     expect(onOpenNote).toHaveBeenCalledWith("Creator/Swipe/反问.md");
+  });
+
+  it("灵感不够：「归类套路」置灰，写明还差几条", async () => {
+    renderLibrary(undefined, 2);
+    const suggest = await screen.findByRole("button", { name: t("workspace:creator.swipeLibrary.suggest") });
+    expect((suggest as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(t("workspace:creator.swipeLibrary.needMore", { count: 2 }))).toBeTruthy();
+    cleanup();
+    renderLibrary();
+    const ready = await screen.findByRole("button", { name: t("workspace:creator.swipeLibrary.suggest") });
+    expect((ready as HTMLButtonElement).disabled).toBe(false);
+    expect(document.body.textContent).not.toContain(t("workspace:creator.swipeLibrary.needMore", { count: 0 }));
   });
 
   it("归类先出提案：改类名、挪出条目后写回的是改过的草稿；写完说清写了几条", async () => {
@@ -80,6 +95,19 @@ describe("灵感库页", () => {
     );
     expect(await screen.findByText(t("workspace:creator.swipeLibrary.applied", { count: 2 }))).toBeTruthy();
     expect(screen.queryByRole("button", { name: t("workspace:creator.swipeLibrary.apply") })).toBeNull();
+  });
+
+  it("缺 AI 时「归类套路」换成去登录与下载；「新灵感」仍是唯一的主按钮", async () => {
+    setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture({ missing: ["chat"] }) });
+    await act(() => refreshComputeStatus());
+    const view = renderLibrary();
+    await screen.findByRole("region", { name: "悬念" });
+    expect(screen.queryByRole("button", { name: t("workspace:creator.swipeLibrary.suggest") })).toBeNull();
+    expect(screen.getAllByRole("button", { name: t("common:failure.action.sign_in") })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: t("common:failure.action.download_model") })).toHaveLength(1);
+    expect([...view.container.querySelectorAll(".luna-btn--primary")].map((el) => el.textContent)).toEqual([
+      t("workspace:creator.newSwipe"),
+    ]);
   });
 
   it("归类失败（灵感太少、模型不可用）如实说明，不出提案", async () => {

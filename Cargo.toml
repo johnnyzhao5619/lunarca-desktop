@@ -13,11 +13,14 @@ members = [
     "crates/luna-engine",
     "crates/luna-fetch",
     "crates/luna-audio",
+    # 音频纯逻辑（VAD / 电平 / 重采样 / 录音质量判定）：零 IO 叶子，原生编给 luna-audio，WASM 编给网页版。
+    "crates/luna-audio-core",
     "crates/luna-vault",
     "crates/luna-export",
     # 文档导入（ADR-164）：文档 → Markdown 的纯函数转换，依赖 luna-vault 的 HTML 转换，与 luna-export 同层。
     "crates/luna-docimport",
-    "crates/luna-metrics",
+    # 创作者自己的 YouTube 频道（ADR-196）：授权、只读接口与本机限时缓存；令牌存储与联网许可由宿主注入。
+    "crates/luna-youtube",
     "crates/luna-cli",
     # 本地模型目录：条目类型与随包目录的唯一定义（ADR-145），零 IO 叶子，与 luna-core 同层。
     "crates/luna-model-catalog",
@@ -44,7 +47,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.9.0"
+version = "1.10.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/johnnyzhao5619/lunarca-desktop"
@@ -169,8 +172,6 @@ serde_yaml_ng = "0.10"
 rusqlite = { version = "0.41", features = ["bundled", "functions", "fallible_uint"] }
 # 文件监听（§4）：notify-debouncer-full 处理原子保存的 create/rename + 网盘幽灵事件。
 notify-debouncer-full = "0.3"
-# 删除入系统回收站（§4.6，macOS Trash / 平台 API），不直接 unlink。
-trash = "5"
 
 # 开发构建里给哈希库开优化：未优化的 sha2 只有约 17 MB/s，校验一个 2.7 GB 的 GGUF 要两分多钟
 # （模型下载边写边算、导入算 sha256 都走它）。只影响这一个依赖的编译，不影响调试体验。

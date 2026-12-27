@@ -42,6 +42,8 @@ import { requestTopicDraft } from "../knowledge/topic-draft";
 import { TAG_MERGE_EVENT, type TagMergeDetail } from "../../lib/app-events";
 import { formatDate, formatDateTime } from "../../lib/format-datetime";
 import type { TagBrowserController } from "./use-tag-browser";
+import { Loading } from "../../components/ui/Loading";
+import { SpaceBadge } from "../../components/ui/SpaceBadge";
 
 /** 收集一个标签节点下所有子孙的路径（整枝展开/折叠用）。 */
 function collectDescendants(children: readonly TagTreeNode[]): string[] {
@@ -57,9 +59,9 @@ function mergeTagIntoNote(tag: string) {
  * 两个发起点（动作卡 / 树右键菜单）都必须走这里——`requestTopicDraft` 的返回值
  * 一旦被 `void` 丢弃，被拒就成了「点了没反应」（真机第八轮）。
  */
-function startTopicDraft(tag: string) {
+function startTopicDraft(tag: string, space: string | null) {
   // 准备、预览、确认与失败说明都在 `TopicDraftHost` 对话框里，不再入后台队列。
-  requestTopicDraft(tag);
+  requestTopicDraft(tag, space);
 }
 
 interface TagTreeRowProps {
@@ -206,7 +208,7 @@ export function TagTreePanel({
    * 按来源分两组（PRD-16-043）：判定是 Rust 下发的**整支** `ai_only`（PRD-06-046），
    * 前端只负责把它们分进两个容器。
    *
-   * 分组只在**能力开着**时成立：`vault.graph_ai_tags` 关掉之后，库里既有的 AI 标签
+   * 分组只在**能力开着**时成立：`knowledge.auto_organize` 关掉之后，库里既有的 AI 标签
    * 仍然是真标签（仍是图谱的边、仍能被 `tag:` 检索到，PRD-16-043），把它们连同分组一起
    * 拿掉就成了**隐藏**。故关闭时退回一棵不分组的树——「AI 标签分组整组不出现」
    *（PRD-07-024）由此成立，而没有任何一条标签因此消失。
@@ -277,7 +279,7 @@ export function TagTreePanel({
           id: "createTopic",
           label: t("tags.createTopic"),
           icon: <SparklesIcon size={13} />,
-          onSelect: () => startTopicDraft(node.path),
+          onSelect: () => startTopicDraft(node.path, creatable.space),
         },
         {
           kind: "action",
@@ -357,7 +359,7 @@ export function TagTreePanel({
   }
 
   if (controller.summaryState === "loading" && controller.summaries.length === 0) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
+    return <Loading />;
   }
 
   if (controller.summaryState === "error") {
@@ -381,8 +383,8 @@ export function TagTreePanel({
   return (
     <section className="luna-tags-panel">
       <header className="luna-tags-panel__header luna-sidebar-header">
-        {/* 名字由二级分区导航给（PRD-07-065）。 */}
         <div className="luna-sidebar-header__title">
+          <h2>{t("nav.section.tags")}</h2>
           {/* 计数说的是**此刻列表里有几条**，不是库里一共有几条：它就贴在过滤框上方，
               输入过滤词之后数字随之收窄（与搜索面板同位置的徽标同一口径）。
               折起「AI 关系标签」那一组**不改这个数**——折叠只是把已经在列表里的条目
@@ -485,7 +487,7 @@ export function TagTreePanel({
                 {/* 组内空态：一组为 0 不该由整个分区的空态盖掉——「你还没自己打过标签」
                     与「这个库还没有任何标签」是两句不同的话（PRD-07-024）。 */}
                 {userTags.length === 0 ? (
-                  <p className="luna-tags-group__empty">{t("tags.groupUserEmpty")}</p>
+                  <p className="luna-empty">{t("tags.groupUserEmpty")}</p>
                 ) : (
                   renderTree(tree, false)
                 )}
@@ -504,7 +506,7 @@ export function TagTreePanel({
                   </button>
                 </h4>
                 {aiCollapsed ? null : aiTags.length === 0 ? (
-                  <p className="luna-tags-group__empty">
+                  <p className="luna-empty">
                     {t("tags.groupAiEmpty")}{" "}
                     <button
                       type="button"
@@ -549,7 +551,7 @@ export function TagTreePanel({
  * **次选绝不折进「更多」、也绝不只留右键**：那样 `PRD-06-047` 承诺的入口就不再成立，
  * 而它是这条标签下最常用的一个动作。
  *
- * **两枚动作名下各有一行产物去向**：「合成主题页」出的是会被持续归入新内容的**活页**，
+ * **两枚同时在场时，名下各有一行产物去向**：「合成主题页」出的是会被持续归入新内容的**活页**，
  * 「汇总成一篇笔记」出的是一次性**快照**。确认卡只承担这一句差异，不作为唯一告知点——
  * 把区别只写在确认卡上，等于要求用户先点错一次才学得会两者不同。
  */
@@ -564,10 +566,12 @@ function TagActions({
 }) {
   const { t } = useTranslation("workspace");
   const topicRow = useTopicDirectoryRow(actions?.topic_page ?? null);
+  // 只有它一个时没有东西要区分：普通小按钮，不带那行说明。
+  const alone = !actions?.can_create_topic || Boolean(actions.topic_page);
   const merge = (
     <TagAction
       name={t("tags.mergeIntoNote")}
-      hint={t("tags.mergeIntoNoteHint")}
+      hint={alone ? undefined : t("tags.mergeIntoNoteHint")}
       icon={<SparklesIcon size={14} />}
       onClick={() => mergeTagIntoNote(tag)}
     />
@@ -598,9 +602,10 @@ function TagActions({
             // 色面之上再叠一枚徽标是同一句话说两遍（真机第九轮）。
             primary={!actions.dismissed}
             name={t("tags.createTopic")}
+            space={actions.space}
             hint={t("tags.livingPageHint")}
             icon={<SparklesIcon size={14} />}
-            onClick={() => startTopicDraft(tag)}
+            onClick={() => startTopicDraft(tag, actions.space)}
           />
         {merge}
       </>
@@ -613,17 +618,28 @@ function TagActions({
 
 function TagAction({
   name,
+  space,
   hint,
   icon,
   primary,
   onClick,
 }: {
   name: string;
-  hint: string;
+  /** 产物会建在哪个空间（PRD-06-066）。 */
+  space?: string | null;
+  hint?: string;
   icon: ReactNode;
   primary?: boolean;
   onClick: () => void;
 }) {
+  if (hint === undefined) {
+    return (
+      <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={onClick}>
+        {icon}
+        <span>{name}</span>
+      </button>
+    );
+  }
   return (
     <button
       type="button"
@@ -637,7 +653,10 @@ function TagAction({
     >
       {icon}
       <span className="luna-tag-action__text">
-        <span className="luna-tag-action__name">{name}</span>
+        <span className="luna-tag-action__name">
+          {name}
+          <SpaceBadge space={space} />
+        </span>
         {/* 产物去向就在动作名下面这一行——不是 tooltip：禁用/键盘/读屏都读不到 tooltip。 */}
         <span className="luna-tag-action__hint">{hint}</span>
       </span>
@@ -688,7 +707,9 @@ function TagTopicRow({
     >
       <BookOpenIcon size={14} />
       <span className="luna-tag-topic-row__text">
-        <span className="luna-tag-topic-row__title">{row?.title ?? noteStem(path)}</span>
+        <span className="luna-tag-topic-row__title">
+          {row?.title ?? noteStem(path)} <SpaceBadge space={row?.space} />
+        </span>
         {row !== null && row.summary && (
           <span className="luna-tag-topic-row__summary">{row.summary}</span>
         )}
@@ -740,7 +761,7 @@ export function TagNotesView({
   const selection = useNoteSelection({ current: selectedPath, visible: rows });
 
   if (summaryState === "loading" && summaries.length === 0) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
+    return <Loading />;
   }
 
   if (summaryState === "error") {
@@ -777,9 +798,7 @@ export function TagNotesView({
 
   const emptyState =
     noteState === "loading" ? (
-      <p className="luna-empty" role="status">
-        {t("tags.loadingNotes")}
-      </p>
+      <Loading />
     ) : noteState === "error" ? (
       <EmptyState
         icon={<TagsIcon size={24} />}
@@ -802,10 +821,8 @@ export function TagNotesView({
     <FilteredNoteList
       className="luna-tag-notes"
       title={`#${selectedTag}`}
-      // 「共 N 篇」由头部计数徽标承担（同一个数不说两遍）；这里只留排序口径与出处。
-      subtitle={t(selectedSummary.ai_only ? "tags.resultHintAi" : "tags.resultHint")}
+      subtitle={selectedSummary.ai_only ? t("tags.aiOnly") : undefined}
       count={selectedSummary.note_count}
-      noteType={null}
       items={notes}
       loadState={{ loading: false, failed: false, exhausted: true }}
       selectedPath={selectedPath}

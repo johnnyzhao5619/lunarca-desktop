@@ -13,6 +13,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { runtimeStyleCss } from "../../theme/style-source";
 import { WORKSPACE_IA, surfaceOf, type WorkspaceSpace } from "./workspace-ia";
 
 /**
@@ -58,7 +59,6 @@ const DOCUMENT_ROOTS: Readonly<Partial<Record<WorkspaceSpace, readonly [string, 
   notes: ["../editor/VaultEditor.tsx", "luna-editor"],
   quick_notes: ["../editor/VaultEditor.tsx", "luna-editor"],
   recordings: ["../playback/SyncPlaybackView.tsx", "luna-playback"],
-  transcripts: ["../playback/SyncPlaybackView.tsx", "luna-playback"],
 };
 
 /** 挂了主区页头原语的表面。收编一处就加一行——它是清单，不是抽样。 */
@@ -68,11 +68,8 @@ const MAIN_HEADER_HOSTS = [
   "../editor/VaultEditor.tsx",
 ] as const;
 
-/** 四条采集侧栏的主按钮所在文件。 */
+/** 各采集侧栏的主按钮所在文件。 */
 const CAPTURE_PRIMARY_BUTTONS = [
-  "../../app/WorkspaceApp.tsx",
-  "../../app/TranscribeNoteList.tsx",
-  "../chat/ChatHistoryList.tsx",
   "../capture/CaptureBox.tsx",
 ] as const;
 
@@ -121,11 +118,18 @@ describe("三个共用外壳 · 不得再各写一份", () => {
     expect(usesClass(source, "luna-main-header"), "主区页头只有一个定义点").toBe(true);
   });
 
+  it("各空间不给页头标题加 nowrap——长标题该折行，不折就压到右边的按钮下面", () => {
+    const rules = runtimeStyleCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    const titles = [...rules.matchAll(/([^{}]*__header(?:__title)?\s*>?\s*h[12][^{}]*)\{([^{}]*)\}/g)];
+    expect(titles.length).toBeGreaterThan(0);
+    expect(titles.filter(([, , body]) => /white-space:\s*nowrap/.test(body)).map(([, selector]) => selector.trim())).toEqual([]);
+  });
+
   it.each(CAPTURE_PRIMARY_BUTTONS)("%s 的采集主按钮走同一枚组件", (path) => {
     const source = TSX[path];
     expect(source, `找不到 ${path}`).toBeDefined();
     // 2026-09-09：判据从"挂了同一个类名"收紧成"用了同一枚组件"。类名相同只保证长得像，
-    // 而那四处此前各写一遍同样的 button，**快捷键提示只有速记那一颗有**——用户在录音与
+    // 而此前各写一遍同样的 button，**快捷键提示只有速记那一颗有**——用户在录音与
     // 对话那两格里根本看不出这两件事也能在别的应用里按。
     expect(
       source.includes("<CaptureStartButton"),

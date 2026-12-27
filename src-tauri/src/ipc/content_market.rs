@@ -75,7 +75,7 @@ fn check_outcome(catalog: ContentCatalogDto, last_error: Option<&str>) -> Result
     }
 }
 
-/// 打开「应用」或「设置 › 本地模型」时的重验（ADR-170 ②）：门控放行且距上次刷新超过 5 分钟才在这里拉一遍全部
+/// 打开「应用」或「设置 › AI」时的重验（ADR-170 ②）：门控放行且距上次刷新超过 5 分钟才在这里拉一遍全部
 /// 目录；界面先用缓存渲染，交付一变由 `themes://changed` / `templates://changed` 与调用方重读带出。门控不放行
 /// （未登录、严格本地）时一个字节都不发（ADR-037），也不报错——这不是用户点的动作。
 #[tauri::command]

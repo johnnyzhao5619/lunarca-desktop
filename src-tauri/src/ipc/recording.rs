@@ -13,7 +13,7 @@
 use super::*;
 use crate::platform::permissions::{PermissionKind, PermissionStatus};
 
-#[derive(Serialize, Type)]
+#[derive(Clone, Copy, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SystemAudioPreparation {
     Ready,
@@ -30,8 +30,10 @@ pub(crate) struct RecordingAudioPreflight {
     fallback_requires_confirmation: bool,
 }
 
+/// `twin` = 会议分身要一起开：听不到对方它就答不了，不能不说一声就只录麦克风。
 fn audio_preflight(
     source: RecordingCaptureSource,
+    twin: bool,
     microphone: PermissionStatus,
     system_audio: SystemAudioPreparation,
 ) -> RecordingAudioPreflight {
@@ -46,8 +48,11 @@ fn audio_preflight(
                 PermissionStatus::Denied | PermissionStatus::NotDetermined
             ),
         microphone_fallback,
+        // 电脑声音还能试通时，只录麦克风要由人来选；这台电脑录不到时双轨没有别的选择，直接用麦克风。
         fallback_requires_confirmation: microphone_fallback
-            && source == RecordingCaptureSource::SystemAudio,
+            && (twin
+                || source == RecordingCaptureSource::SystemAudio
+                || matches!(system_audio, SystemAudioPreparation::NeedsCheck)),
     }
 }
 
@@ -68,14 +73,33 @@ pub(crate) fn invalidate_system_audio_check(app: &tauri::AppHandle) {
     }
 }
 
+/// 试通时系统却说没有权限：这台电脑上那项查询不准，以后只认这份凭据。
+#[cfg(target_os = "macos")]
+const CHECKED_AGAINST_SYSTEM: &[u8] = b"checked, system query unreliable\n";
+
+/// 试通过的凭据还作不作数：之后又在系统设置里关掉权限的，不作数。
+#[cfg(target_os = "macos")]
+fn sound_check_holds(receipt: Option<&[u8]>, allowed: impl FnOnce() -> Option<bool>) -> bool {
+    receipt.is_some_and(|receipt| receipt == CHECKED_AGAINST_SYSTEM || allowed() != Some(false))
+}
+
+/// 正在录的这一场，电脑声音是不是没有权限录（全零时拿它和「电脑没出声」区分开）。
+pub(crate) fn system_audio_needs_check(app: &tauri::AppHandle) -> bool {
+    matches!(
+        system_audio_preparation(app),
+        SystemAudioPreparation::NeedsCheck
+    )
+}
+
 fn system_audio_preparation(app: &tauri::AppHandle) -> SystemAudioPreparation {
     #[cfg(target_os = "macos")]
     {
         if !crate::platform::macos::system_audio_tap::is_supported() {
             return SystemAudioPreparation::Unsupported;
         }
-        // 一次真实试音的本机凭据，不能当作系统授权状态。
-        if system_audio_check_path(app).is_some_and(|path| path.is_file()) {
+        let receipt = system_audio_check_path(app).and_then(|path| std::fs::read(path).ok());
+        let allowed = crate::platform::macos::permissions::system_audio_allowed;
+        if sound_check_holds(receipt.as_deref(), allowed) {
             SystemAudioPreparation::Ready
         } else {
             SystemAudioPreparation::NeedsCheck
@@ -92,7 +116,11 @@ fn system_audio_preparation(app: &tauri::AppHandle) -> SystemAudioPreparation {
     }
 }
 
-fn configured_source(settings: &Settings) -> RecordingCaptureSource {
+/// 这一场录哪几路：和分身一起开的恒为两路，不看也不改设置。
+pub(crate) fn capture_source(settings: &Settings, twin: bool) -> RecordingCaptureSource {
+    if twin {
+        return RecordingCaptureSource::Both;
+    }
     RecordingCaptureSource::from_setting(
         settings.get_str("recording.capture_source").as_deref(),
         RecordingCaptureSource::Mic,
@@ -124,14 +152,16 @@ fn source_for_recording(
 }
 
 /// 静默读取会前准备情况，不触发系统请求或打开采集设备（PRD-04-069）。
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub(crate) fn recording_audio_preflight(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    twin: bool,
 ) -> RecordingAudioPreflight {
     audio_preflight(
-        configured_source(&state.settings_snapshot()),
+        capture_source(&state.settings_snapshot(), twin),
+        twin,
         super::shell::check_permission(PermissionKind::Microphone).status,
         system_audio_preparation(&app),
     )
@@ -145,7 +175,7 @@ pub(crate) struct PrepareRecordingAudio;
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn recording_show_audio_preparation(app: tauri::AppHandle) -> Result<(), String> {
-    recording_show_hud(app.clone())?;
+    recording_show_hud(app.clone(), false)?;
     if app
         .try_state::<AppState>()
         .is_some_and(|state| !state.recording.state().session_open())
@@ -159,22 +189,55 @@ pub(crate) fn recording_show_audio_preparation(app: tauri::AppHandle) -> Result<
 mod preparation_tests {
     use super::*;
 
+    /// 试通以后又关掉权限的，要重新试；系统那项查询不准的电脑，只认试音结果。
+    #[cfg(target_os = "macos")]
     #[test]
-    fn dual_track_uses_microphone_until_system_audio_has_been_checked() {
+    fn a_sound_check_stops_counting_once_the_permission_is_gone() {
+        let checked = Some(b"checked\n".as_slice());
+        for (receipt, allowed, holds) in [
+            (None, Some(true), false),
+            (checked, Some(true), true),
+            (checked, None, true),
+            (checked, Some(false), false),
+            (Some(CHECKED_AGAINST_SYSTEM), Some(false), true),
+        ] {
+            assert_eq!(sound_check_holds(receipt, || allowed), holds);
+        }
+    }
+
+    #[test]
+    fn dual_track_never_drops_the_other_side_without_confirmation() {
         let source = RecordingCaptureSource::Both;
         let unchecked = audio_preflight(
             source,
+            false,
             PermissionStatus::Granted,
             SystemAudioPreparation::NeedsCheck,
         );
-        assert!(unchecked.microphone_fallback);
+        assert!(unchecked.fallback_requires_confirmation);
         assert_eq!(
             source_for_recording(source, &unchecked, false),
+            Err("SYSTEM_AUDIO_PREPARATION_REQUIRED".into())
+        );
+        assert_eq!(
+            source_for_recording(source, &unchecked, true),
+            Ok(RecordingCaptureSource::Mic)
+        );
+
+        let unsupported = audio_preflight(
+            source,
+            false,
+            PermissionStatus::Granted,
+            SystemAudioPreparation::Unsupported,
+        );
+        assert_eq!(
+            source_for_recording(source, &unsupported, false),
             Ok(RecordingCaptureSource::Mic)
         );
 
         let ready = audio_preflight(
             source,
+            false,
             PermissionStatus::Granted,
             SystemAudioPreparation::Ready,
         );
@@ -187,10 +250,37 @@ mod preparation_tests {
     }
 
     #[test]
+    fn a_meeting_with_the_twin_never_drops_the_other_side_silently() {
+        let settings = Settings::default();
+        assert_eq!(
+            capture_source(&settings, false),
+            RecordingCaptureSource::Mic
+        );
+        let source = capture_source(&settings, true);
+        assert_eq!(source, RecordingCaptureSource::Both);
+        let unchecked = audio_preflight(
+            source,
+            true,
+            PermissionStatus::Granted,
+            SystemAudioPreparation::NeedsCheck,
+        );
+        assert_eq!(
+            source_for_recording(source, &unchecked, false),
+            Err("SYSTEM_AUDIO_PREPARATION_REQUIRED".into())
+        );
+        assert_eq!(
+            source_for_recording(source, &unchecked, true),
+            Ok(RecordingCaptureSource::Mic),
+            "用户点了「只录麦克风」才放行"
+        );
+    }
+
+    #[test]
     fn system_only_does_not_switch_to_a_microphone_without_confirmation() {
         let source = RecordingCaptureSource::SystemAudio;
         let unchecked = audio_preflight(
             source,
+            false,
             PermissionStatus::Granted,
             SystemAudioPreparation::NeedsCheck,
         );
@@ -206,6 +296,7 @@ mod preparation_tests {
 
         let ready = audio_preflight(
             source,
+            false,
             PermissionStatus::Denied,
             SystemAudioPreparation::Ready,
         );
@@ -217,7 +308,7 @@ mod preparation_tests {
     fn no_microphone_permission_never_starts_the_microphone() {
         for status in [PermissionStatus::Denied, PermissionStatus::NotDetermined] {
             let source = RecordingCaptureSource::Both;
-            let plan = audio_preflight(source, status, SystemAudioPreparation::Unsupported);
+            let plan = audio_preflight(source, false, status, SystemAudioPreparation::Unsupported);
             assert!(plan.microphone_required);
             assert_eq!(
                 source_for_recording(source, &plan, true),
@@ -257,6 +348,12 @@ pub(crate) fn install_recording_state_broadcast(app: &tauri::AppHandle) {
         .recording
         .set_state_observer(Box::new(move |snapshot| {
             let _ = RecordingStateChanged(snapshot.clone()).emit(&handle);
+            // 停了录音就是散会：分身跟着结束（PRD-22-032）。采集自己断了不算，本场照常。
+            if snapshot.status == crate::recording::RecordingStatus::Stopping
+                && snapshot.purpose == crate::recording::SessionPurpose::Record
+            {
+                crate::end_meeting_twin(&handle);
+            }
             // 会话收场 → 补发录音期间扣下的通知（PRD-15-032）。另起线程：补发会读录音状态
             // 与发 IPC，不让它挂在录音任务的状态转移上。
             if !matches!(
@@ -272,6 +369,7 @@ pub(crate) fn install_recording_state_broadcast(app: &tauri::AppHandle) {
                     // 会话真正收场、麦克风此刻才放开：`recording_stop` 返回时采集可能还在收尾，
                     // 那一刻发的快照仍是「被占用」（录制页签的开录前检查实测停在这一档）。
                     super::create_actions::publish_create_action_states(&app);
+                    crate::refresh_meeting_twin(&app);
                     if let Some(center) = app.try_state::<NotificationCenter>() {
                         center.flush_held(&app);
                     }
@@ -322,6 +420,7 @@ pub(crate) fn recording_start(
     state: tauri::State<'_, AppState>,
     session_id: String,
     note_rel: String,
+    twin: bool,
     confirm_microphone_fallback: bool,
     on_event: tauri::ipc::Channel<RecordingEvent>,
 ) -> Result<RecordingState, String> {
@@ -333,24 +432,26 @@ pub(crate) fn recording_start(
         confirm_microphone_fallback,
         on_event,
         None,
+        twin,
     )
 }
 
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn recording_start_meeting(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     window: tauri::Window,
     session_id: String,
     request: crate::calendar::MeetingRecordingRequest,
+    twin: bool,
     confirm_microphone_fallback: bool,
     on_event: tauri::ipc::Channel<RecordingEvent>,
 ) -> Result<RecordingState, String> {
     if window.label() != "recording-hud" {
         return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
     }
-    let meeting = crate::calendar::recording_request(&app, &state, &request)?;
+    let app = window.app_handle().clone();
+    let meeting = crate::calendar::recording_request(&app, &state, &request, twin)?;
     crate::calendar::schedule::cancel_pending(&app, &meeting.id)?;
     start_recording(
         app,
@@ -360,12 +461,24 @@ pub(crate) fn recording_start_meeting(
         confirm_microphone_fallback,
         on_event,
         Some(meeting),
+        twin,
     )
 }
 
-pub(crate) fn automatic_mic_ready(state: &AppState) -> bool {
-    let settings = state.settings_snapshot();
-    configured_source(&settings) == RecordingCaptureSource::Mic
+/// 没人在场时能不能照这几路开录。系统声音只认试过音的：到点不弹授权，也不改录别的。
+pub(crate) fn automatic_ready(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    source: RecordingCaptureSource,
+) -> bool {
+    let audible = match source {
+        RecordingCaptureSource::Mic => true,
+        RecordingCaptureSource::Both => {
+            matches!(system_audio_preparation(app), SystemAudioPreparation::Ready)
+        }
+        RecordingCaptureSource::SystemAudio => false,
+    };
+    audible
         && super::shell::check_permission(PermissionKind::Microphone).status
             == PermissionStatus::Granted
         && !state
@@ -374,7 +487,7 @@ pub(crate) fn automatic_mic_ready(state: &AppState) -> bool {
         && state
             .vault_root()
             .and_then(|root| fs4::available_space(root).ok())
-            .is_some_and(|free| free > capture_tuning(&settings).disk_warn_bytes)
+            .is_some_and(|free| free > luna_audio::CaptureTuning::default().disk_warn_bytes)
 }
 
 pub(crate) fn start_scheduled(
@@ -386,6 +499,7 @@ pub(crate) fn start_scheduled(
     if crate::calendar::schedule::capture_clock(app, session).is_none() || !meeting.automatic {
         return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
     }
+    let twin = meeting.twin;
     let started = start_recording(
         app.clone(),
         state,
@@ -394,14 +508,19 @@ pub(crate) fn start_scheduled(
         false,
         state.recording.scheduled_channel(),
         Some(meeting),
+        twin,
     )?;
     if !started.session_open() {
         return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
     }
-    crate::show_recording_hud(app);
+    if !crate::voice_clone_twin_active(app) {
+        crate::show_recording_hud(app);
+    }
     Ok(started)
 }
 
+/// `twin` = 「开会」：两路都录、开实时转写，录上了就把会议分身一起开。
+#[allow(clippy::too_many_arguments)] // 三个入口命令齐平传参，不为它另立结构。
 fn start_recording(
     app: tauri::AppHandle,
     state: &AppState,
@@ -410,22 +529,19 @@ fn start_recording(
     confirm_microphone_fallback: bool,
     on_event: tauri::ipc::Channel<RecordingEvent>,
     meeting: Option<crate::calendar::MeetingRecording>,
+    twin: bool,
 ) -> Result<RecordingState, String> {
     let meeting_recording = meeting.is_some();
     let automatic = meeting.as_ref().is_some_and(|m| m.automatic);
     // 录音格式 + 转写语种 + 设备 + 转写开关（设置驱动，去硬编码/去死键）：
     // 当前仅 WAV 实现；语种 "auto" = 自动检测；设备空串 = 系统默认。
     let settings = state.settings_snapshot();
-    let source = configured_source(&settings);
+    let source = capture_source(&settings, twin);
     let microphone = super::shell::check_permission(PermissionKind::Microphone).status;
-    let preflight = audio_preflight(source, microphone, system_audio_preparation(&app));
+    let preflight = audio_preflight(source, twin, microphone, system_audio_preparation(&app));
     let capture_source = source_for_recording(source, &preflight, confirm_microphone_fallback)?;
     let microphone_fallback = capture_source != source;
-    if automatic
-        && (source != RecordingCaptureSource::Mic
-            || microphone_fallback
-            || microphone != PermissionStatus::Granted)
-    {
+    if automatic && (microphone_fallback || !automatic_ready(&app, state, source)) {
         return Err("CALENDAR_CAPTURE_UNAVAILABLE".into());
     }
     let live = meeting.as_ref().is_none_or(|m| m.live);
@@ -448,7 +564,7 @@ fn start_recording(
             .map(|title| format!(" {title}"))
             .unwrap_or_default();
         let date = meeting.start.format("%Y-%m-%d %H-%M");
-        let directory = note_type_dir(&settings, NoteType::Recording);
+        let directory = note_type_dir(&state.landing_settings("main"), NoteType::Recording);
         let relative = format!("{directory}/Meetings/{date}{title}.md");
         Some(state.with_vault("recording-hud", |vault| {
             let doc = super::notes::create_unique_note_from_template(
@@ -475,29 +591,21 @@ fn start_recording(
     // 落盘容器恒 WAV：FLAC 增量编码器待 spike（TDD-02 §3.5），此前那个「录音格式」设置只有
     // 一个合法取值、读取函数还直接忽略取值 → 已从注册表下线，不再假装可选。
     let format = luna_audio::RecordingFormat::Wav;
-    // 采集调参（PRD-04 §5 / PRD-09-040）：波形帧率、磁盘预警阈值、滚动切分上限。
-    // 三项在注册表登记已久却从未接线（writer/pipeline 只用编译期默认），此处收口。
-    let tuning = capture_tuning(&settings);
-    let lang_str = live
-        .then(|| {
-            settings
-                .get_str("realtime.transcribe_lang")
-                .filter(|s| !s.trim().is_empty() && s != "auto")
-        })
-        .flatten();
+    let lang_str = live.then(|| recording_lang_setting(&settings)).flatten();
     let lang_hint = lang_str.as_deref().map(luna_core::Lang::from);
     let input_device = settings
         .get_str("recording.input_device")
         .filter(|s| !s.trim().is_empty());
     // 采集源（PRD-04-052）：麦克风 / 系统音频（会议对端声音）。
-    let transcribe_enabled = meeting.as_ref().map_or_else(
-        || {
-            settings
-                .get_bool("realtime.transcribe_enabled")
-                .unwrap_or(true)
-        },
-        |m| m.live,
-    );
+    let transcribe_enabled = twin
+        || meeting.as_ref().map_or_else(
+            || {
+                settings
+                    .get_bool("realtime.transcribe_enabled")
+                    .unwrap_or(true)
+            },
+            |m| m.live,
+        );
     let translate_enabled = meeting.as_ref().map_or_else(
         || {
             settings
@@ -521,7 +629,6 @@ fn start_recording(
     if let Some(target) = meeting.as_ref().and_then(|m| m.target.as_deref()) {
         translate_config.mode = TargetLangMode::Fixed(Lang::from(target));
     }
-    let batch_language = batch_transcribe_lang(&settings).map(|lang| lang.to_string());
     // 媒体元数据（MediaRef.model/lang，PRD-04-021/030：对照、二次转写与导出提示）。
     // 起始值 = 本机权重名（服务端档下为 `None`——那时我们还不知道对方会用哪个模型）；
     // 会话中收到 `executed_by` 后由录音循环覆写成如实的那个。
@@ -553,9 +660,15 @@ fn start_recording(
                 .lock()
                 .ok()
                 .and_then(|slot| slot.clone());
+            // 录制中换过「说的语言」：这一场不止一种语言，不替整场认定。
+            let spoken_lang = lang_str.clone().filter(|_| {
+                recording_lang_setting(&app_for_retr.state::<AppState>().settings_snapshot())
+                    == lang_str
+            });
             for part in &mut parts {
                 part.model = model.clone();
-                part.lang = lang_str.clone();
+                // 双轨是两边各说各的，一律自动识别。
+                part.lang = spoken_lang.clone().filter(|_| part.tracks.is_none());
             }
             {
                 let guard = vault_arc.lock().map_err(|_| "Vault 锁中毒".to_string())?;
@@ -602,7 +715,7 @@ fn start_recording(
                                 authoritative: None,
                                 audio: parts.iter().map(|p| p.path.clone()).collect(),
                                 organize: m.organize,
-                                language: batch_language.clone(),
+                                language: parts.first().and_then(|p| p.lang.clone()),
                             }),
                         };
                         app_state.processing.prepare_meeting(
@@ -657,7 +770,7 @@ fn start_recording(
         // 不能再由 audio_dir.parent() 反推，须显式传入真实 vault root）。
         vault_root,
         format,
-        tuning,
+        tuning: luna_audio::CaptureTuning::default(),
         vad: state.vad_factory(&app),
         lang_hint,
         input_device,
@@ -672,7 +785,7 @@ fn start_recording(
         finalize_fn,
         // 录音不需要旁听者。
         partial_observer: None,
-        speak_mix: !meeting_recording
+        speak_mix: (!meeting_recording || twin)
             && cfg!(feature = "voice-clone")
             && luna_config::apps::is_enabled(
                 &state.settings_snapshot(),
@@ -692,6 +805,14 @@ fn start_recording(
             emit_vault_changed(&app, &doc.path, false);
         } else {
             discard_meeting_shell(&app, &root, &doc.path, &doc.content);
+        }
+    }
+    if started.as_ref().is_ok_and(RecordingState::session_open) {
+        // 会上只留一个浮窗（PRD-22-032）：分身开着时录音的控制在它顶上。
+        if crate::voice_clone_twin_active(&app) {
+            crate::hide_recording_hud(&app);
+        } else if twin {
+            crate::open_meeting_twin(&app);
         }
     }
     // 麦克风此刻已被这场会话占住：语音速记与「开始录音」两个创建入口的可用性都变了
@@ -816,6 +937,17 @@ pub(crate) fn recording_set_translate(
     state.recording.set_translate(session_id, enabled)
 }
 
+/// 译文停了之后接着译（PRD-04-003）：重建翻译管线；译出第一句时会话发 `TranslateResumed`，
+/// 还是译不了就再发一次 `TranslateStopped`。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn recording_retry_translate(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    state.recording.retry_translate(session_id)
+}
+
 /// 现场切换实时转译目标外语（录音/字幕面板下拉，PRD-04-041）。
 ///
 /// 写 `realtime.translate_target_lang` 持久默认（下次会话）+ 当前会话热更新翻译配置（下一句界即生效）。
@@ -927,7 +1059,11 @@ pub(crate) async fn recording_check_sound(
     #[cfg(target_os = "macos")]
     if system_audio && matches!(outcome, Ok(SoundCheckOutcome::Signal)) {
         if let Some(path) = system_audio_check_path(&app) {
-            if luna_vault::atomic::write_atomic(&path, b"checked\n").is_ok() {
+            let receipt = match crate::platform::macos::permissions::system_audio_allowed() {
+                Some(false) => CHECKED_AGAINST_SYSTEM,
+                _ => b"checked\n",
+            };
+            if luna_vault::atomic::write_atomic(&path, receipt).is_ok() {
                 super::permission_recovery::clear_task_permission_recovery(
                     app.clone(),
                     super::permission_recovery::TaskPermissionTarget::SystemAudioRecording,
@@ -976,13 +1112,18 @@ pub(crate) fn recording_hud_dismiss(app: tauri::AppHandle, state: tauri::State<'
     crate::hide_recording_translation_mirror(&app);
 }
 
-/// 显示录音 HUD 非激活面板（不切换录音状态、不开始采音）。
+/// 显示录音 HUD 非激活面板；`start` = 顺手开始这一场（PRD-04-001）。
 ///
-/// 应用内入口（工作区录音页 / 仪表盘「开始录音」）与全局热键共用同一常驻面板；
-/// 用户在 HUD 内自行点击开始（与 `voice_input_show_hud` 同语义，PRD-04-001）。
+/// 应用内的「开始录音」与全局热键走同一条路：开始前的权限预检、选项与失败提示都在 HUD 那一份
+/// 实现里，已有会话时不重复开始。只想回到现场（状态栏、托盘）时传 `false`。
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn recording_show_hud(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn recording_show_hud(app: tauri::AppHandle, start: bool) -> Result<(), String> {
+    if start {
+        return crate::run_recording_hud_hotkey(&app, "start")
+            .then_some(())
+            .ok_or_else(|| "recording-hud 窗口未预热".to_string());
+    }
     if crate::show_recording_hud(&app) {
         let _ = crate::calendar::MeetingRecordingRequested(None).emit_to(&app, "recording-hud");
         Ok(())
@@ -990,6 +1131,14 @@ pub(crate) fn recording_show_hud(app: tauri::AppHandle) -> Result<(), String> {
         Err("recording-hud 窗口未预热".to_string())
     }
 }
+
+/// 录音页与录音面板上选的「说的语言」；自动识别为 `None`。
+fn recording_lang_setting(settings: &luna_config::Settings) -> Option<String> {
+    settings
+        .get_str("realtime.transcribe_lang")
+        .filter(|s| !s.trim().is_empty() && s != "auto")
+}
+
 /// 停录后台权威重转写：入**统一处理队列**（`Retranscribe` 任务，单 worker 顺序处理并广播
 /// 进度 + 完成通知，与手动二次转写完全同源 DRY，PRD-04-030/055）。无批量档模型 / 无音频 →
 /// 静默跳过（音频已归档，可手动二次转写）。模型按需加载可能耗时，置于后台任务不阻塞停录收尾。

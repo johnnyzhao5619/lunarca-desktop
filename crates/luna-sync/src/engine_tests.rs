@@ -100,6 +100,22 @@ fn text(device: &Device, path: &str) -> Option<String> {
         .map(|b| String::from_utf8(b).unwrap())
 }
 
+/// 更新的客户端放宽了同步范围：这台设备不认那个位置，跳过它，别的照常同步，也不会把它从云端删掉。
+#[tokio::test]
+async fn a_path_outside_this_devices_scope_never_stops_the_round() {
+    let world = World::new();
+    let (mut a, mut b) = (world.device(), world.device());
+    a.vault.put("a.md", b"# A\n");
+    a.vault.put(".luna/bookmarks.json", b"[]");
+    world.sync(&mut a).await;
+    for _ in 0..2 {
+        world.sync(&mut b).await;
+        assert_eq!(text(&b, "a.md").as_deref(), Some("# A\n"));
+        assert_eq!(text(&b, ".luna/bookmarks.json"), None);
+        assert_eq!(world.server.live_files(), 2);
+    }
+}
+
 #[tokio::test]
 async fn files_created_on_one_device_arrive_on_the_other() {
     let world = World::new();

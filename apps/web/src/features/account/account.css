@@ -1,61 +1,167 @@
-/* 「账户与会话」页。 */
+/* 「账户与会话」页：与桌面设置页同一种排法——节标题在卡片外，卡片里一行 = 左边名字与一句说明、右边控件（窄屏上下堆叠）。 */
 
 .luna-web-account {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-6);
   max-inline-size: var(--web-account-max-inline);
   margin-inline: auto;
+  padding-block-end: var(--space-6);
 }
 
 .luna-web-account__head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+/* 「返回笔记」的文字左缘对齐下面的大标题。 */
+.luna-web-account__back {
+  margin-inline-start: calc(-1 * var(--space-3));
+  padding-inline-start: var(--space-2);
 }
 
 .luna-web-account__title {
   margin: 0;
-  font-size: var(--font-size-lg);
-}
-
-.luna-web-account__subtitle {
-  margin: 0;
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-xl);
+  font-weight: 600;
 }
 
 .luna-web-account__group {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
+}
+
+.luna-web-account__subtitle {
+  margin: 0;
+  padding-inline: var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.luna-web-account__card {
+  display: flex;
+  flex-direction: column;
   border: var(--border-width-thin) solid var(--color-border-subtle);
   border-radius: var(--radius-md);
   background: var(--color-bg-panel);
+  overflow: hidden;
+}
+
+/* 危险操作单独一节、放在最后，卡片描红边，和上面的日常设置隔开。 */
+.luna-web-account__group[data-danger] .luna-web-account__subtitle {
+  color: var(--color-status-error);
+}
+
+.luna-web-account__group[data-danger] .luna-web-account__card {
+  border-color: var(--color-status-error);
+}
+
+/* 放得下就一行（控件在右），放不下控件折到下一行、仍靠右——开关、按钮这类窄控件在手机上也不用单占一行。 */
+.luna-web-account__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-4);
+  row-gap: var(--space-2);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-4);
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-web-account__card > .luna-web-account__row:first-child {
+  border-block-start: 0;
+}
+
+.luna-web-account__label {
+  flex: 1 1 var(--web-account-label-min-inline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-inline-size: 0;
+}
+
+.luna-web-account__name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.luna-web-account__label .luna-web-error {
+  display: block;
+}
+
+.luna-web-account__control {
+  margin-inline-start: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
+/* 下拉在控件列里一样宽（与桌面设置行的控件列同宽）。 */
+.luna-web-account__control > .luna-web-select {
+  inline-size: var(--control-column-inline);
+  max-inline-size: var(--size-full);
+}
+
+.luna-web-account__value {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 用量：细条 + 右边的数字；「不限」只有数字。 */
+.luna-web-account__usage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: var(--control-column-inline);
+  max-inline-size: var(--size-full);
+  justify-content: flex-end;
+}
+
+.luna-web-account__meter {
+  flex: 1;
+  min-inline-size: 0;
+  block-size: var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-border-default);
+  overflow: hidden;
+  appearance: none;
+}
+
+.luna-web-account__meter::-webkit-progress-bar {
+  border-radius: var(--radius-full);
+  background: var(--color-border-default);
+}
+
+.luna-web-account__meter::-webkit-progress-value {
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+.luna-web-account__meter::-moz-progress-bar {
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
 }
 
 .luna-web-sessions {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.luna-web-sessions__item {
+.luna-web-sessions__name {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding-block-end: var(--space-2);
-  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-.luna-web-sessions__name {
-  flex: 1;
-  display: flex;
   align-items: center;
   gap: var(--space-2);
   overflow-wrap: anywhere;
@@ -68,4 +174,31 @@
   background: var(--color-accent-surface);
   color: var(--color-accent);
   font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+
+.luna-web-sessions__badge[data-tone="muted"] {
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+}
+
+.luna-web-account__consequences {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--font-size-sm);
+}
+
+/* 窄屏：宽控件（下拉、用量条）占满整行，折到名字下面。媒体查询里写不了 Token。 */
+@media (max-width: 48rem) {
+  .luna-web-account__control:has(> .luna-web-select, > .luna-web-account__usage) {
+    flex-basis: 100%;
+  }
+
+  .luna-web-account__control > .luna-web-select,
+  .luna-web-account__usage {
+    inline-size: 100%;
+  }
 }

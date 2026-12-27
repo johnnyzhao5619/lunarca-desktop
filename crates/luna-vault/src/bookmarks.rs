@@ -6,7 +6,7 @@
 //! 自己回来；下一次增删书签时顺手把已经不在的剪掉。
 
 use crate::graph::scope_covers;
-use crate::vault::Vault;
+use crate::vault::{Vault, TOPIC_IGNORES_META};
 use crate::Result;
 
 const BOOKMARKS_META: &str = "bookmarks";
@@ -64,24 +64,34 @@ impl Vault {
         self.bookmarks()
     }
 
-    /// 改名 / 移动之后改写书签里的路径（文件夹连带其下的条目）。书签是次要状态：写不进去
-    /// 不让改名本身失败，调用方忽略错误即可。
-    pub(crate) fn remap_bookmarks(&self, from: &str, to: &str) -> Result<()> {
-        let stored = self.stored_bookmarks()?;
-        if !stored.iter().any(|path| scope_covers(from, path)) {
+    /// 改名 / 移动之后改写书签、空间名单与各空间「不采用」里的路径（文件夹连带其下的条目）。它们是次要状态：
+    /// 写不进去不让改名本身失败，调用方忽略错误即可。
+    pub(crate) fn remap_path_lists(&self, from: &str, to: &str) -> Result<()> {
+        self.remap_path_list(BOOKMARKS_META, from, to)?;
+        self.remap_path_list(crate::spaces::SPACES_META, from, to)?;
+        self.remap_path_list(TOPIC_IGNORES_META, from, to)
+    }
+
+    fn remap_path_list(&self, name: &str, from: &str, to: &str) -> Result<()> {
+        let stored: Vec<String> = crate::meta::read_meta(self.root(), name)?;
+        // 「不采用」里没有 `/#` 的是标签，不是路径：文件夹「工作」改名不能把标签 `工作/项目` 改掉。
+        let covers = |entry: &str| {
+            scope_covers(from, entry) && (name != TOPIC_IGNORES_META || entry.contains("/#"))
+        };
+        if !stored.iter().any(|path| covers(path)) {
             return Ok(());
         }
         let remapped: Vec<String> = stored
             .into_iter()
             .map(|path| {
-                if scope_covers(from, &path) {
+                if covers(&path) {
                     format!("{to}{}", &path[from.len()..])
                 } else {
                     path
                 }
             })
             .collect();
-        crate::meta::write_meta(self.root(), BOOKMARKS_META, &remapped)
+        crate::meta::write_meta(self.root(), name, &remapped)
     }
 }
 

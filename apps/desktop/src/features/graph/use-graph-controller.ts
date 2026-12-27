@@ -40,22 +40,12 @@ export interface GraphFocusState {
 
 /** 重扫确认卡状态：关闭 / 预检中 / 就绪（带盘点数字）/ 预检失败。
  * `scope` 贯穿全程（PRD-06-035c 定向重扫）：`null` = 整个库。 */
-/**
- * 确认卡里哪一档是主动作。
- *
- * 从「标签语言分裂」那张维护卡进来时必须是 `force`（PRD-06-035d ②）：语言不一致的
- * 笔记**指纹是最新的**，「只补缺口」按指纹跳过，一篇都扫不到。默认的主次在那个场景下
- * 恰好是反的——把用户引向一颗按了什么都不发生（或干脆是禁用）的按钮。
- */
-export type RescanEmphasis = "gaps" | "force";
-
 export type RescanDialogState =
   | { kind: "closed" }
-  | { kind: "loading"; scope: string | null; emphasis: RescanEmphasis }
+  | { kind: "loading"; scope: string | null }
   | {
       kind: "ready";
       scope: string | null;
-      emphasis: RescanEmphasis;
       preflight: GraphRescanPreflightDto;
       startError: string | null;
     }
@@ -102,7 +92,7 @@ export interface GraphController {
   requestRelayout: () => void;
   /** AI 关系标签重扫（PRD-06-035b/035c）：`scope = null` 整库，否则定向文件夹。 */
   rescanDialog: RescanDialogState;
-  openRescanDialog: (scope?: string | null, emphasis?: RescanEmphasis) => void;
+  openRescanDialog: (scope?: string | null) => void;
   closeRescanDialog: () => void;
   /** 进行中的重扫进度；`null` = 无重扫在跑（终态帧即清空，完成态由通知承载）。 */
   rescanProgress: GraphRescanProgress | null;
@@ -210,25 +200,16 @@ export function useGraphController(active: boolean): GraphController {
     return data.nodes.find((node) => node.id === focus.id)?.label ?? focus.id;
   }, [focus, data]);
 
-  const openRescanDialog = useCallback(
-    (scope: string | null = null, emphasis: RescanEmphasis = "gaps") => {
-      setRescanDialog({ kind: "loading", scope, emphasis });
-      void commands.graphRescanPreflight(scope).then((result) => {
-        if (result.status === "ok") {
-          setRescanDialog({
-            kind: "ready",
-            scope,
-            emphasis,
-            preflight: result.data,
-            startError: null,
-          });
-        } else {
-          setRescanDialog({ kind: "error", scope, message: result.error });
-        }
-      });
-    },
-    [],
-  );
+  const openRescanDialog = useCallback((scope: string | null = null) => {
+    setRescanDialog({ kind: "loading", scope });
+    void commands.graphRescanPreflight(scope).then((result) => {
+      setRescanDialog(
+        result.status === "ok"
+          ? { kind: "ready", scope, preflight: result.data, startError: null }
+          : { kind: "error", scope, message: result.error },
+      );
+    });
+  }, []);
 
   const closeRescanDialog = useCallback(() => {
     setRescanDialog({ kind: "closed" });
@@ -239,7 +220,7 @@ export function useGraphController(active: boolean): GraphController {
   useEffect(() => {
     const onRequest = (event: Event) => {
       const detail = (event as CustomEvent<GraphRescanRequestDetail>).detail;
-      openRescanDialog(detail.scope, detail.emphasis ?? "gaps");
+      openRescanDialog(detail.scope);
     };
     window.addEventListener(GRAPH_RESCAN_EVENT, onRequest);
     return () => window.removeEventListener(GRAPH_RESCAN_EVENT, onRequest);

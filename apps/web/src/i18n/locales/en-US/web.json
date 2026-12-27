@@ -21,7 +21,8 @@
     "signUp": "Sign up",
     "downloadUrl": "https://lunarca.app/en/download.html",
     "home": "Lunarca home",
-    "downloadNav": "Download"
+    "downloadNav": "Download",
+    "forgot": "Forgot password?"
   },
   "signup": {
     "title": "Sign up for Lunarca",
@@ -38,7 +39,11 @@
     "working": "Working…",
     "haveAccount": "Already have an account?",
     "backToSignIn": "Sign in",
-    "badCode": "That code is wrong or has expired."
+    "badCode": "That code is wrong or has expired.",
+    "resend": "Send a new code",
+    "resendIn": "Send a new code ({{seconds}}s)",
+    "codeResent": "We sent a new code to {{email}}. Use the one in the latest email.",
+    "changeEmail": "Use a different email"
   },
   "error": {
     "invalid_code": "That code doesn’t look right.",
@@ -50,9 +55,10 @@
     "password_invalid": "Couldn’t set that password. Please try again.",
     "invalid_credentials": "That email or password is not right.",
     "rate_limited": "Too many attempts. Please try again later.",
-    "web_access_disabled": "Web access is turned off for this account. You can turn it back on in the desktop app under Account.",
+    "web_access_disabled": "Web access is turned off for this account. You can turn it back on in the desktop app, under Settings › Account & sync.",
     "web_origin_rejected": "This request did not come from the Lunarca web page and was refused. Reload the page and try again.",
-    "password_login_disabled": "This account signs in through your organization's single sign-on and cannot use a password on the web.",
+    "password_login_disabled": "This server has turned off password sign-in.",
+    "enterprise_sign_in_only": "This account signs in through your organization's single sign-on, which is not available on the web. Use the desktop app.",
     "password_not_set": "This account has no password. Unlock with Google or Facebook instead.",
     "network_unavailable": "Can't reach Lunarca Cloud. Check your connection and try again.",
     "account_disabled": "This account has been disabled.",
@@ -81,15 +87,18 @@
     "download_too_large_unknown": "This attachment is over the web download limit. Open it in the desktop app.",
     "fulltext_not_ready": "The full-text index isn’t ready yet.",
     "fulltext_cancelled": "Cancelled; nothing was kept.",
-    "changed_elsewhere": "This file was just restored or changed elsewhere, so it wasn’t restored. Refresh the list and take another look.",
+    "changed_elsewhere": "This file just changed elsewhere, so nothing was done. Check the latest version first.",
     "invalid_kind": "This kind of attachment can’t be uploaded.",
-    "generic": "Something went wrong ({{code}}). Please try again later."
+    "generic": "Something went wrong ({{code}}). Please try again later.",
+    "last_org_owner": "You’re the only owner of an organization that still has other members. Transfer ownership to another member before deleting your account.",
+    "billing_unavailable": "We couldn’t cancel your subscription right now, so nothing was deleted. Try again later.",
+    "voice_provider_unavailable": "Your account is being deleted. We’re still asking the voice provider to remove your voices; it finishes on its own."
   },
   "signinError": {
     "provider_unavailable": "This sign-in option is unavailable right now. Try again later, or sign in with email and password.",
     "signin_expired": "Sign-in expired. Please sign in again.",
     "account_unavailable": "You can’t use this sign-in for this account. Try signing in with email, or sign up here if you’re new.",
-    "web_access_disabled": "Web access is turned off for this account. You can turn it back on in the desktop app under Account.",
+    "web_access_disabled": "Web access is turned off for this account. You can turn it back on in the desktop app, under Settings › Account & sync.",
     "unlock_mismatch": "Unlocking didn't work: you signed in with a different account, or this session has ended.",
     "generic": "Signing in didn't finish ({{code}}). Please try again."
   },
@@ -109,8 +118,9 @@
     "sealed": "Keep this tab open without reloading. Unsynced notes: {{count}}. Your edits are encrypted in this tab and will sync after you unlock."
   },
   "header": {
-    "account": "Account & sessions",
-    "signOut": "Sign out"
+    "account": "Account settings",
+    "signOut": "Sign out",
+    "menu": "Account menu"
   },
   "vaults": {
     "title": "Choose a vault",
@@ -119,13 +129,19 @@
     "defaultName": "My Notes",
     "welcomeBody": "# Welcome to Lunarca\n\nGot a thought? Try it out here. Changes save to your cloud vault as you type. Choose New note for a fresh page.\n\nPrefer Markdown files on your computer? Sign in to the Lunarca desktop app with the same account and turn on note sync.\n",
     "notEntitledTitle": "Your plan does not include cloud sync",
-    "notEntitled": "The web app shows notes synced to Lunarca Cloud. Get a plan with cloud sync in the desktop app under Account and turn on sync to see them here.",
+    "notEntitled": "The web app shows notes synced to Lunarca Cloud. In the desktop app, go to Settings › Account & sync, switch to a plan with cloud sync, and turn on sync.",
     "unnamed": "Vault name unavailable",
     "switch": "Switch vault",
-    "loading": "Loading your vaults…"
+    "subtitle": "Vaults synced to Lunarca Cloud. Pick one to open.",
+    "noneTitle": "No vaults yet"
   },
   "nav": {
     "label": "Notes",
+    "sidebar": "Sidebar",
+    "sidebarHide": "Hide sidebar ({{shortcut}})",
+    "sidebarResize": "Resize sidebar",
+    "sidebarResizeHint": "Drag to resize the sidebar, double-click to reset",
+    "sidebarShow": "Show sidebar ({{shortcut}})",
     "tree": "Folders",
     "recent": "Recent",
     "newNote": "New note",
@@ -133,31 +149,51 @@
     "inFolder": "Creates it in “{{folder}}”",
     "inRoot": "Creates it at the vault root",
     "tags": "Tags",
-    "trash": "Trash"
+    "trash": "Trash",
+    "itemMenu": "Actions for “{{name}}”",
+    "sort": "Sort",
+    "sortBy": {
+      "name": "Name",
+      "mtime": "Last modified"
+    },
+    "select": "Select",
+    "selected_one": "{{count}} selected",
+    "selected_other": "{{count}} selected",
+    "selectionClear": "Clear selection"
+  },
+  "plan": {
+    "recheck": "Check again",
+    "unchanged": "Checked just now. Your plan hasn’t changed"
   },
   "search": {
+    "clear": "Clear search",
     "label": "Search titles and paths",
     "placeholder": "Search titles and paths",
-    "empty": "No matching titles or paths. Try another word or search the note text.",
+    "empty": "No matching titles or paths.",
     "fulltext": "Search note text",
     "fulltextPlaceholder": "Search note text",
-    "failed": "Couldn’t search titles and paths. Try again."
+    "failed": "Couldn’t search titles and paths. Try again.",
+    "scope": "Text",
+    "fulltextOff": "Search note text instead",
+    "fulltextOn": "Searching note text. Click to search titles and paths"
   },
   "tree": {
+    "dragCount": "{{count}} items",
     "empty": "A clean slate. No notes here yet."
   },
   "reader": {
     "imageFailed": "Couldn’t preview {{name}}. Try again or download the original.",
     "empty": "Open a note to read or edit it.",
     "loading": "Loading…",
-    "mediaHint": "Open this file in the Lunarca desktop app to play it.",
+    "mediaHint": "This browser can’t play this format. Download it, or play it in the Lunarca desktop app.",
     "fileMeta": "{{name}} · {{size}}",
     "back": "Back to notes",
     "copy": "Copy",
     "copied": "Copied",
     "diagramTimeout": "Diagram took too long to render",
     "download": "Download",
-    "downloading": "Downloading…"
+    "downloading": "Downloading…",
+    "play": "Play"
   },
   "fulltext": {
     "privacy": "Search and tags need the text of every note in this vault. This tab downloads it and builds an index in memory. Closing the tab clears the index.",
@@ -189,7 +225,8 @@
     "expired": "Past the retention period; can’t be restored",
     "unreadable": "(name can’t be read)",
     "more": "Load more",
-    "restored": "Restored “{{path}}”."
+    "restored": "Restored “{{path}}”.",
+    "unreadableGroup": "Items with unreadable names ({{count}})"
   },
   "history": {
     "open": "Version history",
@@ -220,10 +257,9 @@
     "saveFirst": "Wait for the note to save, then upload the attachment again."
   },
   "account": {
-    "title": "Account & sessions",
-    "signedInAs": "Signed in as {{email}}",
+    "title": "Account settings",
     "webAccess": "Allow access to my notes on the web",
-    "webAccessHint": "Turning this off signs out every browser and blocks web sign-in. To turn it back on, open Account in the desktop app.",
+    "webAccessHint": "Turning this off signs out every browser and blocks web sign-in. To turn it back on, open Settings › Account & sync in the desktop app.",
     "webAccessConfirm": "Turn off web access?",
     "sessions": "Signed-in browsers",
     "sessionsHint": "You can stay signed in on up to {{max}} browsers. Sign in on one more and the least recently used browser signs out.",
@@ -247,7 +283,63 @@
     "back": "Back to notes",
     "signOut": "Sign out",
     "loadFailed": "Couldn't load this ({{code}}).",
-    "webAccessConfirmAction": "Turn off web access"
+    "webAccessConfirmAction": "Turn off web access",
+    "plan": {
+      "tier": {
+        "free": "Free plan",
+        "pro": "Pro plan",
+        "max": "Max plan",
+        "organization": "Organization plan"
+      },
+      "storage": "Cloud storage",
+      "used": "{{used}} / {{limit}}",
+      "unlimited": "unlimited",
+      "maxFile": "Up to {{limit}} per file",
+      "label": "Plan"
+    },
+    "password": {
+      "change": "Change password",
+      "changeHint": "You’ll be signed out on other devices and browsers. This browser stays signed in.",
+      "current": "Current password",
+      "next": "New password",
+      "wrong": "Your current password isn’t right.",
+      "changed": "Password changed",
+      "set": "Set a password",
+      "forgot": "Reset your password by email",
+      "resetHint": "You’ll be signed out first, then we’ll send a code to {{email}}. Setting a password also signs you out on other devices and browsers.",
+      "signOutAndSet": "Sign out and continue",
+      "isSet": "Password is set",
+      "notSet": "No password yet"
+    },
+    "delete": {
+      "title": "Delete account",
+      "button": "Delete account…",
+      "warning": "Your cloud account, devices and all cloud vaults are deleted. This can’t be undone.",
+      "confirm": "Delete permanently",
+      "subscription": "Your {{tier}} is cancelled immediately. The current period isn’t refunded.",
+      "credits": "Your remaining {{credits}} credits are forfeited.",
+      "voice": "The {{count}} recordings in My recordings are deleted right away.",
+      "voice_one": "The recording in My recordings is deleted right away.",
+      "retention": "Billing and usage records are kept for {{count}} years for legal compliance, without your email.",
+      "retention_one": "Billing and usage records are kept for {{count}} year for legal compliance, without your email.",
+      "local": "Notes and recordings already synced to your desktop aren’t touched.",
+      "needsPassword": "Deleting your account needs your password. Set one first."
+    },
+    "language": "Language",
+    "theme": "Appearance",
+    "themeOption": {
+      "system": "Match system",
+      "light": "Light",
+      "dark": "Dark"
+    },
+    "section": {
+      "account": "Account",
+      "plan": "Plan and storage",
+      "web": "Web access and browser sessions",
+      "lock": "Lock",
+      "appearance": "Language and appearance",
+      "danger": "Danger zone"
+    }
   },
   "footer": {
     "version": "Server {{version}}",
@@ -261,11 +353,13 @@
   "common": {
     "retry": "Retry",
     "cancel": "Cancel",
-    "confirm": "OK"
+    "confirm": "OK",
+    "close": "Close"
   },
   "note": {
     "placeholder": "Start with a thought. The title can wait…",
     "untitled": "Untitled",
+    "location": "Location",
     "conflictLabel": "conflict web",
     "status": {
       "saved": "Saved",
@@ -277,7 +371,11 @@
       "rename": "Rename",
       "move": "Move",
       "delete": "Delete",
-      "menu": "File actions"
+      "menu": "File actions",
+      "duplicate": "Duplicate",
+      "info": "Info",
+      "download": "Download",
+      "print": "Print"
     },
     "readOnly": {
       "sync_quota_exceeded": "Cloud storage is full. You can delete notes to free up space. Unsaved edits are only in this tab.",
@@ -285,7 +383,8 @@
       "account_frozen": "Your account is frozen. Editing and deletion are disabled. Unsaved edits are only in this tab.",
       "generic": "Notes are read-only right now ({{code}}). Unsaved changes are still on this page."
     },
-    "gone": "This note was deleted elsewhere. Your unsaved changes are still on this page; saving brings it back.",
+    "gone": "This note was deleted elsewhere. Keep writing and it comes back too.",
+    "restore": "Restore note",
     "remote": {
       "body": "This note changed elsewhere. You also have unsaved edits in this tab.",
       "compare": "Compare",
@@ -329,13 +428,26 @@
       "label": "Destination folder",
       "root": "Vault root",
       "confirm": "Move",
-      "occupied": "This folder already has a file with that name. Choose another folder or rename your note."
+      "occupied": "This folder already has a file with that name. Choose another folder or rename your note.",
+      "many_one": "Move {{count}} item",
+      "many_other": "Move {{count}} items"
     },
     "delete": {
       "title": "Delete “{{name}}”?",
       "body": "This moves the note to Trash across your synced devices. You can restore it during the retention period.",
       "confirm": "Move to Trash",
-      "changedElsewhere": "This note just changed elsewhere. Review the latest version before deleting it."
+      "changedElsewhere": "This note just changed elsewhere. Review the latest version before deleting it.",
+      "many_one": "Delete {{count}} selected item?",
+      "many_other": "Delete {{count}} selected items?",
+      "unsaved": "Some edits haven’t been saved. They can’t be recovered after deleting.",
+      "deleting": "Deleting “{{name}}”",
+      "deletingMany_one": "Deleting {{count}} item",
+      "deletingMany_other": "Deleting {{count}} items",
+      "done": "“{{name}}” moved to Trash",
+      "doneMany_one": "{{count}} item moved to Trash",
+      "doneMany_other": "{{count}} items moved to Trash",
+      "undo": "Undo",
+      "restored": "Restored"
     },
     "signOutUnsaved": {
       "title": "You have unsaved changes",
@@ -349,7 +461,24 @@
       "source": "Source",
       "live": "Live editor"
     },
-    "currentPath": "Current file: {{path}}"
+    "currentPath": "Current file: {{path}}",
+    "currentFolder": "Current folder: {{path}}",
+    "duplicate": {
+      "suffix": "copy"
+    },
+    "deleteFolder": {
+      "body_one": "This moves {{count}} file to Trash across your synced devices. You can restore it during the retention period.",
+      "body_other": "This moves {{count}} files to Trash across your synced devices. You can restore them during the retention period."
+    },
+    "batch": {
+      "index": "Finding links to update {{done}} / {{total}}",
+      "move": "Moving {{done}} / {{total}}",
+      "relink": "Updating links {{done}} / {{total}}",
+      "delete": "Deleting {{done}} / {{total}}",
+      "restore": "Restoring {{done}} / {{total}}",
+      "failed_one": "{{count}} file wasn’t finished",
+      "failed_other": "{{count}} files weren’t finished"
+    }
   },
   "unsaved": {
     "title": "You were signed out",
@@ -362,5 +491,75 @@
     "copyFailed": "Couldn’t copy the draft. Allow clipboard access and try again.",
     "discard": "Discard uncopied edits",
     "discardHint": "Some drafts haven’t been copied. Continuing will clear those edits from this tab."
+  },
+  "reset": {
+    "title": "Reset your password",
+    "subtitle": "Enter your account email. We’ll send you a verification code.",
+    "password": "New password",
+    "effect": "Once it’s set, you’ll be signed out on every other device and browser.",
+    "submit": "Set password and sign in"
+  },
+  "quickOpen": {
+    "title": "Quick open",
+    "hint": "Quick open ({{shortcut}})",
+    "empty": "No matching files.",
+    "create": "New note \"{{name}}\"",
+    "keys": {
+      "select": "Select",
+      "open": "Open",
+      "close": "Close",
+      "esc": "Esc"
+    }
+  },
+  "info": {
+    "title": "Note info",
+    "words_one": "{{count}} word",
+    "words_other": "{{count}} words",
+    "outline": "Outline",
+    "links": "Links",
+    "linksNeedIndex": "Needs the full-text index to show.",
+    "backlinks": "Linked from",
+    "outgoing": "Links to",
+    "none": "None"
+  },
+  "ai": {
+    "open": "AI",
+    "openTitle": "AI actions ({{shortcut}})",
+    "badge": "Subscription",
+    "summarizeNote": "Summarize whole note",
+    "subscription": {
+      "title": "AI on the web needs a subscription",
+      "body": "In the desktop app, go to Settings › Account & sync and switch to any subscription plan to summarize, translate and rewrite notes here. Viewing, editing and syncing stay the same."
+    },
+    "route": {
+      "selection": "Cloud · will send the selection, {{count}} characters",
+      "selection_context": "Cloud · will send the selection, {{count}} characters, with the paragraphs around it",
+      "cursor": "Cloud · will send {{count}} characters before the cursor",
+      "cursor_start": "Cloud · cursor is at the start, nothing to send",
+      "doc": "Cloud · will send the whole note, {{count}} characters",
+      "sent": "Cloud · sent {{count}} characters",
+      "sent_model": "Cloud · {{model}} · sent {{count}} characters"
+    },
+    "failure": {
+      "reset": "; it resets {{time}}",
+      "web_subscription_required": "AI on the web needs a subscription. Upgrade to any subscription plan to use it.",
+      "quota_exhausted": "Your text AI allowance for this period is used up{{reset}}. Upgrading your plan gives you more.",
+      "spend_cap_reached": "You've reached the monthly prepaid limit you set{{reset}}. You can raise the limit or upgrade your plan.",
+      "free_quota_withheld": "The free text AI allowance isn't available right now{{reset}}. Upgrade your plan to keep going.",
+      "capability_not_allowed": "Your plan doesn't include this AI action.",
+      "account_frozen": "Your account is frozen, so AI isn't available right now.",
+      "rate_limited": "Too many requests. Please try again shortly.",
+      "route_lane_empty": "No model is available for this AI action right now. Please try again later.",
+      "network_unavailable": "Can't reach Lunarca Cloud. Check your connection and try again.",
+      "stream_truncated": "The connection dropped and the result is incomplete. You can try again.",
+      "note_local_only": "This note is marked to be processed only on this device, so AI isn't offered on the web.",
+      "empty_instruction": "Tell the AI what to do first.",
+      "empty_after_thinking": "The model returned only its reasoning, with no answer. Retrying usually works.",
+      "generic": "AI isn't available right now. Please try again later."
+    },
+    "translateAuto": "Auto (two-way)"
+  },
+  "desktop": {
+    "download": "Get the desktop app"
   }
 }

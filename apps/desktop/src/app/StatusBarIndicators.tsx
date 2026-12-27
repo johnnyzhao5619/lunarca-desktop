@@ -1,23 +1,21 @@
 /**
- * 工作区底栏上那几颗**自带订阅**的指示（PRD-07-045 / PRD-04-033）。
+ * 工作区底栏上那几颗**自带订阅**的指示（PRD-07-045）。
  *
- * **高频订阅住在渲染它的叶子里，不在工作区根**（2026-10-15 真机卡顿）：资源占用每约 1.7 秒
- * 推一次、同步每一轮发好几次总览、录音计时每秒走一格、索引扫描逐批报进度——此前这些都是
- * `WorkspaceApp` 的 state，于是每一拍都把整个工作区（编辑器、回放、知识库页）重渲染一遍。
- * 搬到这里之后，一拍只重渲染底栏上那一颗。
+ * **高频订阅住在渲染它的叶子里，不在工作区根**（2026-10-15 真机卡顿）：同步每一轮发好几次总览、
+ * 录音计时每秒走一格、索引扫描逐批报进度；放在 `WorkspaceApp` 里，每一拍都会把编辑器、回放、
+ * 知识库页整个重渲染一遍。
  *
  * 前端零业务（ADR-003）：判定与投影仍是 Rust 快照 + 各自的纯函数，这里只取数、订阅、渲染。
  */
 
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, events } from "../ipc/bindings";
-import { BellIcon, CpuIcon } from "@lunarca/editor-core/Icon";
-import { useComputeStatus } from "../hooks/use-compute-status";
+import { commands } from "../ipc/bindings";
+import { BellIcon, CloseIcon } from "@lunarca/editor-core/Icon";
+import { IconButton } from "../components/ui/IconButton";
 import { useIndexStatus } from "../hooks/use-index-status";
 import { useSyncOverviewSelector } from "../hooks/use-sync-overview";
 import { useNotificationUnread } from "../features/notifications/use-notification-unread";
-import { projectStatusBarCompute } from "../features/workspace/statusbar-compute-status";
 import {
   projectStatusBarSync,
   type StatusBarSyncKind,
@@ -31,19 +29,20 @@ import { formatClock } from "../lib/format-duration";
 import { goTo } from "../lib/navigate";
 import { DELETION_ROUTE } from "../features/account/AccountData";
 
-/** 有专属去处的同步状态（其余去账户页「云同步」一节）：正在注销去注销进度（TDD-18 §4.4）。 */
-const SYNC_ROUTE: Partial<Record<StatusBarSyncKind, string>> = {
-  account_erasing: DELETION_ROUTE,
-};
-
-/** 底栏同步指示里要用户动手的那几种（加警示色）；其余是安静的状态。 */
-const SYNC_ATTENTION: ReadonlySet<StatusBarSyncKind> = new Set([
-  "awaiting_confirmation",
-  "locked",
-  "unavailable",
-  "read_only",
-  "error",
-]);
+/**
+ * 点同步指示去哪：正在注销去注销进度（TDD-18 §4.4）；有冲突去打开着的库里第一篇冲突副本（先挑
+ * Lunarca 自己留的）；其余、以及副本不在这个库里时，去账户页「云同步」一节。
+ */
+async function openSyncState(kind: StatusBarSyncKind) {
+  if (kind === "account_erasing") return goTo(DELETION_ROUTE);
+  if (kind === "conflicts") {
+    const result = await commands.conflictCopies();
+    const copies = result.status === "ok" ? result.data : [];
+    const first = copies.find((copy) => copy.kind === "lunarca") ?? copies[0];
+    if (first) return goTo(`notes://${first.path}`);
+  }
+  goTo("settings://account/sync");
+}
 
 /**
  * 「录音中 · 计时」（B2，PRD-07-045 / PRD-04-003）。
@@ -78,7 +77,7 @@ export function StatusBarRecording({ indicator }: { indicator: RecordingIndicato
       className="luna-workspace__statusbar-recording"
       data-recording="true"
       aria-label={label}
-      onClick={() => void commands.recordingShowHud()}
+      onClick={() => void commands.recordingShowHud(false)}
     >
       <span aria-hidden="true" className="luna-pulse-dot">
         ⏺
@@ -102,123 +101,29 @@ export function StatusBarMessage({ status }: { status: string }) {
     ? t("status.indexing", { indexed: indexStatus.indexed, total: indexStatus.total })
     : status;
   return (
-    <span className="luna-workspace__statusbar-message" title={message || undefined}>
-      {message}
-    </span>
-  );
-}
-
-/** 底栏显示的取整占用；`null` = 尚未采样（f32 经 specta 为 number|null）。 */
-interface ResourceUsageView {
-  cpu: number;
-  gpu: number | null;
-}
-
-/**
- * CPU / GPU 收进一颗按钮（R5，2026-10-08）：它不是任务、错误、保存或执行位置那类需要常显的
- * 状态。数值始终在按钮的可访问名里（读屏与悬停可得），点一下就地展开；收起只改呈现，采样照常
- * （Rust 侧不因此停采或改频）。
- *
- * **取整只在这里做一次**，并按取整后的值比较：浮点占用几乎每拍都变，取整后多半没变，没变就
- * 连这颗按钮也不重渲染。
- */
-export function StatusBarResource() {
-  const { t } = useTranslation("workspace");
-  const [usage, setUsage] = useState<ResourceUsageView | null>(null);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const unlisten = events.resourceUsage.listen((event) => {
-      const cpu = Math.round(event.payload.cpu_percent ?? 0);
-      const gpu = event.payload.gpu_percent === null ? null : Math.round(event.payload.gpu_percent);
-      setUsage((previous) =>
-        previous !== null && previous.cpu === cpu && previous.gpu === gpu ? previous : { cpu, gpu },
-      );
-    });
-    return () => {
-      void unlisten.then((dispose) => dispose());
-    };
-  }, []);
-  if (!usage) {
-    return null;
-  }
-  /** CPU / GPU 的可访问名：按钮收起时数值也在这里（读屏与悬停）。 */
-  const label =
-    usage.gpu !== null
-      ? t("statusbar.resourceLabelGpu", { cpu: usage.cpu, gpu: usage.gpu })
-      : t("statusbar.resourceLabel", { cpu: usage.cpu });
-  return (
-    <button
-      type="button"
-      className="luna-workspace__statusbar-item luna-workspace__statusbar-res"
-      aria-pressed={open}
-      aria-label={label}
-      title={label}
-      onClick={() => setOpen((current) => !current)}
-    >
-      <CpuIcon size={13} />
-      {open && (
-        <>
-          <span className="luna-workspace__statusbar-res-metric">
-            {t("statusbar.cpu", { pct: usage.cpu })}
-          </span>
-          {usage.gpu !== null && (
-            <span className="luna-workspace__statusbar-res-metric">
-              {t("statusbar.gpu", { pct: usage.gpu })}
-            </span>
-          )}
-        </>
-      )}
-    </button>
-  );
-}
-
-/**
- * 状态栏的算力标签是一个入口：点它直达「AI 算力与模型」——算力卡片就在那一页首屏，缺账户时
- * 卡片自带「登录」动作（PRD-09-080），此处不再另造一条去向。与算力卡、账户页同一份快照：
- * 登录 / 退出 / 隐私档一变，三处同一帧换说法。
- */
-export function StatusBarCompute() {
-  const { t } = useTranslation("workspace");
-  const projection = projectStatusBarCompute(useComputeStatus());
-  const label = (() => {
-    switch (projection.kind) {
-      case "managed_service":
-        return t("statusbar.compute.managedService");
-      case "device_ready":
-        return t("statusbar.compute.deviceReady", {
-          model: projection.modelName ?? t("statusbar.compute.deviceModelMissing"),
-        });
-      case "device_model_missing":
-        return t("statusbar.compute.deviceModelMissing");
-      case "device_runtime_unavailable":
-        return t("statusbar.compute.deviceRuntimeUnavailable");
-      case "loading":
-        return t("statusbar.compute.loading");
-      case "unavailable":
-        return t("statusbar.compute.unavailable");
-    }
-  })();
-  return (
-    <button
-      type="button"
-      className="luna-workspace__statusbar-compute-btn"
-      title={t("statusbar.computeTitle")}
-      onClick={() => {
-        goTo("settings://ai_services");
-      }}
-    >
-      {label}
-    </button>
+    <>
+      <span className="luna-workspace__statusbar-message" title={message || undefined}>
+        {message}
+      </span>
+      {/* 取消后已处理的部分有效，下次打开库接着比对（PRD-06-004 ②）。 */}
+      {indexStatus ? (
+        <IconButton
+          label={t("status.cancelIndexing")}
+          icon={<CloseIcon size={12} />}
+          onClick={() => void commands.cancelVaultScan()}
+        />
+      ) : null}
+    </>
   );
 }
 
 function sameSyncProjection(previous: StatusBarSyncProjection, next: StatusBarSyncProjection) {
-  return previous.kind === next.kind && previous.count === next.count;
+  return previous.kind === next.kind && previous.count === next.count && previous.drive === next.drive;
 }
 
 /**
- * 同步指示只在开了同步时出现；点它去账户页「云同步」一节——确认删除、解锁、停用都在那里，
- * 底栏不另造第二个入口。
+ * 同步只在**要用户处理**时占底栏（待确认删除、待解锁、冲突、出错、别的同步盘也在同步……），点它去能处理的地方
+ * （[`openSyncState`]）；正常同步、暂停与离线都不说。
  *
  * 只订聚合出来的那一个状态：一轮同步里每库的阶段、字节数、完成时刻会变好几次，而底栏只在
  * 「该说哪一句」变了时才需要重渲染。
@@ -246,33 +151,20 @@ export function StatusBarSync() {
         return t("statusbar.sync.accountFrozen");
       case "account_erasing":
         return t("statusbar.sync.accountErasing");
-      case "offline":
-        return t("statusbar.sync.offline");
       case "error":
         return t("statusbar.sync.error");
-      case "paused":
-        return t("statusbar.sync.paused");
-      case "large_paused_metered":
-        return t("statusbar.sync.largePausedMetered");
-      case "large_paused_battery":
-        return t("statusbar.sync.largePausedBattery");
-      case "syncing":
-        return t("statusbar.sync.syncing");
       case "conflicts":
         return t("statusbar.sync.conflicts", { count });
-      case "synced":
-        return count > 1 ? t("statusbar.sync.syncedMany", { count }) : t("statusbar.sync.synced");
+      case "sync_drive":
+        return t("statusbar.sync.drive", { drive: sync.drive });
     }
   })();
   return (
     <button
       type="button"
       className="luna-workspace__statusbar-sync-btn"
-      data-attention={SYNC_ATTENTION.has(sync.kind) || undefined}
       title={t("statusbar.sync.title")}
-      onClick={() => {
-        goTo(SYNC_ROUTE[sync.kind] ?? "settings://account");
-      }}
+      onClick={() => void openSyncState(sync.kind)}
     >
       {label}
     </button>

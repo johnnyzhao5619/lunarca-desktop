@@ -10,7 +10,7 @@
 //! 错误一律是稳定码字符串（界面据此取文案）：`sync_strict_local`、`sync_signed_out`、
 //! `sync_not_entitled`、`sync_no_vault`、`sync_vault_unavailable`、`sync_already_enabled`、
 //! `sync_bound_elsewhere`、`sync_not_enabled`、`sync_remote_in_use`、`sync_no_managed_key`、
-//! `sync_keychain`、`sync_state_db`，以及服务端的同步码（TDD-16 §9）。
+//! `sync_keychain`、`sync_state_db`、`sync_drive_unconfirmed`，以及服务端的同步码（TDD-16 §9）。
 
 use std::path::{Path, PathBuf};
 
@@ -257,17 +257,20 @@ pub(super) async fn vault_name(
 
 /// 为一个已知库新建云端库并开启同步。库主密钥在本机生成，作为账户托管信封交给服务端
 /// （ADR-150 ①）——不设密码，没有恢复密钥。`take_over` = 这个库连在另一个账户下、用户确认了
-/// 改为同步到当前账户（ADR-151 修订 2026-10-15）。
+/// 改为同步到当前账户（ADR-151 修订 2026-10-15）；`drive_accepted` = 用户看过风险说明、确认库在别的
+/// 同步盘里也要开启（ADR-148 ⑨）。
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_enable(
     app: tauri::AppHandle,
     vault_path: String,
     take_over: bool,
+    drive_accepted: bool,
 ) -> Result<(), String> {
     let client = gate(&app)?;
     let owner = signed_in_owner(&client)?;
     let Target { id, root, name } = target(&app, &vault_path)?;
+    crate::vault_location::require_drive_ack(&root, drive_accepted)?;
     // 先在本机判排他（零网络）：连在另一个账户下又没确认改连，就不为它发任何请求。
     let replaced = bindable(&state_path(&app, &id)?, &owner, take_over)?;
     require_entitlement(&client).await?;
@@ -294,7 +297,8 @@ pub async fn sync_enable(
 /// 让一个已知库加入本账户的一个已有云端库：库主密钥从账户托管信封取回。
 ///
 /// 同一个云端库在这台设备上只对应一个本地库——两份本地文件夹同步到同一个云端库，它们就成了
-/// 彼此的镜像，删一边另一边跟着删，那不是用户想要的「多选」。`take_over` 同 [`sync_enable`]。
+/// 彼此的镜像，删一边另一边跟着删，那不是用户想要的「多选」。`take_over` 与 `drive_accepted` 同
+/// [`sync_enable`]。
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_join(
@@ -302,10 +306,12 @@ pub async fn sync_join(
     vault_path: String,
     remote_vault_id: String,
     take_over: bool,
+    drive_accepted: bool,
 ) -> Result<(), String> {
     let client = gate(&app)?;
     let owner = signed_in_owner(&client)?;
     let Target { id, root, .. } = target(&app, &vault_path)?;
+    crate::vault_location::require_drive_ack(&root, drive_accepted)?;
     let remote = Uuid::parse_str(&remote_vault_id).map_err(|_| "invalid_input".to_owned())?;
     let replaced = bindable(&state_path(&app, &id)?, &owner, take_over)?;
     require_entitlement(&client).await?;
@@ -329,6 +335,16 @@ pub async fn sync_join(
 #[specta::specta]
 pub async fn sync_now(app: tauri::AppHandle) -> Result<(), String> {
     service(&app)?.nudge();
+    Ok(())
+}
+
+/// 大文件因为流量计费或电量低暂停时「仍要继续」（ADR-156 ③）：只管这一次，条件恢复正常即作废。
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_large_files_anyway(app: tauri::AppHandle) -> Result<(), String> {
+    let service = service(&app)?;
+    crate::sync_service::continue_large_files();
+    service.nudge();
     Ok(())
 }
 

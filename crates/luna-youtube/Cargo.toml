@@ -1,0 +1,30 @@
+# luna-youtube —— 创作者自己的 YouTube 频道（ADR-196、PRD-19 §3.8、TDD-12 §2.3）。
+# 职责：系统浏览器授权（PKCE + 本机回环）、只读接口、本机限时缓存、断开。客户端直连 Google，
+# 不经 Lunarca 服务端；令牌怎么存、能不能联网由宿主经 [`Host`] 注入。
+[package]
+name = "luna-youtube"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util"] }
+chrono = { workspace = true, features = ["serde"] }
+# 查询额度按太平洋时间零点恢复（含夏令时）；与 luna-app 同一份。
+chrono-tz = "0.10"
+base64 = { workspace = true }
+sha2 = { workspace = true }
+# 授权用的一次性随机串：v4 取自系统随机源。
+uuid = { workspace = true, features = ["v4"] }
+# 缓存文件先写临时文件再改名；临时文件缺省就是 0600。
+tempfile = "3"
+specta = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

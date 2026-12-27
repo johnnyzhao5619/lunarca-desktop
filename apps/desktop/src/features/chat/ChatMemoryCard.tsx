@@ -9,6 +9,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MemoryItemDto, MemorySectionDto } from "../../ipc/bindings";
 import { SelectBox } from "../../components/ui/SelectBox";
+import { SpaceBadge } from "../../components/ui/SpaceBadge";
 import type { MemoryCard } from "./chat-memory-card";
 
 const WRITABLE_SECTIONS: MemorySectionDto[] = ["preference", "about", "people"];
@@ -162,7 +163,9 @@ function MemoryCardBody({
           <p className="luna-chat-memory-card__meta">{t("memory.card.splitNoMatch", { name: preview.name })}</p>
         ) : (
           <>
-            <h3 className="luna-chat-memory-card__title">{title}</h3>
+            <h3 className="luna-chat-memory-card__title">
+              {title} <SpaceBadge space={preview.space} />
+            </h3>
             <p className="luna-chat-memory-card__meta">
               {t(append ? "memory.card.appendHint" : "memory.card.splitHint")}
             </p>

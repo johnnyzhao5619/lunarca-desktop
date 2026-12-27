@@ -58,6 +58,9 @@ pub(crate) fn tier_limits(tier: DeviceTier) -> TierLimits {
 
 /// 对话模型的上下文下限：低于它不值得加载（对话 + 系统提示词放不下）。
 const CHAT_MIN_CTX: u32 = 4096;
+/// 对话模型的提示缓存上限（MiB）：放得下一两段被别的任务打断的对话，切回来不用从头重算
+/// （一段约 5 000 token 的上下文实测占 300 MiB 上下）。嵌入没有可复用的前缀，不设。
+const PROMPT_CACHE_MIB: u32 = 512;
 /// 嵌入模型的上下文下限：分块上限 1800 字符，2048 token 足够。
 const EMBED_MIN_CTX: u32 = 2048;
 
@@ -128,7 +131,7 @@ impl luna_provider::LocalEngineSource for SupervisorSource {
 
 /// 纯决策：已装的 GGUF 条目 + 档位 + 可用内存 → 哪些进 preset、各自参数。
 ///
-/// 顺序 = 预算优先级：对话模型先于嵌入（嵌入模型小，放不下的多半是对话）；同类按目录顺序。
+/// 顺序 = 预算优先级，由调用方排好（见 [`by_priority`]）。
 ///
 /// `previous` + `resident`：上一次的编排结论与此刻已常驻在路由器里的模型（见 [`resident_models`]）。
 /// 系统报的可用内存已经扣掉了常驻模型，下面又按估算给它们记账——不加回就是同一份内存扣两次，
@@ -149,19 +152,22 @@ pub(crate) fn plan_engine(
         .filter(|m| resident.contains(&m.id) && installed.iter().any(|c| c.id == m.id))
         .fold(available_mib, |sum, m| sum.saturating_add(m.need_mib));
     let limits = tier_limits(tier);
-    let mut ordered: Vec<&EngineCandidate> = installed.iter().collect();
-    ordered.sort_by_key(|c| matches!(c.role, GgufRole::Embed { .. }));
-    let requests: Vec<FitRequest> = ordered
+    let requests: Vec<FitRequest> = installed
         .iter()
         .map(|c| {
-            let (ctx, min_ctx) = match c.role {
-                GgufRole::Chat { .. } => (c.max_context.min(limits.chat_ctx), CHAT_MIN_CTX),
-                GgufRole::Embed { .. } => (c.max_context, EMBED_MIN_CTX),
+            let (ctx, min_ctx, prompt_cache_mib) = match c.role {
+                GgufRole::Chat { .. } => (
+                    c.max_context.min(limits.chat_ctx),
+                    CHAT_MIN_CTX,
+                    PROMPT_CACHE_MIB,
+                ),
+                GgufRole::Embed { .. } => (c.max_context, EMBED_MIN_CTX, 0),
             };
             FitRequest {
                 id: c.id.clone(),
                 ctx,
                 min_ctx,
+                prompt_cache_mib,
             }
         })
         .collect();
@@ -173,11 +179,12 @@ pub(crate) fn plan_engine(
     );
 
     let mut out = EnginePlan::default();
-    for (c, verdict) in ordered.into_iter().zip(verdicts) {
+    for (c, verdict) in installed.iter().zip(verdicts) {
         match verdict {
             FitVerdict::Fits {
                 ctx,
                 kv,
+                prompt_cache_mib,
                 degraded,
                 need_mib,
             } => out.models.push(PlannedModel {
@@ -189,6 +196,7 @@ pub(crate) fn plan_engine(
                     role: ModelRole::from(c.role),
                     ctx,
                     kv,
+                    prompt_cache_mib,
                 },
                 degraded,
                 need_mib,
@@ -211,6 +219,37 @@ pub(crate) fn plan_engine(
         }
     }
     out
+}
+
+/// 排出预算优先级：正在用的在前（`in_use` 的顺序），装着没在用的在后，其中对话先于嵌入；其余保持
+/// 目录顺序。不先看在不在用，装着却没选的模型会占掉内存，选中的那个反而进不来。
+fn by_priority(installed: &mut [EngineCandidate], in_use: &[String]) {
+    installed.sort_by_key(|c| {
+        let used = in_use.iter().position(|id| *id == c.id);
+        (
+            used.unwrap_or(in_use.len()),
+            matches!(c.role, GgufRole::Embed { .. }),
+        )
+    });
+}
+
+/// 为一个请求重排：它排到在用、但此刻没加载的前面，没人在用的翻译模型不该一直占着额度，让搜笔记的
+/// 进不来。加载着的不让位，免得两边轮流挤、引擎来回重启；打头的对话模型也不让。
+fn make_room(in_use: &mut Vec<String>, requested: &str, loaded: &[String]) {
+    let from = in_use.iter().position(|id| id == requested);
+    let from = from.unwrap_or_else(|| {
+        in_use.push(requested.to_owned());
+        in_use.len() - 1
+    });
+    if let Some(to) = (1..from).find(|&i| !loaded.contains(&in_use[i])) {
+        in_use[to..=from].rotate_right(1);
+    }
+}
+
+/// 重排之后，原来收着的 `keep` 是不是没了。
+fn drops(before: &EnginePlan, after: &EnginePlan, keep: Option<&str>) -> bool {
+    let has = |plan: &EnginePlan| plan.models.iter().any(|m| Some(m.id.as_str()) == keep);
+    has(before) && !has(after)
 }
 
 /// 此刻已常驻在路由器里的模型 id。
@@ -314,6 +353,14 @@ async fn admit(app: &tauri::AppHandle, model: &str) -> bool {
     true
 }
 
+/// 换了对话模型：新选的那个上次没收，就趁现在让它进来，不等第一次提问。
+pub(crate) async fn admit_chosen_chat(app: &tauri::AppHandle) {
+    let state = app.state::<crate::ipc::AppState>();
+    if let Some(model) = state.effective_assignment(&state.settings_snapshot(), "default_llm") {
+        admit(app, &model).await;
+    }
+}
+
 /// 上次没收的模型此刻**可能**放得下（每次请求都问，故先算这个便宜的上界，再去跑估算工具）：
 /// 已收的模型可能正常驻着，按全部在驻加回。需求估不出来的不再试。
 fn may_fit_now(plan: &EnginePlan, model: &str, available_mib: u64, margin: u64) -> bool {
@@ -325,8 +372,8 @@ fn may_fit_now(plan: &EnginePlan, model: &str, available_mib: u64, margin: u64) 
         .is_some_and(|need| need.saturating_add(margin) <= available_mib.saturating_add(admitted))
 }
 
-/// [`reconcile`] 的本体。`only_if_admits`：只为收进这个模型而跑——收不进来，或有别的请求在途
-/// （重启会打断它），就什么都不动。
+/// [`reconcile`] 的本体。`only_if_admits`：只为收进这个模型而跑——收不进来、有别的请求在途
+/// （重启会打断它），或要拿正在用的对话模型去换，就什么都不动。
 async fn run_plan(app: &tauri::AppHandle, force_restart: bool, only_if_admits: Option<&str>) {
     let state = app.state::<crate::ipc::AppState>();
     let mut plan_slot = state.local_engine_plan().lock().await;
@@ -338,12 +385,27 @@ async fn run_plan(app: &tauri::AppHandle, force_restart: bool, only_if_admits: O
         .ok()
         .and_then(|root| runtime::locate(&root));
     let models_root = state.models_root(app);
-    let installed = installed_candidates(&models_root);
+    let mut installed = installed_candidates(&models_root);
     // 已装清单变了 → 槽位里的裸 id 可能刚从「不认识」变成「随包引擎条目」（或反过来），
     // 按新清单重装配 Provider；清单没变不动。
     if state.record_engine_models(installed.iter().map(EngineCandidate::model_ref).collect()) {
         crate::cloud::reconfigure_cloud_stack(app, &state);
     }
+    let settings = state.settings_snapshot();
+    let slot = |slot| state.effective_assignment(&settings, slot);
+    let chat = slot("default_llm");
+    let mut in_use: Vec<String> = [
+        chat.clone(),
+        slot("realtime_llm"),
+        slot("default_embedding"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(id) = only_if_admits {
+        make_room(&mut in_use, id, &supervisor.loaded_models().await);
+    }
+    by_priority(&mut installed, &in_use);
     let (Some(runtime), false) = (runtime, installed.is_empty()) else {
         supervisor.stop().await;
         log_plan_changes(&plan_slot, &EnginePlan::default());
@@ -375,9 +437,11 @@ async fn run_plan(app: &tauri::AppHandle, force_restart: bool, only_if_admits: O
     .await
     .unwrap_or_default();
 
-    if only_if_admits
-        .is_some_and(|id| supervisor.busy() || !computed.models.iter().any(|m| m.id == id))
-    {
+    if only_if_admits.is_some_and(|id| {
+        supervisor.busy()
+            || !computed.models.iter().any(|m| m.id == id)
+            || drops(&plan_slot, &computed, chat.as_deref())
+    }) {
         return;
     }
     if computed.models.is_empty() {
@@ -524,8 +588,7 @@ fn memorystatus_level() -> Option<u64> {
     None
 }
 
-/// 启动：首轮编排 → 记「引擎就绪」里程碑 → 通知设置状态（「本机文本模型就绪」的答案
-/// 随已装清单而定，PRD-14-063）→ 核查默认对话模型。
+/// 启动：首轮编排 → 记「引擎就绪」里程碑。
 pub(crate) fn spawn_startup(app: &tauri::AppHandle) {
     app.state::<crate::ipc::AppState>()
         .attach_local_engine_app(app.clone());
@@ -534,11 +597,6 @@ pub(crate) fn spawn_startup(app: &tauri::AppHandle) {
         reconcile(&app, false).await;
         app.state::<crate::startup::StartupTimeline>()
             .mark(crate::startup::StartupMilestone::EngineReady);
-        {
-            use tauri_specta::Event as _;
-            let _ = crate::ipc::SetupStatusChanged {}.emit(&app);
-        }
-        crate::check_llm_readiness(&app).await;
     });
 }
 
@@ -564,6 +622,13 @@ pub(crate) fn forward_status_changes(app: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         while rx.changed().await.is_ok() {
             emit_changed(&app);
+            // 引擎起来了：正在录音、译文因此停着的，接着译（PRD-04-003）。
+            if matches!(
+                rx.borrow().state,
+                luna_engine::llama::EngineState::Ready { .. }
+            ) {
+                crate::cloud::resume_live_translation(&app);
+            }
         }
     });
 }
@@ -593,6 +658,7 @@ mod tests {
                 role: ModelRole::Chat { thinking: false },
                 ctx: 4096,
                 kv: KvType::F16,
+                prompt_cache_mib: 0,
             },
             degraded: false,
             need_mib: 0,
@@ -718,11 +784,12 @@ mod tests {
 
     #[test]
     fn high_tier_with_room_loads_everything_at_full_settings_chat_first() {
-        let installed = [
+        let mut installed = [
             entry("bge-m3-q8_0-gguf"),
             entry("qwen3.5-4b-q4_k_m-gguf"),
             entry("hy-mt2-1.8b-q8_0-gguf"),
         ];
+        by_priority(&mut installed, &[]);
         let p = plan_engine(
             &installed,
             DeviceTier::High,
@@ -742,6 +809,8 @@ mod tests {
             ]
         );
         assert!(p.refused.is_empty());
+        let caches: Vec<u32> = p.models.iter().map(|m| m.preset.prompt_cache_mib).collect();
+        assert_eq!(caches, [512, 512, 0], "chat models only");
         let qwen = &p.models[0].preset;
         assert_eq!(qwen.ctx, 16_384);
         assert_eq!(qwen.role, ModelRole::Chat { thinking: true });
@@ -753,6 +822,75 @@ mod tests {
             p.models[2].preset.role,
             ModelRole::Embed { encoder: true, .. }
         ));
+    }
+
+    /// 装着 2B、选的是 4B：先给 4B 留内存。按 id 排时 2B 在前，4B 永远进不来。
+    #[test]
+    fn the_chosen_chat_model_gets_memory_before_the_ones_not_in_use() {
+        let mut installed = [
+            entry("bge-m3-q8_0-gguf"),
+            entry("qwen3.5-2b-q8_0-gguf"),
+            entry("qwen3.5-4b-q4_k_m-gguf"),
+        ];
+        // 预算 = 9000 − 2457 = 6543：4B（4024）加 BGE（1212）剩 1307，2B 退到底（1900 + 128）也放不下。
+        let plan = |installed: &[EngineCandidate]| {
+            plan_engine(
+                installed,
+                DeviceTier::High,
+                9_000,
+                16_384,
+                &EnginePlan::default(),
+                &HashSet::new(),
+                &Fake,
+            )
+        };
+        let ids = |p: &EnginePlan| p.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let in_use = |chat: &str| [chat.to_owned(), "bge-m3-q8_0-gguf".to_owned()];
+
+        by_priority(&mut installed, &in_use("qwen3.5-4b-q4_k_m-gguf"));
+        let p = plan(&installed);
+        assert_eq!(ids(&p), ["qwen3.5-4b-q4_k_m-gguf", "bge-m3-q8_0-gguf"]);
+        assert_eq!(p.refused[0].id, "qwen3.5-2b-q8_0-gguf");
+
+        by_priority(&mut installed, &in_use("qwen3.5-2b-q8_0-gguf"));
+        assert_eq!(ids(&plan(&installed))[0], "qwen3.5-2b-q8_0-gguf");
+    }
+
+    /// 搜笔记时，没加载的翻译模型让位；加载着的、和打头的对话模型不让。翻译自己来时照样在前。
+    #[test]
+    fn a_requested_model_goes_before_the_ones_in_use_but_not_loaded() {
+        let order = |requested: &str, loaded: &[&str]| {
+            let mut in_use = ["chat", "translate", "embed"].map(str::to_owned).to_vec();
+            let loaded: Vec<String> = loaded.iter().map(|id| (*id).to_owned()).collect();
+            make_room(&mut in_use, requested, &loaded);
+            in_use.join(" ")
+        };
+        assert_eq!(order("embed", &["chat"]), "chat embed translate");
+        assert_eq!(order("embed", &[]), "chat embed translate");
+        assert_eq!(
+            order("embed", &["chat", "translate"]),
+            "chat translate embed"
+        );
+        assert_eq!(order("translate", &["embed"]), "chat translate embed");
+        assert_eq!(order("chat", &[]), "chat translate embed");
+        assert_eq!(order("other", &["translate"]), "chat translate other embed");
+    }
+
+    /// 搜笔记的模型申请装入时重排，不许把正在用的对话模型挤出去；挤掉不在用的可以。
+    #[test]
+    fn another_model_cannot_push_out_the_chosen_chat_model() {
+        let with = |ids: &[&str]| EnginePlan {
+            models: ids.iter().map(|id| planned(id)).collect(),
+            refused: vec![],
+        };
+        let before = with(&["4b", "2b"]);
+        assert!(drops(&before, &with(&["bge"]), Some("4b")));
+        assert!(!drops(&before, &with(&["4b", "bge"]), Some("4b")));
+        assert!(
+            !drops(&with(&["2b"]), &with(&["4b"]), Some("4b")),
+            "本来就没收"
+        );
+        assert!(!drops(&before, &with(&["bge"]), None));
     }
 
     /// 档位封顶：Low 8k（连模型本身都要精打细算），Standard / High 16k（蒸馏按 16k 设计）。

@@ -131,6 +131,8 @@ pub struct DistributionOutputDto {
 pub struct DistributionDto {
     /// 项目的脚本（没有为 `None`，界面上「从脚本改写」不可选）。
     pub script: Option<String>,
+    /// 项目此刻的渠道（有序，与「发布」页签同一份）。
+    pub channels: Vec<String>,
     /// 按种类排，同种类按项目渠道的顺序。
     pub targets: Vec<DistributionTargetDto>,
     pub outputs: Vec<DistributionOutputDto>,
@@ -406,9 +408,8 @@ pub(crate) fn creator_distribution(
     let script_rel = super::creator::project_child_rel(&home, copy, "creator-note-script", "脚本");
     state.with_vault(window.label(), |vault| {
         let catalog = vault.channel_catalog();
-        let channels: Vec<Channel> = vault
-            .project_channels(&home)
-            .map_err(vault_err)?
+        let ids = vault.project_channels(&home).map_err(vault_err)?;
+        let channels: Vec<Channel> = ids
             .iter()
             .filter_map(|id| catalog.iter().find(|channel| &channel.id == id).cloned())
             .collect();
@@ -416,6 +417,7 @@ pub(crate) fn creator_distribution(
             script: vault
                 .project_script(&home, &script_rel)
                 .map_err(vault_err)?,
+            channels: ids,
             targets: distribution_targets(&channels),
             outputs: outputs_of(vault, &home, copy),
         })
@@ -700,31 +702,14 @@ pub(crate) async fn creator_distribute(
     let base = format!("{project}-{label}");
     let state = app.state::<AppState>();
     let rel = state.with_vault(window.label(), |vault| {
-        for index in 0..100 {
-            let stem = if index == 0 {
-                base.clone()
-            } else {
-                format!("{base}-{index}")
-            };
-            let rel = if folder.is_empty() {
-                format!("{stem}.md")
-            } else {
-                format!("{folder}/{stem}.md")
-            };
-            if vault.note_exists(&rel) {
-                continue;
-            }
-            vault.write(&rel, &content).map_err(vault_err)?;
-            vault
-                .inherit_local_only(&rel, &[&source_rel])
-                .map_err(vault_err)?;
-            return Ok(rel);
-        }
-        Err(coded_error_with(
-            copy,
-            "VAULT_CREATE_EXHAUSTED",
-            "vault-create-exhausted",
-        ))
+        let rel = free_draft_path(vault, &folder, &base).ok_or_else(|| {
+            coded_error_with(copy, "VAULT_CREATE_EXHAUSTED", "vault-create-exhausted")
+        })?;
+        vault.write(&rel, &content).map_err(vault_err)?;
+        vault
+            .inherit_local_only(&rel, &[&source_rel])
+            .map_err(vault_err)?;
+        Ok(rel)
     })?;
     emit_vault_changed_in_scope(
         &app,
@@ -735,9 +720,37 @@ pub(crate) async fn creator_distribute(
     Ok(rel)
 }
 
+/// 分发稿写到哪：第一个没被占的 `<稿名>.md`、`<稿名>-1.md`……看盘上有没有，不问索引：编码不对的
+/// 那篇不在索引里，还在 iCloud 的只有占位。
+fn free_draft_path(vault: &Vault, folder: &str, base: &str) -> Option<String> {
+    luna_sync_core::naming::free_note_path(folder, base, |rel| {
+        !vault.path_is_free(rel) || vault.is_cloud_placeholder(rel)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 索引里没有的那几篇（编码不对、还在 iCloud）也占着名字，新稿往后编号，不盖掉它们。
+    #[test]
+    fn a_new_draft_never_lands_on_a_note_the_index_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        assert_eq!(
+            free_draft_path(&vault, "Creator/P", "P-X").unwrap(),
+            "Creator/P/P-X.md"
+        );
+        let folder = dir.path().join("Creator/P");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("P-X.md"), b"\xff\xfemine").unwrap();
+        std::fs::write(folder.join(".P-X-1.md.icloud"), b"placeholder").unwrap();
+        vault.rebuild_index().unwrap();
+        assert_eq!(
+            free_draft_path(&vault, "Creator/P", "P-X").unwrap(),
+            "Creator/P/P-X-2.md"
+        );
+    }
 
     fn clip(start: &str, end: &str) -> ModelClip {
         ModelClip {

@@ -21,7 +21,7 @@ export type TagLoadState = "idle" | "loading" | "ready" | "error";
 export interface TagBrowserController {
   summaries: TagSummaryDto[];
   /**
-   * 这个库此刻生成 AI 关系标签吗（`vault.graph_ai_tags`，随树一次下发）。
+   * 这个库此刻生成 AI 关系标签吗（`knowledge.auto_organize`，随树一次下发）。
    * 关着时「AI 标签」分组**整组不出现**（PRD-07-024）——前端不去读设置键。
    */
   aiTagsEnabled: boolean;
@@ -81,7 +81,7 @@ export function useTagBrowser(enabled: boolean): TagBrowserController {
     void commands
       .search({
         text: null,
-        note_type: null,
+        note_types: [],
         tag,
         path_prefix: null,
         limit: TAG_NOTE_LIMIT,

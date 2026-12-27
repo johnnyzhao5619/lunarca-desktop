@@ -49,9 +49,9 @@ describe("录音 HUD 控制条形态", () => {
     expect(code).toContain('className="luna-btn luna-btn--secondary luna-rec-hud__stop"');
   });
 
-  it("横幅只有一个渲染点，且状态文案兜底走 defaultValue", () => {
-    expect(code.split('className="luna-rec-hud__banner"').length - 1).toBe(1);
-    expect(code).toContain("pickRecordingBanner(");
+  it("横幅与字幕窗共用一份，状态文案兜底走 defaultValue", () => {
+    expect(code.split("<RecordingBannerBar").length - 1).toBe(1);
+    expect(code).not.toContain("luna-rec-hud__banner");
     expect(code).not.toMatch(/t\([^)]*\)\s*\|\|\s*t\(/);
   });
 });

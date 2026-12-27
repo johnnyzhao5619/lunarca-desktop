@@ -33,7 +33,7 @@ pub use cloud_llm::{CloudLlmConfig, CloudLlmProvider, CLOUD_LLM_PROVIDER_ID};
 pub use contract::{check_invariants, StreamSummary, TerminalKind};
 pub use embed_http::{parse_embeddings, EmbedHttpConfig, EmbedHttpProvider};
 pub use lang_detect::LinguaDetector;
-pub use llm_http::{build_chat_messages, engine_base, parse_delta, LlmHttpConfig, LlmHttpProvider};
+pub use llm_http::{engine_base, parse_delta, LlmHttpConfig, LlmHttpProvider};
 pub use local_engine::{
     local_task_provider_id, LocalEngineEndpoint, LocalEngineSource, LOCAL_EMBED_PROVIDER_ID,
     LOCAL_LLM_PROVIDER_ID, LOCAL_LLM_REALTIME_PROVIDER_ID,

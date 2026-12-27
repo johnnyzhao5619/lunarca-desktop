@@ -60,13 +60,21 @@ const CLOUD: CloudVaultDto = {
 };
 
 let currentList: VaultListDto;
+const onCreated = vi.fn();
+const onError = vi.fn();
 
 function mountSwitcher(onSwitch = vi.fn()) {
   const view = render(
     withI18n(
       <ContextMenuHost>
         <ConfirmHost>
-          <VaultSwitcher onManage={() => {}} onSwitch={onSwitch} switchingTo={null} />
+          <VaultSwitcher
+            onManage={() => {}}
+            onSwitch={onSwitch}
+            onCreated={onCreated}
+            onError={onError}
+            switchingTo={null}
+          />
           <VaultManagerDialog open onClose={() => {}} onOpenVault={() => {}} />
         </ConfirmHost>
       </ContextMenuHost>,
@@ -95,6 +103,8 @@ function closeMenu() {
 
 beforeEach(() => {
   resetBindingsDouble();
+  onCreated.mockReset();
+  onError.mockReset();
   currentList = listOf([DEVICE, SYNCED]);
   setCommandReply("listVaults", () => ({ status: "ok", data: currentList }));
   setCommandReply("syncCloudVaults", { status: "ok", data: [CLOUD] });
@@ -118,6 +128,7 @@ describe("库切换菜单：分节", () => {
       "工作",
       t("workspace:vault.sectionCloud"),
       "旅行",
+      t("workspace:vault.create"),
       t("workspace:vault.manage"),
     ]);
   });
@@ -127,13 +138,14 @@ describe("库切换菜单：分节", () => {
     mountSwitcher();
     await waitFor(() => expect(trigger().textContent).toContain("本机笔记"));
     const rows = await openMenu();
-    expect(rows).toEqual([t("workspace:vault.sectionDevice"), "本机笔记", t("workspace:vault.manage")]);
+    expect(rows).toEqual([t("workspace:vault.sectionDevice"), "本机笔记", t("workspace:vault.create"), t("workspace:vault.manage")]);
     expect(commandMock("syncCloudVaults")).not.toHaveBeenCalled();
   });
 
   it("点云端库：选文件夹、下载到本机，再切到它", async () => {
     currentList = listOf([DEVICE], { cloud: true });
     setCommandReply("pickFolder", { status: "ok", data: "/v/trip" });
+    setCommandReply("syncDriveOf", null);
     setCommandReply("syncCloudVaultDownload", { status: "ok", data: "/v/trip" });
     const { onSwitch } = mountSwitcher();
     await waitFor(() => expect(commandMock("syncCloudVaults")).toHaveBeenCalled());
@@ -144,10 +156,40 @@ describe("库切换菜单：分节", () => {
     )!;
     fireEvent.click(item);
     await waitFor(() =>
-      expect(commandMock("syncCloudVaultDownload")).toHaveBeenCalledWith(CLOUD.id, "/v/trip"),
+      expect(commandMock("syncCloudVaultDownload")).toHaveBeenCalledWith(CLOUD.id, "/v/trip", false),
     );
     await waitFor(() => expect(onSwitch).toHaveBeenCalledWith("/v/trip"));
   });
+});
+
+it("「新建库…」：选好文件夹就建好并换过去；取消什么都不发生，失败说原因", async () => {
+  setCommandReply("defaultVaultPath", { status: "ok", data: { path: "/v", avoided_drive: null } });
+  setCommandReply("syncDriveOf", null);
+  setCommandReply("createVaultRoot", { status: "ok", data: null });
+  mountSwitcher();
+  await waitFor(() => expect(trigger().textContent).toContain("本机笔记"));
+  const create = async (picked: string | null) => {
+    setCommandReply("pickFolder", { status: "ok", data: picked });
+    await openMenu();
+    const item = Array.from(document.body.querySelectorAll<HTMLElement>("[role=menuitem]")).find((node) =>
+      node.textContent?.includes(t("workspace:vault.create")),
+    )!;
+    await act(async () => {
+      fireEvent.click(item);
+    });
+  };
+  await create(null);
+  expect(commandMock("createVaultRoot")).not.toHaveBeenCalled();
+  expect(onCreated).not.toHaveBeenCalled();
+
+  await create("/v/new");
+  expect(commandMock("createVaultRoot")).toHaveBeenCalledWith("/v/new");
+  expect(onCreated).toHaveBeenCalledTimes(1);
+
+  setCommandReply("createVaultRoot", { status: "error", error: "VAULT_IO: 没有权限" });
+  await create("/v/denied");
+  expect(onCreated).toHaveBeenCalledTimes(1);
+  expect(onError).toHaveBeenCalledTimes(1);
 });
 
 describe("切换菜单与「管理库」共用一份清单", () => {

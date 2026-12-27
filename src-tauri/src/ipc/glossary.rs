@@ -15,6 +15,11 @@ pub struct GlossaryImportResultDto {
     pub cancelled: bool,
 }
 
+/// 库里存着的词表；还没有为空。读不出来是错误：调用方接着就要写回，当成空的会盖掉整份词表。
+fn stored_glossary(root: &std::path::Path) -> Result<Vec<GlossaryEntry>, String> {
+    read_meta(root, "glossary").map_err(vault_err)
+}
+
 /// 批量导入个人词典（PRD-02 F-GAP-01，对话框在 Rust，前端零业务）。
 ///
 /// 选择 txt/csv/tsv 文件，每行 `词条<TAB或,>规范形`（单列 = 词条即规范形），
@@ -22,7 +27,7 @@ pub struct GlossaryImportResultDto {
 /// 并广播 `vaultChanged`（词典面板据此刷新）。
 ///
 /// # Errors
-/// Vault 未打开、文件不可读或写回失败时返回错误。
+/// Vault 未打开、文件不可读、已有词表读不出来或写回失败时返回错误。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn import_glossary_entries(
@@ -64,14 +69,7 @@ pub(crate) async fn import_glossary_entries(
     let text = std::fs::read_to_string(&path).map_err(|e| format!("词典文件读取失败：{e}"))?;
     let incoming = parse_glossary_import(&text);
 
-    let existing: Vec<GlossaryEntry> = read_meta::<serde_json::Value>(&root, "glossary")
-        .map(|values| {
-            values
-                .into_iter()
-                .filter_map(|value| serde_json::from_value::<GlossaryEntry>(value).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let existing = stored_glossary(&root)?;
 
     let (merged, imported, skipped) = merge_glossary_entries(existing, incoming);
     if imported > 0 {
@@ -106,7 +104,7 @@ pub(crate) struct GlossaryUpsertDto {
 /// 静默改掉一条用户可能忘了自己加过的词。
 ///
 /// # Errors
-/// Vault 未打开、词条为空或写回失败时返回错误。
+/// Vault 未打开、词条为空、已有词表读不出来或写回失败时返回错误。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn upsert_glossary_entry(
@@ -133,14 +131,7 @@ pub(crate) async fn upsert_glossary_entry(
             .to_path_buf()
     };
 
-    let mut entries: Vec<GlossaryEntry> = read_meta::<serde_json::Value>(&root, "glossary")
-        .map(|values| {
-            values
-                .into_iter()
-                .filter_map(|value| serde_json::from_value::<GlossaryEntry>(value).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut entries = stored_glossary(&root)?;
 
     let previous = match entries.iter_mut().find(|entry| entry.term == term) {
         Some(existing) => Some(std::mem::replace(&mut existing.canonical, canonical)),
@@ -157,4 +148,29 @@ pub(crate) async fn upsert_glossary_entry(
     write_meta(&root, "glossary", &values).map_err(vault_err)?;
     emit_vault_changed(&app, ".luna/glossary.json", false);
     Ok(GlossaryUpsertDto { previous })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 词表读不出来不等于是空的：当成空的，加一个词就会盖掉整份。
+    #[test]
+    fn a_glossary_that_cannot_be_read_is_an_error_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(stored_glossary(dir.path()).unwrap().is_empty());
+
+        write_meta(
+            dir.path(),
+            "glossary",
+            &[serde_json::json!({ "term": "露娜卡", "canonical": "Lunarca" })],
+        )
+        .unwrap();
+        assert_eq!(stored_glossary(dir.path()).unwrap().len(), 1);
+
+        std::fs::write(dir.path().join(".luna/glossary.json"), b"{ broken").unwrap();
+        assert!(stored_glossary(dir.path())
+            .unwrap_err()
+            .starts_with("VAULT_DECODE"));
+    }
 }

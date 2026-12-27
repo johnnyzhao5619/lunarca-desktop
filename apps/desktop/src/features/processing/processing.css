@@ -1,4 +1,4 @@
-/* ── 统一处理队列（右上角入口 + 弹出面板，PRD-04-032/055）─────────────────── */
+/* ── 统一处理队列（底栏入口 + 向上弹出的面板，PRD-04-032/055）─────────────────── */
 .luna-proc-queue-anchor {
   position: relative;
   display: inline-flex;
@@ -63,13 +63,15 @@
 
 .luna-proc-queue {
   position: absolute;
-  inset-block-start: calc(var(--size-full) + var(--space-1-5));
+  inset-block-end: calc(var(--size-full) + var(--space-1-5));
   inset-inline-end: 0;
   inline-size: 340px;
   max-block-size: 66vh;
   overflow: hidden auto;
   display: flex;
   flex-direction: column;
+  /* 面板挂在状态栏里，不能跟着它不换行：那样失败原因只剩半句。 */
+  white-space: normal;
   background: var(--color-bg-surface);
   border: var(--border-width-thin) solid var(--color-border-subtle);
   border-radius: var(--radius-md);
@@ -86,12 +88,6 @@
   border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
 }
 
-.luna-proc-queue__title {
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
-}
-
 .luna-proc-queue__header-actions {
   display: inline-flex;
   align-items: center;
@@ -100,13 +96,6 @@
 
 /* 头部两枚清除按钮与关闭键的皮归 `.luna-btn--sm` / `IconButton` 原语（真机 2026-09-07：
    自绘的那两份与全应用其它按钮不一致）；这里不再有它们的样式。 */
-
-.luna-proc-queue__empty {
-  padding: var(--space-4);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-  text-align: center;
-}
 
 .luna-proc-queue__body {
   display: flex;
@@ -136,6 +125,13 @@
   gap: var(--space-0-5);
 }
 
+/* 文件夹导入展开后的逐份行（PRD-06-065）：最多一千份，在里面滚。 */
+.luna-proc-queue__list--nested {
+  max-block-size: 40vh;
+  overflow-y: auto;
+  border-inline-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
 .luna-proc-queue__item {
   display: flex;
   flex-direction: column;
@@ -157,16 +153,17 @@
   color: var(--color-text-muted);
 }
 
-.luna-proc-queue__item[data-state="done"] .luna-proc-queue__item-icon {
+/* 只认自己这一行：文件夹导入的行里还套着逐份的行。 */
+.luna-proc-queue__item[data-state="done"] > .luna-proc-queue__item-row > .luna-proc-queue__item-icon {
   color: var(--color-status-active);
 }
 
-.luna-proc-queue__item[data-state="failed"] .luna-proc-queue__item-icon {
+.luna-proc-queue__item[data-state="failed"] > .luna-proc-queue__item-row > .luna-proc-queue__item-icon {
   color: var(--color-status-error);
 }
 
 /* 取消是用户意图不是故障（PRD-05-010）：叉号用中性色，不着错误色。 */
-.luna-proc-queue__item[data-state="cancelled"] .luna-proc-queue__item-icon {
+.luna-proc-queue__item[data-state="cancelled"] > .luna-proc-queue__item-row > .luna-proc-queue__item-icon {
   color: var(--color-text-muted);
 }
 
@@ -216,12 +213,8 @@
   white-space: nowrap;
 }
 
-/* 失败原因：完整人话，两行截断、悬停全文（title）。诊断码另置等宽小字。 */
+/* 失败原因：完整人话，全文换行。诊断码另置等宽小字。 */
 .luna-proc-queue__reason {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--color-text-secondary);
@@ -277,21 +270,6 @@
   margin-inline-start: auto;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.luna-proc-progress__spinner {
-  inline-size: var(--space-3);
-  block-size: var(--space-3);
-  flex-shrink: 0;
-  border: var(--border-width-thick) solid var(--color-bg-muted);
-  border-block-start-color: var(--color-accent);
-  border-radius: var(--radius-full);
-  animation: luna-spin 0.9s linear infinite;
-}
-
-:root[data-reduce-motion="true"] .luna-proc-progress__spinner {
-  border-color: var(--color-accent);
-  animation: none;
 }
 
 /* 进度条外观已归位为 `components/progress.css` 的 `.luna-progress` 原语。 */

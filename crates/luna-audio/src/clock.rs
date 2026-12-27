@@ -55,14 +55,21 @@ pub struct CaptureClock {
     epoch: Instant,
     /// 首个真实采集批次的主机纳秒（相对 `epoch`）；`UNSET_NANOS` = 尚无数据。
     first_nanos: AtomicU64,
-    /// 相对 epoch 的接收截止。普通录音和手动接管没有截止。
-    deadline_nanos: AtomicU64,
-    sleep_generation: Option<&'static AtomicU64>,
-    verified_generation: AtomicU64,
+    /// 何时停收；同一场的另一轨共用同一份（[`Self::companion`]）。
+    gate: Arc<Gate>,
     /// 最近一次真实采集批次的主机纳秒（相对 `epoch`）。
     last_nanos: AtomicU64,
     /// 真实采集的**交错**样本累计（不含 pacer 补零）。
     produced_samples: AtomicU64,
+}
+
+/// 一场录音的接收闸：截止与休眠核对。各轨共用，到点一起停。
+#[derive(Debug)]
+struct Gate {
+    /// 相对 epoch 的接收截止。普通录音和手动接管没有截止。
+    deadline_nanos: AtomicU64,
+    sleep_generation: Option<&'static AtomicU64>,
+    verified_generation: AtomicU64,
 }
 
 impl CaptureClock {
@@ -78,17 +85,30 @@ impl CaptureClock {
         epoch: Instant,
         sleep_generation: Option<&'static AtomicU64>,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            epoch,
+        let gate = Arc::new(Gate {
+            deadline_nanos: AtomicU64::new(u64::MAX),
             sleep_generation,
             verified_generation: AtomicU64::new(
                 sleep_generation.map_or(0, |g| g.load(Ordering::Acquire)),
             ),
+        });
+        Self::gated(epoch, gate)
+    }
+
+    fn gated(epoch: Instant, gate: Arc<Gate>) -> Arc<Self> {
+        Arc::new(Self {
+            epoch,
             first_nanos: AtomicU64::new(UNSET_NANOS),
-            deadline_nanos: AtomicU64::new(u64::MAX),
+            gate,
             last_nanos: AtomicU64::new(0),
             produced_samples: AtomicU64::new(0),
         })
+    }
+
+    /// 同一场的另一段采集（另一轨，或暂停后的下一段）：原点与停收共用，锚点各记各的。
+    #[must_use]
+    pub fn companion(&self) -> Arc<Self> {
+        Self::gated(self.epoch, Arc::clone(&self.gate))
     }
 
     /// 从控制线程更新接收窗口，截止后的回调不得进入环形缓冲。
@@ -96,19 +116,22 @@ impl CaptureClock {
         let nanos = limit
             .and_then(|d| u64::try_from(d.as_nanos()).ok())
             .unwrap_or(u64::MAX);
-        self.deadline_nanos.store(nanos, Ordering::Release);
+        self.gate.deadline_nanos.store(nanos, Ordering::Release);
     }
 
     /// 先缩短截止，再放行本次唤醒。旧回执不能放行下一轮休眠。
     pub fn resume_until(&self, generation: u64, limit: std::time::Duration) {
-        if generation & 1 != 0 || self.verified_generation.load(Ordering::Acquire) == generation {
+        if generation & 1 != 0
+            || self.gate.verified_generation.load(Ordering::Acquire) == generation
+        {
             return;
         }
-        self.deadline_nanos.fetch_min(
+        self.gate.deadline_nanos.fetch_min(
             limit.as_nanos().min(u64::MAX as u128) as u64,
             Ordering::Release,
         );
-        self.verified_generation
+        self.gate
+            .verified_generation
             .store(generation, Ordering::Release);
     }
 
@@ -119,15 +142,15 @@ impl CaptureClock {
     #[inline]
     pub fn mark_captured(&self, interleaved_len: usize) -> bool {
         let t = self.epoch.elapsed().as_nanos() as u64;
-        if let Some(generation) = self.sleep_generation {
-            let verified = self.verified_generation.load(Ordering::Acquire);
+        if let Some(generation) = self.gate.sleep_generation {
+            let verified = self.gate.verified_generation.load(Ordering::Acquire);
             if (verified & 1 != 0 || generation.load(Ordering::Acquire) != verified)
-                && self.deadline_nanos.load(Ordering::Acquire) != UNSET_NANOS
+                && self.gate.deadline_nanos.load(Ordering::Acquire) != UNSET_NANOS
             {
                 return false;
             }
         }
-        let deadline = self.deadline_nanos.load(Ordering::Acquire);
+        let deadline = self.gate.deadline_nanos.load(Ordering::Acquire);
         if interleaved_len == 0 || t >= deadline {
             return false;
         }
@@ -343,6 +366,26 @@ mod tests {
         assert!(!clock.mark_captured(10));
         clock.set_deadline(None);
         assert!(clock.mark_captured(10));
+    }
+
+    #[test]
+    fn companion_track_stops_with_the_first_but_keeps_its_own_anchor() {
+        static POWER: AtomicU64 = AtomicU64::new(0);
+        let mic = CaptureClock::with_sleep_generation(Instant::now(), Some(&POWER));
+        mic.set_deadline(Some(std::time::Duration::from_secs(60)));
+        let system = mic.companion();
+        assert_eq!(system.epoch(), mic.epoch());
+        assert!(system.mark_captured(10));
+        assert!(mic.snapshot().is_none(), "对方那一路的样本不记到麦克风头上");
+
+        // 休眠过一次：核对之前两路都不收，核对一次两路都放行。
+        POWER.store(2, Ordering::Release);
+        assert!(!system.mark_captured(10));
+        mic.resume_until(2, std::time::Duration::from_secs(5));
+        assert!(system.mark_captured(10));
+
+        mic.set_deadline(Some(std::time::Duration::ZERO));
+        assert!(!system.mark_captured(10), "到点两路一起停");
     }
 
     #[test]

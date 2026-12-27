@@ -33,9 +33,9 @@ describe("编辑面在保存屏障上的回答", () => {
     expect(EDITOR).toContain("serializedSave(() => saveActionRef.current(), () => dirtyRef.current)");
   });
 
-  it("自动保存关闭时屏障照样写盘：保存动作不看自动保存开关", () => {
+  it("没有改动或外部改动待处理时，去抖保存不排期", () => {
     expect(SAVE_ACTION).not.toMatch(/autosave/i);
-    expect(EDITOR).toMatch(/if \(!autosaveEnabled \|\| !dirty/);
+    expect(EDITOR).toContain("if (!dirty || externalPending)");
   });
 
   it("外部改动待处理时不写、回答失败", () => {

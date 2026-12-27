@@ -7,7 +7,7 @@
 //! 链接目标的解析口径（隐藏路径、父目录、归一化、百分号解码、规范形、相对链接）住在
 //! `luna_sync_core::links`——网页版的 WASM 与桌面共用同一份（ADR-177 ⑥）；调用方直接从那里引用。
 
-use luna_sync_core::links::relative_link_path;
+use luna_sync_core::links::{encode_link_target, relative_link_path};
 
 /// 外部传进来的库内路径（`lunarca://` 链接、CLI 参数，ADR-141）→ 规范的库相对路径；不合法为
 /// `None`。越界（`..`）、绝对路径、盘符、反斜杠、任一段以 `.` 开头（`.luna`、`.trash`、点文件）
@@ -34,14 +34,6 @@ pub fn external_rel_path(raw: &str) -> Option<String> {
 /// 显示隐藏文件时也**永远不列**的点目录 / 点文件：Lunarca 自己的数据（`.luna`、回收站
 /// `.trash`）、git 仓库本体、Finder 的 `.DS_Store`——列出来只会招来误删误改。
 pub const ALWAYS_HIDDEN: &[&str] = &[".luna", ".trash", ".git", ".DS_Store"];
-
-/// Markdown 链接目标里的空格与括号需转义，否则链接在渲染时断掉。
-#[must_use]
-pub fn encode_link_target(path: &str) -> String {
-    path.replace(' ', "%20")
-        .replace('(', "%28")
-        .replace(')', "%29")
-}
 
 /// Lunarca **自动生成**的笔记间链接的唯一构造点（PRD-06-030 链接语法策略）。
 ///

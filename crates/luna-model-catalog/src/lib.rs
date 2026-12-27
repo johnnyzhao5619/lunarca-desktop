@@ -108,41 +108,6 @@ impl Source {
     }
 }
 
-/// 用户选的首选下载来源（设置 `models.download_source`，ADR-144 ①）。
-///
-/// 只改**尝试顺序**，不删来源：首选的那一家失败照样回落到其余来源——中国大陆直连
-/// Hugging Face 常超时，选 ModelScope 是为了少等那一轮，不是为了失去兜底。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SourcePreference {
-    /// 按目录登记的顺序（Hugging Face 在前）。
-    #[default]
-    Auto,
-    /// Hugging Face 优先。
-    HuggingFace,
-    /// ModelScope 优先。
-    ModelScope,
-}
-
-impl SourcePreference {
-    /// 设置值 → 偏好；认不出的值按 [`Self::Auto`]（注册表已校验取值，这里只兜底）。
-    #[must_use]
-    pub fn from_setting(value: &str) -> Self {
-        match value {
-            "huggingface" => Self::HuggingFace,
-            "modelscope" => Self::ModelScope,
-            _ => Self::Auto,
-        }
-    }
-
-    fn prefers(self, source: &Source) -> bool {
-        matches!(
-            (self, source),
-            (Self::HuggingFace, Source::HuggingFace { .. })
-                | (Self::ModelScope, Source::ModelScope { .. })
-        )
-    }
-}
-
 /// 一个要下载的文件（权重、CoreML 编码器 zip……）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,16 +128,6 @@ impl Artifact {
     #[must_use]
     pub fn urls(&self) -> Vec<String> {
         self.sources.iter().map(Source::url).collect()
-    }
-
-    /// 按用户偏好排好的下载地址：首选那一家的来源提到前面，其余保持目录顺序。
-    #[must_use]
-    pub fn urls_preferring(&self, preference: SourcePreference) -> Vec<String> {
-        let (first, rest): (Vec<&Source>, Vec<&Source>) = self
-            .sources
-            .iter()
-            .partition(|source| preference.prefers(source));
-        first.into_iter().chain(rest).map(Source::url).collect()
     }
 
     /// 首选地址（记入安装 manifest 的溯源）。[`validate`] 保证至少有一个来源。
@@ -943,49 +898,6 @@ mod tests {
         );
         let json = serde_json::to_string(&hf).unwrap();
         assert!(json.contains(r#""kind":"huggingface""#), "{json}");
-    }
-
-    /// 偏好只改顺序、不删来源：首选失败时其余来源仍是兜底。
-    #[test]
-    fn source_preference_reorders_without_dropping_fallbacks() {
-        let artifact = Artifact {
-            sources: vec![
-                Source::HuggingFace {
-                    repo: "o/r".into(),
-                    revision: "a".repeat(40),
-                    file: "w.gguf".into(),
-                },
-                Source::ModelScope {
-                    repo: "o/r".into(),
-                    file: "w.gguf".into(),
-                },
-            ],
-            sha256: "0".repeat(64),
-            size_bytes: 1,
-            archive_member: None,
-        };
-        let hf = artifact.sources[0].url();
-        let ms = artifact.sources[1].url();
-        assert_eq!(
-            artifact.urls_preferring(SourcePreference::Auto),
-            [hf.clone(), ms.clone()]
-        );
-        assert_eq!(
-            artifact.urls_preferring(SourcePreference::HuggingFace),
-            [hf.clone(), ms.clone()]
-        );
-        assert_eq!(
-            artifact.urls_preferring(SourcePreference::ModelScope),
-            [ms, hf]
-        );
-        assert_eq!(
-            SourcePreference::from_setting("modelscope"),
-            SourcePreference::ModelScope
-        );
-        assert_eq!(
-            SourcePreference::from_setting("bogus"),
-            SourcePreference::Auto
-        );
     }
 
     fn tts() -> ModelEntry {

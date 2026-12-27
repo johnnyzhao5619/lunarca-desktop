@@ -1,15 +1,14 @@
 {
   "title": "AI 对话",
-  "model_selector_label": "当前 AI 执行路径",
+  "model_selector_label": "对话在哪儿运行",
   "route": {
-    "loading": "正在确认执行路径",
-    "unavailable": "执行路径暂不可用",
-    "managed_service": "服务端托管",
+    "loading": "正在确认",
+    "unavailable": "暂不可用",
+    "managed_service": "云端",
     "local_unconfigured": "未配置本机模型"
   },
   "empty": {
     "title": "问点什么吧",
-    "hint": "输入问题开始对话。",
     "hint_panel": "随时按 {{shortcut}} 唤起。",
     "presets_label": "选择对话角色",
     "hint_temporary": "临时对话关闭后不会保留。"
@@ -26,7 +25,7 @@
     "new": "新对话",
     "regenerate": "$t(common:hud.action.regenerate)",
     "save_note": "此对话$t(common:hud.action.save_note)",
-    "save_message": "此条$t(common:hud.action.save_note)",
+    "save_message": "存为笔记",
     "send": "发送",
     "stop": "$t(common:hud.action.stop)生成",
     "retry": "$t(common:hud.action.retry)",
@@ -36,12 +35,10 @@
     "continue_workspace": "在主工作区继续",
     "more": "更多对话操作",
     "copy_message": "复制整条",
-    "quote": "引用到输入框",
-    "save_knowledge": "存为知识笔记（带来源）"
+    "quote": "引用到输入框"
   },
   "input": {
-    "placeholder": "输入问题…",
-    "hint": "Enter 发送 · Shift+Enter 换行"
+    "placeholder": "输入问题…"
   },
   "context": {
     "label": "引用选中内容",
@@ -56,68 +53,70 @@
     "copy_failed": "复制失败",
     "saved": "已存入笔记",
     "save_failed": "存入笔记失败",
-    "continue_failed": "暂时无法转到主工作区，会话仍保留在这里",
+    "continue_failed": "暂时无法转到主工作区，对话仍保留在这里",
     "saved_knowledge": "已存为《{{title}}》"
   },
   "history": {
-    "title": "历史会话",
-    "emptyTitle": "还没有历史会话",
+    "title": "以前的对话",
+    "emptyTitle": "还没有对话",
     "empty": "对话会自动保存到这里（临时对话除外）。",
     "open_in_notes": "在笔记库中打开",
-    "delete": "删除会话",
-    "delete_title": "删除这个会话？",
-    "deleted": "会话已删除",
-    "delete_failed": "删除失败",
-    "open_failed": "载入会话失败",
-    "listLabel": "历史会话列表"
+    "delete": "删除对话",
+    "open_failed": "没能打开这段对话",
+    "listLabel": "对话列表"
   },
   "temporary": {
     "badge": "临时 · 不保存",
     "toggle": "临时对话（不保存到历史）"
   },
   "grounding": {
-    "label": "知识库",
-    "on_hint": "回答时会检索你的笔记并标注出处（点击关闭）",
-    "off_hint": "当前不检索笔记，仅凭模型知识作答（点击开启）"
+    "label": "参考笔记",
+    "on_hint": "会检索你的笔记并标注出处（点击关闭）",
+    "off_hint": "不检索笔记，只用模型的知识（点击开启）"
   },
   "sources": {
     "summary": "已检索 {{scanned}} 篇 → 引用 {{cited}} 篇",
     "none": "已检索 {{scanned}} 篇，未找到相关内容",
-    "emptyHint": "库里没有与这个问题相关的内容，以下回答基于模型自身知识。",
+    "emptyHint": "没有找到相关内容，以下是模型自己的知识。",
     "truncated": "候选过多，结果可能不完整",
-    "failed": "检索出错，本次回答没有用到知识库",
-    "localOnly": "点名的笔记标了「只在本机处理」，这次由服务端回答，没有纳入",
+    "failed": "检索出错，这次没用上笔记",
+    "localOnly": "点名的笔记标了「只在本机处理」，云端回答没有用它",
     "semantic": {
-      "open": "打开语义索引设置",
-      "building": "语义索引补建中，本次只按关键词检索",
-      "no_vectors": "语义索引还没建，本次只按关键词检索",
-      "not_installed": "嵌入模型未安装，本次只按关键词检索",
-      "unavailable": "语义检索不可用，本次只按关键词检索",
-      "query_failed": "语义检索这次没跑成，本次只按关键词检索"
+      "open": "打开语义索引",
+      "building": "语义索引补建中，只按关键词检索",
+      "no_vectors": "语义索引还没建，只按关键词检索",
+      "not_installed": "嵌入模型未安装，只按关键词检索",
+      "unavailable": "语义检索不可用，只按关键词检索",
+      "query_failed": "语义检索这次没跑成，只按关键词检索"
     },
     "label": "出处",
     "open": "打开出处 {{index}}：{{title}}",
     "material": "来源",
     "drop": "这次不要这篇",
-    "dropOne": "这次不要《{{title}}》，换一批依据重答",
+    "dropOne": "不要《{{title}}》，换一批依据重答",
     "includeChat": "把 AI 对话记录也算作依据",
-    "includeChatHint": "对话记录是 AI 自己写的内容，默认不作事实源。想让某段对话长期算数，把它整理成知识笔记即可。",
+    "includeChatHint": "对话是 AI 写的，默认不作依据；想用就整理成知识笔记。",
     "draft": "来自待整理",
     "draftSnippet": "来自待整理 · {{snippet}}",
     "marker": "出处 {{index}}：{{title}}",
-    "markerDraft": "出处 {{index}}：{{title}}，来自待整理内容",
+    "markerDraft": "出处 {{index}}：{{title}}，来自待整理",
     "excludeDrafts": "这次只用已定稿的内容",
     "excludeDraftsHint": "只对这一次提问生效，不改设置。",
     "openOutcome": {
-      "moved": "《{{title}}》中的原句位置已变化，已准确定位到新位置。",
-      "heading_only": "《{{title}}》的原句已改动，已定位到原来所在的小节。",
-      "lost": "《{{title}}》的原文已改动，已打开笔记但无法定位到当初那句。",
-      "source_missing": "找不到出处《{{title}}》；它可能已被移动或删除。",
-      "error": "暂时无法打开出处《{{title}}》，请稍后重试。"
+      "moved": "《{{title}}》的原句挪了位置，已定位到新位置。",
+      "heading_only": "《{{title}}》的原句已改动，已定位到原来的小节。",
+      "lost": "《{{title}}》的原文已改动，找不到当初那句。",
+      "source_missing": "找不到出处《{{title}}》；可能已被移动或删除。",
+      "error": "没能打开出处《{{title}}》，请稍后重试。"
     },
     "model_supplement": "模型补充 · 未由知识库支持",
-    "model_supplement_section": "\n\n{{label}}\n\n{{content}}",
-    "dismissOutcome": "关闭提示"
+    "dismissOutcome": "关闭提示",
+    "page": "第 {{page}} 页",
+    "titlePage": "{{title}}，第 {{page}} 页"
+  },
+  "library": {
+    "summary": "参考了 {{count}} 篇笔记",
+    "none": "没找到相关笔记"
   },
   "memory": {
     "summary": "已带上 {{count}} 条记忆",
@@ -164,12 +163,12 @@
       "stale": "记忆页刚被改过，这次没有写入，请重新操作。",
       "failed": "没能写入记忆页。",
       "refused": {
-        "temporary": "临时对话不读也不写记忆，这句没有记下。切回普通对话再说「记住：」。"
+        "temporary": "临时对话不读写记忆。切回普通对话再说「记住：」。"
       },
       "splitTitle": "把这些条目拆成「{{name}}」一页？",
       "appendTitle": "追加到「{{name}}」这一页？",
-      "splitHint": "勾选的条目会连同出处原样搬过去，记忆页「人与项目」里只留一条名称。",
-      "appendHint": "勾选的条目会连同出处原样追加到这一页的末尾。",
+      "splitHint": "勾选的条目连同出处搬过去，原处只留一条名称。",
+      "appendHint": "勾选的条目连同出处追加到这一页末尾。",
       "confirmSplit": "拆成一页",
       "confirmAppend": "追加到这一页",
       "splitNoMatch": "「人与项目」里没有提到「{{name}}」的记忆。",
@@ -178,5 +177,10 @@
       "previewFailed": "没能准备记忆预览。"
     }
   },
-  "model_selector_open_assignment": "前往模型分配"
+  "model_selector_open_assignment": "前往「AI」设置",
+  "space": {
+    "heading": "在哪里找",
+    "all": "整个库",
+    "searchAll": "在整个库里找"
+  }
 }

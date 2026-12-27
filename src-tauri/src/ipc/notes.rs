@@ -52,7 +52,7 @@ pub(crate) fn read_vault_meta(
 pub(crate) struct TagTreeDto {
     /// 层级摘要：中间层、去重笔记数与整支来源均由 Rust 给出，前端只接树。
     pub tags: Vec<TagSummaryDto>,
-    /// 这个库此刻生成 AI 关系标签吗（`vault.graph_ai_tags`）。
+    /// 这个库此刻生成 AI 关系标签吗（自动整理没关）。
     ///
     /// **关着时「AI 标签」分组整组不出现**（PRD-07-024 / PRD-16-043）——不是渲染一个
     /// 空分组、也不是渲染一个带说明的占位：那是在向明确关掉该能力的用户反复提起它
@@ -64,10 +64,7 @@ pub(crate) struct TagTreeDto {
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn tag_summaries(state: tauri::State<'_, AppState>) -> Result<TagTreeDto, String> {
-    let ai_tags_enabled = state
-        .settings_snapshot()
-        .get_bool("vault.graph_ai_tags")
-        .unwrap_or(true);
+    let ai_tags_enabled = state.settings_snapshot().auto_organize().tags();
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
     Ok(TagTreeDto {
@@ -129,9 +126,8 @@ pub(crate) fn create_note_from_template(
     state: tauri::State<'_, AppState>,
     template: TemplateFileDto,
 ) -> Result<NoteDocDto, String> {
-    let settings = state.settings_snapshot();
     let source = read_template_file(&app, &state, &template)?;
-    let notes_dir = note_type_dir(&settings, NoteType::Note);
+    let notes_dir = note_type_dir(&state.landing_settings("main"), NoteType::Note);
     let i18n = backend_copy_arc(&app);
     let lang = i18n
         .map(|i| i.language())
@@ -201,10 +197,14 @@ pub(crate) fn write_vault_meta(
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn note_type_archive_dir(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     note_type: NoteTypeDto,
 ) -> Result<String, String> {
-    Ok(note_type_dir(&state.settings_snapshot(), note_type.into()))
+    Ok(note_type_dir(
+        &state.landing_settings(window.label()),
+        note_type.into(),
+    ))
 }
 
 /// 文件树「资料区段」的顶层归档目录清单（PRD-06-048①）。
@@ -328,20 +328,14 @@ pub(crate) fn broadcast_note_write(
 }
 
 /// 一篇笔记的正文在主库里落定之后的派生更新——**编辑器保存、捕获框新建、语音速记、AI
-/// 提炼写回、外部编辑器与同步**共用这一条（PRD-16-064）：此前只有编辑器保存走全套，其余入口
+/// 提炼写回与外部编辑器**共用这一条（PRD-16-064；同步与拖入由全库核对补，TDD-06 §3.9.3）：此前只有编辑器保存走全套，其余入口
 /// 只发 `vault://changed`，于是它们的 AI 标签、语义索引与主题候选要等下一次在编辑器里保存
-/// 才跟上。各步自带门控（资格、设置、正文指纹去抖），重复调用零成本。
+/// 才跟上。标签、向量与主题候选等正文安静下来再跑（[`super::quiet`]），重复调用只推迟那一拍。
 ///
 /// 只对主库调用：AI 写回与向量以 note_rel 为键、以主库为落点（PRD-06-050），副库的写入
 /// 若触发它会写进主库的同名笔记。
 pub(crate) fn refresh_derived_after_write(app: &tauri::AppHandle, path: &str) {
-    // 保存后自动刷新 AI 关系标签（PRD-06-035）：设置门控 + 正文指纹去抖在函数内。
-    spawn_graph_tag_refresh(app, path);
-    // 增量语义索引（PRD-16-028）：去抖靠正文指纹（已最新即 0 成本返回）。
-    embed::spawn_embed_if_configured(app, path);
-    schedule_local_knowledge_metrics_reconcile(app);
-    // 来源正文变了：去抖后为它牵动的主题准备整理建议（TDD-06 §3.9.3）。
-    super::ingest::schedule_source_revision(app, path);
+    super::quiet::schedule(app, path);
 }
 
 /// 「整理列表层级」预览 DTO（PRD-06-056）：改动清单 + 预览基准指纹。
@@ -438,10 +432,8 @@ pub(crate) fn tidy_list_levels_apply(
 /// **两种记录态各有各的毕业方式，路由在 Rust**（ADR-003 前端零业务）：
 /// - 显式 `luna.stage` 的笔记 → 去掉这一个键（frontmatter 局部改写，正文与第三方键
 ///   逐字节保留，TDD-06 §4.4）；路径不变。
-/// - **缺省**记录态的速记 → 它根本没有该键可删，毕业动作是既有的「升级为笔记」
-///   （PRD-02-055 的 type 改写已含毕业语义）——故此处委派给
-///   [`super::distill::promote_quick_note_impl`]，**不另造一条路径**。返回的新路径与
-///   速记清单里点「升级为笔记」得到的完全一致（同一实现），前端据此重映射打开中的标签。
+/// - **缺省**记录态的速记 → 它根本没有该键可删，毕业是换类型并搬进 `notes_dir`
+///   （[`super::distill::promote_quick_note`]）；前端据返回的新路径重映射打开中的标签。
 ///
 /// **绝无自动档**：只有用户点了页头徽标或树行右键才会走到这里（与
 /// [`tidy_list_levels_apply`] 同一纪律）。已是知识态的笔记原样返回、不写盘。
@@ -453,14 +445,12 @@ pub(crate) fn settle_note_as_knowledge(
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<String, String> {
-    // 观测授权在**动作开始处**取得（TDD-12 §2.1）；速记那条分支由它委派的实现自己取。
-    let settle_grant = begin_quick_note_settled(&app);
     let quick_note = state.with_vault(window.label(), |vault| {
         Ok(vault.read(&path).map_err(vault_err)?.meta.note_type == NoteType::QuickNote)
     })?;
     if quick_note {
         // 速记走既有升级路径：它自己完成移动、类型改写、知识写入意图与两条 `vault://changed`。
-        return super::distill::promote_quick_note_impl(&app, &path);
+        return super::distill::promote_quick_note(&app, &path);
     }
     // 按窗口身份解析落点库（PRD-06-050），与 `tidy_list_levels_apply` 同现状。
     let written = state.with_vault(window.label(), |vault| {
@@ -472,43 +462,8 @@ pub(crate) fn settle_note_as_knowledge(
         // 树行的淡显与徽标、图谱与搜索的分组都随派生索引重算——写盘的自写回声被抑制，
         // 故这里显式告诉界面「这一篇变了」（与 `create_note_from_text` 同现状）。
         emit_vault_changed(&app, &path, false);
-        // 观测记在**真正提交之后**（TDD-12 §2.1）：写盘失败时 `written` 是 `None`，
-        // 这一行就不会执行——记一次"转正了"而文件其实没动，比不记更糟。
-        // 只记次数，不带路径、不带标题（那是内容的一半）。
-        if let Some(grant) = settle_grant {
-            commit_quick_note_settled(&app, grant);
-        }
     }
     Ok(path)
-}
-
-/// 「转为正式笔记」这个**动作开始**时取得观测授权（TDD-12 §2.1）。
-///
-/// **转正不是一个瞬间**：它要读一次库、搬一次文件、改一次类型、再提交一次知识写入
-/// 意图；这中间用户完全可以在设置里关掉开关或清除历史。开始时未授权就整条不记，绝不在
-/// 终点补一个"当时大概是开着的"判断。
-pub(crate) fn begin_quick_note_settled(
-    app: &tauri::AppHandle,
-) -> Option<crate::workspace_metrics::WorkspaceMetricsGrant> {
-    app.try_state::<crate::workspace_metrics::LocalWorkspaceMetrics>()
-        .and_then(|metrics| metrics.begin())
-}
-
-/// 「转为正式笔记」真的成功了一次（工作区观测，PRD-07-070）。
-///
-/// **只给次数，不除以本期新建数**：那个分母跨越了本次授权区间之外的历史，算出来的
-/// "转化率"没有任何一个诚实的解释（TDD-12 §2.1）。
-pub(crate) fn commit_quick_note_settled(
-    app: &tauri::AppHandle,
-    grant: crate::workspace_metrics::WorkspaceMetricsGrant,
-) {
-    if let Some(metrics) = app.try_state::<crate::workspace_metrics::LocalWorkspaceMetrics>() {
-        metrics.commit(
-            grant,
-            luna_metrics::workspace::WorkspaceEvent::QuickNoteSettled,
-            super::metrics::metric_now_ms(),
-        );
-    }
 }
 
 /// 一篇笔记此刻的**成熟度动作可用性**（ADR-086 / PRD-06-053 / PRD-06-058）：
@@ -725,7 +680,7 @@ pub(crate) fn capture_text_note(
     let lang = backend_copy_arc(app).map_or_else(|| "zh-CN".to_string(), |i| i.language());
     let plan = destination_note_plan(
         state.copy(),
-        &state.settings_snapshot(),
+        &state.landing_settings(window_label),
         &lang,
         destination,
         content,
@@ -858,9 +813,9 @@ pub(crate) fn create_note(
         .as_ref()
         .map(|i| i.language())
         .unwrap_or_else(|| "zh-CN".to_string());
-    // 目录取当前设置快照的归档目录：副库窗口沿用同一目录名约定（设置系统单活跃库，
+    // 主库按当前空间取归档目录；副库窗口没有当前空间，沿用同一目录名约定（设置系统单活跃库，
     // 副库自己的 Vault 级设置未加载——目录名是约定式默认，差异可忽略且诚实）。
-    let dir = note_type_dir(&state.settings_snapshot(), n_type);
+    let dir = note_type_dir(&state.landing_settings(window.label()), n_type);
     let rel_path = format!("{dir}/{}", empty_note_rel_path(n_type, &lang)?);
     // 灵感条目带「片段 / 为什么好 / 来源」三节骨架（ADR-162 ⑬）；其余类型是空白笔记。
     let body = if n_type == NoteType::Swipe {
@@ -958,6 +913,43 @@ pub(crate) fn vault_tree(
             .tree_showing_hidden(show_hidden)
             .map(Into::into)
             .map_err(vault_err)
+    })
+}
+
+/// 录音清单的一页。
+#[derive(Debug, Clone, Serialize, Type)]
+pub(crate) struct RecordingListDto {
+    pub(crate) items: Vec<SearchHitDto>,
+    /// 只列一个空间时，整个库里还有几条没列出来；列整个库时为 0。
+    pub(crate) elsewhere: u32,
+}
+
+/// 录音清单（PRD-07-012）：录下来的与导入的，可只列一个空间（PRD-06-066）。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn list_recordings(
+    state: tauri::State<'_, AppState>,
+    note_types: Vec<NoteTypeDto>,
+    space: Option<String>,
+    sort: ListSortDto,
+    cursor: Option<String>,
+) -> Result<RecordingListDto, String> {
+    let query = luna_vault::Query {
+        note_types: note_types.into_iter().map(Into::into).collect(),
+        space,
+        page: Some(ListPageDto { sort, cursor }.into()),
+        ..Default::default()
+    };
+    state.with_vault("main", |vault| {
+        Ok(RecordingListDto {
+            items: vault
+                .search(&query)
+                .map_err(vault_err)?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            elsewhere: vault.count_outside_space(&query).map_err(vault_err)? as u32,
+        })
     })
 }
 

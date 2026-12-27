@@ -18,6 +18,7 @@ vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { withI18n } from "../../i18n/i18n-test-fixture";
+import { CITATION_OUTCOME_EVENT } from "../../lib/app-events";
 import { ReadingView } from "./ReadingView";
 
 beforeEach(resetBindingsDouble);
@@ -66,6 +67,30 @@ describe("阅读视图的库内链接", () => {
     fireEvent.click(screen.getByText("cutover-迁移 汇总-1"));
     await waitFor(() => expect(commandMock("vaultLinkLocation")).toHaveBeenCalled());
     expect(onOpenPath).not.toHaveBeenCalled();
+  });
+
+  it("指向原文件的（PDF 的「第 N 页」、「导入自」）交给系统打开；打不开就说一声", async () => {
+    const outcomes: unknown[] = [];
+    const listen = (event: Event) => outcomes.push((event as CustomEvent).detail);
+    window.addEventListener(CITATION_OUTCOME_EVENT, listen);
+    setCommandReply("vaultLinkLocation", { status: "ok", data: null });
+    setCommandReply("openLinkedDocument", { status: "ok", data: null });
+    const href = "assets/%E5%90%88%E5%90%8C.pdf#page=2";
+    const onOpenPath = vi.fn();
+    render(
+      withI18n(
+        <ReadingView content={`[第 2 页](${href})`} notePath="工作/合同.md" onOpenPath={onOpenPath} onOpenTag={() => {}} />,
+      ),
+    );
+    fireEvent.click(screen.getByText("第 2 页"));
+    await waitFor(() => expect(commandMock("openLinkedDocument")).toHaveBeenCalledWith("工作/合同.md", href));
+    expect(onOpenPath).not.toHaveBeenCalled();
+    expect(outcomes).toEqual([]);
+
+    setCommandReply("openLinkedDocument", { status: "ok", data: { title: "合同.pdf", missing: true } });
+    fireEvent.click(screen.getByText("第 2 页"));
+    await waitFor(() => expect(outcomes).toEqual([{ title: "合同.pdf", outcome: "source_missing" }]));
+    window.removeEventListener(CITATION_OUTCOME_EVENT, listen);
   });
 
   it("拦截器拿到 href 与同一 href 的出现序号；拒绝处理时退回普通打开", async () => {

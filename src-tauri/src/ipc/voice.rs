@@ -15,7 +15,6 @@ pub(crate) fn voice_start_options_from_settings(settings: &Settings) -> VoiceInp
         .map(|lang| Lang::from(lang.as_str()));
     VoiceInputStartOptions {
         landing_mode: LandingMode::from_setting(settings.get_str("voice_input.landing_mode")),
-        input_mode: VoiceInputMode::from_setting(settings.get_str("voice_input.input_mode")),
         auto_refine: settings.get_bool("voice_input.auto_refine").unwrap_or(true),
         translate_enabled: settings
             .get_bool("voice_input.translate_enabled")
@@ -38,8 +37,7 @@ pub(crate) fn voice_start_options_from_settings(settings: &Settings) -> VoiceInp
         popup_session: None,
         save_quick_note: None,
         client_session_id: None,
-        // 采集调参与录音/实时字幕**同一条投影**（波形帧率、VAD 灵敏度…，见 capture_tuning）。
-        tuning: capture_tuning(settings),
+        tuning: luna_audio::CaptureTuning::default(),
         // 流式实时识别 Provider 句柄由命令层在 ensure_asr_provider_ready 后注入。
         asr_provider: None,
     }
@@ -93,6 +91,8 @@ pub(crate) fn load_glossary_entries(state: &AppState) -> Vec<GlossaryEntry> {
         .collect()
 }
 
+/// 语音速记的落盘动作。会话开始时建一次、落地时用的也是它：存进**开始说话时**的那个空间，
+/// 途中切换空间不改变落点（ADR-195 ④）。
 fn voice_quick_note_saver(
     app: tauri::AppHandle,
     state: &AppState,
@@ -102,7 +102,7 @@ fn voice_quick_note_saver(
     let switching = state.vault_switching_flag();
     // 文案来源随闭包一起走（`Arc`）：这句话是给人读的，不能只发一个码。
     let copy_for_save = state.backend_copy_arc();
-    let settings = state.settings_snapshot();
+    let space = state.current_space();
     let i18n = backend_copy_arc(&app);
     let lang = i18n
         .map(|i| i.language())
@@ -112,6 +112,9 @@ fn voice_quick_note_saver(
         if body.trim().is_empty() {
             return Err(coded_error(&app, "EMPTY_RESULT", "voice-empty-result"));
         }
+        let settings = app
+            .state::<AppState>()
+            .landing_settings_in(space.as_deref());
         let dir = note_type_dir(&settings, NoteType::QuickNote);
         // 默认名带日期时间 + 内容摘要（PRD-02-020：便于用户之后按时间归档检索）。
         let rel_path = format!(
@@ -150,14 +153,9 @@ fn voice_quick_note_saver(
         emit_vault_changed(&app, &doc.path, false);
         // 速记直接作证据（ADR-136 ①）：落盘即走同一条派生更新，不等下一次编辑器保存。
         super::notes::refresh_derived_after_write(&app, &doc.path);
-        // AI 提炼（PRD-06-058 C′）：默认关；开了就后台跑一次并写回这一篇，落盘本身不等它。
-        // 读**落盘这一刻**的设置而不是闭包建好时的快照：这枚开关就在 HUD 的设置面板里，
-        // 会话中间被拨动是常态。
-        if app
-            .state::<AppState>()
-            .settings_snapshot()
-            .get_bool("voice_input.quick_note_refine")
-            .unwrap_or(false)
+        // AI 提炼（PRD-06-058 C′）：自动整理选「自动」才后台跑一次并写回这一篇，落盘本身不等它。
+        if app.state::<AppState>().settings_snapshot().auto_organize()
+            == luna_config::AutoOrganize::Auto
         {
             let app = app.clone();
             let note_rel = doc.path.clone();
@@ -327,14 +325,12 @@ pub(crate) fn voice_input_state(state: tauri::State<'_, AppState>) -> VoiceInput
 pub(crate) fn voice_input_set_mode(
     state: tauri::State<'_, AppState>,
     landing_mode: LandingMode,
-    input_mode: VoiceInputMode,
     auto_refine: bool,
     translate_enabled: bool,
     translate_target_lang: String,
 ) -> Result<VoiceInputState, String> {
     state.voice_input.set_mode(
         landing_mode,
-        input_mode,
         auto_refine,
         translate_enabled,
         translate_target_lang,
@@ -389,13 +385,12 @@ pub(crate) fn voice_input_start(
     let current = state.voice_input.state();
     let options = VoiceInputStartOptions {
         landing_mode: current.landing_mode,
-        input_mode: current.input_mode,
         auto_refine: current.auto_refine,
         translate_enabled: current.translate_enabled,
         translate_target_lang: Lang::from(current.translate_target_lang.as_str()),
         refine_mode,
         glossary: load_glossary_entries(&state),
-        // HUD 语音输入带不带「人与项目」词表看 `memory.voice_input`（ADR-185 ⑭）；弹窗与脚本口述不带。
+        // HUD 语音输入带不带「人与项目」词表看 `memory.word_list`（ADR-185 ⑭）；弹窗与脚本口述不带。
         memory_vocabulary: super::memory::memory_vocabulary_for(
             &state,
             super::memory::MemoryPurpose::VoiceInput,
@@ -522,11 +517,7 @@ pub(crate) async fn voice_input_land(
 ) -> Result<VoiceInputState, String> {
     let landed = state
         .voice_input
-        .land_pending(
-            landing_mode,
-            Some(voice_quick_note_saver(app.clone(), &state)),
-            edited_text,
-        )
+        .land_pending(landing_mode, edited_text)
         .await;
     // 落地 = 会话真的走完了（成功或失败都不再占用）：创建入口的可用性随之回到常态。
     super::create_actions::publish_create_action_states(&app);
@@ -534,8 +525,6 @@ pub(crate) async fn voice_input_land(
     // （TDD-07 §2.3）。ASR 出终稿、停止采集、重说同样不清——那时会话还没结束。
     if landed.is_ok() {
         state.voice_input.clear_session_preset();
-        // 首个 AI 任务的「成功时刻」（PRD-14-050）：一次真实落地即算。
-        super::onboarding::mark_first_task_done(&app, &state);
     }
     landed
 }
@@ -561,7 +550,7 @@ pub struct VoiceInputHudOpened;
 
 /// 显示语音输入 HUD 非激活面板（不触发热键桥、不开始采音）。
 ///
-/// 应用内入口（「添加内容 / 快速开始」的语音速记、仪表盘快速操作）与全局热键共用同一
+/// 应用内入口（「新建」菜单的语音速记）与全局热键共用同一
 /// 预热窗口；用户在 HUD 内自行选择按住/切换模式开始说话。
 ///
 /// **`preset` 必填**：不给缺省值，也不留旧签名——普通入口显式传 `current`，语音速记

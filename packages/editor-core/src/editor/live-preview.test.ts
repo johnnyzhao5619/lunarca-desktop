@@ -12,14 +12,15 @@ import {
   selectionShape,
 } from "./live-preview";
 import { ImageEmbedWidget } from "./image-embed";
+import { fullyParsed, starvedState } from "./syntax-tree-test-fixture";
 import { fakeEditorHost } from "../test-fixture";
 
 function mdState(doc: string, cursor = 0): EditorState {
-  return EditorState.create({
+  return fullyParsed(starvedState({
     doc,
     selection: { anchor: cursor },
     extensions: [markdown({ base: markdownLanguage })],
-  });
+  }));
 }
 
 function decoCount(state: EditorState): number {
@@ -88,11 +89,11 @@ describe("触及判定（光标点 / 非空选区端点）", () => {
 });
 
 function selState(doc: string, anchor: number, head: number): EditorState {
-  return EditorState.create({
+  return fullyParsed(starvedState({
     doc,
     selection: { anchor, head },
     extensions: [markdown({ base: markdownLanguage })],
-  });
+  }));
 }
 
 describe("Live Preview 选区策略（PRD-06-011，2026-09-04 裁决）", () => {

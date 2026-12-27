@@ -617,9 +617,10 @@ mod tests {
 
     /// 样本 → SRT 走完整条路（TDD-09 §6）。随包模型由 `scripts/` 取下来，没取的检出里跳过。
     #[tokio::test]
-    async fn the_bundled_sample_becomes_an_srt_file() {
+    async fn a_golden_sample_becomes_an_srt_file() {
         let resources = local_router::default_resources();
-        let sample = resources.join("samples/lunarca-sample-en.wav");
+        let sample =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden-asr/en/1462-170142-0002.wav");
         let tiny = resources.join("models/ggml-tiny-q5_1.bin");
         if !tiny.is_file() {
             eprintln!("跳过：没有随包转写模型");
@@ -639,7 +640,7 @@ mod tests {
             },
         )
         .await;
-        let srt = std::fs::read_to_string(out.path().join("lunarca-sample-en.srt")).unwrap();
+        let srt = std::fs::read_to_string(out.path().join("1462-170142-0002.srt")).unwrap();
         assert!(srt.starts_with("1\n00:00:00,000 --> "), "{srt}");
         assert!(srt.contains("blushed"), "{srt}");
     }

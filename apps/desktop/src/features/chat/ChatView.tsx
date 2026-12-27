@@ -14,10 +14,12 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { AiGate } from "../../components/AiGate";
 import { IconButton } from "../../components/ui/IconButton";
 import { HudSurface } from "../../components/ui/HudSurface";
 import { HudHeader } from "../../components/ui/HudHeader";
 import { HudReceipt } from "../../components/ui/HudReceipt";
+import { useAiGap } from "../../hooks/use-ai-gap";
 import { useWindowDrag } from "../../hooks/use-window-drag";
 import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
 import {
@@ -47,8 +49,9 @@ import {
   StopCircleIcon,
   BookOpenIcon,
 } from "@lunarca/editor-core/Icon";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { AnswerSegments, ChatMarkdown } from "./ChatMarkdown";
 import { ChatSources, citationTextRenderer, useSourceOpener } from "./ChatSources";
+import { ChatSpacePicker } from "./ChatSpacePicker";
 import { reaskBase, skipMemoryOverrides } from "./ChatMemory";
 import { MemoryTransparency } from "../../components/MemoryTransparency";
 import { ChatMemoryCard } from "./ChatMemoryCard";
@@ -57,9 +60,9 @@ import { ChatHistoryList } from "./ChatHistoryList";
 import { ListLoadMore } from "../workspace/ListLoadMore";
 import { useNoteSelection } from "../workspace/use-note-selection";
 import { useNoteMenu } from "../workspace/note-menu";
-import { useDeleteConsequence } from "../../hooks/use-delete-mode";
 import { HudActionMenu } from "../../components/ui/HudActionMenu";
 import { FailureCard } from "../../components/ui/FailureCard";
+import { isAiMissing } from "../../i18n/failure";
 import { activeMention, applyMention } from "./chat-mentions";
 import type { ChatController } from "./use-chat-controller";
 import { useChatSession, type ChatUiMessage, type ReaskOverrides } from "./use-chat-session";
@@ -70,7 +73,8 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu, separator, type ContextMenuItem } from "../../lib/context-menu";
 import { goTo, openNote } from "../../lib/navigate";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { InPlaceSetting } from "../settings/InPlaceSetting";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 interface ChatViewProps {
   /** 共享会话控制器（主区对话与主侧栏历史共用同一实例，PRD-03-013）。 */
@@ -115,11 +119,9 @@ const PREFILL_PREVIEW_CHARS = 96;
 
 export function ChatView({ controller, panel = false }: ChatViewProps) {
   const { t } = useTranslation("chat");
-  const { t: tCommonAction } = useTranslation("common");
-  // 行右键与主侧栏同一个构建器；「删了之后会怎样」同一处取词。
+  // 行右键与主侧栏同一个构建器。
   const historyMenu = useNoteMenu();
   const historyContextMenu = useContextMenu();
-  const deleteConsequence = useDeleteConsequence();
   /** `@` 提及的文案与建议条/主题页同住 workspace 命名空间（同一件事的三个表面）。 */
   const { t: tw } = useTranslation("workspace");
   const { history } = controller;
@@ -141,6 +143,9 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
   const [notice, setNotice] = useState<{ text: string; kind: "success" | "error" } | null>(null);
   const [shortcutHint, setShortcutHint] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+
+  /** 缺 AI 时不发：打好的字留在输入框里，补齐了由人自己按发送。 */
+  const aiGap = useAiGap();
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const composerEditing = usePanelTextEditing();
@@ -214,7 +219,16 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
     async function take() {
       const result = await commands.chatPrefillTake();
       if (result.status === "ok" && result.data) {
-        setPrefill(result.data);
+        const { context, question, mention } = result.data;
+        setPrefill(context);
+        // 「就这篇提问」：换成这一篇，不跟上一篇没问出去的叠在一起。
+        if (mention) setMentions([mention]);
+        // 带来的问题由用户自己发出；输入框里写了一半的字不动，问题接在后面；连点两次只填一遍。
+        if (question) {
+          setInput((current) =>
+            current.includes(question) ? current : current.trim() ? `${current}\n${question}` : question,
+          );
+        }
       }
     }
     void take();
@@ -244,7 +258,7 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
 
   const sendCurrent = useCallback(async () => {
     const message = composeWithContext(input, prefill);
-    if (!message || session.isRunning) {
+    if (!message || session.isRunning || aiGap) {
       return;
     }
     setInput("");
@@ -255,7 +269,7 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
     setMentions([]);
     setMentionQuery(null);
     await session.sendWithScope(message, scoped);
-  }, [input, mentions, prefill, session]);
+  }, [aiGap, input, mentions, prefill, session]);
 
   const copyText = useCallback(
     async (text: string) => {
@@ -328,19 +342,8 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
     }
   }, [session.notePath]);
 
+  /** 「存为笔记」（PRD-16-010）：整条存下来，引用过笔记就由 Rust 写上出处。 */
   const saveMessage = useCallback(
-    async (content: string) => {
-      const result = await commands.saveAiResultToNote(content);
-      showNotice(
-        result.status === "ok" ? t("notice.saved") : t("notice.save_failed"),
-        result.status === "ok" ? "success" : "error",
-      );
-    },
-    [showNotice, t],
-  );
-
-  /** 洞见回流（PRD-16-010）：整条存为知识笔记，「来源」区由 Rust 按引用过的笔记拼。 */
-  const saveAsKnowledge = useCallback(
     async (messageIndex: number) => {
       const path = await session.saveMessageToNote(messageIndex);
       showNotice(
@@ -393,17 +396,8 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
   );
 
   const deleteHistoryEntries = useCallback(
-    async (paths: readonly string[]) => {
-      const removal = await controller.deleteHistoryEntries(paths);
-      if (removal.failed) {
-        showNotice(t("history.delete_failed"), "error");
-        return;
-      }
-      if (removal.deleted.length > 0) {
-        showNotice(t("history.deleted"));
-      }
-    },
-    [controller, showNotice, t],
+    (paths: readonly string[]) => controller.deleteHistoryEntries(paths, (message) => showNotice(message, "error")),
+    [controller, showNotice],
   );
 
   /**
@@ -538,7 +532,7 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
       title={t("model_selector_open_assignment")}
       aria-label={t("model_selector_label")}
       onClick={() => {
-        goTo("settings://ai_services");
+        goTo("settings://ai");
       }}
     >
       {routeLabel}
@@ -643,7 +637,6 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                 />
               )
             }
-            total={history.total}
             activePath={session.notePath}
             canOpenInNotes={false}
             onNewChat={() => void startPresetChat(session.presetId)}
@@ -666,11 +659,6 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                     targets.length <= history.mergeBounds.max,
                   rename: { onRenamed: () => void history.refresh() },
                   remove: {
-                    confirm: {
-                      title: t("history.delete_title"),
-                      description: deleteConsequence,
-                      confirmLabel: tCommonAction("action.delete"),
-                    },
                     onDeleted: () => void history.refresh(),
                   },
                   onStatus: showNotice,
@@ -684,11 +672,11 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
     </HudHeader>
   );
 
-  // 主窗口页头：h1 + 主区徽标形态（它是工作区的一页，不受 HUD 五槽契约辖）。
+  // 主窗口页头：这一次对话的标题 + 主区徽标形态（它是工作区的一页，不受 HUD 五槽契约辖）。
   const mainHeader = (
     <header className="luna-main-header luna-chat__header">
       <div className="luna-main-header__title">
-        <h1>{t("title")}</h1>
+        <h1>{session.notePath ? noteStem(session.notePath) : t("action.new")}</h1>
         {session.temporary ? (
           <span className="luna-chat__temp-badge">
             <GhostIcon size={12} />
@@ -758,7 +746,7 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                   ? t("empty.hint_temporary")
                   : panel && shortcutHint
                     ? t("empty.hint_panel", { shortcut: shortcutHint })
-                    : t("empty.hint")
+                    : undefined
               }
             >
               {presets.length > 0 ? (
@@ -782,6 +770,8 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                   ))}
                 </div>
               ) : null}
+              {/* 「以后的新对话要不要存」只在人已经选了临时对话时才问。 */}
+              {session.temporary ? <InPlaceSetting settingKey="chat.save_history" /> : null}
             </EmptyState>
           ) : (
             session.messages.map((message, index) => (
@@ -790,9 +780,9 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                 message={message}
                 isLast={index === session.messages.length - 1}
                 isRunning={session.isRunning}
+                aiMissing={aiGap !== null}
                 onCopy={copyText}
-                onSave={saveMessage}
-                onSaveAsKnowledge={() => saveAsKnowledge(index)}
+                onSave={() => saveMessage(index)}
                 onRemember={
                   // 临时对话没有落盘的原话可作出处（ADR-185 ③），不给入口。
                   session.temporary ? undefined : () => void rememberMessage(index)
@@ -836,14 +826,19 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
           }}
           onConfirmSplit={(ids) => {
             if (session.memoryCard?.kind === "split" && session.memoryCard.preview.fingerprint) {
-              const { name, fingerprint } = session.memoryCard.preview;
-              void session.confirmSplit(name, ids, fingerprint);
+              const { name, space, fingerprint } = session.memoryCard.preview;
+              void session.confirmSplit(name, space, ids, fingerprint);
             }
           }}
           onRestore={(id) => void session.restoreMemory(id)}
           onOpenPage={openNoteByPath}
           onDismiss={session.dismissMemoryCard}
         />
+      ) : null}
+      {aiGap ? (
+        <div className="luna-chat__ai-gate">
+          <AiGate gap={aiGap} what={t("usage:capability.chat")} />
+        </div>
       ) : null}
       <form
         className="luna-chat__composer"
@@ -949,10 +944,10 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
             <BookOpenIcon size={12} />
             <span>{t("grounding.label")}</span>
           </button>
-          {/* 单条脚注（ADR-111 ⑤⑷）：`@` 的用法在 `@` 被敲出来时才说——两条并列的
-              操作说明在面板宽度下互相挤压，而且在互相竞争注意力。 */}
+          {session.grounding ? <ChatSpacePicker session={session} /> : null}
+          {/* `@` 的用法在 `@` 被敲出来时才说（ADR-111 ⑤⑷）；平时这一格只负责把发送键推到右边。 */}
           <span className="luna-chat__composer-hint">
-            {mentionQuery !== null ? tw("mention.hint") : t("input.hint")}
+            {mentionQuery !== null ? tw("mention.hint") : null}
           </span>
           <div className="luna-chat__composer-actions">
             {session.isRunning ? (
@@ -968,7 +963,7 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                 label={t("action.send")}
                 icon={<SendIcon size={16} />}
                 type="submit"
-                disabled={!canSend}
+                disabled={!canSend || aiGap !== null}
               />
             )}
           </div>
@@ -1005,10 +1000,11 @@ interface ChatMessageRowProps {
   message: ChatUiMessage;
   isLast: boolean;
   isRunning: boolean;
+  /** 此刻缺 AI：去处已经摆在输入框上方，失败卡只说成因。 */
+  aiMissing: boolean;
   onCopy: (text: string) => Promise<void>;
-  onSave: (text: string) => Promise<void>;
-  /** 洞见回流（PRD-16-010）：整条存为知识笔记，来源区由 Rust 拼。 */
-  onSaveAsKnowledge: () => Promise<void>;
+  /** 「存为笔记」（PRD-16-010）：整条存下来，出处由 Rust 写。 */
+  onSave: () => Promise<void>;
   /** 「记住这条」（只在用户消息上；临时对话不给）。 */
   onRemember?: () => void;
   /** 透明行条目旁的「忘掉」。 */
@@ -1024,9 +1020,9 @@ function ChatMessageRow({
   message,
   isLast,
   isRunning,
+  aiMissing,
   onCopy,
   onSave,
-  onSaveAsKnowledge,
   onRemember,
   onForgetMemory,
   onReask,
@@ -1067,19 +1063,9 @@ function ChatMessageRow({
   const cited = message.sources ?? [];
   // 分段为空 = 边界未知（Phase 10 之前的旧归档）：原样渲染正文，既不冒充有依据分段，
   // 也不把它改判成「模型补充」。
-  const renderedContent =
-    message.answerMeta && message.answerMeta.segments.length > 0
-      ? message.answerMeta.segments
-          .map((segment) =>
-            segment.kind === "model_supplement"
-              ? t("sources.model_supplement_section", {
-                  label: t("sources.model_supplement"),
-                  content: segment.markdown,
-                })
-              : segment.markdown,
-          )
-          .join("")
-      : message.content;
+  const segments = message.answerMeta?.segments ?? [];
+  const renderText =
+    markerSources.length > 0 ? citationTextRenderer(markerSources, openSource, t) : undefined;
 
   const copy = useCallback(async () => {
     await onCopy(message.content);
@@ -1141,16 +1127,7 @@ function ChatMessageRow({
           id: "save",
           label: t("action.save_message"),
           icon: <NotebookIcon size={13} />,
-          onSelect: () => void onSave(message.content),
-        },
-      message.role === "assistant" &&
-        done &&
-        cited.length > 0 && {
-          kind: "action",
-          id: "saveKnowledge",
-          label: t("action.save_knowledge"),
-          icon: <BookOpenIcon size={13} />,
-          onSelect: () => void onSaveAsKnowledge(),
+          onSelect: () => void onSave(),
         },
     ]);
     contextMenu.open(event, items);
@@ -1191,13 +1168,13 @@ function ChatMessageRow({
       {message.truncated ? (
         <div className="luna-chat-message__flag">{t("flag.truncated")}</div>
       ) : null}
-      {message.content.length > 0 || message.status === "running" ? (
+      {segments.length > 0 ? (
+        <AnswerSegments segments={segments} renderText={renderText} />
+      ) : message.content.length > 0 || message.status === "running" ? (
         <ChatMarkdown
-          content={renderedContent}
+          content={message.content}
           streaming={message.status === "running"}
-          renderText={
-            markerSources.length > 0 ? citationTextRenderer(markerSources, openSource, t) : undefined
-          }
+          renderText={renderText}
         />
       ) : null}
       {/* 条件不能只看 `retrieval`：透明信息是本轮运行态、从不入档，而出处芯片是
@@ -1220,6 +1197,7 @@ function ChatMessageRow({
           onReask={(overrides) =>
             onReask({ ...reaskBase(null, message.memory ?? null), ...overrides })
           }
+          canSearchAll={isLast}
           onOpen={openSource}
           busy={isRunning}
         />
@@ -1232,6 +1210,7 @@ function ChatMessageRow({
       {failure ? (
         <FailureCard
           code={failure.code}
+          gateElsewhere={aiMissing}
           detail={
             retryAfterRemaining > 0
               ? tCommon("failure.retry_after", { seconds: retryAfterRemaining })
@@ -1247,7 +1226,9 @@ function ChatMessageRow({
                   disabled: isRunning || retryAfterRemaining > 0,
                   onClick: onRegenerate,
                 }
-              : undefined
+              : isLast && !aiMissing && isAiMissing(failure.code)
+                ? { label: t("action.regenerate"), disabled: isRunning, onClick: onRegenerate }
+                : undefined
           }
         />
       ) : null}
@@ -1264,7 +1245,7 @@ function ChatMessageRow({
             label={t("action.more")}
             density="sm"
             align="start"
-            side="bottom"
+            side={isLast ? "top" : "bottom"}
             items={[
               ...(isLast
                 ? [
@@ -1281,18 +1262,8 @@ function ChatMessageRow({
                 id: "save",
                 label: t("action.save_message"),
                 icon: <NotebookIcon size={14} />,
-                onSelect: () => void onSave(message.content),
+                onSelect: () => void onSave(),
               },
-              ...(cited.length > 0
-                ? [
-                    {
-                      id: "knowledge",
-                      label: t("action.save_knowledge"),
-                      icon: <BookOpenIcon size={14} />,
-                      onSelect: () => void onSaveAsKnowledge(),
-                    },
-                  ]
-                : []),
             ]}
           />
         </div>

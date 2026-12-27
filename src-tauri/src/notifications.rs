@@ -145,15 +145,116 @@ impl PrivatePayload {
     }
 }
 
+/// 通知种类名单：**新增一种要改这里**，且两份 `notifications.json` 各补一条。
+///
+/// 一种 = 用户要做的同一件事；同一件事的不同说法用 `context` 参数选正文变体，不另立种类。
+/// 方括号里是并进来的旧种类：设备上攒下的历史记录开库时改挂到现行种类名下。
+macro_rules! notification_kinds {
+    ($($variant:ident = $name:literal $([$($old:literal),+])?),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum NotificationKind { $($variant),+ }
+
+        impl NotificationKind {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            #[must_use]
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $name),+ }
+            }
+        }
+
+        /// `(旧种类, 现行种类)`。
+        pub(crate) const MERGED_KINDS: &[(&str, &str)] = &[$($($(($old, $name)),+,)?)+];
+    };
+}
+
+/// 不再发的种类：界面自己就看得见（登录态、字幕横幅），或与用户无关。开库时连旧记录一起清掉。
+pub(crate) const DROPPED_KINDS: &[&str] = &[
+    "signed_in",
+    "recording_window_dropped",
+    "recording_transcribe_waiting",
+    "recording_speaker_playback",
+    "desktop_lens_geometry_not_saved",
+    // 用到 AI 的地方当场就给「下载模型」。
+    "local_model_missing",
+    "llm_default_model_missing",
+    "llm_no_models_installed",
+];
+
+notification_kinds! {
+    // 做完了
+    TranscriptReady = "transcript_ready" [
+        "recording_retranscribed", "recording_retranscribed_distill",
+        "transcribe_fetched", "transcribe_fetched_distill",
+        "transcribe_imported", "transcribe_imported_distill",
+        "transcript_translated", "recording_diarized"
+    ],
+    NoteAiReady = "note_ai_ready",
+    BackgroundDone = "background_done" [
+        "graph_tags_rescanned", "semantic_index_built", "knowledge_checkup_done",
+        "topic_composed", "knowledge_ingested"
+    ],
+    ChatEndedDistill = "chat_ended_distill",
+    DistillBatchQueued = "distill_batch_queued",
+    ServiceQuickNoteSaved = "service_quick_note_saved",
+    // 没做成
+    BackgroundHalted = "background_halted" [
+        "graph_tags_rescan_halted", "semantic_index_halted", "knowledge_checkup_halted"
+    ],
+    SelectionNotSaved = "selection_not_saved" [
+        "service_quick_note_failed", "teleprompter_send_failed", "teleprompter_send_empty"
+    ],
+    TeleprompterAppMissing = "teleprompter_app_missing",
+    ScreenshotNoText = "screenshot_no_text" ["desktop_lens_region_offscreen"],
+    StrictLocalBlocked = "strict_local_blocked",
+    // 要用户去做一件事
+    PermissionMissing = "permission_missing" [
+        "permission_revoked", "screenshot_permission_missing", "identifier_migrated"
+    ],
+    SemanticServerBackfill = "semantic_server_backfill",
+    CalendarReminder = "calendar_reminder",
+    AppRelease = "app_release" [
+        "app_release_ask", "app_release_available", "app_release_installed"
+    ],
+    // 设置与数据
+    ConfigReset = "config_reset" ["config_recovered", "config_values_reset"],
+    PromptCatalogFallback = "prompt_catalog_fallback" [
+        "prompt_catalog_rejected", "prompt_catalog_degraded"
+    ],
+    DeletionIsUndoable = "deletion_is_undoable",
+    // 账户与额度
+    SessionExpired = "session_expired" ["trust_rotated"],
+    BillingProblem = "billing_problem" ["billing_past_due", "billing_frozen"],
+    CloudRestored = "cloud_restored" ["billing_restored", "usage_restored"],
+    UsageLow = "usage_low" [
+        "usage_subscription_p80", "usage_subscription_p80_prepare", "usage_subscription_p95",
+        "usage_prepaid_p80", "usage_prepaid_p95", "usage_spend_cap_p80", "usage_spend_cap_p95"
+    ],
+    UsageExhausted = "usage_exhausted" [
+        "usage_subscription_exhausted", "usage_prepaid_exhausted", "usage_spend_cap_exhausted"
+    ],
+    SyncReadOnly = "sync_read_only" [
+        "sync_read_only_started", "sync_read_only_reminder", "sync_read_only_today"
+    ],
+    SyncVaultDeletedRemotely = "sync_vault_deleted_remotely",
+    // 录音：会丢声音的才说
+    RecordingDiskLow = "recording_disk_low",
+    RecordingStopped = "recording_stopped" ["recording_disk_critical", "recording_device_lost"],
+    RecordingNotSaved = "recording_not_saved" ["recording_save_unavailable"],
+    RecordingInputProblem = "recording_input_problem" [
+        "recording_mic_silent_input", "recording_system_audio_no_data",
+        "recording_input_device_fallback", "recording_source_rate_mismatch"
+    ],
+}
+
 /// 带「诊断」一节的通知种类（2026-10-08 D3，PRD-15）。
 ///
 /// 这几类通知的正文（`.body`）只说**用户影响与能做什么**；版本号、缺项、管理员该做的事
 /// 进 `.diagnostic`，在详情里按需展开。声明在这里而不是让前端按正文切句——切句会在另一种
 /// 语言里切错，也会把参数切丢。历史记录不存诊断，按种类在投影时派生，故不需要新字段。
-const DIAGNOSTIC_KINDS: &[&str] = &[
-    "prompt_catalog_rejected",
-    "prompt_catalog_degraded",
-    "recording_mic_silent_input",
+const DIAGNOSTIC_KINDS: &[NotificationKind] = &[
+    NotificationKind::PromptCatalogFallback,
+    NotificationKind::RecordingInputProblem,
 ];
 
 /// 一条通知的诊断文案 key（`notifications:<kind>.diagnostic`）；该种类没有诊断时为 `None`。
@@ -162,7 +263,8 @@ const DIAGNOSTIC_KINDS: &[&str] = &[
 pub fn diagnostic_i18n_key(i18n_key: &str) -> Option<String> {
     let kind = i18n_key.strip_prefix("notifications:")?;
     DIAGNOSTIC_KINDS
-        .contains(&kind)
+        .iter()
+        .any(|declared| declared.as_str() == kind)
         .then(|| format!("{i18n_key}.diagnostic"))
 }
 
@@ -172,22 +274,20 @@ pub struct NotificationEvent {
     id: String,
     class: NotificationClass,
     severity: NotificationSeverity,
-    source_group: String,
+    kind: NotificationKind,
     target: Option<NotificationTarget>,
     i18n_key: String,
     params: HashMap<String, String>,
     _private_payload: Option<PrivatePayload>,
-    in_app_only: bool,
 }
 
 impl NotificationEvent {
     #[must_use]
     pub fn system_health(
-        kind: impl Into<String>,
+        kind: NotificationKind,
         target: NotificationTarget,
         private_payload: PrivatePayload,
     ) -> Self {
-        let kind = kind.into();
         Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Critical,
@@ -202,7 +302,7 @@ impl NotificationEvent {
     /// 失效才用），避免完成事件被渲染成红色严重告警（语义与配色不符）。
     #[must_use]
     pub fn completion(
-        kind: impl Into<String>,
+        kind: NotificationKind,
         target: NotificationTarget,
         private_payload: PrivatePayload,
     ) -> Self {
@@ -215,17 +315,10 @@ impl NotificationEvent {
         .with_private_payload(private_payload)
     }
 
-    /// 保留应用内回执和历史，完成时不触发系统通知。
-    #[must_use]
-    pub fn in_app_only(mut self) -> Self {
-        self.in_app_only = true;
-        self
-    }
-
     /// 信息类提示（PRD-15「知道更好、忽略无碍」）：前台瞬时 toast + 历史，绝不打断、
     /// 不着健康色。用于「外放建议佩戴耳机」等采集环境建议（PRD-04-052）。
     #[must_use]
-    pub fn info(kind: impl Into<String>) -> Self {
+    pub fn info(kind: NotificationKind) -> Self {
         Self::new(
             NotificationClass::Info,
             NotificationSeverity::Info,
@@ -237,7 +330,7 @@ impl NotificationEvent {
     /// 带落点的信息类提示：toast 上多一枚动作按钮直达 `target`（如「查看队列」）。
     /// 与 [`Self::info`] 同类同档，只是有地方可去。
     #[must_use]
-    pub fn info_at(kind: impl Into<String>, target: NotificationTarget) -> Self {
+    pub fn info_at(kind: NotificationKind, target: NotificationTarget) -> Self {
         Self::new(
             NotificationClass::Info,
             NotificationSeverity::Info,
@@ -253,6 +346,26 @@ impl NotificationEvent {
         self
     }
 
+    /// 同一种通知的正文变体（i18next `context`）。
+    #[must_use]
+    pub fn in_context(self, context: &str) -> Self {
+        self.with_param("context", context)
+    }
+
+    /// 选过「删除即永久删除」的库升级后告知一次：删掉的先在回收站留 `retention`（天数或 `never`）。
+    #[must_use]
+    pub fn deletion_is_undoable(retention: &str) -> Self {
+        let event = Self::info_at(
+            NotificationKind::DeletionIsUndoable,
+            NotificationTarget::Route("trash://".into()),
+        );
+        if retention.parse::<u32>().is_ok() {
+            event.with_param("days", retention)
+        } else {
+            event.in_context("forever")
+        }
+    }
+
     /// 会话被动失效（refresh 被拒 / 设备被撤销）：AI 请求会在 401 上失败，用户必须知道
     /// 「为什么坏了、去哪重新登录」。
     ///
@@ -262,7 +375,7 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Warning,
-            "session_expired",
+            NotificationKind::SessionExpired,
             Some(NotificationTarget::Settings("account".into())),
         )
     }
@@ -285,21 +398,10 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Warning,
-            "trust_rotated",
+            NotificationKind::SessionExpired,
             Some(NotificationTarget::Settings("account".into())),
         )
-    }
-
-    /// 浏览器里批准完成、客户端已拿到会话：前台 toast 一次，让用户知道可以回来用了。
-    /// 不带邮箱等身份字段——通知历史会落盘，账户标识不该进它。
-    #[must_use]
-    pub fn signed_in() -> Self {
-        Self::new(
-            NotificationClass::Completion,
-            NotificationSeverity::Info,
-            "signed_in",
-            Some(NotificationTarget::Settings("account".into())),
-        )
+        .in_context("rotated")
     }
 
     #[must_use]
@@ -307,7 +409,7 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Critical,
-            "config_recovered",
+            NotificationKind::ConfigReset,
             Some(NotificationTarget::Settings("general".into())),
         )
     }
@@ -319,30 +421,27 @@ impl NotificationEvent {
     /// 严重度只到 Warning，且要如实点名是哪几项，否则用户只会觉得"设置自己变了"。
     #[must_use]
     pub fn config_values_reset(keys: &[&str]) -> Self {
-        let mut event = Self::new(
+        Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Warning,
-            "config_values_reset",
+            NotificationKind::ConfigReset,
             Some(NotificationTarget::Settings("general".into())),
-        );
-        event
-            .params
-            .insert("count".to_string(), keys.len().to_string());
-        event.params.insert("keys".to_string(), keys.join("、"));
-        event
+        )
+        .in_context("values")
+        .with_param("count", keys.len().to_string())
+        .with_param("keys", keys.join("、"))
     }
 
     /// 云同步转只读 / 清除云副本的倒计时（PRD-13-015：开始一次，期满前 14 / 7 / 1 天与当天各一次）。
-    /// 需要用户决定续订与否，故是 UserAction；落点账户页。参数只有天数与日期。
+    /// 需要用户决定续订与否，故是 UserAction；落点账户页。参数只有清除那天的日期。
     #[must_use]
-    pub fn sync_read_only(kind: &str, days: i64, date: &str) -> Self {
+    pub fn sync_read_only(date: &str) -> Self {
         Self::new(
             NotificationClass::UserAction,
             NotificationSeverity::Warning,
-            kind,
+            NotificationKind::SyncReadOnly,
             Some(NotificationTarget::Settings("account".into())),
         )
-        .with_param("days", days.to_string())
         .with_param("date", date)
     }
 
@@ -352,7 +451,7 @@ impl NotificationEvent {
     #[must_use]
     pub fn sync_vault_deleted_remotely(name: &str) -> Self {
         Self::info_at(
-            "sync_vault_deleted_remotely",
+            NotificationKind::SyncVaultDeletedRemotely,
             NotificationTarget::Settings("account".into()),
         )
         .with_param("name", name)
@@ -366,7 +465,7 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::UserAction,
             NotificationSeverity::Warning,
-            "billing_past_due",
+            NotificationKind::BillingProblem,
             Some(NotificationTarget::Settings("account/billing".into())),
         )
         .with_param("date", date)
@@ -380,38 +479,53 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Warning,
-            "billing_frozen",
+            NotificationKind::BillingProblem,
             Some(NotificationTarget::Settings("account/billing".into())),
         )
+        .in_context("frozen")
     }
 
-    /// 催缴或冻结解除、账户回到正常（纵切 3 C3）。通知中心没有「撤回」，这一条就是前两条的了结：
-    /// 信息类，知道更好、忽略无碍。
+    /// 云端能力回来了：催缴 / 冻结解除（`section` = `billing`），或额度恢复（`usage`）。通知中心没有
+    /// 「撤回」，这一条就是前面那条的了结：信息类，知道更好、忽略无碍。
     #[must_use]
-    pub fn billing_restored() -> Self {
+    pub fn cloud_restored(section: &str) -> Self {
         Self::info_at(
-            "billing_restored",
-            NotificationTarget::Settings("account/billing".into()),
+            NotificationKind::CloudRestored,
+            NotificationTarget::Settings(format!("account/{section}")),
         )
     }
 
-    /// 用量阈值预警（纵切 3 C4，PRD-13-040 ③）：订阅额度 / 预付 credits / 本月预付上限到了 80%、95%
-    /// 或用尽。`kind` 由装配层拼好（`usage_<subscription|prepaid|spend_cap>_<p80|p95|exhausted>`），
-    /// 本函数只定类与档：80% 是「知道更好」的信息类；95% 与用尽要用户决定（升级、购买、调上限或改用
-    /// 本机），是 UserAction / Warning。落点账户页「订阅与用量」或其中的上限控件。文案只多带一个
-    /// 恢复日期（装配层加的 `date`），已用多少点进去就看得见，不在通知历史里再留一份。
+    /// 用量预警（纵切 3 C4，PRD-13-040 ③）：订阅额度 / 预付 credits / 本月预付上限快用完（带 `percent`）
+    /// 或已用完。`subject` = `subscription` / `prepaid` / `spend_cap`，选正文变体。80% 是「知道更好」的
+    /// 信息类；95% 与用尽要用户决定（升级、购买、调上限或改用本机），是 UserAction / Warning。落点账户页
+    /// 「订阅与用量」或其中的上限控件。
     #[must_use]
-    pub fn usage_threshold(kind: &str, needs_decision: bool, section: &str) -> Self {
+    pub fn usage_threshold(subject: &str, percent: Option<u8>) -> Self {
+        let section = if subject == "spend_cap" {
+            "spend_cap"
+        } else {
+            "usage"
+        };
         let target = NotificationTarget::Settings(format!("account/{section}"));
-        if needs_decision {
+        let kind = if percent.is_some() {
+            NotificationKind::UsageLow
+        } else {
+            NotificationKind::UsageExhausted
+        };
+        let event = if percent.is_some_and(|percent| percent < 95) {
+            Self::info_at(kind, target)
+        } else {
             Self::new(
                 NotificationClass::UserAction,
                 NotificationSeverity::Warning,
                 kind,
                 Some(target),
             )
-        } else {
-            Self::info_at(kind.to_owned(), target)
+        };
+        let event = event.in_context(subject);
+        match percent {
+            Some(percent) => event.with_param("percent", percent.to_string()),
+            None => event,
         }
     }
 
@@ -420,33 +534,23 @@ impl NotificationEvent {
     #[must_use]
     pub fn usage_prepare_local_model(size: &str) -> Self {
         Self::info_at(
-            "usage_subscription_p80_prepare",
-            NotificationTarget::Settings("local_models/models".into()),
+            NotificationKind::UsageLow,
+            NotificationTarget::Settings("ai/models".into()),
         )
+        .in_context("prepare")
         .with_param("size", size)
     }
 
-    /// 云端额度恢复：用完那条的了结（通知中心没有「撤回」）。
-    #[must_use]
-    pub fn usage_restored() -> Self {
-        Self::info_at(
-            "usage_restored",
-            NotificationTarget::Settings("account/usage".into()),
-        )
-    }
-
+    /// 用着用着被撤销的系统权限：入口当场失效，属高危。
     #[must_use]
     pub fn permission_revoked(kind: &str) -> Self {
-        let mut event = Self::new(
+        Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Critical,
-            "permission_revoked",
+            NotificationKind::PermissionMissing,
             Some(NotificationTarget::Settings("privacy".into())),
-        );
-        event
-            .params
-            .insert("permission".to_string(), kind.to_string());
-        event
+        )
+        .with_param("permission", kind)
     }
 
     #[must_use]
@@ -454,7 +558,7 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::Failure,
             NotificationSeverity::Warning,
-            "strict_local_blocked",
+            NotificationKind::StrictLocalBlocked,
             Some(NotificationTarget::Settings("privacy".into())),
         )
     }
@@ -464,50 +568,30 @@ impl NotificationEvent {
     /// 这条通知是两边唯一会说话的地方。`key` 只是模板名（`scope.name`），不含正文。
     #[must_use]
     pub fn prompt_catalog_rejected(version: u32, key: &str) -> Self {
-        let mut event = Self::new(
+        Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Warning,
-            "prompt_catalog_rejected",
-            Some(NotificationTarget::Settings("ai_services".into())),
-        );
-        event
-            .params
-            .insert("version".to_string(), version.to_string());
-        event.params.insert("key".to_string(), key.to_string());
-        event
+            NotificationKind::PromptCatalogFallback,
+            Some(NotificationTarget::Settings("ai".into())),
+        )
+        .with_param("version", version.to_string())
+        .with_param("key", key)
     }
 
     /// 服务端下发的能力提示词目录按**旧清单**部分生效：齐备到 `manifest_version`，
     /// `missing` 条比它新的模板正从随包默认取。运营重发一版即消失。
     #[must_use]
     pub fn prompt_catalog_degraded(version: u32, manifest_version: u32, missing: usize) -> Self {
-        let mut event = Self::new(
+        Self::new(
             NotificationClass::SystemHealth,
             NotificationSeverity::Warning,
-            "prompt_catalog_degraded",
-            Some(NotificationTarget::Settings("ai_services".into())),
-        );
-        event
-            .params
-            .insert("version".to_string(), version.to_string());
-        event
-            .params
-            .insert("manifest".to_string(), manifest_version.to_string());
-        event
-            .params
-            .insert("missing".to_string(), missing.to_string());
-        event
-    }
-
-    /// 截屏翻译：屏幕录制权限未授予（PRD-01-007）。引导到权限设置。
-    #[must_use]
-    pub fn screenshot_permission_missing() -> Self {
-        Self::new(
-            NotificationClass::Failure,
-            NotificationSeverity::Warning,
-            "screenshot_permission_missing",
-            Some(NotificationTarget::Settings("privacy".into())),
+            NotificationKind::PromptCatalogFallback,
+            Some(NotificationTarget::Settings("ai".into())),
         )
+        .in_context("partial")
+        .with_param("version", version.to_string())
+        .with_param("manifest", manifest_version.to_string())
+        .with_param("missing", missing.to_string())
     }
 
     /// 截屏翻译：框选区域未识别到文字（或 OCR 失败）。无深链目标（就地重试即可）。
@@ -516,20 +600,8 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::Failure,
             NotificationSeverity::Info,
-            "screenshot_no_text",
+            NotificationKind::ScreenshotNoText,
             None,
-        )
-    }
-
-    /// 译境：取景框几何写盘失败（配置目录只读 / 损坏恢复态）。本次会话位置照常可用，但重启
-    /// 后不会被记住——如实告知而非静默，引导用户去数据/隐私设置排查存储可写性。
-    #[must_use]
-    pub fn desktop_lens_geometry_not_saved() -> Self {
-        Self::new(
-            NotificationClass::Failure,
-            NotificationSeverity::Warning,
-            "desktop_lens_geometry_not_saved",
-            Some(NotificationTarget::Settings("privacy".into())),
         )
     }
 
@@ -540,40 +612,14 @@ impl NotificationEvent {
         Self::new(
             NotificationClass::Failure,
             NotificationSeverity::Warning,
-            "desktop_lens_region_offscreen",
+            NotificationKind::ScreenshotNoText,
             None,
         )
-    }
-
-    /// 启动核查：配置的默认 LLM 未安装，但本机已有其他可用模型 → 引导去模型页切换
-    /// （PRD-01 §异常；不等首次生成才失败）。
-    #[must_use]
-    pub fn llm_default_model_missing(configured: &str) -> Self {
-        let mut event = Self::new(
-            NotificationClass::UserAction,
-            NotificationSeverity::Warning,
-            "llm_default_model_missing",
-            Some(NotificationTarget::Settings("ai_services".into())),
-        );
-        event
-            .params
-            .insert("model".to_string(), configured.to_string());
-        event
-    }
-
-    /// 启动核查：本机没有任何已安装的 LLM → 引导去模型页下载。
-    #[must_use]
-    pub fn llm_no_models_installed() -> Self {
-        Self::new(
-            NotificationClass::UserAction,
-            NotificationSeverity::Warning,
-            "llm_no_models_installed",
-            Some(NotificationTarget::Settings("local_models".into())),
-        )
+        .in_context("offscreen")
     }
 
     #[must_use]
-    pub fn failure(kind: impl Into<String>, target: NotificationTarget) -> Self {
+    pub fn failure(kind: NotificationKind, target: NotificationTarget) -> Self {
         Self::new(
             NotificationClass::Failure,
             NotificationSeverity::Error,
@@ -585,20 +631,18 @@ impl NotificationEvent {
     fn new(
         class: NotificationClass,
         severity: NotificationSeverity,
-        kind: impl Into<String>,
+        kind: NotificationKind,
         target: Option<NotificationTarget>,
     ) -> Self {
-        let kind = kind.into();
         Self {
             id: next_notification_id(),
             class,
             severity,
-            source_group: kind.clone(),
-            i18n_key: format!("notifications:{kind}"),
+            kind,
+            i18n_key: format!("notifications:{}", kind.as_str()),
             target,
             params: HashMap::new(),
             _private_payload: None,
-            in_app_only: false,
         }
     }
 
@@ -625,7 +669,12 @@ impl NotificationEvent {
             .as_ref()
             .map(NotificationTarget::as_route)
             .unwrap_or_default();
-        format!("{}:{}:{target}", self.class.as_str(), self.source_group)
+        let context = self.params.get("context").map_or("", String::as_str);
+        format!(
+            "{}:{}:{context}:{target}",
+            self.class.as_str(),
+            self.kind.as_str()
+        )
     }
 }
 
@@ -661,11 +710,6 @@ impl NotificationEventDto {
     /// 前端据此经系统通知插件发出横幅（文案只在前端一份）。
     #[must_use]
     pub fn with_presence(event: NotificationEvent, presence: Presence) -> Self {
-        let presence = if event.in_app_only {
-            Presence::Foreground
-        } else {
-            presence
-        };
         let channels = NotificationPolicy
             .route(event.class, presence)
             .into_iter()
@@ -784,7 +828,7 @@ fn system_channel_enabled(app: &tauri::AppHandle) -> bool {
 
 /// 主窗此刻的在场态：可见、未最小化且聚焦才算在场。没有主窗（极早期）按在场处理，
 /// 免得启动期的事件跑去敲系统横幅。
-fn presence_of(app: &tauri::AppHandle) -> Presence {
+pub(crate) fn presence_of(app: &tauri::AppHandle) -> Presence {
     use tauri::Manager as _;
     let Some(main) = app.get_webview_window("main") else {
         return Presence::Foreground;
@@ -806,7 +850,7 @@ pub fn presence_from(focused: bool, visible: bool, minimized: bool) -> Presence 
     }
 }
 
-/// 首启引导是否已收场（`onboarding.completed`）。AppState 未就绪时按「已收场」处理——
+/// 首次启动那一屏是否已收场（`onboarding.completed`）。AppState 未就绪时按「已收场」处理——
 /// 那只发生在测试与极早期，暂扣在那种场合没有意义。
 fn onboarding_completed(app: &tauri::AppHandle) -> bool {
     use tauri::Manager as _;
@@ -816,11 +860,11 @@ fn onboarding_completed(app: &tauri::AppHandle) -> bool {
 }
 
 /// Rust 侧单一通知汇聚点。
-/// 录音期间要不要扣下这条通知（PRD-15-032，纯函数便于单测）：只有非高危类、录音在会话中、
-/// 且用户没关「录音时不打扰」三者同时成立才扣；系统健康（高危）永远透出。
+/// 录音期间要不要扣下这条通知（PRD-15-032，纯函数便于单测）：非高危类、录音在会话中，
+/// 两者同时成立才扣；系统健康（高危）永远透出。
 #[must_use]
-pub fn held_while_recording(class: NotificationClass, recording: bool, enabled: bool) -> bool {
-    enabled && recording && class != NotificationClass::SystemHealth
+pub fn held_while_recording(class: NotificationClass, recording: bool) -> bool {
+    recording && class != NotificationClass::SystemHealth
 }
 
 /// 录音控制器此刻是否在会话中（录音 / 暂停 / 停止中）。
@@ -830,24 +874,12 @@ fn recording_in_session(app: &tauri::AppHandle) -> bool {
         .is_some_and(|state| state.recording_in_session())
 }
 
-/// 设置 `notifications.suppress_while_recording`（默认开）。
-fn suppress_while_recording_enabled(app: &tauri::AppHandle) -> bool {
-    use tauri::Manager as _;
-    app.try_state::<crate::ipc::AppState>()
-        .and_then(|state| {
-            state
-                .settings_snapshot()
-                .get_bool("notifications.suppress_while_recording")
-        })
-        .unwrap_or(true)
-}
-
 #[derive(Default)]
 pub struct NotificationCenter {
     dedupe: Mutex<DedupeWindow>,
     device_history: Mutex<Option<NotificationHistoryStore>>,
     vault: Mutex<Option<Arc<Mutex<Option<luna_vault::Vault>>>>>,
-    /// 首启引导收场前被暂扣的「需你决定」类通知（ADR-114 ③）；收场时按原顺序补发。
+    /// 首次启动收场前被暂扣的「需你决定」类通知（ADR-114 ③）；收场时按原顺序补发。
     deferred: Mutex<Vec<NotificationEvent>>,
     /// 录音 / 实时转写进行中被扣下的非高危通知（PRD-15-032）：历史已记，录音结束补发。
     held: Mutex<Vec<NotificationEvent>>,
@@ -874,9 +906,8 @@ impl NotificationCenter {
     }
 
     pub fn publish(&self, event: NotificationEvent, app: &tauri::AppHandle) {
-        // 引导没收场时，「需你决定」类一律暂扣（连历史都先不记——它们不是被错过，
-        // 而是还没到时候）：启动核查发的「本机没装 LLM」说的正是引导第四步要讲的事，
-        // 弹在第一页上只会抢戏。完成 / 失败 / 系统健康不扣——那是正在发生的事实。
+        // 还没选好笔记库时，「需你决定」类一律暂扣（连历史都先不记——它们不是被错过，
+        // 而是还没到时候）：启动核查发的「本机没装 LLM」弹在选库那一屏上只会抢戏。完成 / 失败 / 系统健康不扣——那是正在发生的事实。
         if event.class == NotificationClass::UserAction && !onboarding_completed(app) {
             if let Ok(mut deferred) = self.deferred.lock() {
                 deferred.push(event);
@@ -885,11 +916,7 @@ impl NotificationCenter {
         }
         // 录音 / 实时转写进行中（PRD-15-032）：非高危通知扣下不弹——开会时弹横幅体验极差。
         // 历史此刻就记（铃铛角标如实），录音结束后按原顺序补发（`flush_held`）。
-        if held_while_recording(
-            event.class,
-            recording_in_session(app),
-            suppress_while_recording_enabled(app),
-        ) {
+        if held_while_recording(event.class, recording_in_session(app)) {
             let dto = NotificationEventDto::with_presence(event.clone(), presence_of(app));
             self.append_history(&event, &dto);
             if let Ok(mut held) = self.held.lock() {
@@ -900,7 +927,7 @@ impl NotificationCenter {
         self.deliver(event, app, true);
     }
 
-    /// 真正投递：算在场态、（可选）记历史、去重、分类开关、发事件。
+    /// 真正投递：算在场态、（可选）记历史、去重、发事件。
     fn deliver(&self, event: NotificationEvent, app: &tauri::AppHandle, record_history: bool) {
         // 在场态（PRD-15-010）：主窗可见且聚焦 = 在场；否则不在场，完成 / 失败 / 高危类
         // 多带一条 `system` 通道。`notifications.system_enabled` 关着时一律按在场路由。
@@ -928,12 +955,12 @@ impl NotificationCenter {
             .expect("notification dedupe lock")
             .should_emit(&event);
 
-        if should_emit && !self.class_muted(&event, app) {
+        if should_emit {
             let _ = dto.emit(app);
         }
     }
 
-    /// 引导收场：把暂扣的通知按原顺序真正发出。
+    /// 首次启动收场：把暂扣的通知按原顺序真正发出。
     pub fn flush_deferred(&self, app: &tauri::AppHandle) {
         let pending: Vec<NotificationEvent> = self
             .deferred
@@ -967,25 +994,6 @@ impl NotificationCenter {
     #[must_use]
     pub fn deferred_len(&self) -> usize {
         self.deferred.lock().map(|d| d.len()).unwrap_or(0)
-    }
-
-    /// 分类开关（PRD-09-060 / PRD-15-001）：关掉「任务完成通知」即**不再前台打扰**，
-    /// 但历史照记（PRD-09 §3 验收：关掉后仍可在通知历史中心看到）。
-    ///
-    /// 系统健康（高危）类**不可关**——关掉等于自废安全网（PRD-15-070），故只判 Completion。
-    /// 此前该设置登记了却无人读取：用户关掉开关，完成通知照弹。
-    fn class_muted(&self, event: &NotificationEvent, app: &tauri::AppHandle) -> bool {
-        use tauri::Manager as _;
-        if event.class != NotificationClass::Completion {
-            return false;
-        }
-        !app.try_state::<crate::ipc::AppState>()
-            .and_then(|state| {
-                state
-                    .settings_snapshot()
-                    .get_bool("notifications.completed_enabled")
-            })
-            .unwrap_or(true)
     }
 
     /// 一页历史 = **设备级 ∪ 当前 Vault** 的合并投影（PRD-15-060），时间倒序。
@@ -1170,37 +1178,62 @@ fn history_route(event: &NotificationEvent) -> HistoryRoute {
 
 #[cfg(test)]
 mod tests {
+    /// 名单与两份文案一一对应：多出来的词条没人发，缺的那条会落到通用兜底句。
     #[test]
-    fn an_in_app_completion_keeps_history_without_a_system_banner() {
-        let event = NotificationEvent::completion(
-            "transcribe_imported",
-            NotificationTarget::Route("transcribe://".to_owned()),
-            PrivatePayload::new(""),
-        );
-        let background = NotificationEventDto::with_presence(event.clone(), Presence::Background);
-        let opted_out =
-            NotificationEventDto::with_presence(event.in_app_only(), Presence::Background);
-        assert!(background.channels.contains(&"system".to_owned()));
-        assert!(opted_out.channels.contains(&"toast".to_owned()));
-        assert!(opted_out.channels.contains(&"status".to_owned()));
-        assert!(!opted_out.channels.contains(&"system".to_owned()));
+    fn the_kind_list_and_both_locales_name_the_same_kinds() {
+        let declared: std::collections::BTreeSet<_> = NotificationKind::ALL
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
+        assert!(declared.len() <= 30, "新增通知种类前先看能不能并进现有的");
+        for locale in ["zh-CN", "en-US"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../apps/desktop/src/i18n/locales")
+                .join(locale)
+                .join("notifications.json");
+            let json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let written: std::collections::BTreeSet<_> = json
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(kind, copy)| {
+                    kind.as_str() != "fallback"
+                        && copy["title"].is_string()
+                        && copy["body"].is_string()
+                })
+                .map(|(kind, _)| kind.as_str())
+                .collect();
+            assert_eq!(written, declared, "{locale}");
+        }
+        for (old, _) in super::MERGED_KINDS {
+            assert!(!declared.contains(old), "{old} 既是现行种类又写成并掉的");
+        }
+    }
+
+    /// 本机没有模型不再发通知：用到 AI 的地方当场就给「下载模型」（PRD-01 §异常）。
+    #[test]
+    fn a_missing_local_model_is_not_announced() {
+        for kind in [
+            "local_model_missing",
+            "llm_default_model_missing",
+            "llm_no_models_installed",
+        ] {
+            assert!(super::DROPPED_KINDS.contains(&kind), "旧记录要清掉：{kind}");
+            assert!(NotificationKind::ALL.iter().all(|k| k.as_str() != kind));
+        }
     }
 
     #[test]
     fn settings_notifications_target_current_registry_pages() {
         use super::{NotificationEvent, NotificationTarget};
         let events = [
-            NotificationEvent::signed_in(),
             NotificationEvent::config_recovered(),
             NotificationEvent::config_values_reset(&["appearance.theme"]),
             NotificationEvent::permission_revoked("microphone"),
             NotificationEvent::strict_local_blocked(),
             NotificationEvent::prompt_catalog_rejected(1, "translate.default"),
             NotificationEvent::prompt_catalog_degraded(2, 1, 1),
-            NotificationEvent::screenshot_permission_missing(),
-            NotificationEvent::desktop_lens_geometry_not_saved(),
-            NotificationEvent::llm_default_model_missing("missing"),
-            NotificationEvent::llm_no_models_installed(),
             NotificationEvent::sync_vault_deleted_remotely("笔记"),
         ];
         for event in events {
@@ -1209,7 +1242,7 @@ mod tests {
             };
             let page = route.split('/').next().unwrap();
             assert!(
-                luna_config::registry::SETTINGS_PAGES
+                luna_config::SETTINGS_PAGES
                     .iter()
                     .any(|entry| entry.as_str() == page),
                 "unknown page: {route}"
@@ -1237,7 +1270,7 @@ mod tests {
         let dto = NotificationEventDto::from(NotificationEvent::prompt_catalog_rejected(3, "a.b"));
         assert_eq!(
             dto.diagnostic_i18n_key.as_deref(),
-            Some("notifications:prompt_catalog_rejected.diagnostic")
+            Some("notifications:prompt_catalog_fallback.diagnostic")
         );
         assert_eq!(
             diagnostic_i18n_key(&dto.i18n_key),
@@ -1246,7 +1279,7 @@ mod tests {
         );
         let plain = NotificationEventDto::from(NotificationEvent::strict_local_blocked());
         assert_eq!(plain.diagnostic_i18n_key, None);
-        assert_eq!(diagnostic_i18n_key("cloud:prompt_catalog_rejected"), None);
+        assert_eq!(diagnostic_i18n_key("cloud:prompt_catalog_fallback"), None);
     }
 
     /// 在场 = 可见 ∧ 未最小化 ∧ 聚焦；任一不成立即不在场（PRD-15-010）。
@@ -1263,11 +1296,12 @@ mod tests {
     #[test]
     fn background_completion_carries_the_system_channel() {
         use super::{
-            NotificationEvent, NotificationEventDto, NotificationTarget, Presence, PrivatePayload,
+            NotificationEvent, NotificationEventDto, NotificationKind, NotificationTarget,
+            Presence, PrivatePayload,
         };
         let event = || {
             NotificationEvent::completion(
-                "batch_done",
+                NotificationKind::BackgroundDone,
                 NotificationTarget::Settings("x".into()),
                 PrivatePayload::new(""),
             )
@@ -1302,7 +1336,7 @@ mod tests {
         // 「转写已优化完成」等成功事件必须是 Completion/Info（非 Critical/系统健康），
         // 且落 Vault 历史（内容相关）而非设备级健康库。
         let event = NotificationEvent::completion(
-            "recording_retranscribed",
+            NotificationKind::TranscriptReady,
             NotificationTarget::Route("recording://current".into()),
             PrivatePayload::new("note.md 正文不得外泄"),
         );
@@ -1317,7 +1351,7 @@ mod tests {
     #[test]
     fn redaction_removes_private_payload_text() {
         let event = NotificationEvent::system_health(
-            "permission_revoked",
+            NotificationKind::PermissionMissing,
             NotificationTarget::Settings("privacy".into()),
             PrivatePayload::new("clipboard text must not appear"),
         );
@@ -1328,33 +1362,16 @@ mod tests {
     }
 
     #[test]
-    fn held_while_recording_spares_system_health_and_respects_the_switch() {
-        assert!(held_while_recording(
+    fn held_while_recording_spares_system_health() {
+        for class in [
             NotificationClass::Completion,
-            true,
-            true
-        ));
-        assert!(held_while_recording(NotificationClass::Failure, true, true));
-        assert!(held_while_recording(
+            NotificationClass::Failure,
             NotificationClass::UserAction,
-            true,
-            true
-        ));
-        assert!(!held_while_recording(
-            NotificationClass::SystemHealth,
-            true,
-            true
-        ));
-        assert!(!held_while_recording(
-            NotificationClass::Completion,
-            false,
-            true
-        ));
-        assert!(!held_while_recording(
-            NotificationClass::Completion,
-            true,
-            false
-        ));
+        ] {
+            assert!(held_while_recording(class, true));
+            assert!(!held_while_recording(class, false));
+        }
+        assert!(!held_while_recording(NotificationClass::SystemHealth, true));
     }
 
     #[test]
@@ -1370,7 +1387,7 @@ mod tests {
     #[test]
     fn dto_does_not_include_private_payload() {
         let event = NotificationEvent::system_health(
-            "permission_revoked",
+            NotificationKind::PermissionMissing,
             NotificationTarget::Settings("privacy".into()),
             PrivatePayload::new("note body must not appear"),
         );

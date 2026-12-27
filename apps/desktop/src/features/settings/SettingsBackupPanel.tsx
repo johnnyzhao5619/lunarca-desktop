@@ -1,5 +1,5 @@
 /**
- * 设置备份与恢复（「数据 / 隐私」分组专属，PRD-09-050 / TDD-05 §7.4）。
+ * 设置备份与恢复（`tools://backup`，PRD-09-050 / TDD-05 §7.4）。
  *
  * 导出 = 当前格式 TOML（设备级必带，可选附带当前库的 Vault 级），密钥由注册表 `secret`
  * 标志结构化排除；导入 = 选文件 → Rust 全量严格校验并**列出会改变的项**（预览，不写）→
@@ -12,7 +12,6 @@ import type { commands as Commands } from "../../ipc/bindings";
 import { useTranslation } from "react-i18next";
 import { commands } from "../../ipc/bindings";
 import { vaultErrorText } from "../../lib/vault-error";
-import { InlineDetails } from "../../components/ui/InlineDetails";
 import { FactRow } from "../../components/ui/FactRow";
 
 /** 预览结果（生成物里是内联类型，这里取一个名字）。 */
@@ -84,20 +83,8 @@ export function SettingsBackupPanel() {
   }
 
   return (
-    <section
-      id="settings-section-settings_io"
-      tabIndex={-1}
-      className="luna-settings-panel"
-      aria-label={t("settings_io.label")}
-    >
-      <header className="luna-settings-panel__header">
-        <h2>{t("settings_io.label")}</h2>
-      </header>
+    <>
       <p className="luna-settings-panel__hint">{t("settings_io.hint")}</p>
-      {/* 作用范围与保护规则按需展开（2026-10-08 W12）：一句常显说清这是什么，细节不压在首屏。 */}
-      <InlineDetails summary={t("settings_io.scope_summary")}>
-        <p>{t("settings_io.scope")}</p>
-      </InlineDetails>
       <label className="luna-settings-panel__toggle">
         <input
           type="checkbox"
@@ -170,6 +157,6 @@ export function SettingsBackupPanel() {
           </>
         )}
       </div>
-    </section>
+    </>
   );
 }

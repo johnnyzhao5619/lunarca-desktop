@@ -9,6 +9,7 @@
 //!   `[文本](rel.md)`，建 `links` 边（§3 反链图谱统一）。
 
 use crate::frontmatter::body_of;
+use luna_sync_core::link_scan::scan_links;
 
 /// FTS 预清洗：剥 frontmatter + 移除时间轴行标记 `[HH:MM:SS(.mmm)]` + 丢弃结构脚手架行，
 /// 仅留可读正文。
@@ -63,107 +64,6 @@ fn utf8_char_len(first: u8) -> usize {
     }
 }
 
-/// frontmatter 顶层 `aliases` 里的别名（Obsidian 同一写法；对标方案 C2）：列表逐项取，
-/// 写成一个字符串时按逗号分开——别名里常有空格（「周会 纪要」），不能像标签那样按空格切。
-/// 去空白、去空项，不分大小写去重，保留书写顺序。
-#[must_use]
-pub fn frontmatter_aliases(content: &str) -> Vec<String> {
-    let Some(value) = luna_sync_core::tags::frontmatter_value(content) else {
-        return Vec::new();
-    };
-    let raw: Vec<String> = match value.get("aliases") {
-        Some(serde_yaml_ng::Value::Sequence(seq)) => seq
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect(),
-        Some(serde_yaml_ng::Value::String(s)) => s.split(',').map(str::to_owned).collect(),
-        _ => Vec::new(),
-    };
-    let mut out: Vec<String> = Vec::new();
-    for alias in raw {
-        let alias = alias.trim();
-        if !alias.is_empty() && !out.iter().any(|a| a.to_lowercase() == alias.to_lowercase()) {
-            out.push(alias.to_owned());
-        }
-    }
-    out
-}
-
-///
-/// - `标题`：正文里第一个文字相同的 ATX 标题（忽略大小写、首尾空白与收尾 `#`）；
-/// - `^块`：第一个以 ` ^块` 结尾的行（Obsidian 块标记），标题序号为 `None`。
-///
-/// 行号 1 起、按整个文件计（编辑器载入的是整个文件）；标题序号 0 起、只数正文
-/// （阅读视图不渲染 frontmatter）。围栏代码里的 `#` 行不是标题。
-#[must_use]
-pub fn locate_fragment(content: &str, fragment: &str) -> (Option<u32>, Option<u32>) {
-    let base = crate::frontmatter::body_base_line(content);
-    let wanted = fragment.trim();
-    let block = wanted.strip_prefix('^').map(str::trim);
-    let wanted_heading = wanted.to_lowercase();
-    let mut fence: Option<&str> = None;
-    let mut heading_index = 0u32;
-    for (offset, line) in body_of(content).lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(open) = fence {
-            if trimmed.starts_with(open) {
-                fence = None;
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fence = Some(&trimmed[..3]);
-            continue;
-        }
-        let line_no = Some((base + offset + 1) as u32);
-        if let Some(id) = block {
-            let tail = line.trim_end();
-            if !id.is_empty()
-                && tail
-                    .strip_suffix(id)
-                    .is_some_and(|rest| rest.ends_with(" ^") || rest == "^")
-            {
-                return (line_no, None);
-            }
-            continue;
-        }
-        if let Some(text) = atx_heading_text(line) {
-            if text.to_lowercase() == wanted_heading {
-                return (line_no, Some(heading_index));
-            }
-            heading_index += 1;
-        }
-    }
-    (None, None)
-}
-
-/// ATX 标题的文字（`## 标题 ##` → `标题`）；不是标题为 `None`。缩进超过 3 格是代码块。
-pub(crate) fn atx_heading_text(line: &str) -> Option<&str> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return None;
-    }
-    let rest = &line[indent..];
-    let level = rest.bytes().take_while(|b| *b == b'#').count();
-    if !(1..=6).contains(&level) {
-        return None;
-    }
-    let after = &rest[level..];
-    if !(after.is_empty() || after.starts_with(' ') || after.starts_with('\t')) {
-        return None;
-    }
-    // 收尾的 `#` 串前面必须是空白才算收尾（`## C#` 的 `#` 是文字）。
-    let text = after.trim();
-    let stripped = text.trim_end_matches('#');
-    Some(if stripped.is_empty() {
-        ""
-    } else if stripped.ends_with([' ', '\t']) {
-        stripped.trim_end()
-    } else {
-        text
-    })
-}
-
 /// 解析正文中的链接目标（wikilink 与标准 md 相对链接），建 `links` 边（§3）。
 /// 返回去重后的目标字符串列表（保留原书写，规范化交由索引层）。
 #[must_use]
@@ -189,249 +89,6 @@ fn extract_links_inner(content: &str, deduplicate: bool) -> Vec<String> {
         }
     }
     out
-}
-
-/// 一条链接是哪种写法。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LinkKind {
-    /// `[[目标]]`；`embed` = 前缀 `!` 的嵌入 `![[目标]]`。
-    Wiki { embed: bool },
-    /// `[文字](路径)` 与图片 `![文字](路径)`。
-    Markdown,
-}
-
-/// 正文里的一条链接：只记**指向谁**那一段的字节区间，片段（`#标题`）、别名（`|显示`）、
-/// md 链接的标题（`"说明"`）与尖括号都在区间之外——改写时只换这一段，其余原样留着。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LinkRef {
-    pub kind: LinkKind,
-    /// 目标文字在原文里的字节区间（wikilink：`|` 与 `#` 之前、去掉首尾空白；md：路径部分）。
-    pub target: std::ops::Range<usize>,
-    /// md 链接的目标写在 `<…>` 里（可含空格，改写时不转义）。
-    pub angle: bool,
-}
-
-/// 正文里 HTML 媒体标签的 `src`（`<img>` / `<video>` / `<audio>` / `<source>`）。Markdown
-/// 链接扫描不认这一种，而从别处粘来的笔记常这么引图——孤儿附件检测漏掉它就会把在用的图
-/// 当孤儿（PRD-06-012 ②）。只认带引号的值；宁可多认（代码块里的示例也算），不可漏认。
-pub(crate) fn html_media_sources(content: &str) -> Vec<&str> {
-    let lower = content.to_ascii_lowercase();
-    let mut out = Vec::new();
-    for tag in ["<img", "<video", "<audio", "<source"] {
-        let mut from = 0;
-        while let Some(found) = lower[from..].find(tag) {
-            let start = from + found;
-            let end = lower[start..]
-                .find('>')
-                .map_or(lower.len(), |offset| start + offset);
-            from = start + tag.len();
-            let Some(attr) = lower[start..end].find("src=") else {
-                continue;
-            };
-            let value_start = start + attr + 4;
-            let Some(quote) = content[value_start..]
-                .chars()
-                .next()
-                .filter(|c| *c == '"' || *c == '\'')
-            else {
-                continue;
-            };
-            let inner = value_start + 1;
-            if let Some(close) = content[inner..end].find(quote) {
-                let value = content[inner..inner + close].trim();
-                if !value.is_empty() {
-                    out.push(value);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// 全文的链接扫描——建 `links` 边与改名重构**共用这一份**（TDD-06 §3 改名重构 ③）。
-///
-/// 两边各认一套的代价是真实的：改名器此前只认行首 ```，`~~~` 围栏与行内代码里的示例
-/// 链接会被改写；md 链接的 `#片段` 没剥，`[t](a.md#节)` 改名后不更新。这里跳过：
-/// ``` / `~~~` 围栏（闭合需同字符且不短于开头）、缩进代码块（空行之后缩进 ≥4，列表里的
-/// 缩进不算）、行内代码（同长度反引号配对）。外链（带 `://`、`mailto:`）与纯锚点不收。
-#[must_use]
-pub(crate) fn scan_links(content: &str) -> Vec<LinkRef> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    let mut fence: Option<(u8, usize)> = None;
-    let mut prev_blank = true;
-    let mut in_indented_code = false;
-    let mut in_list = false;
-    for raw in content.split_inclusive('\n') {
-        let line_start = offset;
-        offset += raw.len();
-        let line = raw.trim_end_matches(['\n', '\r']);
-        let indent = line
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .map(|b| if b == b'\t' { 4 } else { 1 })
-            .sum::<usize>();
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        if let Some((ch, len)) = fence {
-            let run = trimmed.bytes().take_while(|b| *b == ch).count();
-            if indent <= 3 && run >= len && trimmed[run..].trim().is_empty() {
-                fence = None;
-            }
-            continue;
-        }
-        if indent <= 3 {
-            let first = trimmed.bytes().next();
-            if let Some(ch @ (b'`' | b'~')) = first {
-                let run = trimmed.bytes().take_while(|b| *b == ch).count();
-                if run >= 3 {
-                    fence = Some((ch, run));
-                    continue;
-                }
-            }
-        }
-        if trimmed.is_empty() {
-            prev_blank = true;
-            continue;
-        }
-        if indent >= 4 && !in_list && (prev_blank || in_indented_code) {
-            in_indented_code = true;
-            prev_blank = false;
-            continue;
-        }
-        in_indented_code = false;
-        if starts_list_item(trimmed) {
-            in_list = true;
-        } else if indent == 0 && prev_blank {
-            in_list = false;
-        }
-        prev_blank = false;
-        scan_line_links(line, line_start, &mut out);
-    }
-    out
-}
-
-fn starts_list_item(trimmed: &str) -> bool {
-    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
-        return true;
-    }
-    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0 && (trimmed[digits..].starts_with(". ") || trimmed[digits..].starts_with(") "))
-}
-
-fn scan_line_links(line: &str, base: usize, out: &mut Vec<LinkRef>) {
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        // 行内代码：同长度的反引号串才闭合；配不上的反引号按字面走。
-        if bytes[i] == b'`' {
-            let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
-            let fence = &line[i..i + run];
-            let mut search = i + run;
-            let mut closed = None;
-            while let Some(at) = line[search..].find(fence) {
-                let at = search + at;
-                let len = bytes[at..].iter().take_while(|b| **b == b'`').count();
-                if len == run {
-                    closed = Some(at + run);
-                    break;
-                }
-                search = at + len;
-            }
-            i = closed.unwrap_or(i + run);
-            continue;
-        }
-        if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'[') {
-            if let Some(close) = line[i + 2..].find("]]") {
-                let inner_start = i + 2;
-                let inner = &line[inner_start..inner_start + close];
-                let before_alias = inner.split('|').next().unwrap_or(inner);
-                let note = before_alias.split('#').next().unwrap_or(before_alias);
-                let lead = note.len() - note.trim_start().len();
-                let trimmed = note.trim();
-                if !trimmed.is_empty() {
-                    let start = base + inner_start + lead;
-                    out.push(LinkRef {
-                        kind: LinkKind::Wiki {
-                            embed: i > 0 && bytes[i - 1] == b'!',
-                        },
-                        target: start..start + trimmed.len(),
-                        angle: false,
-                    });
-                }
-                i = inner_start + close + 2;
-                continue;
-            }
-        }
-        if bytes[i] == b']' && bytes.get(i + 1) == Some(&b'(') && line[..i].contains('[') {
-            if let Some((link, end)) = markdown_destination(line, i + 2, base) {
-                out.extend(link);
-                i = end;
-                continue;
-            }
-        }
-        i += utf8_char_len(bytes[i]);
-    }
-}
-
-/// `](` 之后的目标：返回（链接，`)` 之后的位置）。目标里的括号需配平；`<…>` 可含空格。
-fn markdown_destination(line: &str, open: usize, base: usize) -> Option<(Option<LinkRef>, usize)> {
-    let bytes = line.as_bytes();
-    let mut start = open;
-    while bytes.get(start) == Some(&b' ') {
-        start += 1;
-    }
-    let (path_start, path_end, angle, mut cursor) = if bytes.get(start) == Some(&b'<') {
-        let close = line[start + 1..].find('>')? + start + 1;
-        (start + 1, close, true, close + 1)
-    } else {
-        let mut depth = 0usize;
-        let mut end = start;
-        while end < bytes.len() {
-            match bytes[end] {
-                b'(' => depth += 1,
-                b')' if depth == 0 => break,
-                b')' => depth -= 1,
-                b' ' | b'\t' => break,
-                _ => {}
-            }
-            end += 1;
-        }
-        (start, end, false, end)
-    };
-    // 标题（`"说明"`）与空白一直吃到收尾的 `)`。
-    let mut depth = 0usize;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'(' => depth += 1,
-            b')' if depth == 0 => break,
-            b')' => depth -= 1,
-            _ => {}
-        }
-        cursor += 1;
-    }
-    if cursor >= bytes.len() {
-        return None;
-    }
-    // 手写的 `[x](带 空格.md)` 不合 CommonMark，但此前一直被当作链接认、建过反链：空白之后
-    // 不是标题（引号或括号开头）时，整段到 `)` 都算路径，不让这些链接突然「消失」。
-    let path_end = if !angle && path_end < cursor {
-        let rest = line[path_end..cursor].trim_start();
-        if rest.is_empty() || rest.starts_with(['"', '\'', '(']) {
-            path_end
-        } else {
-            path_start + line[path_start..cursor].trim_end().len()
-        }
-    } else {
-        path_end
-    };
-    let dest = &line[path_start..path_end];
-    let path = dest.split('#').next().unwrap_or(dest);
-    let link = (is_local_link(path) && !path.trim().is_empty()).then(|| LinkRef {
-        kind: LinkKind::Markdown,
-        target: base + path_start..base + path_start + path.len(),
-        angle,
-    });
-    Some((link, cursor + 1))
 }
 
 /// 一行内**已是链接或代码**的字节区间（wikilink / md 链接 / 行内 code）。
@@ -475,13 +132,6 @@ pub fn link_spans(line: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn is_local_link(dest: &str) -> bool {
-    !dest.is_empty()
-        && !dest.starts_with('#')
-        && !dest.contains("://")
-        && !dest.starts_with("mailto:")
-}
-
 fn push_unique(v: &mut Vec<String>, s: String) {
     if !v.contains(&s) {
         v.push(s);
@@ -491,6 +141,7 @@ fn push_unique(v: &mut Vec<String>, s: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use luna_sync_core::link_scan::LinkKind;
     use luna_sync_core::links::{split_wikilink_target, title_of};
 
     #[test]
@@ -547,22 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_frontmatter_aliases_list_or_comma_string() {
-        assert_eq!(
-            frontmatter_aliases(
-                "---\naliases:\n  - 周会 纪要\n  - Weekly\n  - weekly\n  - ''\n---\n正文"
-            ),
-            vec!["周会 纪要", "Weekly"]
-        );
-        assert_eq!(
-            frontmatter_aliases("---\naliases: 甲, 乙 丙\n---\n"),
-            vec!["甲", "乙 丙"]
-        );
-        assert!(frontmatter_aliases("---\ntags: [a]\n---\n").is_empty());
-        assert!(frontmatter_aliases("没有 frontmatter").is_empty());
-    }
-
-    #[test]
     fn extracts_both_link_kinds() {
         let body = "见 [[会议纪要]] 与 [[项目|别名]]，嵌入 ![[图]]，外链 [文档](项目/计划.md) 与 [站](https://x.com)";
         let links = extract_links(body);
@@ -595,17 +230,6 @@ mod tests {
         );
         // 双反引号包住单反引号也是一整段代码。
         assert!(extract_links("``a ` [[x]]`` 外").is_empty());
-    }
-
-    #[test]
-    fn fragment_locates_headings_and_block_marks() {
-        let doc = "---\ntitle: x\n---\n# 总览\n```\n# 代码里的井号\n```\n## 下周计划 ##\n要点 ^k1\n## C#\n";
-        assert_eq!(locate_fragment(doc, "下周计划"), (Some(8), Some(1)));
-        assert_eq!(locate_fragment(doc, " 总览 "), (Some(4), Some(0)));
-        assert_eq!(locate_fragment(doc, "c#"), (Some(10), Some(2)));
-        assert_eq!(locate_fragment(doc, "^k1"), (Some(9), None));
-        assert_eq!(locate_fragment(doc, "代码里的井号"), (None, None));
-        assert_eq!(locate_fragment(doc, "^k"), (None, None));
     }
 
     #[test]

@@ -73,6 +73,8 @@
 }
 
 .luna-distill-options__group legend {
+  /* legend 不吃 fieldset 的 gap，间距要自己留。 */
+  margin-block-end: var(--space-1-5);
   padding: 0;
   font-size: var(--font-size-xs);
   font-weight: 500;
@@ -224,12 +226,6 @@
 
 .luna-distill-templates__row-delete:hover {
   color: var(--color-status-error);
-}
-
-.luna-distill-templates__empty {
-  margin: 0;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
 }
 
 .luna-distill-templates__field {

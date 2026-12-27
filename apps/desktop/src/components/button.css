@@ -178,3 +178,19 @@
   outline: var(--outline-width-focus) solid var(--color-focus-ring);
   outline-offset: var(--space-1);
 }
+
+/* 一处外部链接（在系统浏览器里打开）。 */
+.luna-link-btn {
+  padding: var(--space-0);
+  border: none;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.luna-link-btn:hover,
+.luna-link-btn:focus-visible {
+  text-decoration: underline;
+}

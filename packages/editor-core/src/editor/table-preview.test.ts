@@ -5,15 +5,16 @@ import { parseTableAlign } from "../markdown/markdown";
 import { collectTables, splitRowCells, tableAt } from "./table-model";
 import { buildTablePreviewDecorations, TablePreviewWidget } from "./table-preview";
 import { formatTableText, insertTableSpec, tableAdvanceSpec } from "./table-edit";
+import { fullyParsed, starvedState } from "./syntax-tree-test-fixture";
 
 const TABLE = "| 名称 | 数量 |\n| --- | ---: |\n| 苹果 | 3 |\n| 梨 | 12 |";
 
 function mdState(doc: string, cursor = 0): EditorState {
-  return EditorState.create({
+  return fullyParsed(starvedState({
     doc,
     selection: { anchor: cursor },
     extensions: [markdown({ base: markdownLanguage })],
-  });
+  }));
 }
 
 function widgetCount(state: EditorState): number {

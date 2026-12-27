@@ -41,13 +41,15 @@ pub enum AudioRef {
 
 /// 图像来源引用（OCR 输入；统一供 OcrProvider 消费，与 [`AudioRef`] 同构）。
 ///
-/// 居 `luna-core` 保持零 IO（纯路径/字节，无运行时句柄）。本地 Vision 走 `Path`；
+/// 居 `luna-core` 保持零 IO（纯路径/字节，无运行时句柄）。
 /// 未来云 OCR API 走 `Bytes` 时按需扩展（不预建，YAGNI，[P2 需求驱动]）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum ImageRef {
     /// 磁盘图像文件（路径，不在此做 IO；由 Provider 读取解码）。
     Path(PathBuf),
+    /// PDF 的第 `page` 页（从 1 起）；由 Provider 画成图再认（ADR-164 ⑬）。
+    PdfPage { path: PathBuf, page: usize },
 }
 
 /// 归一化后的 PCM 缓冲（纯数据）。
@@ -96,6 +98,8 @@ pub struct WindowInput {
     /// 游标，只发游标之后的部分——重叠、快照重发、乃至丢窗造成的空洞都由此自然收敛，
     /// 不需要任何一方去猜窗与窗的关系。
     pub speech_len: usize,
+    /// 停顿时先听写一遍的窗：只为早点看到字，不当成一次「重解一致」去定稿。
+    pub peek: bool,
 }
 
 impl WindowInput {
@@ -508,10 +512,11 @@ pub struct JobOptions {
     /// 同理：模型 Modelfile 里保守的 `num_predict` 会把长改写**腰斩在半句话上**且不报错。
     /// 只对确实需要长输出的任务（整理稿改写）显式给足。
     pub output_budget: Option<u32>,
-    /// 记忆常驻块（ADR-185 ⑥）：命令层按用途经 `memory_context_for` 给，组装时排在能力提示词之后、
-    /// 与之合成一条 system。对话不走这里（`TransientContext.memory`）。不序列化：记忆不随 Job 落盘。
+    /// 随这一次带上的背景：记忆常驻块（ADR-185 ⑥）与从笔记库找到的参考（ADR-026 ⑤），命令层按用途给。
+    /// 组装时排在能力提示词之后、与之合成一条 system。对话不走这里（`TransientContext`）。
+    /// 不序列化：它们不随 Job 落盘。
     #[serde(skip)]
-    pub memory: Option<String>,
+    pub background: Option<String>,
 }
 
 /// 一个 AI 任务的统一描述。
@@ -636,7 +641,7 @@ impl ModelSlot {
         Self::DefaultEmbed,
     ];
 
-    /// 稳定序列化名（= `ai.assignment.*` 设置事实键的后缀）。
+    /// 稳定序列化名。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -834,6 +839,7 @@ mod tests {
             samples,
             abs_start,
             speech_len,
+            peek: false,
         }
     }
 

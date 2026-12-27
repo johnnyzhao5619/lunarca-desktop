@@ -27,7 +27,7 @@ describe("未落盘画布的保存", () => {
   it("建失败时按错误说原因", () => {
     const create = EDITOR.indexOf("commands.createNoteFromText(content");
     const tail = EDITOR.slice(create, EDITOR.indexOf("const savedBeforeWrite", create));
-    expect(tail).toContain("onStatus(vaultErrorText(createResult.error))");
+    expect(tail).toContain("setSaveError(vaultErrorText(createResult.error))");
     expect(tail).not.toContain('onStatus(t("error"))');
   });
 });

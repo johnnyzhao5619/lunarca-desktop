@@ -9,17 +9,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useConfirm, type ConfirmOptions } from "../../components/ConfirmHost";
 import { commands, type NoteTypeDto } from "../../ipc/bindings";
 import { useVaultReload } from "../../hooks/use-vault-reload";
-import { folderChoices, groupByFolder, type FolderedItem } from "./note-folder-tree";
-import { afterEditorsSaved } from "../editor/editor-save-guard";
-import { announceRelocation } from "../../lib/app-events";
+import { folderChoices, groupByFolder, type FolderedItem } from "../../lib/note-folder-tree";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
+import { announceRelocation, deleteNotes } from "../undo/undo-receipt";
 import { vaultErrorText } from "../../lib/vault-error";
+import type { NoteMoveTo } from "../editor/note-file-entries";
 
 export interface NoteFolders {
-  /** 该类型的归档目录（Vault 相对）；`undefined` = 尚未取到，此时列表保持平铺。 */
+  /** 新建文件夹与「移出文件夹」的落点（Vault 相对）；`undefined` = 尚未取到，此时列表保持平铺。 */
   rootDir: string | undefined;
+  /** 清单收的其余类型各自的归档目录：显示时同样裁掉前缀。 */
+  extraRoots: readonly string[];
   /**
    * 归档目录下**真实存在的**子目录（Vault 相对，含空目录）。
    *
@@ -36,67 +38,76 @@ export interface NoteFolders {
   moveInto: (targetDir: string, paths: readonly string[]) => void;
 }
 
-interface NoteMoveTo {
-  choices: readonly { path: string; depth: number; name: string }[];
-  rootLabel: string;
-  onMove: (targetDir: string, paths: readonly string[]) => void;
-}
-
 export interface NoteFoldersOptions {
   noteType: NoteTypeDto;
+  /** 同一份清单里的另一种类型（「录音」里的转写稿）；它的归档目录也算根，新建仍落 `noteType` 那边。 */
+  alsoOf?: NoteTypeDto;
   /**
    * 该类型的全部条目——移动目标只取**此刻已存在**的文件夹。
    * 取 `FolderedItem`（只要 `path`）而非某个具体 DTO：会话历史与笔记清单的行数据不同型，
    * 而"从路径折出文件夹"只需要路径这一个字段。
    */
   items: readonly FolderedItem[];
-  /** 当前选中的那一篇；`null` = 没有选中对象，此时不给「移动到 ▸」。 */
-  selectedPath: string | null;
   onStatus: (message: string) => void;
   /** 落盘成功后刷新清单。 */
   onChanged: () => void;
-  /** 删除文件夹的确认文案（含路径）。 */
-  /** 删除文件夹的确认文案（各清单给自己的措辞）。 */
-  deleteConfirm: (path: string) => ConfirmOptions;
 }
 
 export function useNoteFolders(options: NoteFoldersOptions): NoteFolders {
-  const { noteType, items, selectedPath, onStatus, onChanged, deleteConfirm } = options;
-  const ask = useConfirm();
+  const { noteType, alsoOf, items, onStatus, onChanged } = options;
   const { t } = useTranslation("common");
-  const [rootDir, setRootDir] = useState<string | undefined>(undefined);
+  const [roots, setRoots] = useState<readonly string[]>([]);
+  const rootDir: string | undefined = roots[0];
+  const extraRoots = useMemo(() => roots.slice(1), [roots]);
   const [dirs, setDirs] = useState<readonly string[]>([]);
+  /** 归档目录重取代次：换了当前空间、改了归档文件夹的名字，都经 `vault://changed` 到这里。 */
+  const [rootsRevision, setRootsRevision] = useState(0);
   /** 目录重取代次：本地增删改后自增。 */
   const [dirsRevision, setDirsRevision] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    void commands.noteTypeArchiveDir(noteType).then((result) => {
+    const types = alsoOf === undefined ? [noteType] : [noteType, alsoOf];
+    void Promise.all(types.map((type) => commands.noteTypeArchiveDir(type))).then((results) => {
       if (!cancelled) {
-        setRootDir(result.status === "ok" ? result.data : undefined);
+        const found = results.flatMap((result) => (result.status === "ok" ? [result.data] : []));
+        const next = found.length === types.length ? [...new Set(found)] : [];
+        setRoots((prev) => (prev.join("\n") === next.join("\n") ? prev : next));
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [noteType]);
+  }, [noteType, alsoOf, rootsRevision]);
+
+  /** 其他空间里的同类文件夹（PRD-07-062）：还没建的也给，移过去时才建。 */
+  const [elsewhere, setElsewhere] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void commands.noteTypeDirsElsewhere(noteType).then((dirs) => {
+      if (!cancelled) setElsewhere((prev) => (prev.join("\n") === dirs.join("\n") ? prev : dirs));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [noteType, rootsRevision]);
 
   // 真实目录表：归档目录就绪后取一次，自家增删改后重取，外部改动（Finder 里新建、
   // 别的窗口移动）经 `vault://changed` 重取——目录是磁盘事实，不靠前端记账。
   const loadDirs = useCallback(() => {
-    if (rootDir === undefined) {
-      setDirs([]);
-      return;
-    }
-    void commands.vaultListDirs(rootDir).then((result) => {
-      setDirs(result.status === "ok" ? result.data : []);
+    void Promise.all(roots.map((root) => commands.vaultListDirs(root))).then((results) => {
+      setDirs(results.flatMap((result) => (result.status === "ok" ? result.data : [])));
     });
-  }, [rootDir]);
+  }, [roots]);
 
   useEffect(loadDirs, [loadDirs, dirsRevision]);
   // 外部改动（Finder 里新建、别的窗口移动）走共享重取：一次批量会逐条广播，
   // 不合并就是一次拖拽引发 N 次全量重取（`hooks/use-vault-reload.ts`）。
-  useVaultReload(loadDirs, { enabled: rootDir !== undefined });
+  const reload = useCallback(() => {
+    setRootsRevision((revision) => revision + 1);
+    loadDirs();
+  }, [loadDirs]);
+  useVaultReload(reload, { enabled: rootDir !== undefined });
 
   const report = useCallback(
     (result: { status: "ok" } | { status: "error"; error: string }) => {
@@ -167,16 +178,13 @@ export function useNoteFolders(options: NoteFoldersOptions): NoteFolders {
 
   const deleteFolder = useCallback(
     (path: string) => {
-      // 删除按注册表策略走系统回收站 / 库内 .trash / 永久（`vault.delete_mode`），
-      // 与删除笔记同一条通道，故此处不写死"移到回收站"这种会说谎的文案。
-      // 确认走共享宿主（`.luna-dialog` 确认卡）——此处此前是原生 `window.confirm`。
-      void ask(deleteConfirm(path)).then((ok) => {
-        if (ok) {
-          void commands.vaultDelete([path], null).then(reportBatch);
-        }
+      void deleteNotes([path], onStatus).then((deleted) => {
+        if (deleted.length === 0) return;
+        setDirsRevision((revision) => revision + 1);
+        onChanged();
       });
     },
-    [ask, deleteConfirm, reportBatch],
+    [onStatus, onChanged],
   );
 
   // 作用对象由调用方交来（多选即整批）；落点路径归 Rust 拼。菜单与拖拽共用这一条。
@@ -196,15 +204,25 @@ export function useNoteFolders(options: NoteFoldersOptions): NoteFolders {
   );
 
   const moveTo = useMemo<NoteMoveTo | undefined>(() => {
-    if (rootDir === undefined || selectedPath === null) {
+    if (rootDir === undefined) {
       return undefined;
     }
+    const [root, ...folders] = folderChoices(groupByFolder(items, rootDir, dirs, extraRoots), rootDir);
+    const listed = new Set(folders.map((folder) => folder.path));
+    // 有别的空间可去时，当前空间以外的都写全路径，才分得清哪个是哪个。
+    const inFull = ({ path }: { path: string }) => ({ path, depth: 0, name: path });
     return {
-      choices: folderChoices(groupByFolder(items, rootDir, dirs), rootDir),
+      choices: [
+        elsewhere.length > 0 ? inFull(root) : root,
+        ...folders.map((folder) =>
+          elsewhere.length > 0 && !folder.path.startsWith(`${rootDir}/`) ? inFull(folder) : folder,
+        ),
+        ...elsewhere.filter((dir) => !listed.has(dir)).map((dir) => inFull({ path: dir })),
+      ],
       rootLabel: t("menu.folderRoot"),
       onMove: moveInto,
     };
-  }, [rootDir, dirs, selectedPath, items, t, moveInto]);
+  }, [rootDir, extraRoots, dirs, elsewhere, items, t, moveInto]);
 
-  return { rootDir, dirs, createFolder, renameFolder, deleteFolder, moveTo, moveInto };
+  return { rootDir, extraRoots, dirs, createFolder, renameFolder, deleteFolder, moveTo, moveInto };
 }

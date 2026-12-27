@@ -26,7 +26,7 @@ import { useVaultList } from "./vault-list-store";
 import { useVaultPickPrompts } from "./use-vault-pick-prompts";
 import { vaultErrorText } from "../../lib/vault-error";
 import { syncErrorText } from "../account/sync-error";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 /**
  * 移除前的确认文案：只在它连着云同步时才问（`null` = 不问）。穷尽 `switch`——Rust 新增一档时

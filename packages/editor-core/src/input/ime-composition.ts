@@ -2,7 +2,7 @@
  * 「这一下 keydown 属于输入法，不属于用户」的唯一判据（纯函数，无 DOM 依赖）。
  *
  * 消费者：编辑器表格单元格（`editor/table-preview.ts`）；桌面的捕获输入框、弹窗翻译输入框，
- * 以及经桌面 `lib/ime-key-event.ts` 文档级接线的其余「回车即动作」输入框与对话框
+ * 以及经 `./ime-key-event.ts` 文档级接线的其余「回车即动作」输入框与对话框
  * （PRD-07-040 ①）。动作各不相同，这条规则相同。
  *
  * 放在共享包而非由某个宿主或 feature 导出：它属于「带输入框的键盘契约」这一层，桌面与网页、
@@ -77,4 +77,10 @@ export function isImeCompositionKey(
   }
   // WKWebView：合成已在这一下之前结束，只有时间戳能证明它们是同一次按键。
   return event.timeStamp - composition.endedAt <= COMPOSITION_COMMIT_WINDOW_MS;
+}
+
+/** 这一下 keydown 会落下文字：可打印键（不带 ⌘ / Ctrl），或输入法的第一键。 */
+export function typesText(event: KeyboardEvent): boolean {
+  if (event.isComposing) return false;
+  return event.keyCode === 229 || (event.key.length === 1 && !event.metaKey && !event.ctrlKey);
 }

@@ -104,7 +104,7 @@ it("断开一个：确认后照 Rust 回的列表渲染", async () => {
   );
   fireEvent.click(dialog.getByRole("button", { name: t("cloud:connected_apps.disconnect") }));
   await vi.waitFor(() => expect(disconnect).toHaveBeenCalledWith("c1"));
-  expect(await screen.findByText(t("cloud:connected_apps.empty"))).toBeTruthy();
+  await vi.waitFor(() => expect(screen.queryByText("会议助手")).toBeNull());
 });
 
 it("满额时不给新建，说明先断开一个", async () => {

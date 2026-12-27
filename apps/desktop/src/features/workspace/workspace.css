@@ -114,8 +114,7 @@
 }
 
 .luna-template-picker__group-heading h3,
-.luna-template-picker__group-heading p,
-.luna-template-picker__empty p {
+.luna-template-picker__group-heading p {
   margin: var(--space-0);
 }
 
@@ -123,8 +122,7 @@
   font-size: var(--font-size-sm);
 }
 
-.luna-template-picker__group-heading p,
-.luna-template-picker__empty {
+.luna-template-picker__group-heading p {
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
   line-height: var(--line-height-base);
@@ -134,21 +132,6 @@
   flex: none;
   white-space: nowrap;
   font-size: var(--font-size-xs);
-}
-
-.luna-template-picker__empty {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: var(--border-width-thin) dashed var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
-}
-
-.luna-template-picker__empty code {
-  color: var(--color-text-secondary);
-  font-family: var(--font-family-mono);
-  overflow-wrap: anywhere;
 }
 
 .luna-template-card {
@@ -349,7 +332,7 @@
   padding: var(--space-2) 0;
 }
 
-/* 上下文中心：一次只呈现一个阅读任务，链接/大纲/版本之间用段控页签快速切换。 */
+/* 信息面板：大纲 / 链接 / 信息三选一。面板宽度固定 260px，一行刚好放下三格。 */
 .luna-context-panel {
   display: grid;
   gap: var(--space-3);
@@ -358,7 +341,7 @@
 
 .luna-context-panel__tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-1);
   padding: var(--space-1);
   border: var(--border-width-thin) solid var(--color-border-subtle);
@@ -433,6 +416,8 @@
 }
 
 .luna-context-panel__content {
+  display: grid;
+  gap: var(--space-4);
   min-inline-size: var(--space-0);
 }
 
@@ -492,14 +477,10 @@
    定序），但它决定改动的人会不会找到、以及下一个人会不会再抄一份。归位到它自己的 feature。
    ─────────────────────────────────────────────────────────────────────── */
 
-/* 两种列表头共享「两端对齐、与列表拉开一档」；行内还是分行是各自的事，写进共享块的那一份
-   会被下面的筛选列表头静默覆盖（TDD-15 §3.3b）。标题与计数的**零件**样式归
-   `.luna-sidebar-header__*` 原语（layout/sidebar-header.css），容器怎么排是这里的事——
-   同一个原语还服务着三个 `flex-direction: column` 的页头（搜索 / 标签 / 图谱）。 */
+/* 标题、计数与右端动作的**零件**样式归 `.luna-sidebar-header__*` 原语（layout/sidebar-header.css），
+   容器怎么排是这里的事。 */
 .luna-note-tree__header,
 .luna-filtered-list__header {
-  display: flex;
-  justify-content: space-between;
   margin-block-end: var(--space-2);
   flex-shrink: 0;
 }
@@ -515,27 +496,60 @@
   overflow-wrap: break-word;
 }
 
-/* 树头部窄宽防挤压（PRD-06-006 可拖拽窄树）：放不下时按钮组整体换到第二行
-   （Obsidian 窄侧栏心智）；标题的截断由原语负责。 */
-.luna-note-tree__header {
+/* 正在用的那一档筛选：点它回到「全部」。 */
+.luna-active-filter {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  min-block-size: calc(var(--space-7) + var(--space-2));
+  align-self: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-0-5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-selected);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
 }
 
-.luna-note-tree__header .luna-note-tree__actions {
-  margin-inline-start: auto;
+.luna-active-filter:hover {
+  background: var(--color-bg-hover);
 }
 
-.luna-note-tree__actions {
-  display: flex;
+/* 清单只列哪个空间（录音 / 主题页），点开可换成整个库。 */
+.luna-list-scope {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-0-5);
+  align-self: flex-start;
+  gap: var(--space-1);
+  max-inline-size: 100%;
+  padding: var(--space-0-5) var(--space-2);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.luna-list-scope:hover {
+  border-color: var(--color-border-default);
+  color: var(--color-text-primary);
+}
+
+.luna-list-scope__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 「速记」这一行在侧栏正文里，左右留白已由容器给了。 */
+.luna-note-tree > .luna-workspace__sidebar-link {
+  margin: var(--space-0) var(--space-0) var(--space-1);
 }
 
 /* 筛选清单（速记 / 录音 / 转写 / 对话）：标题与工具行分两行。 */
 .luna-filtered-list__header {
+  display: flex;
   align-items: stretch;
   flex-direction: column;
   gap: var(--space-2);
@@ -828,11 +842,6 @@
   white-space: nowrap;
 }
 
-.luna-archive-status[data-state="running"] {
-  background: var(--color-bg-selected);
-  color: var(--color-status-active);
-}
-
 .luna-archive-status[data-state="untranscribed"] {
   background: var(--color-status-attention-surface);
   color: var(--color-status-attention);
@@ -872,17 +881,6 @@
 .luna-note-tree__edit-input {
   flex: 1;
   min-inline-size: var(--space-0);
-}
-
-.luna-filtered-list__item-icon {
-  color: var(--color-text-muted);
-  flex-shrink: 0;
-  opacity: 0.8;
-}
-
-.luna-filtered-list__item-btn[aria-current] .luna-filtered-list__item-icon {
-  color: var(--color-accent);
-  opacity: 1;
 }
 
 .luna-filtered-list__item-content {
@@ -1038,35 +1036,6 @@
   font-size: var(--font-size-sm);
 }
 
-/* 策略已切走但库内仍有遗留条目时的说明条（PRD-06-009 `listLegacy` 态）。
-   它是一句解释而不是一次告警，故用中性描边而非错误色。 */
-.luna-trash__notice {
-  margin: var(--space-0);
-  padding: var(--space-2-5) var(--space-3);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-muted);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-base);
-}
-
-/* 说明卡（系统废纸篓 / 永久删除两态）底部的并排动作。 */
-.luna-trash__state-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.luna-trash__state-actions .luna-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  white-space: nowrap;
-}
-
 /* 行可点击打开预览（永久删除前判断内容）：指针光标 + 悬停高亮（复用 command-list 激活态）。 */
 .luna-trash__list li > button {
   cursor: pointer;
@@ -1106,6 +1075,13 @@
   white-space: nowrap;
 }
 
+/* 删到哪、留多久：两项并排，窄了折行。 */
+.luna-trash__policy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+}
+
 /* 批量条：勾选之后出现在清单正上方，说清动作作用在谁身上。 */
 .luna-trash__batch {
   display: flex;
@@ -1128,7 +1104,6 @@
 .luna-trash__pick {
   flex: 0 0 auto;
   margin-inline-start: var(--space-1);
-  accent-color: var(--color-accent);
 }
 
 /* 勾中的行整行着色：只让那个小方块变一下，扫一眼数不出"我选了哪几条"。判据直接读
@@ -1372,6 +1347,7 @@
    排版归按钮自己，故这里只给"名字 + 说明"这一组的纵向堆叠，不动按钮族的其余取值。 */
 .luna-tag-action {
   align-items: flex-start;
+  justify-content: flex-start;
   text-align: start;
 }
 
@@ -1471,6 +1447,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  padding-block-start: var(--space-3);
 }
 
 .luna-tags-group__title {
@@ -1492,14 +1469,6 @@
   background: transparent;
   font: inherit;
   cursor: pointer;
-}
-
-.luna-tags-group__empty {
-  margin: var(--space-0);
-  padding: var(--space-2);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-base);
 }
 
 /* 标签改名 / 合并对话框的输入区（ADR-135）：说明、输入框与错误纵向排列。 */
@@ -1552,14 +1521,6 @@
   font-size: var(--font-size-xs);
 }
 
-/* 标题行右端的轻量工具位（查询细化类导航，与产出动作不同量级——PRD-06-033 轻重裁决）。 */
-.luna-filtered-list__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-inline-start: auto;
-}
-
 /* 动作靠起始端排：页头已是上下两行，动作区自己占整行，右对齐会让它离标题很远。
    `stretch` 让同一行的动作卡整卡等高（卡自身内容顶对齐由 `.luna-tag-action` 负责）；
    「在搜索中查找」是刻意的紧凑次级（不与产物动作卡争重），故单独回到垂直居中。 */
@@ -1570,16 +1531,6 @@
 
 .luna-tag-notes .luna-filtered-list__actions > .luna-btn--sm {
   align-self: center;
-}
-
-/* 列表行尾徽标（转写时长）。 */
-.luna-filtered-list__item-badge {
-  flex: 0 0 auto;
-  margin-inline-start: auto;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 /* 垃圾箱与过滤列表横向排列样式 */
@@ -1637,7 +1588,7 @@
   overflow-y: auto;
 }
 
-/* ── 改名 / 移动回执条（PRD-06-030 ③）：挂在活跃分屏底部，与速记转正撤销条同一副外形 ── */
+/* ── 分屏底部的提示条（库外改名、沿用 Obsidian 设置）：与速记转正撤销条同一副外形 ── */
 
 .luna-relocation-receipt {
   display: flex;
@@ -1654,6 +1605,74 @@
 }
 
 /* 书签区（PRD-06-006，V5b）：树上方一节，标题沿用文件夹分组、条目沿用树行，与树之间一条细线。 */
+/* 空白新标签上的「继续上次」：标签栏与纸面之间的一行。 */
+.luna-continue-recent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.luna-continue-recent > .luna-btn {
+  max-inline-size: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.luna-purpose {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+}
+
+.luna-purpose__head,
+.luna-purpose__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.luna-purpose__foot {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.luna-purpose__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.luna-purpose__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.luna-purpose__choice:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-purpose__choice[aria-pressed="true"] {
+  border-color: var(--color-accent);
+}
+
 .luna-bookmarks {
   padding-block-end: var(--space-1);
   border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
@@ -1676,4 +1695,53 @@
   display: flex;
   flex-shrink: 0;
   gap: var(--space-1-5);
+}
+
+/* ── 导入文件夹的清单（PRD-06-065）─────────────────────────────────── */
+.luna-folder-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  max-block-size: 50vh;
+  overflow-y: auto;
+  font-size: var(--font-size-sm);
+}
+
+.luna-folder-import p {
+  margin: var(--space-0);
+}
+
+/* 逐文件的转写设置并在这张卡里：滚动归外层，不套两条滚动条。 */
+.luna-folder-import .luna-import-options {
+  max-block-size: none;
+}
+
+.luna-folder-import__into {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.luna-folder-import__ways {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-0);
+}
+
+.luna-folder-import__ways dd {
+  margin: var(--space-0);
+  color: var(--color-text-secondary);
+}
+
+.luna-folder-import__dirs {
+  flex: 1 1 0;
+  min-inline-size: 8rem;
+}
+
+.luna-folder-import__name {
+  overflow: hidden;
+  max-inline-size: 40%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

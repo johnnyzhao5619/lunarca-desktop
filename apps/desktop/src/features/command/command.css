@@ -42,6 +42,10 @@
 }
 
 /* 索引未就绪的提示（PRD-06-004 ④）：与搜索侧栏的摘要行同一字号与弱化色。 */
+.luna-quick-switcher__more {
+  justify-self: start;
+}
+
 .luna-quick-switcher__notice {
   margin: var(--space-0);
   font-size: var(--font-size-xs);

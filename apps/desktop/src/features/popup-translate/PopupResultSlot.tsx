@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { type PresetInfo } from "../../ipc/bindings";
+import { commands, type PresetInfo } from "../../ipc/bindings";
 import { FailureCard } from "../../components/ui/FailureCard";
 import { IconButton } from "../../components/ui/IconButton";
 import { CloseIcon, StopCircleIcon } from "@lunarca/editor-core/Icon";
@@ -9,6 +9,7 @@ import { metaLabel } from "./popup-meta-label";
 import { PresetSelect } from "./PresetSelect";
 import { ResultActionBar } from "./ResultActionBar";
 import { goTo } from "../../lib/navigate";
+import { useSettingSpec } from "../settings/use-settings";
 import { usePanelTextEditing } from "../../hooks/use-panel-text-editing";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -86,6 +87,8 @@ export function PopupResultSlot({
   // 译文框可编辑：编辑期上报，让面板取得键盘（Windows 上展示模式的弹窗不可激活，不上报的话
   // 键入会落进源应用，ADR-163 ①）。
   const outputEditing = usePanelTextEditing();
+  const autoCopySetting = useSettingSpec("popup_translate.auto_copy")?.current_value;
+  const autoCopy = autoCopySetting?.kind === "bool" && autoCopySetting.value;
   const canUseResult = slot.output.trim().length > 0;
   const isFailure = slot.status === "failed" || slot.status === "error";
   const statusLabel = slotStatusLabel(slot, t);
@@ -116,6 +119,7 @@ export function PopupResultSlot({
         {toolbar}
         <FailureCard
           code={slot.failureCode}
+          capability="translate"
           message={slot.message ?? t(`status.${slot.status}`)}
           retry={{ label: t("action.regenerate"), onClick: onRegenerate }}
         />
@@ -178,6 +182,15 @@ export function PopupResultSlot({
           speakText={slot.output}
           speakLang={slot.meta?.target ?? null}
           speakScope={`hud:translation:${slot.id}`}
+          extraItems={[
+            {
+              id: "auto-copy",
+              label: t("action.auto_copy"),
+              checked: autoCopy,
+              onSelect: () =>
+                void commands.setSetting("popup_translate.auto_copy", { kind: "bool", value: !autoCopy }),
+            },
+          ]}
         />
       ) : null}
     </section>

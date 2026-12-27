@@ -156,6 +156,11 @@
   padding-inline: var(--space-4);
 }
 
+/* 结果框没焦点时 ⌘↵ 按不到，不提示；留着位置，免得点按钮那一下它变窄、点空。 */
+.luna-voice__land:not([aria-keyshortcuts]) .luna-voice__kbd {
+  visibility: hidden;
+}
+
 /* 主按钮里的快捷键：淡字提示，不是一颗键帽（`kbd` 的元素级默认是键帽）。 */
 .luna-voice__kbd {
   min-inline-size: 0;
@@ -195,25 +200,6 @@
   gap: var(--space-2);
   padding-block-start: var(--space-2);
   border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-.luna-voice__settings-summary {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.luna-voice__segmented,
-.luna-voice__option-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
-.luna-voice__segmented {
-  padding: var(--space-1);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
 }
 
 .luna-voice__close-confirm {
@@ -285,37 +271,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-
-.luna-voice__segment {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-3);
-  border: var(--border-width-thin) solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  transition:
-    background var(--transition-fast),
-    border-color var(--transition-fast),
-    color var(--transition-fast),
-    opacity var(--transition-fast);
-}
-
-.luna-voice__segment[aria-pressed="true"] {
-  border-color: var(--color-border-focus);
-  color: var(--color-text-primary);
-  background: var(--color-bg-selected);
-}
-
-.luna-voice__segment:disabled {
-  color: var(--color-text-muted);
-  background: var(--color-bg-disabled);
-  cursor: not-allowed;
 }
 
 .luna-voice label {

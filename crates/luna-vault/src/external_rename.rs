@@ -5,8 +5,8 @@
 //! **只提示、不自动改**（PRD-06-030 ⑤ 用户裁决 Q4：默认询问）；用户点「修复」后走与应用内
 //! 改名同一个改写器（[`crate::relink`]），只是被移动的那篇已经在新位置了。
 
-use crate::relink::{LinkWorld, Moves};
 use crate::{Result, Vault};
+use luna_sync_core::relink::{LinkWorld, Moves};
 use std::collections::HashMap;
 
 /// 一次被认出的库外改名，以及它留下的断链。
@@ -146,7 +146,7 @@ impl Vault {
         crate::atomic::flush_durable(self.root())?;
         for (from, to) in &pairs {
             let _ = self.snapshot_store().rename_chain(from, to);
-            let _ = self.remap_bookmarks(from, to);
+            let _ = self.remap_path_lists(from, to);
         }
         Ok(ExternalRepair {
             rewritten: plan.iter().map(|edit| edit.new_rel.clone()).collect(),

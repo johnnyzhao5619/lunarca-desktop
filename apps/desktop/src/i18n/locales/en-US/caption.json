@@ -16,10 +16,10 @@
   },
   "option": {
     "target": "Target language",
-    "source": "Transcription language"
+    "source": "Spoken language"
   },
   "source": {
-    "dualAuto": "Each track detects its language independently",
+    "dualAuto": "Each detects its own language",
     "nextSession": "Captions are running; stop them to change the sound source"
   },
   "action": {
@@ -34,18 +34,15 @@
   },
   "save": {
     "ok": "Saved as a note",
-    "error": "The note wasn't saved",
     "errorDetail": "The note wasn't saved: {{detail}}",
     "open": "Open note"
   },
   "aria": {
-    "subtitle": "Live captions",
-    "options": "Caption options"
+    "subtitle": "Live captions"
   },
   "appearance": {
     "background": "Background (0 = immersive)",
-    "label": "Appearance",
-    "moreSettings": "More caption settings…"
+    "label": "Appearance"
   },
   "display": {
     "label": "Display",

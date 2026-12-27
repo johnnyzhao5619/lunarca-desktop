@@ -69,9 +69,11 @@ describe("TopicDraftHost", () => {
     };
     window.addEventListener(NAVIGATE_EVENT, onNavigate);
     mount();
-    act(() => requestTopicDraft("项目"));
-    expect(commandMock("topicDraftReady")).toHaveBeenCalledWith("项目");
-    await vi.waitFor(() => expect(commandMock("prepareTopicDraft")).toHaveBeenCalledWith("项目"));
+    act(() => requestTopicDraft("项目", "工作"));
+    expect(commandMock("topicDraftReady")).toHaveBeenCalledWith("项目", "工作");
+    await vi.waitFor(() =>
+      expect(commandMock("prepareTopicDraft")).toHaveBeenCalledWith("项目", "工作"),
+    );
     expect(await screen.findByText("原型已经完成")).toBeTruthy();
     expect(screen.getByText(t("workspace:topicEvidence.action.transcript"))).toBeTruthy();
     fireEvent.click(screen.getByText(t("workspace:topicDraft.create")));
@@ -85,7 +87,7 @@ describe("TopicDraftHost", () => {
     setCommandReply("prepareTopicDraft", PLANNED);
     setCommandReply("discardTopicDraft", { status: "ok", data: null });
     mount();
-    act(() => requestTopicDraft("项目"));
+    act(() => requestTopicDraft("项目", null));
     fireEvent.click(await screen.findByText(t("workspace:topicDraft.discard")));
     expect(commandMock("discardTopicDraft")).toHaveBeenCalledWith("draft-1");
     expect(commandMock("confirmTopicDraft")).not.toHaveBeenCalled();
@@ -96,7 +98,7 @@ describe("TopicDraftHost", () => {
     setCommandReply("prepareTopicDraft", () => new Promise((resolve) => (release = resolve)));
     setCommandReply("discardTopicDraft", { status: "ok", data: null });
     mount();
-    act(() => requestTopicDraft("项目"));
+    act(() => requestTopicDraft("项目", null));
     expect(await screen.findByText(t("workspace:topicDraft.preparing"))).toBeTruthy();
     fireEvent.click(screen.getByLabelText(t("workspace:topicEvidence.close")));
     await act(async () => release(PLANNED));
@@ -113,14 +115,14 @@ describe("TopicDraftHost", () => {
       data: { status: "published", path: "Knowledge/项目.md" },
     });
     mount();
-    act(() => requestTopicDraft("项目"));
+    act(() => requestTopicDraft("项目", null));
     expect(await screen.findByText("原型已经完成")).toBeTruthy();
     expect(screen.getByText(t("workspace:topicDraft.prepared"))).toBeTruthy();
     expect(commandMock("prepareTopicDraft")).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText(t("workspace:topicEvidence.close")));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(commandMock("discardTopicDraft")).not.toHaveBeenCalled();
-    act(() => requestTopicDraft("项目"));
+    act(() => requestTopicDraft("项目", null));
     fireEvent.click(await screen.findByText(t("workspace:topicDraft.create")));
     expect(commandMock("confirmTopicDraft")).toHaveBeenCalledWith("draft-1", "hash-1");
   });
@@ -129,7 +131,7 @@ describe("TopicDraftHost", () => {
     setCommandReply("topicDraftReady", PLANNED);
     setCommandReply("discardTopicDraft", { status: "ok", data: null });
     mount();
-    act(() => requestTopicDraft("项目"));
+    act(() => requestTopicDraft("项目", null));
     fireEvent.click(await screen.findByText(t("workspace:topicDraft.discard")));
     expect(commandMock("discardTopicDraft")).toHaveBeenCalledWith("draft-1");
   });
@@ -140,7 +142,7 @@ describe("TopicDraftHost", () => {
       data: { status: "exists", path: "Knowledge/已有.md" },
     });
     mount();
-    act(() => requestTopicDraft("项目"));
+    act(() => requestTopicDraft("项目", null));
     expect(await screen.findByText(t("workspace:topicDraft.openExisting"))).toBeTruthy();
     expect(commandMock("confirmTopicDraft")).not.toHaveBeenCalled();
   });

@@ -36,6 +36,25 @@ describe("分页 hook 的异步边界", () => {
     expect(result.current.items).toEqual([{ path: "new.md" }]);
   });
 
+  it("整份重取时，已经到底的清单不当作还有下一页（列尾不闪「正在加载」）", async () => {
+    const again = deferred<PagedListPage<Row> | null>();
+    const fetchPage = vi
+      .fn<(cursor: string | null) => Promise<PagedListPage<Row> | null>>()
+      .mockResolvedValueOnce({ items: [{ path: "a.md" }], cursor: null })
+      .mockReturnValueOnce(again.promise);
+    const { result, rerender } = renderHook(
+      ({ key }) => usePagedList<Row>({ key, fetchPage }),
+      { initialProps: { key: "rev-1" } },
+    );
+    await act(async () => {});
+    expect(result.current.exhausted).toBe(true);
+
+    rerender({ key: "rev-2" });
+    expect(result.current).toMatchObject({ loading: true, exhausted: true, items: [{ path: "a.md" }] });
+    await act(async () => again.resolve({ items: [{ path: "b.md" }], cursor: "next" }));
+    expect(result.current.exhausted).toBe(false);
+  });
+
   it("禁用时清空旧库投影并阻止在途响应回填", async () => {
     const request = deferred<PagedListPage<Row> | null>();
     const fetchPage = vi.fn(() => request.promise);

@@ -39,8 +39,6 @@ Lunarca 云客户端：账户与登录、设备管理、账户数据导出与注
 - `allow-billing-checkout`
 - `allow-billing-portal`
 - `allow-billing-verify-card`
-- `allow-catalog-status`
-- `allow-prompt-catalog-status`
 - `allow-trust-status`
 - `allow-trust-confirm-change`
 
@@ -836,32 +834,6 @@ Denies the billing_verify_card command without any pre-configured scope.
 <tr>
 <td>
 
-`luna-cloud:allow-catalog-status`
-
-</td>
-<td>
-
-Enables the catalog_status command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`luna-cloud:deny-catalog-status`
-
-</td>
-<td>
-
-Denies the catalog_status command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `luna-cloud:allow-device-revoke`
 
 </td>
@@ -933,32 +905,6 @@ Enables the entitlements command without any pre-configured scope.
 <td>
 
 Denies the entitlements command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`luna-cloud:allow-prompt-catalog-status`
-
-</td>
-<td>
-
-Enables the prompt_catalog_status command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`luna-cloud:deny-prompt-catalog-status`
-
-</td>
-<td>
-
-Denies the prompt_catalog_status command without any pre-configured scope.
 
 </td>
 </tr>

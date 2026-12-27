@@ -10,10 +10,11 @@ import { useTranslation } from "react-i18next";
 import { commands, events } from "../../ipc/bindings";
 import { requestEditorReveal, type EditorRevealDetail } from "../../lib/app-events";
 import { useVaultReload } from "../../hooks/use-vault-reload";
-import { parseOutline, type OutlineHeading } from "./outline";
+import { parseOutline, type OutlineHeading } from "@lunarca/editor-core/outline";
 
 import { EmptyState } from "../../components/ui/EmptyState";
 import { BookOpenIcon } from "@lunarca/editor-core/Icon";
+import { Loading } from "../../components/ui/Loading";
 
 interface OutlinePanelProps {
   path: string | null;
@@ -68,7 +69,7 @@ export function OutlinePanel({ path, headings }: OutlinePanelProps) {
 
   const visibleOutline = headings ?? outline;
   if (loading && visibleOutline.length === 0) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
+    return <Loading />;
   }
 
   if (visibleOutline.length === 0) {

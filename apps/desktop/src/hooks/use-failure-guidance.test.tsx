@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../ipc/bindings", () => import("../ipc/bindings-test-double"));
 vi.mock("../ipc/cloud-bindings", () => import("../ipc/bindings-test-double"));
@@ -19,6 +19,8 @@ import { HudReceipt } from "../components/ui/HudReceipt";
 import { t, withI18n } from "../i18n/i18n-test-fixture";
 import { failureMessage } from "../i18n/failure";
 import { NAVIGATE_EVENT } from "../lib/navigate";
+import { computeStatusFixture } from "./compute-status-fixture";
+import { refreshComputeStatus } from "./use-compute-status";
 
 afterEach(() => {
   cleanup();
@@ -108,5 +110,57 @@ describe("额度不足的修复动作跟着服务器卖不卖走", () => {
       withI18n(<HudReceipt receipt={{ kind: "error", message: "x", code: "QUOTA_EXHAUSTED" }} />),
     );
     expect(await screen.findByRole("button", { name: t("common:failure.action.upgrade") })).toBeTruthy();
+  });
+});
+
+describe("缺 AI 的失败给同一套下一步", () => {
+  const setStatus = async (patch: Parameters<typeof computeStatusFixture>[0]) => {
+    setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture(patch) });
+    await refreshComputeStatus();
+  };
+  const label = (key: string) => t(`common:failure.action.${key}`);
+  const names = () => screen.queryAllByRole("button").map((button) => button.textContent);
+
+  it.each(["MODEL_MISSING", "PROVIDER_NOT_CONFIGURED"])("%s 且此刻确实缺：去登录与下载本机模型", async (code) => {
+    await setStatus({ missing: ["chat"] });
+    const routes = captureNavigation();
+    render(withI18n(<FailureCard code={code} retry={{ label: "重试", onClick: () => {} }} />));
+    expect(names()).toEqual([label("sign_in"), label("download_model"), "重试"]);
+    fireEvent.click(screen.getByRole("button", { name: label("sign_in") }));
+    fireEvent.click(screen.getByRole("button", { name: label("download_model") }));
+    expect(routes).toEqual(["settings://account", "settings://ai/models"]);
+  });
+
+  it("登录解决不了的（严格本地）只给下载", async () => {
+    await setStatus({ location: "strict_local", missing: ["chat"] });
+    render(withI18n(<FailureCard code="MODEL_MISSING" />));
+    expect(names()).toEqual([label("download_model")]);
+  });
+
+  it("已经不缺、或成因不是缺 AI：照旧一颗修复按钮", async () => {
+    await setStatus({});
+    const view = render(withI18n(<FailureCard code="MODEL_MISSING" />));
+    expect(names()).toEqual([label("open_models")]);
+    await act(() => setStatus({ missing: ["chat"] }));
+    expect(names()).toEqual([label("sign_in"), label("download_model")]);
+    view.rerender(withI18n(<FailureCard code="RESOURCE_EXHAUSTED" />));
+    expect(names()).toEqual([label("open_models")]);
+  });
+
+  it("翻译的失败按翻译能力判断", async () => {
+    await setStatus({ missing: ["chat"] });
+    const view = render(withI18n(<FailureCard code="MODEL_MISSING" capability="translate" />));
+    expect(names()).toEqual([label("open_models")]);
+    await act(() => setStatus({ missing: ["translate"] }));
+    expect(names()).toEqual([label("sign_in"), label("download_model")]);
+    view.rerender(withI18n(<FailureCard code="MODEL_MISSING" />));
+    expect(names()).toEqual([label("open_models")]);
+  });
+
+  it("这一屏别处已经给了去处时，卡上不再重复", async () => {
+    await setStatus({ missing: ["chat"] });
+    render(withI18n(<FailureCard code="MODEL_MISSING" gateElsewhere />));
+    expect(screen.getByText(failureMessage("MODEL_MISSING"))).toBeTruthy();
+    expect(names()).toEqual([]);
   });
 });

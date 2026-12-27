@@ -8,13 +8,13 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { commands, type NoteTagEditDto } from "../../ipc/bindings";
-import { EmptyState } from "../../components/ui/EmptyState";
 import { IconButton } from "../../components/ui/IconButton";
-import { CloseIcon, TagsIcon } from "@lunarca/editor-core/Icon";
+import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { useNoteFacts } from "./use-note-facts";
+import { Loading } from "../../components/ui/Loading";
 
 interface NoteTagsPanelProps {
-  path: string | null;
+  path: string;
   /** 点标签 → 打开「知识库 → 标签」并选中它（与编辑器内联 `#tag` 点击同一入口）。 */
   onOpenTag: (tag: string) => void;
 }
@@ -47,19 +47,16 @@ function editNotice(
 
 export function NoteTagsPanel({ path, onOpenTag }: NoteTagsPanelProps) {
   const { t } = useTranslation("workspace");
-  const { facts, loading, notePath } = useNoteFacts(path);
+  const { facts, loading } = useNoteFacts(path);
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
-  if (!notePath) {
-    return <EmptyState icon={<TagsIcon size={24} />} title={t("panel.noSelection")} />;
-  }
   if (loading && !facts) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
+    return <Loading />;
   }
 
   const edit = (tag: string, add: boolean) => {
-    void commands.editNoteTag(notePath, tag, add).then((result) => {
+    void commands.editNoteTag(path, tag, add).then((result) => {
       if (result.status !== "ok") {
         setNotice(t("panel.noteTagsFailed"));
         return;
@@ -73,14 +70,9 @@ export function NoteTagsPanel({ path, onOpenTag }: NoteTagsPanelProps) {
   const removable = new Set((facts?.removable_tags ?? []).map((tag) => tag.toLowerCase()));
 
   return (
-    <div className="luna-note-tags__panel">
-      {tags.length === 0 ? (
-        <EmptyState
-          icon={<TagsIcon size={24} />}
-          title={t("panel.noteTagsEmpty")}
-          description={t("panel.noteTagsEmptyHint")}
-        />
-      ) : (
+    <section className="luna-note-tags__panel">
+      <h3>{t("panel.noteTags")}</h3>
+      {tags.length > 0 && (
         <ul className="luna-note-tags">
           {tags.map((tag) => (
             <li key={tag} className="luna-note-tags__chip">
@@ -128,6 +120,6 @@ export function NoteTagsPanel({ path, onOpenTag }: NoteTagsPanelProps) {
           {notice}
         </p>
       )}
-    </div>
+    </section>
   );
 }

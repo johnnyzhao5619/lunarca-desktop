@@ -72,19 +72,27 @@ describe("focusableIndexes", () => {
 describe("placeMenu", () => {
   const viewport = { width: 1000, height: 800 };
   const size = { width: 200, height: 300 };
+  const pointer = (x: number, y: number) => ({ left: x, right: x, top: y, bottom: y });
 
   it("放得下就从指针处向右下展开", () => {
-    expect(placeMenu({ x: 100, y: 100 }, size, viewport)).toEqual({ x: 100, y: 100 });
+    expect(placeMenu(pointer(100, 100), size, viewport)).toEqual({ x: 100, y: 100 });
   });
 
   it("放不下则翻到指针另一侧，而不是贴边挤（挤会盖住刚点的那一行）", () => {
-    expect(placeMenu({ x: 950, y: 700 }, size, viewport)).toEqual({ x: 750, y: 400 });
+    expect(placeMenu(pointer(950, 700), size, viewport)).toEqual({ x: 750, y: 400 });
   });
 
   it("两侧都放不下才夹取，且恒留出边距", () => {
     const huge = { width: 1200, height: 900 };
-    const placed = placeMenu({ x: 500, y: 400 }, huge, viewport);
+    const placed = placeMenu(pointer(500, 400), huge, viewport);
     expect(placed).toEqual({ x: MENU_VIEWPORT_MARGIN, y: MENU_VIEWPORT_MARGIN });
+  });
+
+  it("锚按钮：贴它的下沿；靠右时与它右缘对齐、靠下时翻到上沿，都不盖住它", () => {
+    const button = { left: 960, right: 984, top: 20, bottom: 44 };
+    expect(placeMenu(button, size, viewport)).toEqual({ x: 784, y: 44 });
+    const low = { left: 10, right: 90, top: 770, bottom: 790 };
+    expect(placeMenu(low, size, viewport)).toEqual({ x: 10, y: 470 });
   });
 });
 

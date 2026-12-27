@@ -1,235 +1,183 @@
 /**
- * 创作空间侧栏（ADR-162 / PRD-19-002 / PRD-19-005）：两份清单——视频项目与灵感条目。
+ * 创作空间侧栏（ADR-162 / PRD-19-002 / PRD-19-005）：视频项目清单，末尾是「灵感」，连接了 YouTube 时上面多
+ * 一项「我的频道」；没连接时「⋯」里有「连接 YouTube…」（PRD-19-048）。
  *
- * 项目清单与主区看板同一份数据（`creator_board`，按主页修改时间倒序），不另查一遍；
- * 灵感清单是 `type: swipe` 的分页查询，与录音 / 转写清单同一条通路（`search` + 游标）。
- * 点项目进它的概览页（ADR-162 ⑫），点灵感打开那篇笔记；新建由 Rust 决定落哪个目录、叫什么名字
- * （ADR-003）。
+ * 清单与主区看板同一份数据（`creator_board`，按主页修改时间倒序），不另查一遍；点项目进它的概览页
+ * （ADR-162 ⑫）。标题行只有「新建项目」与「⋯」（看板、日历、已归档）；已归档的项目默认不列，在
+ * 「⋯」里勾上才接在后面。灵感条目在灵感库页里列（按套路分组），侧栏不再重复一份。
  *
- * 项目清单可按阶段筛选（只是这一处的显示，不改任何东西）；已归档的项目不在清单里，单独收在
- * 「已归档」一节（默认收起，ADR-165 S6），归档与否由 Rust 给（`board.archived`）。
- *
- * 每一行右键或悬停出现的「···」打开它的菜单（ADR-167 ①）：项目是与看板、页头同一份的项目菜单；
- * 灵感是笔记菜单，由宿主组装（`onSwipeMenu`）。
+ * 每一行右键或悬停出现的「···」打开项目菜单，与看板、页头同一份（ADR-167 ①）。
  */
 
 import { useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type ProjectCardDto, type ProjectStageDto, type SearchHitDto } from "../../ipc/bindings";
-import { CaptureStartButton } from "../../components/ui/CaptureStartButton";
-import { EmptyState } from "../../components/ui/EmptyState";
+import type { CreatorBoardViewDto, ProjectCardDto } from "../../ipc/bindings";
+import { useContextMenu } from "../../components/ContextMenuHost";
 import { IconButton } from "../../components/ui/IconButton";
-import { BookOpenIcon, BookmarkIcon, ChevronRightIcon, EllipsisIcon, FilmIcon, PlusIcon } from "@lunarca/editor-core/Icon";
-import { SelectBox } from "../../components/ui/SelectBox";
-import { formatDateTime } from "../../lib/format-datetime";
-import { ListLoadMore } from "../workspace/ListLoadMore";
-import { pageOf, usePagedList } from "../workspace/paged-list";
+import { BookmarkIcon, EllipsisIcon, FilmIcon, PlusIcon } from "@lunarca/editor-core/Icon";
+import { buildMenu } from "../../lib/context-menu";
+import { formatMonthDay } from "../../lib/format-datetime";
 import { stageLabelKey } from "./creator-board";
 import { useProjectMenu, type ProjectMenuNav } from "./project-menu";
 import type { CreatorBoardState } from "./use-creator-board";
-
-/** 阶段筛选的「全部」。 */
-const ALL_STAGES = "all";
+import { useYouTube } from "../../hooks/use-youtube";
 
 export interface CreatorSidebarProps {
   board: CreatorBoardState;
-  /** 库版本（`vaultRevision`）：变了就重读灵感清单。 */
-  revision: number;
-  enabled: boolean;
+  /** 主区里正开着的项目主页。 */
   activePath: string | null;
-  onOpen: (path: string) => void;
+  /** 主区里正看着灵感（库或某一条）。 */
+  swipesActive: boolean;
+  /** 主区里正看着「我的频道」。 */
+  channelActive: boolean;
   /** 点项目：进它的概览页。 */
-  onOpenProject: (path: string, title: string) => void;
+  onOpenProject: (path: string) => void;
+  /** 回看板页，换成这个视图。 */
+  onOpenBoard: (view: CreatorBoardViewDto) => void;
   onCreateProject: () => void;
-  onCreateSwipe: () => void;
   /** 打开灵感库页（按套路分组、归类套路，ADR-162 ⑬）。 */
-  onOpenLibrary: () => void;
+  onOpenSwipes: () => void;
+  onOpenChannel: () => void;
+  /** 「连接 YouTube…」：打开连接对话框。 */
+  onConnectYouTube: () => void;
   /** 项目行的菜单：导航与刷新（与看板、页头同一份项目菜单）。 */
   projectNav: ProjectMenuNav;
-  /** 灵感行的菜单（笔记菜单，宿主组装）。 */
-  onSwipeMenu: (event: ReactMouseEvent, path: string) => void;
 }
 
 export function CreatorSidebar({
   board,
-  revision,
-  enabled,
   activePath,
-  onOpen,
+  swipesActive,
+  channelActive,
   onOpenProject,
+  onOpenBoard,
   onCreateProject,
-  onCreateSwipe,
-  onOpenLibrary,
+  onOpenSwipes,
+  onOpenChannel,
+  onConnectYouTube,
   projectNav,
-  onSwipeMenu,
 }: CreatorSidebarProps) {
   const { t, i18n } = useTranslation("workspace");
-  const swipes = usePagedList<SearchHitDto>({
-    key: `swipes|${revision}`,
-    enabled,
-    fetchPage: async (cursor) => {
-      const result = await commands.search({
-        text: null,
-        note_type: "swipe",
-        tag: null,
-        path_prefix: null,
-        name_like: null,
-        limit: null,
-        page: { sort: "modified", cursor },
-      });
-      return result.status === "ok" ? pageOf(result.data) : null;
-    },
-  });
-  const [stageFilter, setStageFilter] = useState<ProjectStageDto | typeof ALL_STAGES>(ALL_STAGES);
+  const menu = useContextMenu();
+  const youtube = useYouTube().status;
   const [showArchived, setShowArchived] = useState(false);
-  const allProjects = board.board?.projects ?? [];
+  const projects = board.board?.projects ?? [];
   const archived = board.board?.archived ?? [];
-  const stages = board.board ? [...board.board.stages, ...board.board.hidden_stages] : [];
-  const projects =
-    stageFilter === ALL_STAGES ? allProjects : allProjects.filter((project) => project.stage === stageFilter);
-  const openProjectMenu = useProjectMenu(projectNav, stages);
-
-  const row = (
-    path: string,
-    title: string,
-    modifiedMs: number | null,
-    open: () => void,
-    openMenu: (event: ReactMouseEvent) => void,
-  ) => (
-    <li key={path} role="none" className="luna-creator-list__row" onContextMenu={openMenu}>
-      <button
-        type="button"
-        role="option"
-        aria-selected={path === activePath}
-        className="luna-creator-list__item"
-        title={path}
-        onClick={open}
-      >
-        <span className="luna-creator-list__title">{title}</span>
-        <span className="luna-creator-list__time">{formatDateTime(modifiedMs, i18n.language)}</span>
-      </button>
-      <IconButton
-        className="luna-creator-list__more"
-        density="sm"
-        label={t("creator.sidebar.more", { name: title })}
-        icon={<EllipsisIcon size={14} />}
-        aria-haspopup="menu"
-        onClick={openMenu}
-      />
-    </li>
+  const openProjectMenu = useProjectMenu(
+    projectNav,
+    board.board ? [...board.board.stages, ...board.board.hidden_stages] : [],
   );
-  const projectRow = (project: ProjectCardDto, isArchived: boolean) =>
-    row(
-      project.path,
-      project.title,
-      project.modified_ms,
-      () => onOpenProject(project.path, project.title),
-      (event) =>
-        openProjectMenu(event, { home: project.path, title: project.title, stage: project.stage, archived: isArchived }),
+
+  const openViews = (event: ReactMouseEvent) =>
+    menu.open(
+      event,
+      buildMenu([
+        { kind: "action", id: "creator_board", label: t("creator.view.board"), onSelect: () => onOpenBoard("board") },
+        { kind: "action", id: "creator_calendar", label: t("creator.view.calendar"), onSelect: () => onOpenBoard("calendar") },
+        { kind: "separator", id: "creator_views_sep" },
+        archived.length > 0 && {
+          kind: "action",
+          id: "creator_archived",
+          label: t("creator.sidebar.archived"),
+          checked: showArchived,
+          onSelect: () => setShowArchived((shown) => !shown),
+        },
+        { kind: "separator", id: "creator_youtube_sep" },
+        youtube !== null &&
+          !youtube.connected && {
+            kind: "action",
+            id: "creator_connect_youtube",
+            label: t("creator.youtube.connect.action"),
+            disabled: youtube.strict_local,
+            onSelect: onConnectYouTube,
+          },
+      ]),
     );
+
+  /** 第二行：停在哪一步、排在哪天发。已经发出去的不再说日期，归档的只说「已归档」。 */
+  const meta = (project: ProjectCardDto, isArchived: boolean) => {
+    if (isArchived) return t("creator.sidebar.archived");
+    const stage = t(stageLabelKey(project.stage));
+    const date = project.stage === "published" ? "" : formatMonthDay(project.publish_date, i18n.language);
+    return date ? t("creator.sidebar.stageAndDate", { stage, date }) : stage;
+  };
+
+  const row = (project: ProjectCardDto, isArchived: boolean) => {
+    const openMenu = (event: ReactMouseEvent) =>
+      openProjectMenu(event, {
+        home: project.path,
+        title: project.title,
+        stage: project.stage,
+        archived: isArchived,
+        publishDate: project.publish_date,
+      });
+    return (
+      <li key={project.path} role="none" className="luna-creator-list__row" onContextMenu={openMenu}>
+        <button
+          type="button"
+          role="option"
+          aria-selected={project.path === activePath}
+          className="luna-creator-list__item"
+          title={project.path}
+          onClick={() => onOpenProject(project.path)}
+        >
+          <span className="luna-creator-list__title">{project.title}</span>
+          <span className="luna-creator-list__meta">{meta(project, isArchived)}</span>
+        </button>
+        <IconButton
+          className="luna-creator-list__more"
+          density="sm"
+          label={t("creator.sidebar.more", { name: project.title })}
+          icon={<EllipsisIcon size={14} />}
+          aria-haspopup="menu"
+          onClick={openMenu}
+        />
+      </li>
+    );
+  };
 
   return (
     <div className="luna-creator-sidebar">
-      <CaptureStartButton
-        icon={<PlusIcon size={14} />}
-        label={t("creator.newProject")}
-        onClick={onCreateProject}
-      />
-
-      <section className="luna-creator-sidebar__section" aria-labelledby="luna-creator-projects">
-        <header className="luna-sidebar-header">
-          <div className="luna-sidebar-header__title">
-            <h2 id="luna-creator-projects">{t("creator.projects")}</h2>
-            {board.board ? <span className="luna-count-badge">{allProjects.length}</span> : null}
+      <header className="luna-sidebar-header">
+        <div className="luna-sidebar-header__title">
+          <h2>{t("creator.projects")}</h2>
+          <div className="luna-sidebar-header__actions">
+            <IconButton label={t("creator.newProject")} icon={<PlusIcon size={14} />} onClick={onCreateProject} />
+            <IconButton
+              label={t("creator.sidebar.views")}
+              icon={<EllipsisIcon size={14} />}
+              aria-haspopup="menu"
+              onClick={openViews}
+            />
           </div>
-        </header>
-        {allProjects.length > 0 ? (
-          <SelectBox
-            size="sm"
-            value={stageFilter}
-            ariaLabel={t("creator.sidebar.filterLabel")}
-            onChange={(event) => setStageFilter(event.currentTarget.value as ProjectStageDto | typeof ALL_STAGES)}
+        </div>
+      </header>
+      <ul className="luna-creator-list" role="listbox" aria-label={t("creator.projects")}>
+        {projects.map((project) => row(project, false))}
+        {showArchived ? archived.map((project) => row(project, true)) : null}
+      </ul>
+      <div className="luna-creator-sidebar__pages">
+        {youtube?.connected || channelActive ? (
+          <button
+            type="button"
+            className="luna-creator-sidebar__page"
+            aria-current={channelActive ? "page" : undefined}
+            onClick={onOpenChannel}
           >
-            <option value={ALL_STAGES}>{t("creator.sidebar.filterAll")}</option>
-            {stages.map((stage) => (
-              <option key={stage} value={stage}>
-                {t(stageLabelKey(stage))}
-              </option>
-            ))}
-          </SelectBox>
+            <FilmIcon size={14} />
+            {t("creator.youtube.page.title")}
+          </button>
         ) : null}
-        {board.board && allProjects.length === 0 ? (
-          <EmptyState
-            icon={<FilmIcon size={24} />}
-            title={t("creator.emptyTitle")}
-            description={t("creator.emptyDescription")}
-          />
-        ) : projects.length === 0 && board.board ? (
-          <p className="luna-creator-sidebar__hint">{t("creator.sidebar.filterEmpty")}</p>
-        ) : (
-          <ul className="luna-creator-list" role="listbox" aria-label={t("creator.projects")}>
-            {projects.map((project) => projectRow(project, false))}
-          </ul>
-        )}
-        {archived.length > 0 ? (
-          <div className="luna-creator-sidebar__archived">
-            <button
-              type="button"
-              className="luna-creator-sidebar__toggle"
-              aria-expanded={showArchived}
-              onClick={() => setShowArchived((open) => !open)}
-            >
-              <ChevronRightIcon size={12} />
-              {t("creator.sidebar.archived")}
-              <span className="luna-count-badge">{archived.length}</span>
-            </button>
-            {showArchived ? (
-              <ul className="luna-creator-list" role="listbox" aria-label={t("creator.sidebar.archived")}>
-                {archived.map((project) => projectRow(project, true))}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-
-      <section className="luna-creator-sidebar__section" aria-labelledby="luna-creator-swipes">
-        <header className="luna-sidebar-header">
-          <div className="luna-sidebar-header__title">
-            <h2 id="luna-creator-swipes">{t("creator.swipes")}</h2>
-            {swipes.exhausted ? <span className="luna-count-badge">{swipes.items.length}</span> : null}
-            <IconButton
-              label={t("creator.swipeLibrary.open")}
-              icon={<BookOpenIcon size={14} />}
-              onClick={onOpenLibrary}
-            />
-            <IconButton
-              label={t("creator.newSwipe")}
-              icon={<PlusIcon size={14} />}
-              onClick={onCreateSwipe}
-            />
-          </div>
-        </header>
-        {swipes.exhausted && !swipes.loading && !swipes.failed && swipes.items.length === 0 ? (
-          <EmptyState
-            icon={<BookmarkIcon size={24} />}
-            title={t("creator.swipesEmptyTitle")}
-            description={t("creator.swipesEmptyDescription")}
-          />
-        ) : (
-          <ul className="luna-creator-list" role="listbox" aria-label={t("creator.swipes")}>
-            {swipes.items.map((hit) =>
-              row(hit.path, hit.title, hit.modified_ms, () => onOpen(hit.path), (event) => onSwipeMenu(event, hit.path)),
-            )}
-          </ul>
-        )}
-        <ListLoadMore
-          loading={swipes.loading}
-          exhausted={swipes.exhausted}
-          failed={swipes.failed}
-          onLoadMore={swipes.loadMore}
-          onRetry={() => void swipes.reload()}
-        />
-      </section>
+        <button
+          type="button"
+          className="luna-creator-sidebar__page"
+          aria-current={swipesActive ? "page" : undefined}
+          onClick={onOpenSwipes}
+        >
+          <BookmarkIcon size={14} />
+          {t("creator.swipes")}
+        </button>
+      </div>
     </div>
   );
 }

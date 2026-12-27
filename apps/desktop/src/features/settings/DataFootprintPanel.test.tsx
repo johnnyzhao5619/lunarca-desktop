@@ -18,9 +18,10 @@ import zh from "../../i18n/locales/zh-CN/settings.json";
 import { DataFootprintPanel } from "./DataFootprintPanel";
 import { RESTART_BLOCK_CODES } from "./restart-block-codes";
 
-function mount() {
+async function mount() {
   setCommandReply("dataFootprint", { status: "ok", data: { entries: [] } });
-  return render(withI18n(createElement(DataFootprintPanel)));
+  render(withI18n(createElement(DataFootprintPanel)));
+  await screen.findByRole("button", { name: t("settings:footprint.action.reset") });
 }
 
 function resetButton() {
@@ -33,7 +34,7 @@ afterEach(cleanup);
 describe("重置应用", () => {
   it.each(RESTART_BLOCK_CODES)("%s：说明原因，按钮恢复可点", async (code) => {
     setCommandReply("resetApp", { status: "error", error: code });
-    mount();
+    await mount();
     fireEvent.click(resetButton());
     await waitFor(() => expect(commandMock("resetApp")).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(t(`settings:footprint.reset_blocked.${code}`))).toBeTruthy();
@@ -42,9 +43,32 @@ describe("重置应用", () => {
 
   it("等 Rust 结果期间按钮禁用：成功时进程直接换掉，不会再回到可点", async () => {
     setCommandReply("resetApp", new Promise(() => {}));
-    mount();
+    await mount();
     fireEvent.click(resetButton());
     await waitFor(() => expect(resetButton().disabled).toBe(true));
+  });
+
+  it("还连着 YouTube：先断开再重置（PRD-19-048）", async () => {
+    let connected = true;
+    setCommandReply("youtubeDisconnect", () => ((connected = false), "done"));
+    setCommandReply("resetApp", () =>
+      connected ? { status: "error", error: "YOUTUBE_STILL_CONNECTED" } : new Promise(() => {}),
+    );
+    await mount();
+    fireEvent.click(resetButton());
+    await waitFor(() => expect(commandMock("resetApp")).toHaveBeenCalledTimes(2));
+    expect(commandMock("youtubeDisconnect")).toHaveBeenCalledWith(false);
+  });
+
+  it("每一行的名字与清除按钮都有文案，不露出键名", async () => {
+    const ids = ["vault", "vault_cache", "vault_trash", "models"];
+    setCommandReply("dataFootprint", {
+      status: "ok",
+      data: { entries: ids.map((id) => ({ id, bytes: 1, count: null, path: "/x", clearable: true })) },
+    });
+    render(withI18n(createElement(DataFootprintPanel)));
+    await screen.findByRole("button", { name: t("settings:footprint.action.vault_trash") });
+    expect(document.body.textContent).not.toMatch(/footprint\./);
   });
 
   it("每个拦下原因的文案中英都在", () => {

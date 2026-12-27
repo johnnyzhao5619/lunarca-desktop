@@ -58,6 +58,7 @@ import {
   type GraphLabelObstacle,
 } from "./graph-label-layout";
 import type { GraphController } from "./use-graph-controller";
+import { Loading } from "../../components/ui/Loading";
 
 interface GraphViewProps {
   controller: GraphController;
@@ -914,14 +915,15 @@ function GraphCanvasView({
                   onSelect: () => openRescanDialog(null),
                 },
             separator("filters"),
-            {
+            // 与侧栏同一条规则：主题网络里没有标签与未创建节点，不给点了没反应的开关。
+            mode === "notes" && {
               kind: "action",
               id: "showTags",
               label: t("graph.showTags"),
               checked: showTags,
               onSelect: toggleTags,
             },
-            {
+            mode === "notes" && {
               kind: "action",
               id: "showGhosts",
               label: t("graph.showGhosts"),
@@ -1066,6 +1068,7 @@ function GraphCanvasView({
     [
       contextMenu,
       focusState,
+      mode,
       setFocusState,
       reload,
       noteMenu,
@@ -1121,7 +1124,7 @@ function GraphCanvasView({
 
   return (
     <section className="luna-graph" aria-label={t("graph.title")}>
-      <GraphRelationHelp mode={mode} />
+      {!isEmpty && <GraphRelationHelp mode={mode} />}
       <div ref={containerRef} className="luna-graph__canvas-wrap">
         <canvas
           ref={canvasRef}
@@ -1192,7 +1195,7 @@ function GraphCanvasView({
           // 第一次读取中：说「加载中」，不让空画布 + 0 节点看起来像图谱空了（真机 2026-09-27，
           // 大一点的库要读几秒）。
           <div className="luna-graph__overlay" role="status">
-            <p className="luna-empty">{tCommon("status.loading")}</p>
+            <Loading />
           </div>
         ) : isEmpty ? (
           <div className="luna-graph__overlay">
@@ -1271,7 +1274,7 @@ function GraphCanvasView({
           </div>
         )}
       </div>
-      {!showList && <p className="luna-graph__hint">{t(mode === "topics" ? "graph.topicHint" : "graph.hint")}</p>}
+      {!showList && !isEmpty && <p className="luna-graph__hint">{t(mode === "topics" ? "graph.topicHint" : "graph.hint")}</p>}
     </section>
   );
 }

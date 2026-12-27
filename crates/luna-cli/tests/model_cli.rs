@@ -81,7 +81,7 @@ fn assignment<'a>(list: &'a serde_json::Value, slot: &str) -> &'a serde_json::Va
 
 #[test]
 fn the_config_flag_is_where_the_model_list_reads_selection_and_models() {
-    let app = App::new(&[("ai.assignment.realtime_asr", SMALL)]);
+    let app = App::new(&[("ai.local_model.transcription", SMALL)]);
     let before = app.luna(&["model", "list", "--json"]);
     assert_eq!(
         code(&before),
@@ -96,7 +96,7 @@ fn the_config_flag_is_where_the_model_list_reads_selection_and_models() {
         "批量转写继承实时转写的选择"
     );
     assert_eq!(batch["source"], "inherited");
-    assert_eq!(batch["setting_key"], "ai.assignment.batch_asr");
+    assert_eq!(batch["setting_key"], serde_json::Value::Null);
     let small = |list: &serde_json::Value| {
         list["models"]
             .as_array()
@@ -122,16 +122,16 @@ fn set_default_is_refused_while_the_app_runs_and_written_once_it_is_closed() {
     let app = App::new(&[]);
     app.install(SMALL);
     let lock = luna_config::app_lock::hold(app.dir.path()).unwrap();
-    let refused = app.luna(&["model", "set-default", "batch_asr", SMALL]);
+    let refused = app.luna(&["model", "set-default", "realtime_asr", SMALL]);
     assert_eq!(code(&refused), 6);
     assert_eq!(
-        app.setting("ai.assignment.batch_asr"),
+        app.setting("ai.local_model.transcription"),
         None,
         "应用开着时一个字都不写"
     );
 
     drop(lock);
-    let written = app.luna(&["model", "set-default", "batch_asr", SMALL]);
+    let written = app.luna(&["model", "set-default", "realtime_asr", SMALL]);
     assert_eq!(
         code(&written),
         0,
@@ -139,7 +139,7 @@ fn set_default_is_refused_while_the_app_runs_and_written_once_it_is_closed() {
         String::from_utf8_lossy(&written.stderr)
     );
     assert_eq!(
-        app.setting("ai.assignment.batch_asr").as_deref(),
+        app.setting("ai.local_model.transcription").as_deref(),
         Some(SMALL)
     );
 }
@@ -154,7 +154,7 @@ fn set_default_names_the_settings_it_resets_before_writing() {
     );
     assert!(stale.contains("retired-look"));
     std::fs::write(app.config(), stale).unwrap();
-    let written = app.luna(&["model", "set-default", "batch_asr", SMALL]);
+    let written = app.luna(&["model", "set-default", "realtime_asr", SMALL]);
     let stderr = String::from_utf8_lossy(&written.stderr);
     assert_eq!(code(&written), 0, "{stderr}");
     assert!(stderr.contains("appearance.theme"), "{stderr}");
@@ -174,6 +174,11 @@ fn set_default_checks_the_slot_the_model_and_its_capability() {
     );
     assert_eq!(
         code(&app.luna(&["model", "set-default", "batch_asr", SMALL])),
+        2,
+        "跟着实时转写走，不能单独选"
+    );
+    assert_eq!(
+        code(&app.luna(&["model", "set-default", "realtime_asr", SMALL])),
         3,
         "没装"
     );
@@ -183,7 +188,7 @@ fn set_default_checks_the_slot_the_model_and_its_capability() {
         2,
         "转写模型不能当对话模型"
     );
-    assert_eq!(app.setting("ai.assignment.default_llm"), None);
+    assert_eq!(app.setting("ai.local_model.chat"), None);
 }
 
 #[test]
@@ -223,7 +228,7 @@ fn set_default_never_overwrites_an_unreadable_or_missing_config() {
             .env("HOME", &home)
             .arg("--config")
             .arg(config)
-            .args(["model", "set-default", "batch_asr", SMALL])
+            .args(["model", "set-default", "realtime_asr", SMALL])
             .output()
             .unwrap()
     };
@@ -301,7 +306,7 @@ fn an_unreadable_config_never_downloads_and_is_said_out_loud() {
 /// 槽位解析到一个没装的模型时，那个模型不算分给了它（与应用的 `assigned_slots` 同义）。
 #[test]
 fn a_model_that_is_not_installed_holds_no_slot() {
-    let app = App::new(&[("ai.assignment.realtime_asr", SMALL)]);
+    let app = App::new(&[("ai.local_model.transcription", SMALL)]);
     let list = json(&app.luna(&["model", "list", "--json"]));
     assert_eq!(assignment(&list, "realtime_asr")["effective_target"], SMALL);
     let row = list["models"]
@@ -344,7 +349,7 @@ fn server_providers_are_listed_but_not_tested_from_the_cli() {
 
 #[test]
 fn a_relative_config_path_resolves_against_the_working_directory() {
-    let app = App::new(&[("ai.assignment.default_llm", "qwen3.5-2b-q8_0-gguf")]);
+    let app = App::new(&[("ai.local_model.chat", "qwen3.5-2b-q8_0-gguf")]);
     let output = Command::new(env!("CARGO_BIN_EXE_luna"))
         .current_dir(app.dir.path())
         .args(["--config", "config.toml", "model", "list", "--json"])

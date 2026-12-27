@@ -1,5 +1,5 @@
 /**
- * 「添加内容」Popover（PRD-07-067 ② / PRD-07-068 / TDD-07 §2.2）。
+ * 顶栏「新建」菜单（PRD-07-067 / TDD-07 §2.2）。
  *
  * 唯一跨空间创建入口的完整目录：**五类动作恒在场**。暂时执行不了的照样列出来，并说清
  * 为什么、给出下一步——把它们藏掉的代价是用户以为这个能力不存在（而它只是需要一次授权）。
@@ -12,23 +12,22 @@
  * 可能已经过时，而"过时的可用性"会让一个刚被授权的动作重新变灰。
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
   events,
   type CreateActionEntryDto,
-  type CreateActionIdDto,
   type CreateActionRepairDto,
   type CreateActionSnapshotDto,
 } from "../../ipc/bindings";
+import { useStrictLocal } from "../../hooks/use-compute-status";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { useAppEnabled } from "../../hooks/use-apps";
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { FilmIcon } from "@lunarca/editor-core/Icon";
 import { goTo } from "../../lib/navigate";
 import { appDetailRoute } from "../../lib/app-route";
-import { recordCreateEntry } from "../workspace/use-workspace-metrics";
 import {
   CREATE_ACTIONS,
   CREATE_ACTION_REASON_KEYS,
@@ -38,7 +37,7 @@ import {
 } from "./create-actions";
 
 /**
- * 订阅 + 查询 + 版本裁决，收成**一处**（Popover 与快速开始共用同一份事实）。
+ * 订阅 + 查询 + 版本裁决。
  *
  * 返回的 `refresh` 给"该重查了"的时机用：Popover 打开、窗口重新激活——那时 OS 权限可能
  * 刚被用户在系统设置里改过，而那不会产生任何我们能订阅的事件（TDD-07 §2.2）。
@@ -85,12 +84,21 @@ export function useCreateActionStates(): {
   return { snapshot, refresh };
 }
 
+/** 菜单下半段：不往库里存东西的工具（翻译文本、实时字幕、屏幕翻译），由宿主给出。 */
+export interface AddContentTool {
+  id: string;
+  icon: ReactNode;
+  label: string;
+  run: () => void;
+}
+
 export interface AddContentPopoverProps {
   onClose: () => void;
   context: CreateActionContext;
+  tools: readonly AddContentTool[];
 }
 
-export function AddContentPopover({ onClose, context }: AddContentPopoverProps) {
+export function AddContentPopover({ onClose, context, tools }: AddContentPopoverProps) {
   const { t } = useTranslation("workspace");
   // Popover 是**按需挂载**的，故 hook 的挂载查询就是"打开这一刻"那一次——不必再来一遍。
   const { snapshot } = useCreateActionStates();
@@ -134,11 +142,7 @@ export function AddContentPopover({ onClose, context }: AddContentPopoverProps) 
     modal: false,
   });
 
-  const runRepair = (action: CreateActionIdDto, repair: CreateActionRepairDto) => {
-    // 点「去解决」本身就是一条 `rejected`：用户明确想要这个动作，而此刻做不到。
-    // 不记的话，被权限挡住的那些尝试在指标里根本不存在——而它们正是这条指标最该看见的
-    // 那一类（PRD-07-070）。
-    recordCreateEntry(action, "add_content", "rejected", performance.now());
+  const runRepair = (repair: CreateActionRepairDto) => {
     // 只有"把用户带走了"的修复才收起浮层；弹系统授权框时他还在原地、马上要重试，
     // 收起来等于逼他再打开一次。
     if (runCreateActionRepair(repair, context)) {
@@ -195,6 +199,28 @@ export function AddContentPopover({ onClose, context }: AddContentPopoverProps) 
           </li>
         )}
       </ul>
+      <ul role="group" aria-label={t("tools.label")} className="luna-add-content__list luna-add-content__list--tools">
+        {tools.map((tool) => (
+          <li key={tool.id} role="none" className="luna-add-content__row">
+            <button
+              type="button"
+              role="menuitem"
+              className="luna-add-content__action"
+              onClick={() => {
+                tool.run();
+                onClose();
+              }}
+            >
+              <span className="luna-add-content__icon" aria-hidden="true">
+                {tool.icon}
+              </span>
+              <span className="luna-add-content__text">
+                <span className="luna-add-content__label">{tool.label}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -208,10 +234,11 @@ function AddContentRow({
   entry: CreateActionEntryDto;
   context: CreateActionContext;
   onClose: () => void;
-  onRepair: (action: CreateActionIdDto, repair: CreateActionRepairDto) => void;
+  onRepair: (repair: CreateActionRepairDto) => void;
 }) {
   const { t } = useTranslation("workspace");
   const spec = CREATE_ACTIONS[entry.id];
+  const strictLocal = useStrictLocal();
   const blocked = entry.state.kind !== "available";
   const reason = entry.state.kind === "available" ? null : entry.state.reason;
   const repair = entry.state.kind === "needs_attention" ? entry.state.repair : null;
@@ -219,32 +246,44 @@ function AddContentRow({
 
   return (
     <li role="none" className="luna-add-content__row" data-blocked={blocked || undefined}>
-      <button
-        type="button"
-        role="menuitem"
-        className="luna-add-content__action"
-        disabled={blocked}
-        onClick={() => {
-          // 观测记的是「点下去之后到没到得了」——终态由动作自己回报（取消掉文件对话框、
-          // 撞上已有的语音会话、命令失败都是真实且常见的结局）。一律记成到达的话，
-          // 「入口到达率」只可能是 100%，而一个恒为 1 的比率比没有这条指标更糟。
-          const startedAt = performance.now();
-          void spec
-            .run(context)
-            .then((result) => recordCreateEntry(entry.id, "add_content", result, startedAt));
-          onClose();
-        }}
-      >
-        <span className="luna-add-content__icon" aria-hidden="true">
-          {spec.icon}
-        </span>
-        <span className="luna-add-content__text">
-          <span className="luna-add-content__label">{t(spec.labelKey)}</span>
-          {/* 产物去向恒在场，不只在不可用时才说（PRD-07-069）。 */}
-          <span className="luna-add-content__destination">{t(spec.destinationKey)}</span>
-        </span>
-        {shortcut ? <kbd>{shortcut}</kbd> : null}
-      </button>
+      <div role="none" className="luna-add-content__choices">
+        <button
+          type="button"
+          role="menuitem"
+          className="luna-add-content__action"
+          disabled={blocked}
+          onClick={() => {
+            void spec.run(context);
+            onClose();
+          }}
+        >
+          <span className="luna-add-content__icon" aria-hidden="true">
+            {spec.icon}
+          </span>
+          <span className="luna-add-content__text">
+            <span className="luna-add-content__label">{t(spec.labelKey)}</span>
+            {spec.destinationKey ? (
+              <span className="luna-add-content__destination">{t(spec.destinationKey)}</span>
+            ) : null}
+          </span>
+          {shortcut ? <kbd>{shortcut}</kbd> : null}
+        </button>
+        {spec.alternatives?.map((alternative) => (
+          <button
+            key={alternative.labelKey}
+            type="button"
+            role="menuitem"
+            className="luna-add-content__action luna-add-content__action--alternative"
+            disabled={blocked || (alternative.online && strictLocal)}
+            onClick={() => {
+              void alternative.run(context);
+              onClose();
+            }}
+          >
+            {t(alternative.labelKey)}
+          </button>
+        ))}
+      </div>
       {reason && (
         <p className="luna-add-content__reason">
           {t(CREATE_ACTION_REASON_KEYS[reason])}
@@ -254,7 +293,7 @@ function AddContentRow({
             <button
               type="button"
               className="luna-add-content__repair"
-              onClick={() => onRepair(entry.id, repair)}
+              onClick={() => onRepair(repair)}
             >
               {t(CREATE_ACTION_REPAIR_LABEL_KEYS[repair.kind])}
             </button>

@@ -146,11 +146,13 @@ export function usePagedList<T>({ fetchPage, key, enabled = true }: PagedListOpt
   /**
    * 作废在途请求并从第一页重来。
    *
-   * **旧条目留在屏幕上**（只丢游标与"到底了"），刷新时不闪白；新的一页到手时整份替换。
+   * **旧条目留在屏幕上**（只丢游标），刷新时不闪白；新的一页到手时整份替换。屏幕上有条目时「到底了」
+   * 也照旧：否则每存一次盘，列尾都闪一下「正在加载」。
    */
   const restart = useCallback(() => {
     runRef.current += 1;
-    stateRef.current = { ...emptyPagedList<T>(), items: stateRef.current.items };
+    const { items, exhausted } = stateRef.current;
+    stateRef.current = { ...emptyPagedList<T>(), items, exhausted: exhausted && items.length > 0 };
     return run("first");
   }, [run]);
 

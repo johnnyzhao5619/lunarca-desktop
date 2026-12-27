@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+import { computeStatusFixture } from "../../hooks/compute-status-fixture";
 import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { FloatingMenuAction } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
@@ -22,7 +23,7 @@ import type { FloatingMenuResult } from "./use-floating-menu";
 
 beforeEach(() => {
   resetBindingsDouble();
-  setCommandReply("computeStatus", { status: "ok", data: { routes: [] } });
+  setCommandReply("computeStatus", { status: "ok", data: computeStatusFixture() });
   setCommandReply("floatingPresetsList", { status: "ok", data: [] });
   teleprompterApp(true);
 });
@@ -71,6 +72,7 @@ function done(action: FloatingMenuAction, output: string): FloatingMenuResult {
     meta: null,
     chunkProgress: null,
     memory: null,
+    library: null,
   };
 }
 
@@ -93,7 +95,7 @@ describe("提词器口播动作", () => {
     );
     cleanup();
     const doc = menu("doc");
-    await waitFor(() => expect(doc.container.textContent).toContain(t("editor:floating.action.summarize")));
+    await waitFor(() => expect(doc.container.textContent).toContain(t("editor-core:floating.action.summarize")));
     expect(doc.container.textContent).not.toContain(t("editor:floating.action.prompter"));
   });
 
@@ -101,7 +103,7 @@ describe("提词器口播动作", () => {
     teleprompterApp(false);
     const selection = menu("selection");
     await waitFor(() =>
-      expect(selection.container.textContent).toContain(t("editor:floating.action.optimize")),
+      expect(selection.container.textContent).toContain(t("editor-core:floating.action.optimize")),
     );
     expect(selection.container.textContent).not.toContain(t("editor:floating.action.prompter"));
   });
@@ -121,7 +123,7 @@ describe("提词器口播动作", () => {
     });
     await waitFor(() =>
       expect(container.textContent).toContain(
-        t("editor:floating.prompter.fit_over", { secs: 72, target: 60, over: 12 }),
+        t("editor-core:floating.prompter.fit_over", { secs: 72, target: 60, over: 12 }),
       ),
     );
   });
@@ -132,7 +134,7 @@ describe("提词器口播动作", () => {
       estimate: async () => 55,
     });
     await waitFor(() =>
-      expect(container.textContent).toContain(t("editor:floating.prompter.fit_ok", { secs: 55, target: 60 })),
+      expect(container.textContent).toContain(t("editor-core:floating.prompter.fit_ok", { secs: 55, target: 60 })),
     );
     expect(container.querySelector(".luna-floating-menu__notice")).toBeNull();
   });

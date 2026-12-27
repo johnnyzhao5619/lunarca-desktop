@@ -1,6 +1,6 @@
 //! 首帧外观快照（ADR-114 ④ ⑵ / PRD-14-066）。
 //!
-//! 主窗建窗时把外观设置（明暗 / 配色族 / 语言 / 字号 / 减少动效 / 高对比）经
+//! 主窗建窗时把外观设置（明暗 / 配色族 / 语言 / 界面大小 / 减少动效 / 高对比）经
 //! `initialization_script` 注入，脚本在**文档解析之前**跑：把 `data-*` 挂到 `<html>` 上，
 //! 并留下 `window.__LUNA_BOOT__` 供 i18n 与 React 挂载前取用。此后 `useAppearance`
 //! 读回的是同一份设置，故首帧与稳态一致，不闪。
@@ -36,18 +36,8 @@ pub struct BootAppearance {
     pub language: String,
     pub reduce_motion: bool,
     pub high_contrast: bool,
-    /// 百分比整数（100 = 1×）。
-    pub font_scale: i64,
-    /// `compact` / `comfortable`（未知值已回落 `compact`，PRD-12-021）。
-    pub density: String,
-}
-
-/// 与前端 `resolveDensity` 同一条回落规则。
-fn resolve_density(value: &str) -> &'static str {
-    match value {
-        "comfortable" => "comfortable",
-        _ => "compact",
-    }
+    /// `small` / `standard` / `large` / `xlarge`：字号与疏密由样式按它取（`ui-size.css`）。
+    pub ui_size: String,
 }
 
 impl BootAppearance {
@@ -94,12 +84,7 @@ impl BootAppearance {
             high_contrast: settings
                 .get_bool("appearance.high_contrast")
                 .unwrap_or(false),
-            font_scale: settings
-                .get("appearance.font_scale")
-                .and_then(|v| v.as_int())
-                .filter(|n| *n > 0)
-                .unwrap_or(100),
-            density: resolve_density(&str_of("appearance.density", "compact")).to_owned(),
+            ui_size: str_of("appearance.ui_size", "standard"),
         }
     }
 
@@ -117,8 +102,7 @@ r.dataset.themeFamily=b.theme_family;\
 if(b.installed_theme_css){{var s=document.createElement('style');s.id='luna-installed-theme';s.textContent=b.installed_theme_css;r.appendChild(s);}}\
 r.dataset.contrast=b.high_contrast?'high':'normal';\
 r.dataset.reduceMotion=(b.reduce_motion||window.matchMedia('(prefers-reduced-motion: reduce)').matches)?'true':'false';\
-r.style.setProperty('--font-scale',String(b.font_scale/100));\
-r.dataset.density=b.density;\
+r.dataset.uiSize=b.ui_size;\
 }}catch(e){{}}}})();"
         )
     }
@@ -156,7 +140,7 @@ mod tests {
         assert_eq!(boot.theme, "system");
         assert_eq!(boot.theme_family, "luna");
         assert_eq!(boot.language, "system");
-        assert_eq!(boot.font_scale, 100);
+        assert_eq!(boot.ui_size, "standard");
         assert_eq!(boot.explicit_dark(), None);
     }
 
@@ -175,7 +159,7 @@ mod tests {
         assert!(script.contains("r.dataset.themeFamily="));
         assert!(script.contains("r.dataset.contrast="));
         assert!(script.contains("r.dataset.reduceMotion="));
-        assert!(script.contains("'--font-scale'"));
+        assert!(script.contains("r.dataset.uiSize="));
     }
 
     #[test]

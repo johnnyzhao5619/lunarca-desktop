@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-pub const KNOWLEDGE_SCHEMA: u32 = 1;
+pub use luna_sync_core::luna_fields::KNOWLEDGE_SCHEMA;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

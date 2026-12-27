@@ -4,8 +4,7 @@
  * 会话表面（录音 HUD / 字幕面板）持有麦克风会话与实时数据；本 Hook 把「独立窗偏好读写 +
  * 镜像视图广播 + 窗口开合」收敛为单一实现：
  * - 偏好按表面分键；广播携带来源与会话身份，关闭时只回写当前来源。
- * - 镜像视图行数恒随字幕外观 `caption.max_lines`（译文窗的呈现由 caption.* 外观统一驱动，
- *   与来源表面自身的显示行数无关）。
+ * - 视图给足 `CAPTION_CUES` 条、贴底显示：窗口多高就露出多少行，拖高窗口就是「多看几行」。
  * - 后端单会话约束（同一时刻只有一个录音/字幕会话）保证只有活动表面在持续广播，无争抢。
  */
 
@@ -19,8 +18,10 @@ import type {
   TranscriptLine,
   TranslationEntry,
 } from "../recording/use-recording";
-import { useCaptionAppearance } from "./use-caption-appearance";
 import { CAPTION_VIEW_EVENT, type CaptionViewPayload } from "./caption-view-event";
+
+/** 一次给字幕窗多少条（窗口拉到最高也填得满）。 */
+const CAPTION_CUES = 12;
 
 /** 表面 → 独立窗偏好设置键。 */
 export const MIRROR_SETTING_KEYS: Record<RecordingMode, string> = {
@@ -33,7 +34,7 @@ export interface TranslationMirror {
   separate: boolean;
   /** 切换偏好：写设置持久化；开启即时开窗（空态占位可见，便于先行摆放位置）。 */
   setSeparate: (next: boolean) => void;
-  /** 按字幕外观行数构建的视图（开启独立窗时广播给译文窗；字幕面板亦直接渲染它）。 */
+  /** 最近若干条的视图（开启独立窗时广播给译文窗；字幕面板亦直接渲染它）。 */
   view: SubtitleView;
 }
 
@@ -48,7 +49,6 @@ export function useTranslationMirror(
   const settingKey = MIRROR_SETTING_KEYS[mode];
   const [separate, setSeparateState] = useState(false);
   const wasActiveRef = useRef(false);
-  const appearance = useCaptionAppearance();
 
   // 偏好初值 + 订阅热更新（译文窗 ✕ / 设置页改动都经 settings://changed 即时回流）。
   useEffect(() => {
@@ -73,8 +73,8 @@ export function useTranslationMirror(
   }, [settingKey]);
 
   const view = useMemo(
-    () => buildSubtitleView(transcript, hypotheses, translations, appearance.maxLines),
-    [transcript, hypotheses, translations, appearance.maxLines],
+    () => buildSubtitleView(transcript, hypotheses, translations, CAPTION_CUES),
+    [transcript, hypotheses, translations],
   );
 
   // 预热窗口不能仅凭持久化偏好弹窗。只有活动来源或用户显式切换才能开合。

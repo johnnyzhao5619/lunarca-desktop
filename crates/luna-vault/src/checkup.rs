@@ -72,7 +72,7 @@ pub enum FindingKind {
     /// 已经搁置了一段时间。
     ///
     /// 与「待整理资料」是对称的两道闸门（资料经蒸馏、记录经沉淀，同一条流水线的两条支流），
-    /// 故同属积压类：不给 ✕、不计入启动概览、随处理自然消失。
+    /// 故同属积压类：不给 ✕、不计入体检计数、随处理自然消失。
     ///
     SettleBacklog,
 }
@@ -142,14 +142,12 @@ impl FindingKind {
 
     /// 是不是**流水线积压**（待整理资料 / 待整理内容 / 还没有标签）。
     ///
-    /// 它与其余七类的性质不同：积压不是"库里有个地方坏了"，而是"流水线上游还有货"——
-    /// 知识库脉搏（`PRD-16-027`）已经把它放在主位，故体检里它只是补一眼，且**不参与
-    /// 「有发现才出现」的计数**（否则启动概览会在脉搏那一行下面把同一件事再说一遍）。
+    /// 它与其余七类的性质不同：积压不是"库里有个地方坏了"，而是"流水线上游还有货"。
     #[must_use]
     pub fn is_backlog(self) -> bool {
         // 「还没有标签」同属这一类：它会随一次全库补齐自然消失，永久静音一个会自己消失的
-        // 东西，只会让下一次真的缺标签时看不见；它也不该计入启动概览那一行的数字
-        // （那一行报的是"库本身该收拾的地方"）。
+        // 东西，只会让下一次真的缺标签时看不见；它也不该计入体检的数字
+        // （那个数报的是"库本身该收拾的地方"）。
         matches!(
             self,
             Self::DistillBacklog | Self::SettleBacklog | Self::Untagged
@@ -250,19 +248,11 @@ impl Finding {
 const CLAIM_FINGERPRINT_CHARS: usize = 16;
 
 /// 体检的**权威状态**（随库存 `.luna/checkup_state.json`）。
-///
-/// 两个时刻分开记，因为它们回答两个不同的问题：`last_run_ms` = 「库上一次被完整看过是
-/// 什么时候」（报告里如实呈现），`last_reminded_ms` = 「上一次为此打扰过用户是什么时候」。
-/// 只记前者的话，周期提醒会在到期后的**每一次启动**都响一遍——用户不跑体检就天天被
-/// 念叨，而那正是"提醒"变成"骚扰"的机制。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckupState {
     /// 上一次**完整跑完**的深度体检时刻（毫秒）；`0` = 从未跑过。
     #[serde(default)]
     pub last_run_ms: i64,
-    /// 上一次发出周期提醒的时刻（毫秒）；`0` = 从未提醒过。
-    #[serde(default)]
-    pub last_reminded_ms: i64,
 }
 
 /// 一篇笔记在体检眼里的样子（全部来自派生索引，无一项需要读文件）。
@@ -342,7 +332,7 @@ pub struct CheckupRows {
     pub aliases: Vec<(String, String)>,
     /// 待整理的资料篇数（有正文、还没有整理笔记）。
     pub distill_backlog: u32,
-    /// AI 关系标签的自动生成总开关（设置 `vault.graph_ai_tags`）是否开着。
+    /// AI 关系标签此刻是否自动生成（自动整理没关）。
     ///
     /// 关着时**不报「还没有标签」**：那是用户明确不要这个能力，报它就是唠叨。
     /// 设置读不到 Vault 层，故由调用方显式传进来——比在这里假设一个默认值诚实。
@@ -363,6 +353,8 @@ pub struct CheckupRows {
     pub memory_usage: crate::memory::MemoryUsage,
     /// 本机模型判过的记忆条目对（ADR-185 ⑩ D4），键见 [`crate::memory::pair_key`]。
     pub memory_pairs: std::collections::HashMap<(String, String), crate::memory::PairVerdict>,
+    /// 库里的空间（ADR-195）：分属两个空间的两条不出重复与冲突卡。
+    pub spaces: Vec<String>,
     /// 请求落在本机时的常驻条数上限（ADR-185 ⑫，由调用方按设备档位给）；`0` 不按条数判。
     pub memory_resident_cap: usize,
 }
@@ -381,7 +373,13 @@ fn memory_pair_findings(rows: &CheckupRows, page: &str) -> Vec<Finding> {
     for (i, (a, fa)) in live.iter().enumerate() {
         for (b, fb) in &live[i + 1..] {
             // 指纹含节，而只有同节的对会被判过，故不同节的两条查不到判定，无需另查节。
-            if fa == fb {
+            if fa == fb
+                || crate::spaces::in_different_spaces(
+                    &rows.spaces,
+                    a.source_path.as_deref(),
+                    b.source_path.as_deref(),
+                )
+            {
                 continue;
             }
             let key = pair_key(fa, fb);
@@ -495,10 +493,7 @@ pub const SETTLE_BACKLOG_STALE_MS: i64 = SETTLE_BACKLOG_STALE_DAYS * 24 * 60 * 6
 
 /// 一篇笔记在「连通度」这一维上的处境。
 ///
-/// **判据的唯一实现**：体检的孤儿页/空页那一趟与概览的「多少篇还没有任何关系」
-/// （PRD-07-024a ①）共用它。规格要求那两个数字
-/// **同源同数**——各写一遍必然在某次修订后对不上，而两个都自称是同一件事的数字对不上，
-/// 比只有一个数字更糟。
+/// 体检的孤儿页 / 空页两档据此判定。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoteConnectivity {
     /// 有正文，却既没有链接也没有标签——它不在知识网络里。
@@ -528,8 +523,7 @@ pub fn classify_connectivity(note: &CheckupNote, degree: u32) -> NoteConnectivit
     }
 }
 
-/// 从体检行构图——连通度的两个消费者（体检发现、概览计数）共用同一张图，
-/// 免得一处按全图度数、另一处按别的口径。
+/// 从体检行构图：连通度按全图度数判。
 fn connectivity_graph(rows: &CheckupRows) -> crate::graph::VaultGraph {
     build_graph(&GraphRows {
         notes: rows
@@ -546,29 +540,6 @@ fn connectivity_graph(rows: &CheckupRows) -> crate::graph::VaultGraph {
         tags: rows.tags.clone(),
         aliases: rows.aliases.clone(),
     })
-}
-
-/// 「多少篇知识笔记还没有任何关系」（PRD-07-024a ①）。
-///
-/// 与体检的孤儿页**同源同数**——两者走同一个 [`classify_connectivity`]、同一张
-/// [`connectivity_graph`]。空页不计入：它有自己的那一档，且用户的下一步不同。
-#[must_use]
-pub fn unlinked_count(rows: &CheckupRows) -> u32 {
-    let graph = connectivity_graph(rows);
-    let by_path: std::collections::HashMap<&str, &CheckupNote> =
-        rows.notes.iter().map(|n| (n.path.as_str(), n)).collect();
-    let n = graph
-        .nodes
-        .iter()
-        .filter(|node| node.kind == GraphNodeKind::Note)
-        .filter_map(|node| {
-            by_path
-                .get(node.id.as_str())
-                .map(|note| (note, node.degree))
-        })
-        .filter(|(note, degree)| classify_connectivity(note, *degree) == NoteConnectivity::Orphan)
-        .count();
-    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// 「有文件夹读不了」（V1b）：每个读不了的子目录一张卡，芯片就是那个文件夹（卡上的动作是
@@ -1076,7 +1047,7 @@ mod tests {
             "总开关关着时不该出现这条"
         );
 
-        // 它与积压同性质：会随一次补齐自然消失 → 不给 ✕、也不计入启动概览那一行。
+        // 它与积压同性质：会随一次补齐自然消失 → 不给 ✕、也不计入体检计数。
         assert!(!FindingKind::Untagged.ignorable());
         assert!(FindingKind::Untagged.is_backlog());
     }
@@ -1189,7 +1160,7 @@ mod tests {
             vec!["Notes/草稿0.md", "Notes/草稿1.md", "Notes/草稿2.md"],
             "芯片按最旧在前——用户要处置的正是那几篇"
         );
-        // 与「待整理资料」同性质：不给 ✕、不计入启动概览。
+        // 与「待整理资料」同性质：不给 ✕、不计入体检计数。
         assert!(!FindingKind::SettleBacklog.ignorable());
         assert!(FindingKind::SettleBacklog.is_backlog());
 
@@ -1474,6 +1445,15 @@ mod tests {
                 ),
             ]
         );
+
+        // 判过之后才分的空间：分属两边的那一对不再出卡（ADR-195 ⑧）。
+        let mut apart = rows.clone();
+        apart.spaces = vec!["工作".into(), "个人".into()];
+        apart.memory_items[0].source_path = Some("工作/a.md".into());
+        apart.memory_items[1].source_path = Some("个人/b.md".into());
+        let kinds: Vec<_> = t0_findings(&apart).iter().map(|f| f.kind).collect();
+        assert!(!kinds.contains(&FindingKind::MemoryDuplicate));
+        assert!(kinds.contains(&FindingKind::MemoryConflict));
 
         let mut edited = rows.clone();
         edited.memory_items[1].text = "改过的一条".into();

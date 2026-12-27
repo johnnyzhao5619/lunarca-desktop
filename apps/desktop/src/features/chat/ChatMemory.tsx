@@ -6,7 +6,7 @@ import type { MemoryInfoDto, RetrievalInfoDto } from "../../ipc/bindings";
 import type { ReaskOverrides } from "./use-chat-session";
 
 /**
- * 一条回答的重答快照：检索三项取自本轮检索信息（没检索时为默认），记忆排除取自本轮记忆信息。
+ * 一条回答的重答快照：检索各项取自本轮检索信息（没检索时为默认），记忆排除取自本轮记忆信息。
  * 两行透明行共用它——任何一行发起重答都必须把另一行已做的选择原样带上。
  */
 export function reaskBase(
@@ -17,6 +17,7 @@ export function reaskBase(
     includeChat: retrieval?.include_chat ?? false,
     excludeDrafts: retrieval?.exclude_drafts ?? false,
     excluded: retrieval?.excluded ?? [],
+    entireLibrary: retrieval?.entire_library ?? false,
     excludedMemory: memory?.excluded ?? [],
   };
 }

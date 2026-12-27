@@ -8,8 +8,9 @@
  *
  * 成片候选、写哪几份、叫什么名字、简繁转换与格式渲染全在 Rust（`creator_publish_sources` /
  * `creator_export_subtitles`）；章节一节见 `ChaptersSection`，渠道包装见 `PackageSection`；这里只发命令、渲染结果
- * （ADR-003）。没有译文时给「翻译」，走
- * 既有的转译队列，翻好后边车与元数据变化经 vault 变更刷新这一页。
+ * （ADR-003）。没有译文时在「字幕」一步给「翻译」，走既有的转译队列，翻好后边车与元数据变化经
+ * vault 变更刷新这一页。正在转写的成片、正在翻译的那一篇都从任务队列读，就列在各自那一步里。
+ * 每一步最多一个主按钮：被挡住时是去补前一步，缺 AI 时是去补 AI（`AiGate`）。
  */
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -18,6 +19,7 @@ import {
   commands,
   events,
   type HanVariantDto,
+  type ProcTaskDto,
   type PublishCheckDto,
   type PublishChecklistDto,
   type PublishSourceDto,
@@ -33,13 +35,18 @@ import { formatClock } from "../../lib/format-duration";
 import { vaultErrorText } from "../../lib/vault-error";
 import { TRANSLATE_TARGET_SETTING, useSettingOptions } from "../settings/language-options";
 import { HAN_VARIANTS } from "../transcribe/export-options";
-import { useTranscribeImport } from "../transcribe/use-transcribe-import";
+import { sameStructure } from "../../hooks/use-store-selector";
+import { isTaskActive, procPhaseLabel, taskState } from "../processing/processing-labels";
+import { useProcessingQueueSelector } from "../processing/use-processing-queue";
+import { AiGate } from "../../components/AiGate";
+import { useAiGap } from "../../hooks/use-ai-gap";
 import { ChaptersSection } from "./ChaptersSection";
 import { ChannelPicker } from "./ChannelPicker";
-import { PageLoading } from "./CreatorPage";
+import { Loading } from "../../components/ui/Loading";
 import { PackageSection } from "./PackageSection";
 import { chapterIssueText, packageIssueText } from "./publish-issues";
 import { channelNameById, useChannels } from "./use-channels";
+import { useFinalCutImport } from "./use-final-cut-import";
 
 /** 「检查」里的一条属于哪一步（点它回到那一步）。 */
 function stepOfCheck(check: PublishCheckDto): PublishStepDto {
@@ -64,13 +71,13 @@ const SUBTITLE_FORMATS: readonly PublishSubtitleFormat[] = ["srt", "vtt"];
 export interface PublishViewProps {
   /** 项目主页的库相对路径。 */
   home: string;
-  /** 成片已排进导入队列（打开处理队列看进度）。 */
-  onImportQueued: () => void;
+  /** 打开任务面板（看原因、重试、取消都在那里）。 */
+  onOpenTasks: () => void;
   /** 打开一篇笔记（发布笔记）。 */
   onOpenNote: (path: string) => void;
 }
 
-export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewProps) {
+export function PublishView({ home, onOpenTasks, onOpenNote }: PublishViewProps) {
   const { t } = useTranslation("workspace");
   const [sources, setSources] = useState<PublishSourceDto[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -82,14 +89,8 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [result, setResult] = useState<PublishSubtitlesDto | null>(null);
-  const [importNotice, setImportNotice] = useState<string | null>(null);
-  // 选文件、预估、入队与「转写」页同一条；只是转写笔记由 Rust 建进这个项目的文件夹。
-  const importer = useTranscribeImport(
-    (message) => setImportNotice(vaultErrorText(message)),
-    (paths) => commands.creatorImportFinalCut(home, paths),
-    commands.pickMediaFiles,
-    false,
-  );
+  const [importError, setImportError] = useState<string | null>(null);
+  const importer = useFinalCutImport(home, setImportError);
   /** 最近一次取数（后到的旧结果不覆盖新结果）。 */
   const requestRef = useRef(0);
   const [checklist, setChecklist] = useState<PublishChecklistDto | null>(null);
@@ -99,7 +100,7 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
 
   const loadChecklist = () => {
     const request = ++checklistRequestRef.current;
-    void commands.creatorPublishChecklist(home).then((reply) => {
+    void commands.creatorPublishChecklist(home, selected).then((reply) => {
       if (request !== checklistRequestRef.current || reply.status !== "ok") return;
       setChecklist(reply.data);
       // 第一次进来停在第一个没做完的那一步；之后不替用户换步——除非那一步随渠道被去掉了。
@@ -110,10 +111,11 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
       );
     });
   };
-  useEffect(loadChecklist, [home]);
+  useEffect(loadChecklist, [home, selected]);
   useVaultReload(loadChecklist);
   // 在编辑器里改了发布笔记（或研究、脚本）：重判一次。
-  const folder = home.includes("/") ? `${home.slice(0, home.lastIndexOf("/"))}/` : "";
+  const projectFolder = home.slice(0, Math.max(home.lastIndexOf("/"), 0));
+  const folder = projectFolder && `${projectFolder}/`;
   useEffect(() => {
     const unlisten = events.noteWritten.listen((event) => {
       if (event.payload.path.startsWith(folder)) loadChecklist();
@@ -121,8 +123,8 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
     return () => {
       void unlisten.then((dispose) => dispose());
     };
-    // 只随项目换；loadChecklist 每次渲染都是新的，但读的都是 ref 与 home。
-  }, [folder]);
+    // 只随项目与选中的成片换；loadChecklist 每次渲染都是新的，但读的只有 ref 与这两样。
+  }, [folder, selected]);
 
   const load = () => {
     loadChecklist();
@@ -145,35 +147,54 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
   // 翻译跑完、成片被移进或移出项目文件夹：元数据变了，重取一次候选。
   useVaultReload(load);
 
+  /** 正在导进这个项目的成片（还没有笔记，只有任务）；失败的也留着，点它去任务面板重试。 */
+  const incoming = useProcessingQueueSelector(
+    (queue) =>
+      queue.items.filter((task) => task.kind === "import" && task.folder === projectFolder && taskState(task) !== null),
+    sameStructure,
+  );
+  const transcribing = incoming.find(isTaskActive);
+  const taskText = (task: ProcTaskDto) =>
+    task.status.state === "running" ? procPhaseLabel(task, t) : t(`creator.page.status.${taskState(task)}`);
+
+  /** 这篇成片的翻译（译好就有译文，这一条随之消失）。 */
+  const translation = useProcessingQueueSelector(
+    (queue) =>
+      queue.items.filter((task) => task.kind === "translate" && task.note_rel === selected && taskState(task) !== null).slice(-1),
+    sameStructure,
+  );
+  const translateGap = useAiGap("translate");
+  const taskRows = (tasks: ProcTaskDto[]) =>
+    tasks.length > 0 ? (
+      <div className="luna-publish__sources">
+        {tasks.map((task) => (
+          <button key={task.id} type="button" className="luna-publish__source" onClick={onOpenTasks}>
+            <span className="luna-publish__source-title">{task.label}</span>
+            <span className="luna-creator-page__task-state" data-state={taskState(task)}>
+              {taskText(task)}
+            </span>
+          </button>
+        ))}
+      </div>
+    ) : null;
+
   const channels = checklist?.channels ?? [];
+  /** 成片齐了之后，下一个没做完的那一步。 */
+  const next = checklist?.steps.find((item) => !item.done && item.step.kind !== "final_cut")?.step;
 
   const source = sources?.find((item) => item.path === selected) ?? null;
 
-  const importFinalCut = async () => {
-    setImportNotice(null);
-    const queued = await importer.start();
-    if (queued > 0) {
-      setImportNotice(t("creator.publish.importQueued", { count: queued }));
-      onImportQueued();
-    }
+  const importFinalCut = () => {
+    setImportError(null);
+    void importer.start();
   };
-
-  const importButton = (
-    <button
-      type="button"
-      className="luna-btn luna-btn--secondary luna-btn--sm"
-      disabled={importer.importing}
-      onClick={() => void importFinalCut()}
-    >
-      {t(importer.importing ? "creator.publish.importing" : "creator.publish.importFinalCut")}
-    </button>
-  );
+  const noFinalCut = sources?.length === 0 && incoming.length === 0;
 
   const translate = async () => {
     if (!source) return;
     setNotice(null);
     const reply = await commands.enqueueTranslate(source.path, translateTarget);
-    setNotice(reply.status === "ok" ? t("creator.publish.translateQueued") : vaultErrorText(reply.error));
+    if (reply.status !== "ok") setNotice(vaultErrorText(reply.error));
   };
 
   const exportSubtitles = async () => {
@@ -223,7 +244,7 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
             <span>{t("creator.publish.check.blocked", { step: stepLabel(state.blocked_by) })}</span>
             <button
               type="button"
-              className="luna-btn luna-btn--secondary luna-btn--sm"
+              className="luna-btn luna-btn--primary luna-btn--sm"
               onClick={() => setStep(state.blocked_by)}
             >
               {t("creator.publish.check.goTo", { step: stepLabel(state.blocked_by) })}
@@ -240,7 +261,7 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
     <section className="luna-creator" aria-label={t("creator.publish.title")}>
       <div className="luna-publish__head">
         <p className="luna-publish__progress" role="status">
-          {checklist ? t("creator.publish.check.progress", { done: checklist.done, total: checklist.total }) : null}
+          {checklist && checklist.total > 0 ? t("creator.publish.check.progress", { done: checklist.done, total: checklist.total }) : null}
         </p>
         {checklist ? <ChannelPicker home={home} channels={channels} onChanged={loadChecklist} /> : null}
       </div>
@@ -268,9 +289,11 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
                         : t("creator.publish.check.done")
                       : item.blocked_by
                         ? t("creator.publish.check.needs", { step: stepLabel(item.blocked_by) })
-                        : item.step.kind === "check"
-                          ? t("creator.publish.check.issues", { count: item.issues })
-                          : t("creator.publish.check.todo")}
+                        : item.step.kind === "final_cut" && transcribing
+                          ? taskText(transcribing)
+                          : item.step.kind === "check"
+                            ? t("creator.publish.check.issues", { count: item.issues })
+                            : t("creator.publish.check.todo")}
                   </span>
                 </button>
               </li>
@@ -281,15 +304,19 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
         {pane({ kind: "final_cut" }, <section className="luna-creator-page__section" aria-labelledby="publish-sources">
           <h2 id="publish-sources">{t("creator.publish.sources")}</h2>
           {sources === null ? (
-            <PageLoading />
-          ) : sources.length === 0 ? (
+            <Loading />
+          ) : noFinalCut ? (
             <EmptyState
               icon={<FilmIcon size={24} />}
               title={t("creator.publish.noSources")}
               description={t("creator.publish.noSourcesHint")}
-              action={importButton}
+              action={
+                <button type="button" className="luna-btn luna-btn--primary" disabled={importer.importing} onClick={importFinalCut}>
+                  {t(importer.importing ? "creator.publish.importing" : "creator.publish.importFinalCut")}
+                </button>
+              }
             />
-          ) : (
+          ) : sources.length === 0 ? null : (
             <div className="luna-publish__sources" role="radiogroup" aria-label={t("creator.publish.sources")}>
               {sources.map((item) => (
                 <button
@@ -313,40 +340,34 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
               ))}
             </div>
           )}
-          {sources?.length ? <div className="luna-creator-page__row">{importButton}</div> : null}
-          {importNotice ? (
-            <p className="luna-creator-page__hint" role="status">
-              {importNotice}
-            </p>
-          ) : null}
-          {source && !source.has_translation ? (
+          {taskRows(incoming)}
+          {sources !== null && !noFinalCut ? (
             <div className="luna-creator-page__row">
-              <span className="luna-creator-page__hint">{t("creator.publish.translateHint")}</span>
-              <SelectBox
-                size="sm"
-                value={translateTarget}
-                ariaLabel={t("creator.publish.translateTarget")}
-                onChange={(event) => setTranslateTarget(event.currentTarget.value)}
+              {source && next ? (
+                <button type="button" className="luna-btn luna-btn--primary" onClick={() => setStep(next)}>
+                  {t("creator.publish.check.goTo", { step: stepLabel(next) })}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="luna-btn luna-btn--secondary"
+                disabled={importer.importing}
+                onClick={importFinalCut}
               >
-                <option value="smart">{t("playback:translate.smart")}</option>
-                {translateTargets.map((lang) => (
-                  <option key={lang} value={lang}>
-                    {t(`common:lang.${lang}`)}
-                  </option>
-                ))}
-              </SelectBox>
-              <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={() => void translate()}>
-                {t("creator.publish.translate")}
+                {t(importer.importing ? "creator.publish.importing" : "creator.publish.importAnother")}
               </button>
             </div>
+          ) : null}
+          {importError ? (
+            <p className="luna-creator-page__hint" role="alert">
+              {importError}
+            </p>
           ) : null}
         </section>)}
 
         {pane({ kind: "subtitles" }, <section className="luna-creator-page__section" aria-labelledby="publish-subtitles">
           <h2 id="publish-subtitles">{t("creator.publish.subtitles")}</h2>
-          <p className="luna-creator-page__hint">
-            {t(source?.has_translation === false ? "creator.publish.subtitlesSourceOnly" : "creator.publish.subtitlesHint")}
-          </p>
+          {source?.has_translation ? <p className="luna-creator-page__hint">{t("creator.publish.subtitlesHint")}</p> : null}
           <div className="luna-creator-page__row">
             <span className="luna-creator-page__label">{t("creator.publish.format")}</span>
             <div className="luna-segmented-control" role="radiogroup" aria-label={t("creator.publish.format")}>
@@ -390,7 +411,7 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
           <div className="luna-creator-page__row">
             <button
               type="button"
-              className="luna-btn luna-btn--primary"
+              className={`luna-btn ${source ? "luna-btn--primary" : "luna-btn--secondary"}`}
               disabled={!source || busy}
               onClick={() => void exportSubtitles()}
             >
@@ -413,6 +434,34 @@ export function PublishView({ home, onImportQueued, onOpenNote }: PublishViewPro
                 {t("common:menu.revealInFileManager")}
               </button>
             </div>
+          ) : null}
+          {source && !source.has_translation ? (
+            <>
+              <p className="luna-creator-page__hint">{t("creator.publish.subtitlesSourceOnly")}</p>
+              {taskRows(translation)}
+              {translation.some(isTaskActive) ? null : translateGap ? (
+                <AiGate gap={translateGap} what={t("creator.publish.translate")} primary={false} />
+              ) : (
+                <div className="luna-creator-page__row">
+                  <SelectBox
+                    size="sm"
+                    value={translateTarget}
+                    ariaLabel={t("creator.publish.translateTarget")}
+                    onChange={(event) => setTranslateTarget(event.currentTarget.value)}
+                  >
+                    <option value="smart">{t("playback:translate.smart")}</option>
+                    {translateTargets.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {t(`editor-core:lang.${lang}`)}
+                      </option>
+                    ))}
+                  </SelectBox>
+                  <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={() => void translate()}>
+                    {t("creator.publish.translate")}
+                  </button>
+                </div>
+              )}
+            </>
           ) : null}
           {notice ? (
             <p className="luna-creator-page__hint" role="status">

@@ -1,0 +1,403 @@
+/*
+ * 笔记 AI 面板的共享部分（PRD-06-020/021、TDD-17 §5.8）：指令框（`AiComposer`）、结果区（`AiResultPanel`）、
+ * 落地后的正文高亮（`ai-session`）与「已替换 · 撤销」横条（`AiLandedToast`）。组件在 `@lunarca/editor-core`，
+ * 桌面与网页同一份；按钮与输入框的外观是各宿主自己的控件原语，面板容器（定位、拖动、关闭）与桌面专属部件
+ * 仍在桌面。
+ */
+
+.luna-floating-menu__ask {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.luna-floating-menu__input {
+  flex: 1;
+  min-width: var(--space-0);
+}
+
+.luna-floating-menu__send {
+  flex-shrink: 0;
+  padding: var(--space-1-5) var(--space-2-5);
+}
+
+/* ── 指令框（AiComposer）：输入 + 事实行（执行位置 / 上下文开关）+ 分组动作列表 ── */
+.luna-floating-menu__composer {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.luna-floating-menu__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-floating-menu__route {
+  display: inline-flex;
+  align-items: center;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-panel);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+.luna-floating-menu__context-toggle {
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-full);
+  color: var(--color-text-muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.luna-floating-menu__context-toggle[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  color: var(--color-accent-strong);
+}
+
+/* 列表不自设高度上限：面板本身按锚点上下空间封顶并滚动，列表再限一次就会在
+   五个动作时出现第二根滚动条，「本库」要滚才看得到。 */
+.luna-floating-menu__list {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.luna-floating-menu__group {
+  display: grid;
+  gap: var(--space-0-5);
+}
+
+.luna-floating-menu__group-label {
+  padding-block: var(--space-1);
+  padding-inline: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.luna-floating-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: var(--size-full);
+  padding: var(--space-1-5) var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.luna-floating-menu__item[aria-selected="true"] {
+  background: var(--color-bg-hover);
+}
+
+.luna-floating-menu__item:disabled {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.luna-floating-menu__item-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-accent);
+}
+
+/* 子菜单返回行 + 子项右侧的「▸」。 */
+.luna-floating-menu__back {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.luna-floating-menu__back:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-floating-menu__back-title {
+  color: var(--color-text-primary);
+}
+
+.luna-floating-menu__item-label {
+  flex: 1;
+  min-width: var(--space-0);
+}
+
+/* 一行 = 动作钮 + 宿主的行尾附加件（`trailing`，桌面是预设的删除钮）：动作钮占满。 */
+.luna-floating-menu__item-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.luna-floating-menu__item-row > .luna-floating-menu__item {
+  flex: 1;
+}
+/* 变更解释行：跟着悬停 / 聚焦的那处变更；「为什么这样改」按需才发一次请求。 */
+.luna-floating-menu__diff-explain {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-0);
+  padding-block-start: var(--space-1);
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.luna-floating-menu__diff-explain-what {
+  color: var(--color-text-primary);
+}
+
+.luna-floating-menu__item-more {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+/* 结果区顶部一行：执行位置 · 候选翻页 · 显示原文。 */
+.luna-floating-menu__result-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-floating-menu__pager {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+}
+
+.luna-floating-menu__pager-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: calc(var(--space-1) / 2);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.luna-floating-menu__pager-btn:disabled {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.luna-floating-menu__output--original {
+  color: var(--color-text-muted);
+}
+
+/* 校对差异（Apple 写作工具「校对」对标）：原文上标删 / 增，每处可点选接受或拒绝。 */
+.luna-floating-menu__diff {
+  display: grid;
+  gap: var(--space-2);
+  white-space: normal;
+}
+
+.luna-floating-menu__diff-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.luna-floating-menu__diff-all {
+  padding: calc(var(--space-1) / 2) var(--space-1-5);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-full);
+  color: var(--color-text-primary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.luna-floating-menu__diff-text,
+.luna-floating-menu__diff-empty {
+  margin: var(--space-0);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.luna-floating-menu__diff-change {
+  display: inline;
+  padding: var(--space-0);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.luna-floating-menu__diff-change del {
+  color: var(--color-status-error);
+  background: var(--color-status-error-surface);
+  text-decoration: line-through;
+}
+
+.luna-floating-menu__diff-change ins {
+  color: var(--color-status-success);
+  background: var(--color-status-success-surface);
+  text-decoration: none;
+}
+
+/* 拒绝的那一处：改回原样的视觉——保留原文、隐藏替换，整体变淡。 */
+.luna-floating-menu__diff-change[aria-pressed="false"] del {
+  color: var(--color-text-primary);
+  background: var(--color-bg-muted);
+  text-decoration: none;
+}
+
+.luna-floating-menu__diff-change[aria-pressed="false"] ins {
+  display: none;
+}
+
+.luna-floating-menu__no-match,
+.luna-floating-menu__hint {
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* ── 落地反馈（PRD-06-021）：正文里渐隐高亮 + 底部「已替换 · 撤销」横条 ── */
+@keyframes luna-ai-landed-fade {
+  from {
+    background: var(--color-accent-surface);
+  }
+
+  to {
+    background: transparent;
+  }
+}
+
+/* 行内 mark + 整行两层都标：Live Preview 里被部件替换掉的文字只剩整行那一层能看见。 */
+.luna-ai-landed,
+.luna-ai-landed-line {
+  animation: luna-ai-landed-fade 2.4s ease-out forwards;
+}
+
+.luna-ai-landed {
+  border-radius: var(--radius-sm);
+}
+
+:root[data-reduce-motion="true"] .luna-ai-landed,
+:root[data-reduce-motion="true"] .luna-ai-landed-line {
+  animation: none;
+  background: var(--color-accent-surface);
+}
+
+/* 落地横条：与外部冲突横幅同一条带（页头下方、常规流），强调色左边条区分「这是好消息」。 */
+.luna-ai-toast {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
+  border-inline-start: calc(var(--border-width-thin) * 3) solid var(--color-accent);
+  color: var(--color-text-primary);
+  background: var(--color-accent-surface);
+  font-size: var(--font-size-sm);
+}
+
+.luna-floating-menu__result {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.luna-floating-menu__result p {
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.luna-floating-menu__notice {
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  background: var(--color-status-warning-surface);
+  color: var(--color-status-warning);
+  font-size: var(--font-size-xs);
+}
+
+/* 「压到 N 秒」没超目标时的估时行（超了用上面的 __notice 警示色）。 */
+.luna-floating-menu__fit {
+  padding: var(--space-1-5) var(--space-2-5);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.luna-floating-menu__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.luna-floating-menu__spinner {
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  flex-shrink: 0;
+  border-radius: var(--size-full);
+  border: var(--border-width-thick) solid var(--color-bg-muted);
+  border-block-start-color: var(--color-accent);
+  animation: luna-spin 0.9s linear infinite;
+}
+
+:root[data-reduce-motion="true"] .luna-floating-menu__spinner {
+  border-color: var(--color-accent);
+  animation: none;
+}
+
+.luna-floating-menu__stop {
+  gap: var(--space-1-5);
+  margin-inline-start: auto;
+  padding: var(--space-1) var(--space-2-5);
+}
+
+.luna-floating-menu__output {
+  max-height: calc(var(--editor-min-block) / 2);
+  margin: var(--space-0);
+  padding: var(--space-3);
+  overflow: auto;
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-panel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.luna-floating-menu__landing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

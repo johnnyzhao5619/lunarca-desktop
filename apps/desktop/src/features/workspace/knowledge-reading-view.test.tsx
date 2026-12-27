@@ -38,7 +38,6 @@ function mount(
     },
   });
   setCommandReply("topicReadingSummary", { status: "ok", data: summary });
-  setCommandReply("recordKnowledgeVisit", { status: "ok", data: null });
   return render(
     withI18n(
       createElement(
@@ -61,8 +60,6 @@ describe("KnowledgeReadingView 大纲与回访", () => {
     const view = mount("# 项目\n\n## 进展\n\n正文。\n");
     await vi.waitFor(() => expect(view.container.querySelector("h2")).toBeTruthy());
     expect(screen.queryByText(t("workspace:panel.outline"))).toBeNull();
-    // 打开即交给 Rust 记为「继续阅读」的目标。
-    expect(commandMock("recordKnowledgeVisit")).toHaveBeenCalledWith("Knowledge/项目.md");
   });
 
   it("长页点标题滚到正文同序的标题并收起", async () => {
@@ -122,7 +119,7 @@ describe("KnowledgeReadingView 回首页与读取失败", () => {
   it("页头的「知识库首页」把用户带回未选中态", async () => {
     const onBack = vi.fn();
     mount("# 项目\n\n正文。\n", null, { onBack });
-    fireEvent.click(await screen.findByText(t("workspace:topics.home")));
+    fireEvent.click(await screen.findByText(t("workspace:nav.section.topics")));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 

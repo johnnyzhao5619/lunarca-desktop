@@ -3,7 +3,7 @@
  * 「管理库」移除与云同步的联动（ADR-151 修订 2026-10-15）。
  *
  * 钉三件事：
- * 1. 正在同步的库：先确认「移除后这台设备将停止同步它；云端副本保留」，取消就什么都不发；
+ * 1. 正在同步的库：先确认「这台电脑会停止同步这个库；云端副本保留」，取消就什么都不发；
  * 2. 连在另一个账户下的库：确认里写出那个账户，说明这份连接一并解除；
  * 3. 没有同步的库照旧一点即移除；断开失败（钥匙串）按稳定码说清。
  * 移除会不会断开、断开什么全由 Rust 判（`forgetVaultPreflight` / `forgetVault`）。
@@ -72,7 +72,7 @@ describe("管理库：移除与云同步", () => {
     expect(dialog.textContent).toContain(t("workspace:vault.forgetSyncTitle", { name: "读书" }));
     expect(dialog.textContent).toContain(t("workspace:vault.forgetSyncing"));
     expect(t("workspace:vault.forgetSyncing")).toContain(
-      "这个库正在同步，移除后这台设备将停止同步它；云端副本保留",
+      "这台电脑会停止同步这个库；云端副本保留",
     );
     expect(commandMock("forgetVault")).not.toHaveBeenCalled();
     fireEvent.click(lastButton(dialog));

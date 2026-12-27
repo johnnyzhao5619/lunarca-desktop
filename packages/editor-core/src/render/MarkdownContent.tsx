@@ -267,9 +267,10 @@ function renderListItem(
   item: MdListItem,
   index: number,
   options: RenderContext,
+  ordinal?: number,
 ): ReactNode {
   return (
-    <li key={index} data-task={item.task ?? undefined}>
+    <li key={index} value={ordinal} data-task={item.task ?? undefined}>
       {item.task ? (
         <input type="checkbox" checked={item.task === "done"} readOnly tabIndex={-1} />
       ) : null}
@@ -329,7 +330,9 @@ function renderBlocks(blocks: MdBlock[], options: RenderContext): ReactNode[] {
         );
       case "list":
         return block.ordered ? (
-          <ol key={index}>{block.items.map((item, i) => renderListItem(item, i, options))}</ol>
+          <ol key={index}>
+            {block.items.map((item, i) => renderListItem(item, i, options, block.start + i))}
+          </ol>
         ) : (
           <ul key={index}>{block.items.map((item, i) => renderListItem(item, i, options))}</ul>
         );

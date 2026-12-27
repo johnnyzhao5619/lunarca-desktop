@@ -144,12 +144,11 @@ describe("多选（PRD-06-059）", () => {
     // 拖起选中集里的任一行 = 整批一起走。
     expect(code(TREE)).toContain("selection.contains(item.path) ? selection.ordered : [item.path]");
     expect(code(TREE)).toContain("usePointerDrag<readonly string[]>");
-    // 顶栏删除按钮作用于选择集，且多选时按钮自己会报数。
-    expect(code(TREE)).toContain("void deleteSelection()");
-    expect(code(TREE)).toContain('tCommon("menu.deleteSelected", { count: selection.ordered.length })');
-    // 一次确认、一条命令（剪枝、幂等与逐项成败归 Rust）。
-    expect(code(TREE)).toContain("deleteNotesWithConfirm({");
-    expect(code(MENU)).toContain("commands.vaultDelete([...options.paths], null)");
+    // 删除键作用于选择集。
+    expect(code(TREE)).toContain("onDelete: () => void deleteSelection()");
+    // 整批一条命令（剪枝、幂等与逐项成败归 Rust）。
+    expect(code(TREE)).toContain("await deleteNotes(paths, onStatus)");
+    expect(code(MENU)).toContain("deleteEntry(targets, t, options.onStatus");
   });
 
   it("右键的作用对象**同一拍**算好，不去读一个还没更新的选择集", () => {
@@ -171,7 +170,6 @@ describe("多选（PRD-06-059）", () => {
     expect(code(TREE)).toContain('tCommon("menu.batchFailed"');
     // 收尾按**真正删掉的那些**走：拿提交的那一批收尾会关掉一篇其实还在的笔记。
     expect(code(TREE)).toContain("onDeleted: (deleted) => deleted.forEach(afterDeleted)");
-    expect(code(MENU)).toContain("const { deleted, failed } = result.data;");
   });
 
   it("两项 AI 动作的判据都是 Rust 逐行下发的位，前端一位都不拼", () => {

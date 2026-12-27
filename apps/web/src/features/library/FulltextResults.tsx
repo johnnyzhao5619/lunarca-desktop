@@ -5,7 +5,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SearchIcon } from "@lunarca/editor-core/Icon";
 import { saveErrorText } from "../../lib/error-message";
+import { EmptyState, Spinner } from "../../lib/empty-state";
 import type { FileSummary, FulltextHits } from "../../worker/protocol";
 import { WorkerError, type WorkerClient } from "../../worker/worker-client";
 
@@ -57,8 +59,8 @@ export function FulltextResults({ client, query, selectedId, onSelect }: Fulltex
       </p>
     );
   }
-  if (!hits) return <p className="luna-web-hint">{t("reader.loading")}</p>;
-  if (hits.notes.length === 0) return <p className="luna-web-hint">{t("fulltext.empty")}</p>;
+  if (!hits) return <Spinner block />;
+  if (hits.notes.length === 0) return <EmptyState compact icon={<SearchIcon size={20} />} title={t("fulltext.empty")} />;
   return (
     <div className="luna-web-hits" data-testid="fulltext-results">
       <p className="luna-web-hits__summary" role="status">

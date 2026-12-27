@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { IconButton } from "../../components/ui/IconButton";
 import { useVaultReload } from "../../hooks/use-vault-reload";
 import { useAppEnabled, useNoteTypeToolsAvailable } from "../../hooks/use-apps";
@@ -29,7 +30,6 @@ import {
   type VersionHistoryRequestDetail,
   EDITOR_COMMAND_EVENT,
   type EditorCommandDetail,
-  announceRelocation,
 } from "../../lib/app-events";
 import { applyIncrementalText } from "@lunarca/editor-core/markdown-format";
 import {
@@ -49,7 +49,7 @@ import { openWikiLink } from "./wiki-link-open";
 import { mdLinkTargetAtElement } from "@lunarca/editor-core/md-link";
 import { isSafeExternalUrl } from "@lunarca/editor-core/markdown";
 import { DistillBadge } from "../distill/DistillBadge";
-import { PlaybackEntryBadge, type PlaybackSection } from "../playback/PlaybackEntryBadge";
+import { PlaybackEntryBadge } from "../playback/PlaybackEntryBadge";
 import { usePlaybackHostOptional } from "../playback/playback-host";
 import { activeTimecodeIndex, useTimecodeLines } from "../playback/use-timecode-lines";
 import { QuickNoteProductBar } from "./QuickNoteProductBar";
@@ -73,14 +73,16 @@ import { runEditorFormatAction, type EditorFormatAction } from "@lunarca/editor-
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { glossaryTermFromSelection } from "../settings/glossary-term";
 import { requestGlossaryAdd } from "../settings/GlossaryQuickAdd";
+import { announceRelocation } from "../undo/undo-receipt";
 import { FormatToolbar } from "@lunarca/editor-core/FormatToolbar";
 import { desktopEditorUi } from "./editor-ui";
+import { useEditorTabSlot } from "./editor-tab-slot";
 import { SelectionBubble } from "./SelectionBubble";
-import { AiLandedToast } from "./AiLandedToast";
+import { AiLandedToast } from "@lunarca/editor-core/AiLandedToast";
 import { VersionHistoryPanel } from "./VersionHistoryPanel";
 import { TidyListDialog } from "./TidyListDialog";
 import { FloatingMenu, type FloatingMenuControls } from "./FloatingMenu";
-import { bubbleAnchorBox, type SelectionBox } from "./floating-menu-position";
+import { bubbleAnchorBox, type SelectionBox } from "@lunarca/editor-core/floating-menu-position";
 import {
   aiRangeOf,
   aiSessionExtension,
@@ -90,7 +92,8 @@ import {
   setAiRange,
   textBeforeCursor,
   type AiSessionKeyHandlers,
-} from "./ai-session";
+} from "@lunarca/editor-core/ai-session";
+import { landingTransaction } from "@lunarca/editor-core/ai-landing";
 import { ReadingView } from "./ReadingView";
 import { respondsToEditorShortcuts, toggledViewMode } from "./view-mode";
 import {
@@ -110,14 +113,13 @@ import { TemplateInsertDialog } from "./TemplateInsertDialog";
 import { PastePreviewDialog } from "./PastePreviewDialog";
 import { DiffView } from "@lunarca/editor-core/DiffView";
 import { ConflictCopyBanner } from "./ConflictCopyBanner";
-import { outlineFromState, type OutlineHeading } from "./outline";
-import { afterEditorsSaved, registerEditorSave, withEditorSaveGuard } from "./editor-save-guard";
+import { outlineFromState, type OutlineHeading } from "@lunarca/editor-core/outline";
+import { afterEditorsSaved, registerEditorSave, withEditorSaveGuard } from "../../lib/editor-save-guard";
 import { usePrompt } from "../../components/PromptHost";
 
 import {
   BookOpenIcon,
   ClockIcon,
-  CodeIcon,
   EllipsisIcon,
   FolderIcon,
   PencilIcon,
@@ -125,15 +127,16 @@ import {
   SpeakIcon,
   SpeakingIcon,
 } from "@lunarca/editor-core/Icon";
-import { buildMenu, separator } from "../../lib/context-menu";
+import { buildMenu, editableKindOf, separator } from "../../lib/context-menu";
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
-import { useBoxSize, useInlineSize } from "../../hooks/use-resize-observer";
-import { EDITOR_TIER_WIDE_MIN, editorTierFor } from "./editor-tier";
+import { useBoxSize } from "../../hooks/use-resize-observer";
+import { exportNoteMenu } from "./note-export-menu";
+import { useNoteMoreEntries } from "./note-more-entries";
 import { vaultErrorText } from "../../lib/vault-error";
 import { goTo, openNote } from "../../lib/navigate";
 import { readingHeadings } from "@lunarca/editor-core/reading-view";
 import { LinkPreviewPopover, linkRefFromDataset, useLinkPreview, type LinkRef } from "./LinkPreview";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 import { isMetadataOnlyWrite } from "./metadata-write";
 import {
   SCRIPT_INSERT_EVENT,
@@ -200,11 +203,23 @@ interface LandedState {
 /** 落地高亮停留时长（毫秒），略长于 CSS 渐隐动画。 */
 const LANDED_HIGHLIGHT_MS = 2_600;
 
+/** 编辑器窄过这个宽度，常驻格式工具栏把低频几颗收进自己的「更多格式」。 */
+const TOOLBAR_WIDE_MIN = 880;
+
+/** 停手多久后自动保存。 */
+const AUTOSAVE_DEBOUNCE_MS = 1_500;
+
 /** 停手多久后再数字数、重建大纲（对标方案 A5：长文档每键扫全文的那几项）。 */
 const DOCUMENT_FACTS_DELAY_MS = 200;
 
 /** 已保存正文的 CM `Text` 形态（脏判定用 `Text.eq`，同一份基线只切一次行）。 */
 let savedTextCache: { source: string; text: Text } = { source: "", text: Text.empty };
+/** 焦点在编辑器以外的输入框里（AI 面板随这一篇一起收，不算）。 */
+function typingOutsideEditor(active: Element | null): boolean {
+  const kind = editableKindOf(active as HTMLElement | null);
+  return kind !== null && kind !== "contenteditable" && !active?.closest(".luna-floating-menu");
+}
+
 function savedTextOf(source: string): Text {
   if (savedTextCache.source !== source) savedTextCache = { source, text: Text.of(source.split("\n")) };
   return savedTextCache.text;
@@ -262,6 +277,8 @@ export interface VaultEditorProps {
   onStatus: (status: string) => void;
   /** 保存产生/变更了路径：草稿落盘 `previousPath = null`；重命名 = 原路径（供标签重映射）。 */
   onSavedPath?: (path: string, previousPath?: string | null) => void;
+  /** 从「⋯」删掉了这一篇：宿主把它收起来。不给就没有「删除」（那扇窗里已有别的删除，或接不住）。 */
+  onDeleted?: (path: string) => void;
   onOpenPath?: (path: string) => void;
   /** 正文内联 `#tag` 点击（跳标签视图，PRD-06-033）。 */
   onOpenTag?: (tag: string) => void;
@@ -314,6 +331,7 @@ export function VaultEditor({
   path,
   onStatus,
   onSavedPath,
+  onDeleted,
   onOpenPath,
   onOpenTag,
   onEditorMetrics,
@@ -329,6 +347,8 @@ export function VaultEditor({
   onWindowClose,
 }: VaultEditorProps) {
   const { t, i18n } = useTranslation("editor");
+  /** 标签行里留给编辑器的那两格；`null` = 宿主没有标签行，自己画一行薄页头。 */
+  const tabSlot = useEditorTabSlot();
   // 右键菜单跨命名空间取词（编辑器条目 + `common:menu.*` 那份全应用共用的剪贴板四项）。
   const { t: tMenu } = useTranslation(["editor", "common", "settings", "workspace"]);
   const prompt = usePrompt();
@@ -360,13 +380,13 @@ export function VaultEditor({
   const savingContentRef = useRef<string | null>(null);
   const draftEditsRef = useRef<ChangeSet | null>(null);
   const pasteResolveRef = useRef<((value: PasteConversionChoice) => void) | null>(null);
-  /** 编辑器整篇动作的键位（⌘E / ⌘J，W3b 起可改键）：真值与双击时间窗，按键判定经 ref 读此刻的。 */
+  /** 编辑器整篇动作的键位（⌘E / ⌘J，W3b 起可改键）：按键判定经 ref 读此刻的。 */
   const editorKeyState = useShortcutBindings(EDITOR_KEYED_SETTING_KEYS);
   const editorKeyStateRef = useRef(editorKeyState);
   editorKeyStateRef.current = editorKeyState;
   const editorDoubleTapRef = useRef(new DoubleTapDetector());
-  const readingShortcut = editorKeyState.bindings["shortcuts.toggle_reading_view"] ?? "";
-  const aiShortcut = editorKeyState.bindings["shortcuts.ai_composer"] ?? "";
+  const readingShortcut = editorKeyState["shortcuts.toggle_reading_view"] ?? "";
+  const aiShortcut = editorKeyState["shortcuts.ai_composer"] ?? "";
   /** 「插入模板」选择框（V6）：开着时持有它的 resolve，选中给路径、关掉给 `null`。 */
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const templateResolveRef = useRef<((template: TemplateFileDto | null) => void) | null>(null);
@@ -413,15 +433,15 @@ export function VaultEditor({
   const quoteAvailable = useAppEnabled("creator");
   const [dirty, setDirty] = useState(false);
   const [externalPending, setExternalPending] = useState(false);
-  // 从挂载那一刻就是这篇的名字：经 `notes://` 打开会请编辑器聚焦标题（`autoFocusTitle`），而笔记
+  // 从挂载那一刻就是这篇的名字：经 `notes://…#new` 打开会请编辑器聚焦标题（`autoFocusTitle`），而笔记
   // 空间从别的空间切回来时是新挂载——草稿若从空串起步，聚焦又失焦的那一下就会以「笔记名称不能为空」
   // 报错（ADR-168 A7 真机发现：从「应用 › 模板」用它新建后横幅常驻）。
   const [nameDraft, setNameDraft] = useState(() => displayNameFromPath(path));
   const [renameError, setRenameError] = useState<string | null>(null);
-  const [autosaveEnabled, setAutosaveEnabled] = useState(false);
-  /** 粘贴远程图片链接是否下载本地化（editor.localize_remote_images）；粘贴时懒读，默认开。 */
-  const localizeRemoteImagesRef = useRef(true);
-  const [autosaveDebounceMs, setAutosaveDebounceMs] = useState<number | null>(null);
+  /** Esc 退出改名：随后那次失焦不提交。 */
+  const renameCancelledRef = useRef(false);
+  /** 没保存上的原因；`null` = 正常。自动保存一直在跑，平时不说「已保存」。 */
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
   /** AI 关系标签手动生成中（PRD-06-035；防重复点击，完成后状态栏反馈）。 */
   const [graphTagsBusy, setGraphTagsBusy] = useState(false);
@@ -439,10 +459,10 @@ export function VaultEditor({
   // 没有宿主（`null`），这一整块随之不出现——它是增益，不是编辑器的主线。
   const playbackHost = usePlaybackHostOptional();
   /** 这一篇是不是录音/转写：由页头那枚入口探测后上报，编辑器不另探一次。 */
-  const [playbackSection, setPlaybackSection] = useState<PlaybackSection | null>(null);
+  const [playable, setPlayable] = useState(false);
   const timecodeLines = useTimecodeLines(
     restricted ? null : (path ?? null),
-    playbackHost !== null && playbackSection !== null,
+    playbackHost !== null && playable,
   );
   /** 宿主此刻放的是不是**这一篇**——放着别篇时本篇不该跟着高亮。 */
   const playingThisNote = playbackHost?.noteRel === path && path !== null;
@@ -487,6 +507,7 @@ export function VaultEditor({
   /** 朗读语速百分比（speech.rate）与逐句高亮开关（speech.highlight）；设置为事实源。 */
   const [speechRatePct, setSpeechRatePct] = useState(100);
   const [speechHighlight, setSpeechHighlight] = useState(true);
+  const [bodyWidth, setBodyWidth] = useState("medium");
   /** 本编辑器发起的朗读会话 id（0 = 无）。用于认领全局单一发声者、判定控制条与高亮归属。 */
   const [readSessionId, setReadSessionId] = useState(0);
   const readSessionRef = useRef(0);
@@ -504,7 +525,7 @@ export function VaultEditor({
    */
   const loadGateCompartmentRef = useRef(new Compartment());
   const loadFailedRef = useRef(false);
-  // 没装载成功时编辑区里说清楚（只读的空白编辑面 +「开始输入…」会让人以为这篇是空的）；
+  // 没装载成功时编辑区里说清楚（只读的空白编辑面 + 占位文字会让人以为这篇是空的）；
   // 「重试」递增 `loadAttempt` 让装载 effect 再跑一次。
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -582,13 +603,25 @@ export function VaultEditor({
     return true;
   }, []);
 
+  const titleSlot = tabSlot?.title ?? null;
+  const setTabRenaming = tabSlot?.renamable ? tabSlot.setRenaming : undefined;
   useEffect(() => {
-    if (autoFocusTitle && nameInputRef.current) {
-      nameInputRef.current.focus();
-      nameInputRef.current.select();
-      onTitleFocused?.();
+    if (!autoFocusTitle || path === null || isFolder) return;
+    if (setTabRenaming) {
+      setTabRenaming(true);
+    } else {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
     }
-  }, [autoFocusTitle, path, onTitleFocused]);
+    onTitleFocused?.();
+  }, [autoFocusTitle, isFolder, path, onTitleFocused, setTabRenaming]);
+  // 标签上的改名框是点了「重命名」才长出来的：长出来的那一刻就该能打字。
+  useEffect(() => {
+    if (titleSlot === null) return;
+    setNameDraft(displayNameFromPath(pathRef.current));
+    nameInputRef.current?.focus();
+    nameInputRef.current?.select();
+  }, [titleSlot]);
 
   useEffect(() => {
     onEditorMetrics?.({ wordCount, selectedWords, dirty, path: pathRef.current, outline: liveOutline, wordGoal, loadFailed: loadError !== null, script: liveScript });
@@ -746,7 +779,6 @@ export function VaultEditor({
   function pasteContext(): PasteAssetsContext {
     return { getNotePath: () => pathRef.current,
       ensureNotePath: async () => (await flushRef.current()) ? pathRef.current : null,
-      localizeRemoteImages: () => localizeRemoteImagesRef.current,
       richTextEnabled: () => modeRef.current === "live",
       onStatus,
       // 失败说原因（同上方图片调整处）：严格本地模式拦下远程图片时，Rust 给的那句「已阻止、去哪关」
@@ -857,6 +889,18 @@ export function VaultEditor({
         onAction: runFormatAction,
         onAiActions: openAiComposerFromMenu,
         onReadSelection: readSelectionAloud,
+        onRelated:
+          restricted || !selectionState
+            ? null
+            : () => openSelectionSession(selectionState, { search: true }),
+        onSaveQuote:
+          restricted ||
+          !selectionState ||
+          !quoteAvailable ||
+          noteTypeRef.current === "script" ||
+          noteTypeRef.current === "video-project"
+            ? null
+            : saveQuote,
         // 词条同样取此刻的编辑器状态（理由同上）。
         glossaryTerm: glossaryTermFromSelection(view.state.sliceDoc(selection.from, selection.to)),
         onAddToGlossary: () => {
@@ -1053,6 +1097,16 @@ export function VaultEditor({
       return;
     }
     openCursorSession();
+  }
+
+  /** 换了一篇：收掉面板，光标落进正文好接着写；用户正在别处打字（速记框、搜索框、改名）时不抢。 */
+  function resetAiSessionForNote() {
+    if (typingOutsideEditor(document.activeElement)) {
+      setAiSession(null);
+      viewRef.current?.dispatch({ effects: setAiRange.of(null) });
+      return;
+    }
+    closeAiSession();
   }
 
   function closeAiSession() {
@@ -1260,32 +1314,11 @@ export function VaultEditor({
       return;
     }
 
-    const enabled = result.data.find(
-      (spec) => spec.key === "editor.autosave_enabled",
-    )?.current_value;
-    if (enabled?.kind === "bool") {
-      setAutosaveEnabled(enabled.value);
-    }
-
-    const debounce = result.data.find(
-      (spec) => spec.key === "editor.autosave_debounce_ms",
-    )?.current_value;
-    if (debounce?.kind === "int" && debounce.value > 0) {
-      setAutosaveDebounceMs(debounce.value);
-    }
-
     const floatingContext = result.data.find(
       (spec) => spec.key === "editor.floating_context",
     )?.current_value;
     if (floatingContext?.kind === "bool") {
       setContextEnabled(floatingContext.value);
-    }
-
-    const localize = result.data.find(
-      (spec) => spec.key === "editor.localize_remote_images",
-    )?.current_value;
-    if (localize?.kind === "bool") {
-      localizeRemoteImagesRef.current = localize.value;
     }
 
     // 写作视图模式（PRD-06-014，Typora 对标）：设置为唯一事实源，
@@ -1309,6 +1342,11 @@ export function VaultEditor({
     )?.current_value;
     if (toolbar?.kind === "bool") {
       setShowFormatToolbar(toolbar.value);
+    }
+
+    const width = result.data.find((spec) => spec.key === "editor.body_width")?.current_value;
+    if (width?.kind === "str") {
+      setBodyWidth(width.value);
     }
 
     // 朗读偏好（TTS，TDD-05 §9）：语速 + 逐句高亮开关。
@@ -1636,10 +1674,8 @@ export function VaultEditor({
       }
       // 整篇动作的键位是可改的设置（⌘E / ⌘J，W3b）：判定与工作区同一套（含双击），命中后交给
       // 命令面板也走的那个处理器——两个入口一个行为。
-      const { bindings, doubleTapWindowMs } = editorKeyStateRef.current;
-      const id = editorCommandForKey(event, bindings, {
+      const id = editorCommandForKey(event, editorKeyStateRef.current, {
         detector: editorDoubleTapRef.current,
-        windowMs: doubleTapWindowMs,
         nowMs: event.timeStamp,
       });
       if (id === null) {
@@ -1862,7 +1898,6 @@ export function VaultEditor({
         onStatus("");
         return true;
       }
-      onStatus(t("saving"));
       if (!currentPath) {
         draftEditsRef.current = ChangeSet.empty(content.length);
         // 落盘形态**跟随目的地**（PRD-06-058 P0-1）：前端交出去的是"这块画布长在哪一格"
@@ -1882,12 +1917,13 @@ export function VaultEditor({
           }
           setNameDraft(displayNameFromPath(saved.path));
           markDirty(currentDocumentText() !== saved.content);
+          setSaveError(null);
           onSavedPath?.(saved.path, null);
           onStatus("");
           return true;
         }
         // 说清是哪种失败（磁盘 / 权限 / 库没打开…），不是一句笼统的「错误」。
-        onStatus(vaultErrorText(createResult.error));
+        setSaveError(vaultErrorText(createResult.error));
         return false;
       }
 
@@ -1910,6 +1946,7 @@ export function VaultEditor({
         const currentContent = currentDocumentText();
         const stillDirty = currentContent !== savedContentRef.current;
         markDirty(stillDirty);
+        setSaveError(null);
         onStatus(result.data.index_updated ? "" : t("savedIndexPending"));
         // 打开同一笔记的其余 pane / 弹出窗口由 Rust `note://written` 事件同步
         // （write_note 内广播，跨窗口有效；接收端见下方 events.noteWritten 监听）。
@@ -1919,7 +1956,7 @@ export function VaultEditor({
       savedContentRef.current = savedBeforeWrite;
       const currentContent = currentDocumentText();
       markDirty(currentContent !== savedBeforeWrite);
-      onStatus(t("error"));
+      setSaveError(vaultErrorText(result.error));
       return false;
     };
   }, [onSavedPath, onStatus, t]);
@@ -1971,18 +2008,18 @@ export function VaultEditor({
   useVaultReload(resetWikiLinks);
 
   useEffect(() => {
-    if (!autosaveEnabled || !dirty || externalPending || autosaveDebounceMs === null) {
+    if (!dirty || externalPending) {
       return;
     }
 
     const timer = window.setTimeout(() => {
       void flushRef.current();
-    }, autosaveDebounceMs);
+    }, AUTOSAVE_DEBOUNCE_MS);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [autosaveDebounceMs, autosaveEnabled, dirty, docVersion, externalPending]);
+  }, [dirty, docVersion, externalPending]);
 
   useEffect(() => {
     let active = true;
@@ -2021,14 +2058,13 @@ export function VaultEditor({
         setWordCount(0);
         markDirty(false);
         setSelectionState(null);
-        closeAiSession();
+        resetAiSessionForNote();
         if (viewRef.current) {
           applyIncrementalText(viewRef.current, "");
           resetEditorHistory(viewRef.current, historyCompartmentRef.current);
         }
         return;
       }
-      onStatus(t("loading"));
       const result = await commands.readNote(path);
       if (!active) {
         return;
@@ -2101,8 +2137,9 @@ export function VaultEditor({
       setNoteType(result.data.meta.note_type);
       refreshScriptOutline(result.data.content);
       setSelectionState(null);
-      closeAiSession();
+      resetAiSessionForNote();
       markDirty(false);
+      setSaveError(null);
       onStatus("");
       openPendingSessionIfAny(path);
 
@@ -2378,7 +2415,8 @@ export function VaultEditor({
   /**
    * AI 结果落地（PRD-06-021）。范围取 `ai-session.ts` 里随文档变更映射过的冻结范围
    * （兜底：打开时的快照，夹回文档长度）；改动入 CM 撤销栈；新文渐隐高亮 + 底部横条。
-   * 落地形态（替换 / 插入下方 / 顶部 / 文末 / 此处）由 Rust 建议、用户拍板，这里只执行。
+   * 落地形态（替换 / 插入下方 / 顶部 / 文末 / 此处）由 Rust 建议、用户拍板，这里只执行；那一笔变更怎么拼
+   * （空白规则、frontmatter 之后、光标与高亮）在共享包的 `landingTransaction`。
    */
   function landAiResult(text: string, landing: FloatingMenuLanding) {
     const view = viewRef.current;
@@ -2395,56 +2433,7 @@ export function VaultEditor({
       from: Math.min(session.from, docLength),
       to: Math.min(session.to, docLength),
     };
-    let from = range.to;
-    let to = range.to;
-    let insert = text;
-    switch (landing) {
-      case "replace": {
-        from = range.from;
-        // 选区常带着段尾换行（三击选段、拖到下一行行首）；模型输出没有。原样替换会把
-        // 段落与下一个标题之间的空行吃掉，故保留原选区首尾的空白。
-        const original = view.state.sliceDoc(from, to);
-        const leading = /^\s*/u.exec(original)?.[0] ?? "";
-        const trailing = /\s*$/u.exec(original)?.[0] ?? "";
-        insert = `${leading}${text.trim()}${trailing}`;
-        break;
-      }
-      case "insert_below":
-      case "insert_end":
-        if (landing === "insert_end") {
-          from = docLength;
-          to = docLength;
-        }
-        insert = `\n\n${text}`;
-        break;
-      case "insert_top": {
-        const frontmatter = getFrontmatterRange(view.state);
-        from = frontmatter ? Math.min(frontmatter.to + 1, docLength) : 0;
-        to = from;
-        insert = `${text}\n\n`;
-        break;
-      }
-      case "insert_cursor": {
-        // 光标停在有字的一行：行尾 → 另起段落；行首 → 插完补空行；行中 → 原样接上。
-        const line = view.state.doc.lineAt(from);
-        if (line.text.trim().length > 0) {
-          if (from >= line.to) {
-            insert = `\n\n${text}`;
-          } else if (from <= line.from) {
-            insert = `${text}\n\n`;
-          }
-        }
-        break;
-      }
-    }
-    const landedText = landing === "replace" ? text.trim() : text;
-    const textStart = from + insert.indexOf(landedText);
-    view.dispatch({
-      changes: { from, to, insert },
-      selection: { anchor: from + insert.length },
-      userEvent: "input",
-      effects: flashLandedRange.of({ from: textStart, to: textStart + landedText.length }),
-    });
+    view.dispatch(landingTransaction(view.state, range, landing, text));
     window.setTimeout(() => {
       if (viewRef.current === view) {
         view.dispatch({ effects: flashLandedRange.of(null) });
@@ -2453,7 +2442,7 @@ export function VaultEditor({
     setLanded({ landing });
     closeAiSession();
     // 保存流程会先写「保存中」再清空状态栏，落地回执要等它写完再说。
-    const landedMessage = t(landing === "replace" ? "floating.landed.replace" : "floating.landed.insert");
+    const landedMessage = t(landing === "replace" ? "editor-core:floating.landed.replace" : "editor-core:floating.landed.insert");
     void flushRef.current().then(() => {
       onStatus(landedMessage);
     });
@@ -2504,11 +2493,13 @@ export function VaultEditor({
       setRenameError(t("nameEmpty"));
       return;
     }
+    // 要改名的是**此刻**这一篇：下面要等保存，等待期间用户可能已经点开了别的标签。
+    const startPath = pathRef.current;
     const saved = await flushRef.current();
     if (!saved) {
       return;
     }
-    const currentPath = pathRef.current;
+    const currentPath = startPath ?? pathRef.current;
     if (!currentPath) {
       return;
     }
@@ -2527,20 +2518,28 @@ export function VaultEditor({
       onStatus(t("error"));
       return;
     }
-    const renamedPath = result.data.path;
     announceRelocation(result.data.receipt);
-    // 改完名要**重读一次正文**：搬动会跟随改写这一篇自己的 frontmatter（录音笔记的
+    await followRelocation(result.data.path, currentPath);
+  }
+
+  /** 文件已经从 `from` 搬到 `to`（改名、移动）：还开着这一篇就跟过去，再告诉宿主。 */
+  async function followRelocation(to: string, from: string) {
+    if (pathRef.current !== from) {
+      onSavedPath?.(to, from);
+      return;
+    }
+    // 要**重读一次正文**：搬动会跟随改写这一篇自己的 frontmatter（录音笔记的
     // `media[]` 库相对路径），不重读的话本地"已保存内容"与磁盘对不上，编辑器会立刻
     // 把它判成"有未保存改动"。
-    const reread = await commands.readNote(renamedPath);
-    pathRef.current = renamedPath;
+    const reread = await commands.readNote(to);
+    pathRef.current = to;
     if (reread.status === "ok") {
       savedContentRef.current = reread.data.content;
     }
-    setNameDraft(displayNameFromPath(renamedPath));
+    setNameDraft(displayNameFromPath(to));
     setRenameError(null);
     markDirty(false);
-    onSavedPath?.(renamedPath, currentPath);
+    onSavedPath?.(to, from);
     onStatus("");
   }
 
@@ -2707,52 +2706,63 @@ export function VaultEditor({
     }
   };
 
-  /**
-   * 编辑器宽度档（`editor-tier.ts`）：页头按钮形态、「更多」菜单内容与格式工具栏按同一
-   * 档位降级。未量到（首个 layout effect 之前）按 wide 处理——那一帧不会被绘制。
-   */
-  const inlineSize = useInlineSize(sectionRef);
-  const tier = editorTierFor(inlineSize ?? EDITOR_TIER_WIDE_MIN);
   /** 编辑器两向尺寸：气泡与 AI 面板的翻转 / 夹回判定要真实高度。 */
   const editorBox = useBoxSize(sectionRef);
+  /** 常驻格式工具栏放得下全部按钮；未量到（首帧）按放得下处理。 */
+  const toolbarWide = (editorBox?.inline ?? TOOLBAR_WIDE_MIN) >= TOOLBAR_WIDE_MIN;
+
+  // 另一个笔记库的窗口里不给：这五件事都认主库的路径。
+  const moreEntries = useNoteMoreEntries({
+    path: restricted ? null : path,
+    movable: tabSlot?.renamable ?? true,
+    onStatus,
+    onMoved: (to, from) => void followRelocation(to, from),
+    onDeleted: onDeleted && path !== null ? () => onDeleted(path) : undefined,
+  });
 
   /**
-   * 页头「更多」菜单（第四段）。低频项收在这里，走全应用唯一的菜单宿主（Esc / 方向键 /
-   * 焦点归还都有）：
-   * · 打字机 / 专注——设备级写作偏好（PRD-06-014），勾选项 + 悬停解释，与设置页仍是双入口；
-   *   阅读模式下不适用，故不列（不是列成禁用）；
-   * · 在关系图谱中查看 / 更新关系标签（AI）——图谱入口（PRD-06-034/035），副库窗口不列
-   *   （落点是主库）。
-   * 标签条右端的「向右分屏 / 移到新窗口」**不**在这里重复（PRD-07-065：同一事实同屏只
-   * 呈现一次；它们是 pane 级动作，归标签条）。所有项都不适用时按钮整个不渲染——一个打开
-   * 是空的菜单只是噪声。
+   * 「⋯」：阅读与 AI 之外、对这一篇能做的事。打字机 / 专注 / 拼写 / 工具栏在阅读模式下不适用，故不列
+   * （不是列成禁用）；分屏与移到新窗口归标签行，点开这一刻才去取。
    */
-  const moreMenuItems = buildMenu([
-    // narrow 档：全文朗读与版本历史从页头收进来（页头只留 AI 与「更多」）。
-    tier === "narrow" &&
-      ttsAvailable && {
-        kind: "action" as const,
-        id: "readDoc",
-        label: readActive ? t("read.stopDoc") : t("read.readDoc"),
-        icon: readActive ? <SpeakingIcon size={13} /> : <SpeakIcon size={13} />,
-        onSelect: toggleReadDocument,
+  const moreMenu = () => buildMenu([
+    tabSlot?.renamable && {
+      kind: "action" as const,
+      id: "rename",
+      label: tMenu("common:menu.rename"),
+      icon: <PencilIcon size={13} />,
+      onSelect: () => tabSlot.setRenaming(true),
+    },
+    ...moreEntries.file,
+    !restricted && {
+      kind: "action" as const,
+      id: "versionHistory",
+      label: t("version.open"),
+      icon: <ClockIcon size={13} />,
+      onSelect: () => {
+        setVersionHistoryOpen(true);
       },
-    tier === "narrow" &&
-      !restricted && {
-        kind: "action" as const,
-        id: "versionHistory",
-        label: t("version.open"),
-        icon: <ClockIcon size={13} />,
-        onSelect: () => {
-          setVersionHistoryOpen(true);
-        },
-      },
+    },
+    ttsAvailable && {
+      kind: "action" as const,
+      id: "readDoc",
+      label: readActive ? t("read.stopDoc") : t("read.readDoc"),
+      icon: readActive ? <SpeakingIcon size={13} /> : <SpeakIcon size={13} />,
+      onSelect: toggleReadDocument,
+    },
+    ...moreEntries.open,
+    !restricted && path?.endsWith(".md") && exportNoteMenu(path, tMenu, onStatus),
     separator("docActions"),
+    {
+      kind: "action" as const,
+      id: "source",
+      label: t("editor-core:editor.mode.source"),
+      checked: mode === "source",
+      onSelect: () => changeMode(mode === "source" ? "live" : "source"),
+    },
     mode !== "reading" && {
       kind: "action" as const,
       id: "typewriter",
       label: t("writing.typewriter"),
-      title: t("writing.typewriterHint"),
       checked: typewriterMode,
       onSelect: () => {
         const next = !typewriterMode;
@@ -2767,7 +2777,6 @@ export function VaultEditor({
       kind: "action" as const,
       id: "focus",
       label: t("writing.focus"),
-      title: t("writing.focusHint"),
       checked: focusMode,
       onSelect: () => {
         const next = !focusMode;
@@ -2799,252 +2808,138 @@ export function VaultEditor({
         void commands.setSetting("editor.show_format_toolbar", { kind: "bool", value: next });
       },
     },
-    mode !== "reading" && path?.endsWith(".md") && {
-      kind: "action" as const,
-      id: "wordGoal",
-      label: t("wordGoal.menu"),
-      title: wordGoal === null ? t("wordGoal.desc") : t("wordGoal.descCurrent", { goal: wordGoal }),
-      onSelect: () => void promptWordGoal(),
+    // 版心宽度：编辑与阅读同一宽度；生效靠 `settings://changed`，这里只写设置。
+    {
+      kind: "submenu" as const,
+      id: "bodyWidth",
+      label: t("settings:editor.body_width"),
+      items: (["narrow", "medium", "wide"] as const).map((width) => ({
+        kind: "action" as const,
+        id: `bodyWidth-${width}`,
+        label: t(`settings:option.editor.body_width.${width}`),
+        checked: bodyWidth === width,
+        onSelect: () => {
+          setBodyWidth(width);
+          void commands.setSetting("editor.body_width", { kind: "str", value: width });
+        },
+      })),
     },
-    separator("writing"),
-    !restricted && {
-      kind: "action" as const,
-      id: "viewGraph",
-      label: t("graphTags.viewGraph"),
-      onSelect: openInGraph,
-    },
-    !restricted && {
-      kind: "action" as const,
-      id: "generateGraphTags",
-      label: graphTagsBusy ? t("graphTags.generating") : t("graphTags.generate"),
-      disabled: graphTagsBusy,
-      onSelect: () => {
-        void generateGraphTags();
-      },
-    },
+    separator("pane"),
+    ...(tabSlot?.paneMenu.current() ?? []),
+    separator("danger"),
+    ...moreEntries.remove,
   ]);
 
+  /** 笔记名输入框：宿主给了落点就放在那里（活跃标签、页头），没有时在薄页头里。 */
+  const titleInput = (
+    <input
+      ref={nameInputRef}
+      type="text"
+      className="luna-editor__title-input"
+      value={nameDraft}
+      aria-label={t("nameLabel")}
+      placeholder={t("namePlaceholder")}
+      onChange={(event) => {
+        setNameDraft(event.target.value);
+      }}
+      onKeyDown={(event) => {
+        if (isImeKeyEvent(event)) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          // 失焦即提交；阅读模式下编辑面是藏着的、接不住焦点，故先显式失焦。
+          event.currentTarget.blur();
+          viewRef.current?.focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          renameCancelledRef.current = true;
+          setNameDraft(displayNameFromPath(pathRef.current));
+          event.currentTarget.blur();
+          viewRef.current?.focus();
+        }
+      }}
+      onBlur={() => {
+        if (!renameCancelledRef.current) void renameCurrentNote();
+        renameCancelledRef.current = false;
+        tabSlot?.setRenaming(false);
+      }}
+    />
+  );
+
+  /** 这一篇常驻的三颗：阅读、AI、⋯。 */
+  const actions = path && !isFolder ? (
+    <>
+      <IconButton
+        aria-pressed={mode === "reading"}
+        label={
+          readingShortcut
+            ? t("editor-core:editor.toolbar.labelShortcut", {
+                label: t("editor-core:editor.mode.reading"),
+                shortcut: formatShortcut(readingShortcut),
+              })
+            : t("editor-core:editor.mode.reading")
+        }
+        icon={<BookOpenIcon size={14} />}
+        onClick={() => changeMode(toggledViewMode(mode, lastEditModeRef.current))}
+      />
+      {!restricted && (
+        <button
+          type="button"
+          className="luna-btn luna-btn--secondary luna-btn--sm luna-editor__ai-trigger"
+          title={t("floating.trigger_title")}
+          onClick={() => openDocSession()}
+        >
+          <SparklesIcon size={14} />
+          {t("floating.trigger")}
+        </button>
+      )}
+      <IconButton
+        label={t("more.label")}
+        icon={<EllipsisIcon size={14} />}
+        aria-haspopup="menu"
+        onClick={(event) => {
+          contextMenu.open(event, moreMenu(), { label: t("more.label") });
+        }}
+      />
+    </>
+  ) : null;
 
   return (
     <section
       ref={sectionRef}
       className="luna-paper luna-editor"
       data-empty={path === null}
-      data-tier={tier}
     >
-      <header className="luna-main-header luna-editor__header">
-        {path ? (
+      {tabSlot ? (
+        <>
+          {tabSlot.actions ? createPortal(actions, tabSlot.actions) : null}
+          {titleSlot ? createPortal(titleInput, titleSlot) : null}
+        </>
+      ) : (
+        <header className="luna-main-header luna-editor__header">
           <div className="luna-main-header__title">
-            {!isFolder ? (
-              <input
-                ref={nameInputRef}
-                type="text"
-                className="luna-editor__title-input"
-                value={nameDraft}
-                aria-label={t("nameLabel")}
-                placeholder={t("namePlaceholder")}
-                onChange={(event) => {
-                  setNameDraft(event.target.value);
-                }}
-                onKeyDown={(event) => {
-                  if (isImeKeyEvent(event)) return;
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void renameCurrentNote().then(() => {
-                      viewRef.current?.focus();
-                    });
-                  }
-                }}
-                onBlur={() => {
-                  void renameCurrentNote();
-                }}
-              />
-            ) : (
-              <span className="luna-editor__folder-title">
-                <FolderIcon size={18} className="luna-editor__title-icon-folder" />
-                {nameDraft}
-              </span>
+            {path && !isFolder ? titleInput : (
+              <h2>{path ? nameDraft : t(`canvas.${canvasDestination}.title`)}</h2>
             )}
           </div>
-        ) : (
-          <div>
-            {/* 标题说**当前是什么状况**，不复述这个面板叫什么名字——这里此前写的是
-                「编辑器」，那正是 `EmptyState` 抬头明令禁止的那种标题（真机 2026-09-08
-                上报「速记页跟别的页风格不统一」，最刺眼的就是这一处）。 */}
-            <h2>{t(`canvas.${canvasDestination}.title`)}</h2>
-            {/* 空态话术跟着目的地走（PRD-06-058 P1-1）：笔记库的通用话术（"直接输入创建
-                新笔记"）在记录语境下不成立——它承诺的落点与这一格实际的落点相反。 */}
-            <span>{t(`canvas.${canvasDestination}.empty`)}</span>
-          </div>
-        )}
-        <div className="luna-main-header__actions luna-editor__actions">
-          {path && !isFolder && (
+          <div className="luna-main-header__actions">{actions}</div>
+        </header>
+      )}
+      {/* 只有录音、转写、记录这类笔记才有这一行：就地听、转成正式笔记、生成知识笔记。三枚各自判断
+          在不在场，全不在场时整行收起（`:empty`）。速记页的后两样在它自己的「整理」栏里，这里不再给一遍。
+          副库窗口不给——查询与动作都以主库为落点。 */}
+      {path && !isFolder && !restricted ? (
+        <div className="luna-editor__identity">
+          <PlaybackEntryBadge notePath={path} onPlayableChange={setPlayable} />
+          {canvasDestination === "drafts" ? null : (
             <>
-              {/* ── 第一段：身份与能力 ──────────────────────────────────────────
-                  沉淀入口（PRD-06-044）：录音 / 转写从文件树点开走的正是这里。「来源层」身份
-                  不再挂徽标，其待遇改在上下文面板「信息」页签说明（PRD-06-048②）。整段在副库窗口不渲染（PRD-06-050）：徽标查询与蒸馏动作都以
-                  主库为落点，在副库语境下给出的是另一个库的答案。 */}
-              {!restricted && (
-                <div className="luna-editor__actions-group">
-                  {/* 从文件树点开一篇录音时，这里是通往同步回放的唯一线索（PRD-04-020/023）。 */}
-                  <PlaybackEntryBadge notePath={path} onSectionChange={setPlaybackSection} />
-                  {/* 记录身份 + 一键沉淀（PRD-06-052/053）：与沉淀入口并列同一格——它们答的是
-                      同一个问题（这一篇算哪一层），只是两根轴上的两个答案，且三态互斥，
-                      故绝不会同时出现两枚。它与下面那枚「生成知识笔记」（AI 辅助沉淀，
-                      PRD-06-054）**同时**出现在记录态笔记上：一个原地去键、一个另出一篇，
-                      裁决与理由见 `DistillBadge`。 */}
-                  <DraftBadge
-                    notePath={path}
-                    onSettled={(target: string) => {
-                      openNote(target);
-                    }}
-                  />
-                  {/* 主题页身份与所有权（PRD-16-021）。 */}
-                  <DistillBadge
-                    notePath={path}
-                    onOpenNote={(target: string) => {
-                      openNote(target);
-                    }}
-                  />
-                </div>
-              )}
-              {/* **保存态与字数只在状态栏说一次**：它们此前在页头、状态栏右侧各有一份常驻
-                  呈现，加上通用状态通道被灌进 `clean`，同一件事同屏出现三次、字数两次且
-                  措辞还不一样（「字数: N」vs「N 字」）。分工：页头 = 这一篇的**身份与动作**，
-                  状态栏 = 当前活跃文档的**量化事实与状态**；「哪一个标签有改动」另由标签页
-                  圆点回答（三者各答一个问题，不是同一句话说三遍）。 */}
-              {/* ── 第二段：视图三态（PRD-06-017）──────────────────────────────
-                  页头**唯一**的段控。此前打字机/专注（两态开关）与图谱/标签（两个动作）
-                  也各穿一副同样的段控皮肤并排在旁边——三组长得一样、语义三种，用户分不清
-                  哪组是互斥单选、哪组是开关。前者收进「更多」菜单（勾选项，文字自带解释），
-                  后者同去（低频入口不占页头黄金位）。阅读模式的快捷键提示从注册表派生。 */}
-              <div className="luna-editor__mode-toggle" role="group" aria-label={t("editor-core:editor.mode.label")}>
-                <IconButton
-                  aria-pressed={mode === "live"}
-                  label={t("editor-core:editor.mode.live")}
-                  icon={<PencilIcon size={13} />}
-                  onClick={() => changeMode("live")}
-                />
-                <IconButton
-                  aria-pressed={mode === "source"}
-                  label={t("editor-core:editor.mode.source")}
-                  icon={<CodeIcon size={13} />}
-                  onClick={() => changeMode("source")}
-                />
-                <IconButton
-                  aria-pressed={mode === "reading"}
-                  label={
-                    readingShortcut
-                      ? t("editor-core:editor.toolbar.labelShortcut", {
-                          label: t("editor-core:editor.mode.reading"),
-                          shortcut: formatShortcut(readingShortcut),
-                        })
-                      : t("editor-core:editor.mode.reading")
-                  }
-                  icon={<BookOpenIcon size={13} />}
-                  onClick={() => changeMode("reading")}
-                />
-              </div>
-              {/* ── 第三段：对这一篇的动作（AI · 朗读 · 版本历史 · 保存 · 更多）────── */}
-              <div className="luna-editor__actions-group">
-                {/* 三档降级（`editor-tier.ts`）：wide = 文字钮；compact = 图标钮（名字进提示）；
-                    narrow = 朗读与版本历史收进「更多」，页头只留 AI（这一篇最有产品辨识度的
-                    动作）与「更多」。三档渲染的是**同一批动作**，只是形态不同——不会有哪个
-                    宽度下某个动作消失。 */}
-                {!restricted &&
-                  (tier === "wide" ? (
-                    <button
-                      type="button"
-                      className="luna-btn luna-btn--secondary luna-btn--sm luna-editor__ai-trigger"
-                      title={t("floating.trigger_title")}
-                      onClick={() => openDocSession()}
-                    >
-                      <SparklesIcon size={14} />
-                      {t("floating.trigger")}
-                    </button>
-                  ) : (
-                    <IconButton
-                      className="luna-editor__ai-trigger"
-                      label={t("floating.trigger_title")}
-                      icon={<SparklesIcon size={14} />}
-                      onClick={() => openDocSession()}
-                    />
-                  ))}
-                {ttsAvailable && tier === "wide" ? (
-                  <button
-                    type="button"
-                    className="luna-btn luna-btn--secondary luna-btn--sm"
-                    aria-pressed={readActive}
-                    data-speaking={readActive || undefined}
-                    title={readActive ? t("read.stopDoc") : t("read.readDoc")}
-                    onClick={toggleReadDocument}
-                  >
-                    {readActive ? <SpeakingIcon size={14} /> : <SpeakIcon size={14} />}
-                    {t("read.readDoc")}
-                  </button>
-                ) : null}
-                {ttsAvailable && tier === "compact" ? (
-                  <IconButton
-                    aria-pressed={readActive}
-                    data-speaking={readActive || undefined}
-                    label={readActive ? t("read.stopDoc") : t("read.readDoc")}
-                    icon={readActive ? <SpeakingIcon size={14} /> : <SpeakIcon size={14} />}
-                    onClick={toggleReadDocument}
-                  />
-                ) : null}
-                {!restricted && tier === "wide" && (
-                  <button
-                    type="button"
-                    className="luna-btn luna-btn--secondary luna-btn--sm"
-                    onClick={() => {
-                      setVersionHistoryOpen(true);
-                    }}
-                  >
-                    {t("version.open")}
-                  </button>
-                )}
-                {!restricted && tier === "compact" && (
-                  <IconButton
-                    label={t("version.open")}
-                    icon={<ClockIcon size={14} />}
-                    onClick={() => {
-                      setVersionHistoryOpen(true);
-                    }}
-                  />
-                )}
-                {/* 自动保存开着时**不渲染**它：`disabled={!dirty}` 且自动保存把 dirty 压在
-                    防抖窗口内，于是它是一颗几乎永远点不动的按钮，占着页头最贵的一格。
-                    关掉自动保存后它是唯一的落盘入口，那时才必须在场。 */}
-                {!autosaveEnabled && (
-                  <button
-                    type="button"
-                    className="luna-btn luna-btn--secondary luna-btn--sm"
-                    disabled={!dirty}
-                    onClick={() => {
-                      void flushRef.current();
-                    }}
-                  >
-                    {t("save")}
-                  </button>
-                )}
-                {/* ── 第四段：「更多」菜单（条目见 `moreMenuItems`）─────────────────── */}
-                {moreMenuItems.length > 0 && (
-                  <IconButton
-                    label={t("more.label")}
-                    icon={<EllipsisIcon size={14} />}
-                    aria-haspopup="menu"
-                    onClick={(event) => {
-                      contextMenu.open(event, moreMenuItems, { label: t("more.label") });
-                    }}
-                  />
-                )}
-              </div>
+              <DraftBadge notePath={path} onSettled={openNote} />
+              <DistillBadge notePath={path} onOpenNote={openNote} />
             </>
           )}
         </div>
-      </header>
+      ) : null}
       {path && !isFolder && mode !== "reading" && showFormatToolbar ? (
-        <FormatToolbar formatState={formatState} onAction={runFormatAction} ui={desktopEditorUi} wide={tier === "wide"} attachments />
+        <FormatToolbar formatState={formatState} onAction={runFormatAction} ui={desktopEditorUi} wide={toolbarWide} attachments />
       ) : null}
       {renameError ? (
         <div className="luna-editor__conflict" role="status">
@@ -3056,6 +2951,14 @@ export function VaultEditor({
           <span>{t("loadFailedNotice", { error: loadError })}</span>
           <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
             {t("loadRetry")}
+          </button>
+        </div>
+      ) : null}
+      {saveError ? (
+        <div className="luna-editor__conflict" role="alert">
+          <span>{t("saveFailed", { error: saveError })}</span>
+          <button type="button" onClick={() => void flushRef.current()}>
+            {t("save")}
           </button>
         </div>
       ) : null}
@@ -3077,7 +2980,13 @@ export function VaultEditor({
       )}
       {externalPending && conflictDiff ? <div className="luna-editor__conflict-diff"><DiffView diff={conflictDiff} /></div> : null}
       {path && !isFolder ? (
-        <ConflictCopyBanner path={path} currentText={currentDocumentText} onOpenPath={onOpenPath} onStatus={onStatus} />
+        <ConflictCopyBanner
+          path={path}
+          currentText={currentDocumentText}
+          onOpenPath={onOpenPath}
+          onDeleted={onDeleted}
+          onStatus={onStatus}
+        />
       ) : null}
       {pastePreview ? <PastePreviewDialog {...pastePreview} onResolve={resolvePaste} /> : null}
       {templateDialogOpen ? (
@@ -3091,7 +3000,8 @@ export function VaultEditor({
           横条，不挡正文、不夺焦点；几秒后自动收起，「撤销」走编辑器撤销栈。 */}
       {landed ? (
         <AiLandedToast
-          message={t(landed.landing === "replace" ? "floating.landed.replace" : "floating.landed.insert")}
+          ui={desktopEditorUi}
+          message={t(landed.landing === "replace" ? "editor-core:floating.landed.replace" : "editor-core:floating.landed.insert")}
           onUndo={undoLanded}
           onDismiss={dismissLanded}
         />
@@ -3124,6 +3034,11 @@ export function VaultEditor({
             void ttsStop();
           }}
           onRateChange={changeReadRate}
+          highlight={speechHighlight}
+          onHighlightChange={(next) => {
+            setSpeechHighlight(next);
+            void commands.setSetting("speech.highlight", { kind: "bool", value: next });
+          }}
         />
       ) : null}
       {bubble && !aiSession && !isFolder && !restricted && mode !== "reading" && editorBox ? (
@@ -3142,17 +3057,6 @@ export function VaultEditor({
               openSelectionSession(selectionState);
             }
           }}
-          onRead={ttsAvailable ? readSelectionAloud : null}
-          onRelated={() => {
-            if (selectionState) {
-              openSelectionSession(selectionState, { search: true });
-            }
-          }}
-          onQuote={
-            !quoteAvailable || noteTypeRef.current === "script" || noteTypeRef.current === "video-project"
-              ? null
-              : saveQuote
-          }
         />
       ) : null}
       {aiSession && !isFolder && !restricted && editorBox ? (

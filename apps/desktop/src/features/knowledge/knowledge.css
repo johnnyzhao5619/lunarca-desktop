@@ -764,18 +764,6 @@
   font-size: var(--font-size-sm);
 }
 
-.luna-checkup__empty {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-5) 0;
-  text-align: center;
-}
-
-.luna-checkup__empty p {
-  margin: 0;
-}
-
 .luna-checkup__list {
   display: flex;
   flex-direction: column;
@@ -823,74 +811,6 @@
   font-size: var(--font-size-xs);
   line-height: var(--line-height-base);
 }
-
-/* 主题页建议行（启动概览弹窗与图谱侧栏共用）：一句话 + 一个主动作 + ✕。
-   窄侧栏里按钮换行而不是把那句话挤没（与归入建议条同一取舍）。 */
-.luna-topic-suggestion {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  inline-size: 100%;
-}
-
-.luna-topic-suggestion__text {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-  max-inline-size: var(--size-full);
-  overflow-wrap: anywhere;
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-.luna-topic-suggestion__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-  max-inline-size: var(--size-full);
-}
-
-/* 「另有 N 个主题也可以合成」的并列小字（启动概览栈顶态传 `more` 时出现）。 */
-.luna-topic-suggestion__more {
-  margin-inline-start: var(--space-1);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-}
-
-/* 同一行放进**全宽居中的空态**时收窄并居中（主题页 0 页空态，PRD-16-016 第三个表面）。
-   上面那份是给**窄侧栏**写的（`inline-size: 100%` + 文字 `flex: 1`），原样放进宽主区
-   的后果是：这一行被撑满整个主区，文字居中、按钮被顶到最右缘，于是「有 N 篇笔记都在讲
-   X」与 [合成主题页] 在视觉上成了两件不相干的东西。三个表面共享的是**状态与动作语义**，
-   不是同一套尺寸——密度本来就该随宿主变。 */
-.luna-empty-state__action > .luna-topic-suggestion {
-  inline-size: auto;
-  max-inline-size: 32rem;
-  justify-content: center;
-}
-
-.luna-empty-state__action > .luna-topic-suggestion > .luna-topic-suggestion__text {
-  flex: 0 1 auto;
-  text-align: center;
-}
-
-.luna-topic-suggestion__ignore {
-  display: inline-flex;
-  align-items: center;
-  border: none;
-  background: none;
-  color: var(--color-text-muted);
-  cursor: pointer;
-  padding: var(--space-1);
-  border-radius: var(--radius-sm);
-}
-
-.luna-topic-suggestion__ignore:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text-secondary);
-}
-
 
 .luna-checkup__todo {
   margin: var(--space-1) 0 0;
@@ -1050,13 +970,6 @@
   border-color: var(--color-status-error);
 }
 
-/* 日期与格式控件宽度随内容——它们不在设置行的控件列里，撑满会拉出一条空带。 */
-.luna-settings-metrics__export-controls .luna-settings-field__input,
-.luna-settings-metrics__export-controls .luna-settings-field__select {
-  flex: 0 0 auto;
-  inline-size: auto;
-}
-
 /* 搜索视图 的样式已按 TDD-15 §2.3 归位到 features/search/search.css。 */
 
 /* 对话出处与 @ 提及 的样式已按 TDD-15 §2.3 归位到 features/chat/chat.css。 */
@@ -1071,29 +984,36 @@
 
 /* 出处失效提示 的样式已按 TDD-15 §2.3 归位到 features/chat/chat.css。 */
 
-/* 知识库脉搏 的样式已按 TDD-15 §2.3 归位到 features/dashboard/dashboard.css。 */
-
-/* ── 知识库工作台（原概览，PRD-07-024a 2026-08-31 修订）─────────────────────
-   「主题页」分区未选中页时的主区：现状 + 下一步引擎 + 体检行，只组合已有知识块
-   （ADR-087 ④）。内容列居中并收在阅读宽度内（PRD-07-057c）。 */
+/* ── 知识库首页（PRD-07-024a）─────────────────────────────────────────────────
+   两块：「待你看」与主题页卡片。内容列居中并收在阅读宽度内（PRD-07-057c）。 */
 .luna-knowledge-workbench {
   display: grid;
   align-content: start;
-  gap: var(--space-4);
+  gap: var(--space-6);
   max-inline-size: 64rem;
   min-inline-size: var(--space-0);
   margin-inline: auto;
   padding: var(--space-4);
 }
 
-/* 「待你看」（PRD-16-059）：按主题分组的待确认整理建议。条目复用主题页面板的同一组类
-   （`.luna-topic-evidence__item*`），同一条建议在两处长得一样；外层只是一列分组，不是新卡。 */
-.luna-review-inbox {
+.luna-knowledge-section {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
+.luna-knowledge-section__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-0);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 「待你看」（PRD-16-059）：条目复用主题页面板的同一组类（`.luna-topic-evidence__item*`），
+   同一条建议在两处长得一样。 */
 .luna-review-inbox__header {
   display: flex;
   flex-wrap: wrap;
@@ -1102,108 +1022,127 @@
   gap: var(--space-2);
 }
 
-.luna-review-inbox__title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-}
-
 .luna-review-inbox__groups {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  margin: 0;
-  padding: 0;
+  gap: var(--space-2);
+  margin: var(--space-0);
+  padding: var(--space-0);
   list-style: none;
 }
 
 .luna-review-inbox__group {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding-block-end: var(--space-3);
-  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-.luna-review-inbox__group-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-
-.luna-review-inbox__meta,
-.luna-review-inbox__notice {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.luna-review-inbox__notice {
-  color: var(--color-text-secondary);
-}
-
-/* 继续阅读 + 近 7 天（PRD-16-067）：列表族既有 Token，不是一张新卡。 */
-.luna-knowledge-recent {
-  display: flex;
-  flex-direction: column;
   align-items: flex-start;
   gap: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  padding: var(--space-3) var(--space-4);
 }
 
-.luna-knowledge-recent__title {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-}
-
-.luna-knowledge-recent__list {
+.luna-review-inbox__name {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.luna-knowledge-recent__item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
 }
 
-.luna-knowledge-recent__link {
-  border: none;
+.luna-review-inbox__topic {
+  border: 0;
   background: transparent;
-  padding: 0;
-  color: var(--editor-link-color);
+  color: var(--color-text-primary);
+  padding: var(--space-0);
+  font: inherit;
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
   text-align: start;
   cursor: pointer;
-  overflow-wrap: anywhere;
 }
 
-.luna-knowledge-recent__time {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+.luna-review-inbox__topic:hover {
+  text-decoration: underline;
 }
 
-/* 「近 7 天」的一句话汇总（PRD-16-067）：比标题轻一档，比列表项的时间重一档。 */
-.luna-knowledge-recent__summary {
+.luna-review-inbox__text {
   margin: var(--space-0);
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
 }
 
-/* ── 主题页目录（知识库 → 主题页，ADR-088 / TDD-07 §4.1d）──────────────────
-   它是一份**目录**而不是第二个文件树：每行只回答四件事（页名 / 一句摘要 / 归谁 /
-   还能收几篇），行动作落既有笔记菜单。排版沿用列表族既有 Token，不另起一套视觉。 */
+.luna-review-inbox__meta {
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.luna-review-inbox__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-self: flex-end;
+  gap: var(--space-2);
+}
+
+.luna-topic-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.luna-topic-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  box-sizing: border-box;
+  block-size: 100%;
+  inline-size: 100%;
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  padding: var(--space-3) var(--space-4);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.luna-topic-card:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-topic-card__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 摘要至多两行：看得出这一页讲什么就够了，全文在页里。 */
+.luna-topic-card__summary {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-base);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* 「有新内容」圆点：侧栏目录与首页卡片共用。 */
+.luna-topic-dot {
+  flex: none;
+  inline-size: var(--space-1-5);
+  block-size: var(--space-1-5);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+/* ── 主题页目录（知识库侧栏，ADR-088 / TDD-07 §4.1d）─────────────────────────── */
 /* 滚动只在清单区（与笔记树同一口径：外壳 `hidden`、清单 `auto`）——只写 `overflow-y`
    会把 overflow-x 一并算成 `auto`，窄侧栏里 1px 的越界就挂出一条横向滚动条。 */
 .luna-topics {
@@ -1212,32 +1151,41 @@
   min-block-size: 0;
   block-size: 100%;
   gap: var(--space-3);
-  padding: var(--space-4);
   overflow: hidden;
 }
 
-/* 允许换行：过滤框占满一行，「升级旧格式」按钮出现时落到下一行，而不是被挤出侧栏
-   （真机 2026-09-24）。 */
 .luna-topics__header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
 
-/* 过滤框吃掉剩余宽度：计数、过滤框与地图文件「…」同在一行。此前过滤框按内容取宽，窄侧栏里
-   三者各占一行（真机 2026-10-01）。最小宽度保住占位提示：「升级旧格式」放不下时换到下一行，
-   而不是把过滤框挤成「过滤主…」（同日真机，I2X 库有旧格式页时）。 */
-.luna-topics__query {
-  flex: 1 1 0;
-  min-inline-size: var(--query-box-min-inline-size);
+.luna-topics__home {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: var(--space-0);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  padding: var(--space-1) var(--space-2);
+  font: inherit;
+  font-weight: var(--font-weight-semibold);
+  text-align: start;
+  cursor: pointer;
+}
+
+.luna-topics__home:hover {
+  background: var(--color-bg-hover);
 }
 
 .luna-topics__list {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-0-5);
   margin: var(--space-0);
   padding: var(--space-0);
   list-style: none;
@@ -1245,18 +1193,21 @@
   overflow-y: auto;
 }
 
-/* 行是**两行网格**（目录住进窄侧栏后，ADR-096 ②）：标题按钮 + 行菜单占第一行、
-   元信息（归属徽标 / 待归入）独占第二行。此前标题与 nowrap 的元信息挤同一行，窄栏里
-   按钮被压成近零宽——文字溢出可见、点击热区却不在文字下面，「点了没反应」（真机第七
-   轮，探针坐实）；wrap-flex 版又让菜单键把元信息行挤到第三行、行行参差（第八轮）。
-   网格把菜单钉在标题行右端（清单行惯例位），元信息行恒只有徽标与计数。 */
 .luna-topics__row {
-  display: grid;
-  grid-template-columns: minmax(var(--space-0), 1fr) auto;
-  column-gap: var(--space-1);
-  align-items: start;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   padding-inline: var(--space-2);
   border-radius: var(--radius-sm);
+}
+
+.luna-topics__row:hover {
+  background: var(--color-bg-hover);
+}
+
+/* 深链/路由闸口选中的那一页（ADR-096 ③）：与标签树等清单的选中态同一语言。 */
+.luna-topics__row[aria-current] {
+  background: var(--color-bg-selected);
 }
 
 /* 分组标题（PRD-16-050）：已确认标签的顶层段。它是清单里的小节名，不是可点的行。 */
@@ -1272,282 +1223,36 @@
   font-weight: var(--font-weight-semibold);
 }
 
-/* 深链/路由闸口选中的那一页（ADR-096 ③）：与标签树等清单的选中态同一语言。 */
-.luna-topics__row[aria-current] {
-  background: var(--color-bg-selected);
-}
-
-/* 首页一行钉在目录顶部：与主题页行同形，仅以下缘细线把它与「内容页」分开——它是知识库
-   首页，不与某一页主题并列混读。知识地图不再另钉一行（PRD-16-061：目录即地图）。 */
-.luna-topics__row--home {
-  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-}
-
-.luna-topics__row:hover {
-  background: var(--color-bg-hover);
-}
-
 .luna-topics__main {
   display: flex;
-  grid-column: 1;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-inline-size: 0;
-  padding-block: var(--space-2);
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: var(--space-0);
+  padding-block: var(--space-1-5);
   border: 0;
-  color: inherit;
+  color: var(--color-text-primary);
   background: transparent;
   font: inherit;
+  font-size: var(--font-size-sm);
   text-align: start;
   cursor: pointer;
 }
 
-/* 行菜单与标题行垂直对齐（网格第二列；首页行没有菜单，该列自然为空）。 */
-.luna-topics__menu {
-  margin-block-start: var(--space-1);
-}
-
 .luna-topics__title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--color-text-primary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
-}
-
-/* 摘要恒为一行：它是「关于它我们已经知道什么」的一瞥，不是正文预览。 */
-.luna-topics__summary {
   overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-base);
-  white-space: nowrap;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.luna-topics__meta {
-  display: flex;
-  grid-column: 1 / -1;
-  min-inline-size: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding-block-end: var(--space-2);
+/* 行菜单悬停或键盘聚焦到这一行时才显出来；一直占位，出现时标题不跳。 */
+.luna-topics__menu {
+  opacity: 0;
 }
 
-.luna-topics__owner {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-/* 紫专供 AI 语义（TDD-11 §2.1）：与页头徽标同一条口径、同一个取值。 */
-.luna-topics__owner[data-owner="ai_owned"] {
-  color: var(--color-status-ai);
-}
-
-.luna-topics__updated {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-/* 相关主题（PRD-16-061）：元信息之下独占一行，链接式按钮，窄栏里允许换行。 */
-.luna-topics__related {
-  display: flex;
-  grid-column: 1 / -1;
-  min-inline-size: 0;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1);
-  padding-block-end: var(--space-2);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.luna-topics__related-link {
-  padding: var(--space-0);
-  border: 0;
-  color: var(--editor-link-color);
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
-
-.luna-topics__related-link:hover {
-  text-decoration: underline;
-}
-
-.luna-topics__pending {
-  padding-inline: var(--space-2);
-  border-radius: var(--radius-full);
-  color: var(--color-text-secondary);
-  background: var(--color-bg-muted);
-  font-size: var(--font-size-xs);
-}
-
-/* ── 概览的现状块（PRD-07-024a ①）──────────────────────────────────────────
-   规模一行 + 最近在写什么一行。刻意做得比建议横幅**轻**：现状是背景信息，用户扫一眼
-   就够；把它做得同样醒目会与那条要人动手的建议抢注意力。 */
-.luna-knowledge-status {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.luna-knowledge-status__scale {
-  margin: var(--space-0);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.luna-knowledge-status__tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1);
-  margin: var(--space-0);
-}
-
-.luna-knowledge-status__tags-label {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-/* 标签是可点的（落到那个标签的视图），故重置按钮底样式——而不是留一个看起来能点、
-   按下去却是原生灰按钮的东西（同 `.luna-topic-badge` 的取舍）。 */
-.luna-knowledge-status__tag {
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  padding: 0 var(--space-1);
-  color: var(--color-accent);
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-
-.luna-knowledge-status__tag:hover {
-  background: var(--color-bg-hover);
-}
-
-/* 「整理现有资料」贴着「N 份资料」那句话（PRD-16-039 修订：动机与动作同处一屏）。 */
-.luna-knowledge-status__tidy {
-  margin-inline-start: var(--space-2);
-  vertical-align: baseline;
-}
-
-/* 连通度那一行：与规模同一档弱化，它是背景事实不是警告——用告警色会让一个正常的
-   中间状态看起来像出了错。 */
-.luna-knowledge-status__unlinked {
-  margin: var(--space-0);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-/* 「很久没回头看」那一行：与「最近在写」同形（标签 + 可点项），它们是一对——
-   一个说你在往哪儿走，一个说你落下了什么。 */
-.luna-knowledge-status__revisit {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1);
-  margin: var(--space-0);
-}
-
-/* ── 「下一步」推荐卡（`KnowledgeNextActionCard`，图谱维护区与知识库概览共用） ──
-   类名随组件迁入本 feature（此前借用 `luna-graph-side__*`——组件已两处安家，
-   样式还挂在图谱名下就是下一次漂移的起点）。图谱侧栏的「运行中」块占用同一卡位，
-   共用 `.luna-next-action*`；侧栏自己的维护区元素仍归 graph.css。 */
-.luna-next-action {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  align-self: stretch;
-}
-
-.luna-next-action__desc {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  line-height: var(--line-height-base);
-}
-
-/* 受影响标签的样本（C16）：一行可折的标签串，与正文同色系但更轻。 */
-.luna-next-action__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-}
-
-.luna-next-action__cta {
-  align-self: stretch;
-  justify-content: center;
-}
-
-.luna-next-action__map-review,
-.luna-next-action__map-diff {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.luna-next-action__map-diff {
-  max-height: 16rem;
-  padding: var(--space-2);
-  overflow: auto;
-  background: var(--color-bg-muted);
-  border-radius: var(--radius-sm);
-}
-
-.luna-next-action__map-diff code {
-  color: var(--color-text-secondary);
-  white-space: pre-wrap;
-}
-
-.luna-next-action__map-diff code[data-kind="added"] {
-  color: var(--color-status-success);
-}
-
-.luna-next-action__map-diff code[data-kind="removed"] {
-  color: var(--color-status-error);
-}
-
-/* 冲突解决器：窄栏里两个候选路径必须能完整换行，主按钮绝不压住选项文字
-   （真机第七轮：按钮盖住第二个选项，用户点不到自己想选的那一篇）。 */
-.luna-next-action__map-resolver {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin-block-start: var(--space-2);
-}
-
-.luna-next-action__map-resolver label {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.luna-next-action__map-resolver label span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--color-text-secondary);
-}
-
-.luna-next-action__map-review-actions {
-  display: flex;
-  gap: var(--space-2);
-  flex-wrap: wrap;
+.luna-topics__row:hover .luna-topics__menu,
+.luna-topics__row:focus-within .luna-topics__menu {
+  opacity: 1;
 }
 
 /* ── 知识网络主题预览卡（PRD-16-062 / ADR-136 ④）────────────────────────────

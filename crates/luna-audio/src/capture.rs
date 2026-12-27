@@ -31,9 +31,9 @@ use std::time::{Duration, Instant};
 /// `None` = 单轨，函数内以本会话 `Instant::now()` 自建（漂移估计仍生效，启动偏差无意义）。
 type SharedClock = Option<Arc<CaptureClock>>;
 
-/// 零回调看门狗阈值（§3.1-I，S11 实测口径）：外部平台源（macOS CATap）自启动/上次数据起
-/// 超过此时长完全无回调 → 判定采集失效（TCC 未授权/被撤销/聚合设备失效），上报
-/// [`CaptureDiagnostic::NoCaptureData`]。tap 正常时即使系统无声也持续回调，不会误报。
+/// 零回调看门狗阈值（§3.1-I）：外部平台源（macOS CATap）自启动/上次数据起超过此时长
+/// 完全无回调 → 判定采集失效，上报 [`CaptureDiagnostic::NoCaptureData`]。tap 正常时即使
+/// 系统无声也持续回调，不会误报；未授权是否零回调随系统版本而异，见该诊断的说明。
 const NO_DATA_TIMEOUT_MS: u64 = 3_000;
 
 /// 数字零输入看门狗阈值（秒）：连续纯零样本超此时长报 [`CaptureDiagnostic::SilentInput`]。
@@ -124,18 +124,12 @@ pub struct CaptureConfig {
     pub vad: Option<VadFactory>,
     /// 克隆声混入源（会议录音的麦克风轨，TDD-18 §6.5；`None` = 不混入）。
     pub speak_mix: Option<crate::speak_mix::SpeakMixInlet>,
+    /// 两轨一起录时共用的「对方像在说」（`None` = 只有一轨）。
+    pub far_voice: Option<crate::speech_edge::FarVoice>,
 }
 
-/// 采集调参：可由用户设置覆盖的运行参数（`recording.waveform_fps` /
-/// `recording.disk_warn_gib` / `recording.rolling_split_gib` / `recording.vad_sensitivity`，
-/// PRD-04 §5 / PRD-09-040 / PRD-04 §3.2）。
-///
-/// 这些项在注册表里登记已久却**从未接线**（writer/pipeline 一直只用编译期默认），
-/// 于是设置页里几个旋钮怎么调都没反应。默认值恒等于各自的编译期默认，故不改现有行为。
-///
-/// **投影点唯一**：设置 → 本结构的换算只在 `ipc::workspace::capture_tuning` 一处；
-/// 本结构 → 管线配置的装配只在 [`crate::pipeline::PipelineConfig::for_mode`] 一处。
-/// 加字段时这两处各改一行，三条采集入口（录音 / 实时字幕 / 语音输入）自动一致。
+/// 采集调参（PRD-04 §5 / PRD-04 §3.2）：录音、实时字幕、语音输入一律用默认值，只有提词器跟读改
+/// 快照间隔。装进管线配置只在 [`crate::pipeline::PipelineConfig::for_mode`] 一处。
 #[derive(Clone, Copy, Debug)]
 pub struct CaptureTuning {
     /// 波形电平帧率（fps）。
@@ -147,7 +141,7 @@ pub struct CaptureTuning {
     /// VAD 灵敏度档位（= 门限相对本轨噪声底的余量，**不是绝对门限**）。
     pub vad_sensitivity: crate::vad::VadSensitivity,
     /// 实时转写的增长快照间隔（毫秒，见 [`crate::SegmenterConfig::snapshot_interval_samples`]）：
-    /// 不是用户旋钮而是**用途**旋钮——提词器跟读只要最近十几个字、要的是快，把它缩短
+    /// 随用途变——提词器跟读只要最近十几个字、要的是快，把它缩短
     /// （ADR-176 ④）；其余会话照默认。
     pub stream_snapshot_interval_ms: u32,
 }
@@ -179,6 +173,7 @@ impl Default for CaptureConfig {
             tuning: CaptureTuning::default(),
             vad: None,
             speak_mix: None,
+            far_voice: None,
         }
     }
 }
@@ -404,7 +399,7 @@ impl FrameInjector {
 ///
 /// 采集侧由平台层实现并经返回的 [`FrameInjector`] 灌帧；本函数只建环形缓冲 + 消费管线
 /// （归一化/VAD/分段/波形/落盘与麦克风路径**完全同源**，下游零分叉）。内建零回调看门狗
-/// （[`CaptureDiagnostic::NoCaptureData`]）——TCC 拒绝无任何错误码，超时无帧是唯一检测口径。
+/// （[`CaptureDiagnostic::NoCaptureData`]）：平台源失效时系统不给任何错误码。
 ///
 /// 停止顺序约定：先停平台源（不再灌帧），再 `handle.stop()` 收尾 flush/落盘；顺序颠倒无害
 /// （环形缓冲消费端退出后 push 仅计数丢弃），但会丢停止瞬间的尾帧。
@@ -503,6 +498,9 @@ fn start_session_core(
     // AEC 接线（TDD-02 §3.1-I 层③，Both 编排层构造注入；None = 直通）。
     if let Some(role) = aec {
         pipeline.attach_aec(role);
+    }
+    if let Some(far) = cfg.far_voice.clone() {
+        pipeline.attach_far_voice(far);
     }
     #[cfg(feature = "voice-clone")]
     if let Some(rx) = cfg

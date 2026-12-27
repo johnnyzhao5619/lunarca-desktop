@@ -12,15 +12,23 @@ import { useTranslation } from "react-i18next";
 import { commands, type TeleprompterHomeDto } from "../../ipc/bindings";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScrollTextIcon } from "@lunarca/editor-core/Icon";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
+import { useShortcutBindings } from "../../hooks/use-shortcut-bindings";
 import { useVaultReload } from "../../hooks/use-vault-reload";
 import {
   TELEPROMPTER_DROP_ATTR,
   TELEPROMPTER_FILE_DROP_EVENT,
   type TeleprompterFileDrop,
 } from "../../lib/teleprompter-file-drop";
+import { goTo } from "../../lib/navigate";
 import { vaultErrorText } from "../../lib/vault-error";
 import { createTeleprompterDraft, importTeleprompterFiles, openInTeleprompter } from "./teleprompter-actions";
 import { useTeleprompterPrefs } from "./use-teleprompter-prefs";
+import { Loading } from "../../components/ui/Loading";
+
+/** 首页写出来的那几个键，按用到的先后。 */
+const HOME_KEYS = ["send", "play", "top", "close"] as const;
+const HOME_SHORTCUTS = HOME_KEYS.map((id) => `shortcuts.teleprompter_${id}`);
 
 /** 粘贴事件落在可编辑的东西里（输入框、编辑器）时，那是它自己的粘贴，首页不接。 */
 function pastedIntoEditable(event: ClipboardEvent): boolean {
@@ -34,6 +42,12 @@ function pastedIntoEditable(event: ClipboardEvent): boolean {
 export function TeleprompterHome() {
   const { t } = useTranslation("workspace");
   const prefs = useTeleprompterPrefs();
+  const bindings = useShortcutBindings(HOME_SHORTCUTS);
+  // 没设按键的那一样不提。
+  const keyHint = HOME_KEYS.map((id) => ({ id, key: formatShortcut(bindings[`shortcuts.teleprompter_${id}`] ?? "") }))
+    .filter(({ key }) => key !== "")
+    .map(({ id, key }) => t(`teleprompter.home.keys.${id}`, { key }))
+    .join(" · ");
   const [home, setHome] = useState<TeleprompterHomeDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,6 +107,26 @@ export function TeleprompterHome() {
   // 当前稿打开时就记进了最近列表（Rust 一处），标题取那里的，不在前端由路径推。
   const currentTitle = home?.current ? home.recent.find((item) => item.path === home.current)?.title : undefined;
   const followId = "luna-teleprompter-home-follow";
+  const recent = home?.recent ?? [];
+  // 有稿子时两颗新建在页头陪着「开始提词」；一篇都没有时它们就是空态的主动作，页头不摆点不动的按钮。
+  const createButtons = (clipboardKind: "primary" | "secondary") => (
+    <>
+      <button
+        type="button"
+        className={`luna-btn luna-btn--${clipboardKind}`}
+        onClick={() => void run(() => createTeleprompterDraft({ kind: "clipboard" }))}
+      >
+        {t("teleprompter.home.fromClipboard")}
+      </button>
+      <button
+        type="button"
+        className="luna-btn luna-btn--secondary"
+        onClick={() => void run(() => createTeleprompterDraft({ kind: "empty" }))}
+      >
+        {t("teleprompter.home.newDraft")}
+      </button>
+    </>
+  );
 
   return (
     <section
@@ -105,55 +139,40 @@ export function TeleprompterHome() {
         <div className="luna-main-header__title">
           <h1 id="luna-teleprompter-home-title">{t("teleprompter.home.title")}</h1>
         </div>
-        <div className="luna-main-header__actions">
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary"
-            disabled={!home}
-            onClick={() => void run(() => createTeleprompterDraft({ kind: "clipboard" }))}
-          >
-            {t("teleprompter.home.fromClipboard")}
-          </button>
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary"
-            disabled={!home}
-            onClick={() => void run(() => createTeleprompterDraft({ kind: "empty" }))}
-          >
-            {t("teleprompter.home.newDraft")}
-          </button>
-          <button
-            type="button"
-            className="luna-btn luna-btn--primary"
-            disabled={!startPath}
-            onClick={() => startPath && void run(() => openInTeleprompter(startPath))}
-          >
-            {currentTitle ? t("teleprompter.home.startCurrent", { title: currentTitle }) : t("teleprompter.home.start")}
-          </button>
-        </div>
+        {startPath ? (
+          <div className="luna-main-header__actions">
+            {createButtons("secondary")}
+            <button
+              type="button"
+              className="luna-btn luna-btn--primary"
+              onClick={() => void run(() => openInTeleprompter(startPath))}
+            >
+              {currentTitle ? t("teleprompter.home.startCurrent", { title: currentTitle }) : t("teleprompter.home.start")}
+            </button>
+          </div>
+        ) : null}
       </header>
 
-      <p className="luna-teleprompter-home__lede">{t("teleprompter.home.lede")}</p>
-      <p className="luna-teleprompter-home__hint">{t("teleprompter.home.sendHint")}</p>
       {error ? (
         <p className="luna-teleprompter-home__error" role="alert">
           {error}
         </p>
       ) : null}
 
-      <section className="luna-teleprompter-home__section" aria-labelledby="luna-teleprompter-home-recent">
-        <h2 id="luna-teleprompter-home-recent">{t("teleprompter.home.recent")}</h2>
-        {home === null ? (
-          <p className="luna-teleprompter-home__hint">{t("teleprompter.home.loading")}</p>
-        ) : home.recent.length === 0 ? (
-          <EmptyState
-            icon={<ScrollTextIcon />}
-            title={t("teleprompter.home.recentEmpty")}
-            description={t("teleprompter.home.startHint")}
-          />
-        ) : (
+      {home === null ? (
+        <Loading />
+      ) : startPath === null ? (
+        <EmptyState
+          icon={<ScrollTextIcon />}
+          title={t("teleprompter.home.recentEmpty")}
+          description={t("teleprompter.home.sendHint", { paste: formatShortcut("cmd_or_ctrl+v") })}
+          action={createButtons("primary")}
+        />
+      ) : recent.length > 0 ? (
+        <section className="luna-teleprompter-home__section" aria-labelledby="luna-teleprompter-home-recent">
+          <h2 id="luna-teleprompter-home-recent">{t("teleprompter.home.recent")}</h2>
           <ul className="luna-teleprompter-home__list">
-            {home.recent.map((item) => (
+            {recent.map((item) => (
               <li key={item.path} className="luna-teleprompter-home__row">
                 <span className="luna-teleprompter-home__name" title={item.path}>
                   {item.title}
@@ -168,14 +187,10 @@ export function TeleprompterHome() {
               </li>
             ))}
           </ul>
-        )}
-        {home ? (
-          <p className="luna-teleprompter-home__hint">{t("teleprompter.home.draftHint", { dir: home.draft_dir })}</p>
-        ) : null}
-      </section>
+        </section>
+      ) : null}
 
-      <section className="luna-teleprompter-home__section" aria-labelledby="luna-teleprompter-home-settings">
-        <h2 id="luna-teleprompter-home-settings">{t("teleprompter.home.settings")}</h2>
+      <section className="luna-teleprompter-home__section">
         <div className="luna-teleprompter-home__row">
           <div className="luna-teleprompter-home__setting">
             <span id={followId} className="luna-teleprompter-home__name">
@@ -194,6 +209,19 @@ export function TeleprompterHome() {
             <span className="luna-switch__track" aria-hidden="true">
               <span className="luna-switch__thumb" />
             </span>
+          </button>
+        </div>
+        <div className="luna-teleprompter-home__row">
+          <div className="luna-teleprompter-home__setting">
+            <span className="luna-teleprompter-home__name">{t("teleprompter.home.shortcuts")}</span>
+            {keyHint ? <span className="luna-teleprompter-home__hint">{keyHint}</span> : null}
+          </div>
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary luna-btn--sm"
+            onClick={() => goTo("apps://teleprompter")}
+          >
+            {t("teleprompter.home.shortcutsOpen")}
           </button>
         </div>
       </section>

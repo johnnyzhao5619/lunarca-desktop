@@ -9,7 +9,7 @@ import { createElement } from "react";
 
 import type { ConfirmFn } from "../../components/ConfirmHost";
 import { commands, type RecipeDto, type RecipeStepDto } from "../../ipc/bindings";
-import { openNote } from "../../lib/navigate";
+import { openNewNote } from "../../lib/navigate";
 import { langLabelKey } from "../settings/language-options";
 
 /** 带命名空间前缀调用的取词器（与 `note-menu` 的 `MenuTranslate` 同形；不从那里导入，免得两个文件互相依赖）。 */
@@ -52,6 +52,8 @@ export function recipeErrorText(error: string, t: MenuTranslate): string {
   switch (code) {
     case "RECIPE_NO_TRANSCRIPT":
       return t("workspace:recipes.error.noTranscript");
+    case "RECIPE_NO_SPEECH":
+      return t("workspace:recipes.error.noSpeech");
     case "RECIPE_WRONG_INPUT":
       return t("workspace:recipes.error.wrongInput");
     case "RECIPE_EMPTY_INPUT":
@@ -95,5 +97,5 @@ export async function runRecipe(
     return;
   }
   onStatus(t("workspace:recipes.done", { title: recipe.title }));
-  if (result.data.created !== null) openNote(result.data.created);
+  if (result.data.created !== null) openNewNote(result.data.created);
 }

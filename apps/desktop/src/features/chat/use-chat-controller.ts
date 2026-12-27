@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { ChatScope } from "../../ipc/bindings";
-import { useChatHistory, type ChatHistoryRemoval, type ChatHistoryState } from "./use-chat-history";
+import { useChatHistory, type ChatHistoryState } from "./use-chat-history";
 import { createChatSessionStore, type ChatSessionStore } from "./use-chat-session";
 
 export interface ChatController {
@@ -23,7 +23,7 @@ export interface ChatController {
   /** 载入一条历史会话并链接（PRD-03-013）；返回是否成功。 */
   openHistoryEntry: (path: string) => Promise<boolean>;
   /** 删除历史会话；删的是当前会话则顺带开新会话。返回是否成功。 */
-  deleteHistoryEntries: (paths: readonly string[]) => Promise<ChatHistoryRemoval>;
+  deleteHistoryEntries: (paths: readonly string[], onError: (message: string) => void) => Promise<void>;
 }
 
 export function useChatController(scope: ChatScope): ChatController {
@@ -39,14 +39,13 @@ export function useChatController(scope: ChatScope): ChatController {
   const openHistoryEntry = useCallback((path: string) => store.openNote(path), [store]);
 
   const deleteHistoryEntries = useCallback(
-    async (paths: readonly string[]) => {
+    async (paths: readonly string[], onError: (message: string) => void) => {
       const active = store.getSnapshot().notePath;
-      const removal = await history.remove(paths);
+      const deleted = await history.remove(paths, onError);
       // 正开着的那一篇被删掉了就换成新对话——否则界面停在一篇已经不在库里的会话上。
-      if (active !== null && removal.deleted.includes(active)) {
+      if (active !== null && deleted.includes(active)) {
         await store.reset(store.getSnapshot().presetId);
       }
-      return removal;
     },
     [history, store],
   );

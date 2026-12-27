@@ -4,7 +4,7 @@ import { commands, type ExternalToolGuideDto } from "../ipc/bindings";
 import { CopyIcon, ExternalWindowIcon } from "@lunarca/editor-core/Icon";
 
 /**
- * 一件外部工具的**安装引导块**——全应用唯一实现（设置的「外部工具」面板与「从链接导入」
+ * 一件外部工具的**安装引导块**——全应用唯一实现（「从链接导入」的应用页与「从链接导入」
  * 对话框共用）。
  *
  * **两条路而不是一条**。此前引导只有"一行 `brew install …`"，它同时假定了两件事：

@@ -21,6 +21,13 @@ pub fn note_properties(content: &str) -> Result<String, JsError> {
     json(&rows)
 }
 
+/// 复制一份笔记时的正文（去掉「钉在桌面上」那一条）。
+#[wasm_bindgen]
+#[must_use]
+pub fn duplicated_note(content: &str) -> String {
+    luna_sync_core::luna_fields::without_desktop_note(content)
+}
+
 /// 应用属性面板的一次编辑（`edit` 是 JSON，`{op: "set" | "add" | "remove" | "rename" | "retype", …}`），
 /// 给出编辑器里要做的那一次最小替换 `{from, to, insert}`（UTF-16 下标）；没改时 `from == to` 且 `insert` 为空。
 ///

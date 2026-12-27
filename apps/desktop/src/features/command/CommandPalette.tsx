@@ -13,7 +13,7 @@ import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { requestEditorCommand } from "../../lib/app-events";
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { FilteredList } from "./FilteredList";
-import { highlightParts } from "./fuzzy";
+import { highlightParts } from "@lunarca/editor-core/fuzzy";
 import {
   COMMANDS,
   EDITOR_PALETTE_COMMANDS,

@@ -11,24 +11,35 @@ import { useTranslation } from "react-i18next";
 import { useConfirm } from "../../components/ConfirmHost";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { i18n } from "../../i18n/i18n";
-import { commands, type AsrModelChoiceDto, type MediaImportOptionDto } from "../../ipc/bindings";
+import { commands, type AsrModelChoiceDto, type MediaImportOptionDto, type MediaImportOptionsDto } from "../../ipc/bindings";
 import { langLabelKey, TRANSLATE_TARGET_SETTING, useSettingOptions } from "../settings/language-options";
 
 /** 「全部」那一行在各文件取值不一时显示的空档。 */
 const MIXED = "mixed";
+
+/** 系统给的绝对路径里的文件名（Windows 的分隔符是反斜杠）。 */
+export function pickedName(path: string): string {
+  return path.split(/[\\/]/u).pop() ?? path;
+}
+
+/** 要逐个问的那几个音视频，带默认参数与可选的模型；`null` = 不到两个，跟随设置、不问。 */
+export async function perFileOptions(paths: string[]): Promise<MediaImportOptionsDto | null> {
+  if (paths.length < 2) return null;
+  const found = await commands.mediaImportOptions(paths);
+  return found.files.length < 2 ? null : found;
+}
 
 /** 选好的逐文件参数；`null` = 用户取消了这次导入。 */
 export function useMediaImportOptions(): (paths: string[]) => Promise<MediaImportOptionDto[] | null> {
   const ask = useConfirm();
   return useCallback(
     async (paths) => {
-      if (paths.length < 2) return [];
-      const { files, asr_models: models } = await commands.mediaImportOptions(paths);
-      let options = files;
-      if (options.length < 2) return [];
+      const perFile = await perFileOptions(paths);
+      if (perFile === null) return [];
+      let options = perFile.files;
       const confirmed = await ask({
         title: i18n.t("transcribe:importOptions.title", { count: options.length }),
-        content: <MediaImportOptions initial={options} models={models} onChange={(next) => (options = next)} />,
+        content: <MediaImportOptions initial={options} models={perFile.asr_models} onChange={(next) => (options = next)} />,
         confirmLabel: i18n.t("transcribe:importOptions.start"),
         destructive: false,
       });
@@ -38,7 +49,7 @@ export function useMediaImportOptions(): (paths: string[]) => Promise<MediaImpor
   );
 }
 
-function MediaImportOptions({
+export function MediaImportOptions({
   initial,
   models,
   onChange,
@@ -130,7 +141,7 @@ function MediaImportOptions({
       )}
       {options.map((option) =>
         row(
-          option.path.split(/[\\/]/u).pop() ?? option.path,
+          pickedName(option.path),
           option.path,
           option.lang,
           option.translate_to ?? "",

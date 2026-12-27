@@ -819,7 +819,7 @@ impl<T: DeserializeOwned + Send + Sync + 'static> CatalogClient<T> {
         self.persist(&inner);
     }
 
-    /// 当前状态快照（`catalog_status` 命令）。
+    /// 当前状态快照。
     pub fn status(&self) -> CatalogStatusDto {
         let inner = self.inner.lock().expect("catalog inner mutex poisoned");
         CatalogStatusDto {
@@ -1108,7 +1108,7 @@ pub fn now_unix() -> i64 {
 /// 感觉不到，而运营发布后半个工作日内全体生效。
 pub const AUTO_REFRESH_MAX_AGE_SECS: i64 = 6 * 60 * 60;
 
-/// 打开「应用」或「本地模型」页时的重验阈值（ADR-170 ②）：距上次刷新超过 5 分钟才再拉。界面先用缓存渲染，
+/// 打开「应用」或设置「AI」页时的重验阈值（ADR-170 ②）：距上次刷新超过 5 分钟才再拉。界面先用缓存渲染，
 /// 来回切页签不至于变成一串请求；运营刚发布的内容，用户重新打开一次就能看到。
 pub const ON_OPEN_MAX_AGE_SECS: i64 = 5 * 60;
 

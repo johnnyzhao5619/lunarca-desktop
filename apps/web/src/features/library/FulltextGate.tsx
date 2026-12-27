@@ -7,13 +7,14 @@ import { useTranslation } from "react-i18next";
 import { saveErrorText } from "../../lib/error-message";
 import type { Fulltext } from "./use-fulltext";
 
-export function FulltextGate({ fulltext }: { fulltext: Fulltext }) {
+/** `compact`：本篇信息里的一行版（一句短说明 + 链接样式的按钮），不重复整段隐私说明。 */
+export function FulltextGate({ fulltext, compact }: { fulltext: Fulltext; compact?: boolean }) {
   const { t, i18n } = useTranslation("web");
   const { state, problem } = fulltext;
   const building = state.state === "building";
   return (
-    <section className="luna-web-fulltext" data-testid="fulltext-gate">
-      <p className="luna-web-fulltext__privacy">{t("fulltext.privacy")}</p>
+    <section className="luna-web-fulltext" data-compact={compact || undefined} data-testid="fulltext-gate">
+      <p className="luna-web-fulltext__privacy">{compact ? t("info.linksNeedIndex") : t("fulltext.privacy")}</p>
       {building ? (
         <div className="luna-web-fulltext__progress" role="status" aria-live="polite">
           <progress className="luna-web-fulltext__bar" max={Math.max(state.total, 1)} value={state.done} />
@@ -23,7 +24,7 @@ export function FulltextGate({ fulltext }: { fulltext: Fulltext }) {
           </button>
         </div>
       ) : (
-        <button type="button" className="luna-web-button luna-web-button--primary" onClick={fulltext.start}>
+        <button type="button" className={compact ? "luna-web-link" : "luna-web-button luna-web-button--primary"} onClick={fulltext.start}>
           {t("fulltext.start")}
         </button>
       )}

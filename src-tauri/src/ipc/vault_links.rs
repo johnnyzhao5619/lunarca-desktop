@@ -150,7 +150,7 @@ fn resolve(
                 }
                 match (heading, std::fs::read_to_string(&abs)) {
                     (Some(heading), Ok(content)) => {
-                        luna_vault::parse::locate_fragment(&content, &heading)
+                        luna_sync_core::links::locate_fragment(&content, &heading)
                     }
                     _ => (None, None),
                 }

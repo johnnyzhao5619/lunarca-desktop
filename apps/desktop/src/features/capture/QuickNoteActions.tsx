@@ -10,32 +10,45 @@
  */
 
 import { useTranslation } from "react-i18next";
-import { BookOpenIcon, PencilIcon, SparklesIcon, TrashIcon } from "@lunarca/editor-core/Icon";
+import { BookOpenIcon, PencilIcon, PinFilledIcon, PinIcon, TrashIcon } from "@lunarca/editor-core/Icon";
+import { IconButton } from "../../components/ui/IconButton";
+import { commands } from "../../ipc/bindings";
+import { vaultErrorText } from "../../lib/vault-error";
+import { DistillBadge } from "../distill/DistillBadge";
 
 export interface QuickNoteActionsProps {
+  path: string;
+  /** 它此刻钉在桌面上。 */
+  pinned: boolean;
   onSettle: () => void;
-  onDistill: () => void;
+  onOpenNote: (path: string) => void;
   onOpenInNotes: () => void;
   onDelete: () => void;
+  onStatus: (message: string) => void;
 }
 
 export function QuickNoteActions({
+  path,
+  pinned,
   onSettle,
-  onDistill,
+  onOpenNote,
   onOpenInNotes,
   onDelete,
+  onStatus,
 }: QuickNoteActionsProps) {
   const { t } = useTranslation(["workspace", "common"]);
+  // 钉住态由库变更广播刷新，这里只报失败。
+  const togglePin = async () => {
+    const result = await (pinned ? commands.desktopNoteUnpin(path) : commands.desktopNotePin(path));
+    if (result.status === "error") onStatus(vaultErrorText(result.error));
+  };
   return (
     <div className="luna-quick-note-actions" role="toolbar" aria-label={t("draft.actionsLabel")}>
       <button type="button" className="luna-btn luna-btn--primary luna-btn--sm" onClick={onSettle}>
         <BookOpenIcon size={13} />
         <span>{t("draft.settle")}</span>
       </button>
-      <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={onDistill}>
-        <SparklesIcon size={13} />
-        <span>{t("distill.generate")}</span>
-      </button>
+      <DistillBadge notePath={path} onOpenNote={onOpenNote} />
       <button
         type="button"
         className="luna-btn luna-btn--secondary luna-btn--sm"
@@ -45,6 +58,13 @@ export function QuickNoteActions({
         <span>{t("draft.openInNotes")}</span>
       </button>
       <span className="luna-quick-note-actions__spacer" aria-hidden="true" />
+      {/* 只给一枚图标：它是低频动作，不与三条整理出路抢位置（PRD-06-058 F）。 */}
+      <IconButton
+        label={pinned ? t("desktopNote.unpin") : t("desktopNote.pin")}
+        icon={pinned ? <PinFilledIcon size={14} /> : <PinIcon size={14} />}
+        aria-pressed={pinned}
+        onClick={() => void togglePin()}
+      />
       {/* 删除按注册表策略走系统回收站 / 库内回收站 / 永久（`vault.delete_mode`），确认卡由调用方给。 */}
       <button
         type="button"

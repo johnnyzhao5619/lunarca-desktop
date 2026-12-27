@@ -6,7 +6,7 @@
  * 一遍是不可避免的（一个跑在解析前、一个跑在 React 里），但属性名一旦分叉，首帧与稳态
  * 就会各挂各的属性——CSS 只认其中一个，于是"闪一下"回来了，而没有任何东西会变红。
  *
- * 这条测试直接读两边的源码，钉住：① 四个 dataset 键 + `--font-scale` 两边都在；
+ * 这条测试直接读两边的源码，钉住：① 五个 dataset 键两边都在；
  * ② Rust 快照的字段名与前端 `BootAppearance` 接口一致。
  */
 
@@ -20,13 +20,11 @@ const THEME = readFileSync(resolve(__dirname, "theme.ts"), "utf8");
 const BOOT = readFileSync(resolve(__dirname, "../lib/boot.ts"), "utf8");
 
 describe("首帧外观快照 · Rust 注入脚本与前端映射同源", () => {
-  it("五个 data-* 键与 --font-scale 两边都在", () => {
-    for (const key of ["theme", "themeFamily", "contrast", "reduceMotion", "density"]) {
+  it("五个 data-* 键两边都在", () => {
+    for (const key of ["theme", "themeFamily", "contrast", "reduceMotion", "uiSize"]) {
       expect(RUST, `Rust 脚本缺 r.dataset.${key}`).toContain(`r.dataset.${key}=`);
       expect(THEME, `theme.ts 缺 root.dataset.${key}`).toContain(`root.dataset.${key} =`);
     }
-    expect(RUST).toContain("'--font-scale'");
-    expect(THEME).toContain('"--font-scale"');
   });
 
   it("快照字段名与前端 BootAppearance 接口一致", () => {

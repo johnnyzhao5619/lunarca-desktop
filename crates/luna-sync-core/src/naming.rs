@@ -282,9 +282,54 @@ pub fn check_vault_path(path: &str) -> Result<(), NameError> {
     Ok(())
 }
 
+/// 「创建副本」的库相对路径（在 `exists` 判定为空位的第一个名字上）：`名字 副本.md`，再有就 `名字 副本2.md`……
+/// 后缀由调用方按界面语言给（访达同样按系统语言命名）。数字前**不加空格**是刻意的：`名字 2.md` 正是 iCloud
+/// 冲突副本的形状，内容相同、时间相近的副本会被误标成冲突副本。
+#[must_use]
+pub fn duplicate_name(rel: &str, suffix: &str, exists: impl Fn(&str) -> bool) -> String {
+    let (dir, file) = rel.rsplit_once('/').map_or(("", rel), |(d, f)| (d, f));
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
+        _ => (file, None),
+    };
+    let join = |name: &str| -> String {
+        let file = ext.map_or_else(|| name.to_owned(), |ext| format!("{name}.{ext}"));
+        if dir.is_empty() {
+            file
+        } else {
+            format!("{dir}/{file}")
+        }
+    };
+    let first = join(&format!("{stem} {suffix}"));
+    if !exists(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| join(&format!("{stem} {suffix}{n}")))
+        .find(|candidate| !exists(candidate))
+        .expect("总能找到空位")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_avoid_the_icloud_conflict_shape() {
+        let taken = ["项目/计划 副本.md", "项目/计划 副本2.md"];
+        let exists = |p: &str| taken.contains(&p);
+        assert_eq!(duplicate_name("计划.md", "副本", |_| false), "计划 副本.md");
+        assert_eq!(
+            duplicate_name("项目/计划.md", "副本", exists),
+            "项目/计划 副本3.md"
+        );
+        assert_eq!(duplicate_name("图.png", "copy", |_| false), "图 copy.png");
+        assert_eq!(duplicate_name("README", "copy", |_| false), "README copy");
+        assert_eq!(
+            duplicate_name(".gitignore", "copy", |_| false),
+            ".gitignore copy"
+        );
+    }
 
     #[test]
     fn child_entry_path_checks_name_and_dir() {

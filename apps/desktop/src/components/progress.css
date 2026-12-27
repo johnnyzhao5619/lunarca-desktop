@@ -72,21 +72,34 @@
   }
 }
 
-/*
- * 转圈（不定量的小图标级等待）。**原名 `luna-voice-spin`，定义在语音 HUD 的样式里**，而它的
- * 消费者是处理队列与编辑器——语音 HUD 改为扫光后自己反倒不用了。与 `luna-bar-indeterminate`
- * 同一条判据：共享动画住在原语层，名字不挂某个 feature。
- */
-@keyframes luna-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* 呼吸（「正在进行」的指示点：录音红点、便签正在存）。原名 `rec-dot-breath`，定义在语音
    HUD 的样式里——两个使用者都不是它。 */
 @keyframes luna-breath {
   0% { opacity: 0.4; transform: scale(0.9); }
   50% { opacity: 1; transform: scale(1.1); }
   100% { opacity: 0.4; transform: scale(0.9); }
+}
+
+/* 转圈（`.luna-spinner`）——全应用唯一一枚：进行中、加载中都是它。动画是共享原语 `luna-spin`。 */
+.luna-spinner {
+  display: inline-block;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  flex-shrink: 0;
+  border: var(--border-width-thick) solid var(--color-bg-muted);
+  border-block-start-color: var(--color-accent);
+  border-radius: var(--radius-full);
+  animation: luna-spin 0.9s linear infinite;
+}
+
+:root[data-reduce-motion="true"] .luna-spinner {
+  border-color: var(--color-accent);
+  animation: none;
+}
+
+/* 整块加载中（`Loading`）。 */
+.luna-loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-4);
 }

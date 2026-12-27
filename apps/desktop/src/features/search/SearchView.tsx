@@ -35,6 +35,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { useIndexStatus } from "../../hooks/use-index-status";
 import { SEARCH_SYNTAX_HINT_IDS } from "./search-syntax";
 import { groupSearchHits } from "./search-groups";
+import { Loading } from "../../components/ui/Loading";
 
 export interface SearchViewProps {
   /** 全库搜索的键位（设置真值，可改键；空 = 没绑键，就不显示提示）。 */
@@ -553,9 +554,7 @@ export function SearchView({
         </p>
       )}
       {hasQuery && loading && (
-        <p className="luna-search__status" role="status" aria-live="polite">
-          {t("common:status.loading")}
-        </p>
+        <Loading />
       )}
       {hasQuery && !loading && results && noteCount === 0 && (
         <EmptyState

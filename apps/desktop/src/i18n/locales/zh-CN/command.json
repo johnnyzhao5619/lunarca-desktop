@@ -5,10 +5,11 @@
   "quick_switcher": {
     "recent": "最近打开",
     "hint": "{{create}} 新建「{{name}}」 · {{split}} 在分屏打开",
-    "title": "快速切换器",
+    "title": "搜索",
     "placeholder": "搜索笔记标题、路径或全文内容…",
     "search_label": "搜索笔记",
-    "empty": "暂无匹配笔记"
+    "empty": "暂无匹配笔记",
+    "search_content": "在全部正文里查找「{{query}}」"
   },
   "vault_search": {
     "title": "全库搜索"
@@ -27,9 +28,6 @@
   "new_note": {
     "title": "新建笔记"
   },
-  "open_overview": {
-    "title": "打开概览"
-  },
   "text_quick_note": {
     "title": "新建文字速记"
   },
@@ -39,7 +37,6 @@
     "knowledge": "前往：知识库",
     "quick_notes": "前往：速记",
     "recordings": "前往：录音",
-    "transcripts": "前往：转写",
     "chat": "前往：AI 对话",
     "creator": "前往：创作",
     "teleprompter": "前往：提词器",
@@ -64,5 +61,13 @@
     "open_current": "提词器：在提词器中打开这篇",
     "new_draft": "提词器：新建提词稿",
     "from_clipboard": "提词器：从剪贴板新建提词稿"
+  },
+  "rebuild_note_index": {
+    "title": "重建笔记索引"
+  },
+  "tool": {
+    "semantic": "语义索引…",
+    "orphans": "清理没用到的附件…",
+    "backup": "导出或导入设置…"
   }
 }

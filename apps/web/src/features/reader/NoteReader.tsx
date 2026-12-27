@@ -1,10 +1,12 @@
 /**
- * 打开一个不是笔记的文件（PRD-21-013 / 014 / 015）：图片直接显示；录音与视频只给名称、大小与「请在桌面端播放」；
+ * 打开一个不是笔记的文件（PRD-21-013 / 014 / 015）：图片直接显示；录音与视频点了才取来、用浏览器自带的控件播放；
  * 其它附件给名称、大小与「下载」（在 Worker 里解密拼好、以原名交给浏览器下载，超过网页上限的请到桌面端打开）。
  * 笔记归编辑器（`features/editor/NoteEditor.tsx`，含阅读模式）。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { downloadFile } from "../../lib/download";
+import { Spinner } from "../../lib/empty-state";
 import { saveErrorText } from "../../lib/error-message";
 import { WorkerError } from "../../worker/worker-client";
 import { useTranslation } from "react-i18next";
@@ -29,7 +31,8 @@ export function NoteReader({ client, file, revision }: NoteReaderProps) {
     return (
       <section className="luna-web-reader__placeholder" data-testid="media-placeholder">
         <p className="luna-web-reader__file">{meta}</p>
-        <p className="luna-web-hint">{t("reader.mediaHint")}</p>
+        <MediaFile key={`${file.file_id}:${revision}`} client={client} file={file} video={assetKind === "video"} />
+        <DownloadButton client={client} file={file} />
       </section>
     );
   }
@@ -49,10 +52,6 @@ export function NoteReader({ client, file, revision }: NoteReaderProps) {
   );
 }
 
-/** 下载完多久交还 Blob URL（浏览器开始下载之后就不再需要它）。 */
-const DOWNLOAD_RELEASE_MS = 10_000;
-
-/** 「下载」：Worker 解密拼好的 Blob URL 以原名交给浏览器，用完交还。 */
 function DownloadButton({ client, file }: { client: WorkerClient; file: FileSummary }) {
   const { t, i18n } = useTranslation("web");
   const [busy, setBusy] = useState(false);
@@ -62,15 +61,7 @@ function DownloadButton({ client, file }: { client: WorkerClient; file: FileSumm
     setBusy(true);
     setProblem(null);
     try {
-      const done = await client.call("download", { file_id: file.file_id });
-      const anchor = document.createElement("a");
-      anchor.href = done.url;
-      anchor.download = done.name;
-      anchor.rel = "noopener";
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => void client.call("release_asset", { url: done.url }).catch(() => {}), DOWNLOAD_RELEASE_MS);
+      await downloadFile(client, file.file_id);
     } catch (error) {
       const { code, param } = error instanceof WorkerError ? { code: error.code, param: error.param } : { code: "internal", param: undefined };
       setProblem(saveErrorText(t, code, param, i18n.language));
@@ -84,6 +75,69 @@ function DownloadButton({ client, file }: { client: WorkerClient; file: FileSumm
       <button type="button" className="luna-web-button" disabled={busy} onClick={() => void download()}>
         {busy ? t("reader.downloading") : t("reader.download")}
       </button>
+      {problem ? (
+        <p className="luna-web-error" role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/** 录音或视频：点「播放」才下载解密整段；浏览器放不了这种格式时说明，还可以下载。 */
+function MediaFile({ client, file, video }: { client: WorkerClient; file: FileSummary; video: boolean }) {
+  const { t, i18n } = useTranslation("web");
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (url === null) return;
+    return () => void client.call("release_asset", { url }).catch(() => {});
+  }, [client, url]);
+
+  async function load() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const done = await client.call("download", { file_id: file.file_id });
+      if (alive.current) setUrl(done.url);
+      else void client.call("release_asset", { url: done.url }).catch(() => {});
+    } catch (error) {
+      const { code, param } = error instanceof WorkerError ? error : { code: "internal", param: undefined };
+      setProblem(saveErrorText(t, code, param, i18n.language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const media = {
+    controls: true,
+    autoPlay: true,
+    "aria-label": file.name,
+    onError: () => {
+      setUrl(null);
+      setProblem(t("reader.mediaHint"));
+    },
+  };
+  return (
+    <>
+      {url === null ? (
+        <button type="button" className="luna-web-button luna-web-button--primary" disabled={busy} onClick={() => void load()}>
+          {busy ? t("reader.loading") : t("reader.play")}
+        </button>
+      ) : video ? (
+        <video {...media} className="luna-web-reader__picture" src={url} />
+      ) : (
+        <audio {...media} src={url} />
+      )}
       {problem ? (
         <p className="luna-web-error" role="alert">
           {problem}
@@ -132,5 +186,5 @@ function ImageFile({ client, file }: { client: WorkerClient; file: FileSummary }
   }
   return url
     ? <img className="luna-web-reader__picture" src={url} alt={file.name} onError={() => setFailed(true)} />
-    : <p role="status">{t("reader.loading")}</p>;
+    : <Spinner block />;
 }

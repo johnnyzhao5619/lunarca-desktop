@@ -28,6 +28,7 @@
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 
 import { commands } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
@@ -63,6 +64,8 @@ function lookup(root: Record<string, unknown>, path: string): unknown {
     );
 }
 
+const HINT_KEYS = { open: formatShortcut("cmd_or_ctrl+enter"), newline: formatShortcut("shift+enter") };
+
 const LOCALE_CODES = ["zh-CN", "en-US"] as const;
 
 /** 快捷键教学的形状（任一语言里都算数）。 */
@@ -97,7 +100,7 @@ describe("落盘命令收敛（PRD-06-058 P0-1）", () => {
   });
 });
 
-describe("快速捕获按需展开（2026-10-08 R1）", () => {
+describe("文字速记按需展开（2026-10-08 R1）", () => {
   function mountCollapsed() {
     const onCapture = vi.fn(async () => true);
     const view = render(
@@ -106,13 +109,13 @@ describe("快速捕获按需展开（2026-10-08 R1）", () => {
     return { view, onCapture };
   }
 
-  it("默认不常驻输入框：只有语音主按钮与「快速捕获」次动作", () => {
+  it("默认不常驻输入框：只有语音主按钮与「文字速记」次动作", () => {
     const { view } = mountCollapsed();
     expect(view.container.querySelector("textarea")).toBeNull();
     expect(view.getByRole("button", { name: t("workspace:draft.captureOpen") })).toBeTruthy();
   });
 
-  it("点开即聚焦；空框按 Esc 收起，焦点回到「快速捕获」", async () => {
+  it("点开即聚焦；空框按 Esc 收起，焦点回到「文字速记」", async () => {
     const { view } = mountCollapsed();
     fireEvent.click(view.getByRole("button", { name: t("workspace:draft.captureOpen") }));
     const input = view.container.querySelector("textarea")!;
@@ -120,7 +123,7 @@ describe("快速捕获按需展开（2026-10-08 R1）", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(view.container.querySelector("textarea")).toBeNull();
     await waitFor(() =>
-      expect(document.activeElement?.textContent).toContain(t("workspace:draft.captureOpen")),
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(t("workspace:draft.captureOpen")),
     );
   });
 
@@ -163,7 +166,7 @@ describe("捕获框：真实渲染下的占位与键盘契约（PRD-06-058 P0-2�
     // 完整三条必须恒在 DOM 里**：脚注视觉上是两段式（静息短句 / 聚焦展开），而那
     // 是纯 CSS 的折叠。折叠一旦被写成"静息时不渲染那个 span"，读屏用户在静息态听到的
     // 就只剩「回车即存」——视觉折叠悄悄变成了信息删减，而这正是这条用例守的东西。
-    expect(hint?.textContent).toContain(t("workspace:draft.captureHint"));
+    expect(hint?.textContent).toContain(t("workspace:draft.captureHint", HINT_KEYS));
     expect(hint?.textContent).toContain(t("workspace:draft.captureHintShort"));
     for (const token of SHORTCUT_TOKENS) {
       expect(input.getAttribute("placeholder")).not.toContain(token);
@@ -201,6 +204,18 @@ describe("捕获框：真实渲染下的占位与键盘契约（PRD-06-058 P0-2�
     expect(onCapture).toHaveBeenCalledWith("一条随手记", { open: false });
     await waitFor(() => expect(input.value).toBe(""));
     expect(document.activeElement, "焦点留在框里，下一条接着敲").toBe(input);
+  });
+
+  it("存盘那一刻框只读、不禁用——真机上禁用会丢掉焦点，下一条就打进了别处", async () => {
+    let finish: (saved: boolean) => void = () => {};
+    const { input, onCapture } = mount();
+    onCapture.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    fireEvent.change(input, { target: { value: "一条随手记" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.readOnly).toBe(true);
+    expect(input.disabled).toBe(false);
+    finish(true);
+    await waitFor(() => expect(input.readOnly).toBe(false));
   });
 
   it("⌘/Ctrl+Enter = 存下并打开编辑器", async () => {
@@ -314,14 +329,13 @@ describe("占位与教学的双语对照（PRD-06-058 P0-2）", () => {
       expect(typeof hint).toBe("string");
       const text = hint as string;
       // 存下 / 存下并展开 / 换行——少讲一条，这个控件就有一半的行为无处可学。
-      expect(text).toContain("Shift");
-      expect(text).toContain("⌘");
-      expect(text).toContain("Ctrl");
+      expect(text).toContain("{{open}}");
+      expect(text).toContain("{{newline}}");
     });
   }
 });
 
-describe("空白画布三处文案按目的地分化（PRD-06-058 P0-1 / P1-1）", () => {
+describe("空白画布的文案按目的地分化（PRD-06-058 P0-1 / P1-1）", () => {
   it("目的地清单非空且由 Rust 的 DTO 穷尽", () => {
     expect(CANVAS_DESTINATIONS.length).toBeGreaterThanOrEqual(2);
     expect([...CANVAS_DESTINATIONS]).toContain("drafts");
@@ -329,37 +343,27 @@ describe("空白画布三处文案按目的地分化（PRD-06-058 P0-1 / P1-1）
   });
 
   for (const locale of LOCALE_CODES) {
-    it(`${locale}：每个目的地都有自己的占位 / 空态 / 面包屑，一个都不缺`, () => {
+    it(`${locale}：每个目的地都有自己的占位与标题，一个都不缺`, () => {
       const editor = bundle(locale, "editor");
-      const workspace = bundle(locale, "workspace");
       for (const destination of CANVAS_DESTINATIONS) {
-        for (const leaf of ["placeholder", "empty"]) {
+        for (const leaf of ["placeholder", "title"]) {
           expect(
             lookup(editor, `canvas.${destination}.${leaf}`),
             `editor:canvas.${destination}.${leaf}`,
           ).toEqual(expect.any(String));
         }
-        expect(
-          lookup(workspace, `canvas.noSelection.${destination}`),
-          `workspace:canvas.noSelection.${destination}`,
-        ).toEqual(expect.any(String));
       }
     });
 
     it(`${locale}：反向条款——两个目的地不得共用同一句话`, () => {
-      // 共用即等于没分化：那正是修复前的状态（面包屑「未选择笔记」+ 空态「直接输入创建
-      // 新笔记」在记录语境下承诺了一个相反的落点）。
+      // 共用即等于没分化：在速记里被告知「新笔记」，承诺的是一个相反的落点。
       const editor = bundle(locale, "editor");
-      const workspace = bundle(locale, "workspace");
       const copies = (leafPath: (d: string) => string, root: Record<string, unknown>) =>
         new Set(CANVAS_DESTINATIONS.map((d) => lookup(root, leafPath(d)) as string));
       expect(copies((d) => `canvas.${d}.placeholder`, editor).size).toBe(
         CANVAS_DESTINATIONS.length,
       );
-      expect(copies((d) => `canvas.${d}.empty`, editor).size).toBe(CANVAS_DESTINATIONS.length);
-      expect(copies((d) => `canvas.noSelection.${d}`, workspace).size).toBe(
-        CANVAS_DESTINATIONS.length,
-      );
+      expect(copies((d) => `canvas.${d}.title`, editor).size).toBe(CANVAS_DESTINATIONS.length);
     });
   }
 });

@@ -33,20 +33,23 @@ pub(crate) fn install_quick_note_service(app: &tauri::AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn save_service_text(app: &tauri::AppHandle, text: String) {
-    use crate::notifications::{NotificationCenter, NotificationEvent, NotificationTarget};
+    use crate::notifications::{
+        NotificationCenter, NotificationEvent, NotificationKind, NotificationTarget,
+    };
     use tauri::Manager as _;
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
     let event = match capture_text_note(app, &state, "main", &text, CaptureDestinationDto::Drafts) {
         Ok(doc) => NotificationEvent::completion(
-            "service_quick_note_saved",
+            NotificationKind::ServiceQuickNoteSaved,
             NotificationTarget::Route(format!("quick-notes://{}", doc.path)),
             crate::notifications::PrivatePayload::new(String::new()),
         ),
-        Err(_) => {
-            NotificationEvent::failure("service_quick_note_failed", NotificationTarget::Workspace)
-        }
+        Err(_) => NotificationEvent::failure(
+            NotificationKind::SelectionNotSaved,
+            NotificationTarget::Workspace,
+        ),
     };
     if let Some(center) = app.try_state::<NotificationCenter>() {
         center.publish(event, app);

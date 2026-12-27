@@ -13,7 +13,7 @@ use clap::Subcommand;
 use luna_core::{AudioRef, EmbeddingPurpose, Job, JobKind, JobOrigin, Lang, PcmBuffer, TextRef};
 use luna_jobqueue::{AdmissionCapacity, JobQueue};
 use luna_model_catalog::assignment::{self, SLOTS};
-use luna_model_catalog::{ModelEntry, SourcePreference};
+use luna_model_catalog::ModelEntry;
 use luna_model_fetch::install::{
     install_luna_managed_model, DirectArtifactFetcher, ModelInstallProgress,
     ModelInstallProgressSink,
@@ -41,8 +41,8 @@ pub(crate) enum ModelCommand {
         /// 模型 id（见 `luna model list`）。
         id: String,
     },
-    /// 设某件事缺省用哪个模型（槽位名与应用相同：default_llm、realtime_llm、realtime_asr、
-    /// batch_asr、default_embedding）。应用开着时拒绝（退出码 6），关掉应用再设。
+    /// 设对话（default_llm）或语音转文字（realtime_asr）用哪个模型；其余的事由应用自己定。
+    /// 应用开着时拒绝（退出码 6），关掉应用再设。
     SetDefault {
         /// 槽位。
         slot: String,
@@ -103,7 +103,7 @@ struct ModelRow<'a> {
 #[derive(Serialize)]
 struct AssignmentRow {
     slot: &'static str,
-    setting_key: &'static str,
+    setting_key: Option<&'static str>,
     configured_target: Option<String>,
     effective_target: Option<String>,
     source: &'static str,
@@ -121,7 +121,7 @@ fn assignments(device: &Device) -> Vec<AssignmentRow> {
         .iter()
         .map(|(slot, key, _, _)| AssignmentRow {
             slot,
-            setting_key: key,
+            setting_key: *key,
             configured_target: assignment::configured(&|k| device.settings.get_str(k), slot),
             effective_target: device.effective_target(slot, &engine),
             source: device.source(slot),
@@ -222,13 +222,7 @@ async fn download(device: &Device, id: &str) -> ExitCode {
         eprintln!("luna: {message}");
         return ExitCode::from(EXIT_USAGE);
     }
-    let preference = SourcePreference::from_setting(
-        &device
-            .settings
-            .get_str("models.download_source")
-            .unwrap_or_default(),
-    );
-    match install(&device.models_root, spec, preference).await {
+    match install(&device.models_root, spec).await {
         Ok(()) => {
             note!("luna: {id} 已装好");
             ExitCode::SUCCESS
@@ -253,17 +247,12 @@ fn would_replace(root: &Path, spec: &ModelEntry) -> Option<String> {
 }
 
 /// 与应用同一条安装编排；进度一行一行刷在 stderr 上。
-async fn install(
-    root: &Path,
-    spec: &ModelEntry,
-    preference: SourcePreference,
-) -> Result<(), String> {
+async fn install(root: &Path, spec: &ModelEntry) -> Result<(), String> {
     install_luna_managed_model(
         root.to_path_buf(),
         spec,
         &StderrProgress::default(),
         &DirectArtifactFetcher,
-        preference,
     )
     .await
 }
@@ -300,9 +289,12 @@ impl ModelInstallProgressSink for StderrProgress {
 // ---- set-default ----
 
 fn set_default(device: &Device, slot: &str, id: &str) -> ExitCode {
-    let Some((key, _, capability)) = assignment::slot_meta(slot) else {
-        let names: Vec<_> = SLOTS.iter().map(|(slot, ..)| *slot).collect();
-        eprintln!("luna: 没有 {slot} 这个槽位（可选：{}）", names.join("、"));
+    let Some((Some(key), _, capability)) = assignment::slot_meta(slot) else {
+        let names: Vec<_> = SLOTS
+            .iter()
+            .filter_map(|(slot, key, ..)| key.map(|_| *slot))
+            .collect();
+        eprintln!("luna: {slot} 不能单独选模型（可选：{}）", names.join("、"));
         return ExitCode::from(EXIT_USAGE);
     };
     let (Some(file), Some(dir)) = (device.config_file.as_deref(), device.config_dir()) else {
@@ -361,7 +353,7 @@ fn set_default(device: &Device, slot: &str, id: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 与应用的分配就绪判定同一道：装着、声明了这个槽位要的能力、嵌入模型过了分块基准。
+/// 与应用的分配就绪判定同一道：装着、声明了这个槽位要的能力。
 fn assignable(
     records: &[ModelRecord],
     slot: &str,
@@ -384,12 +376,6 @@ fn assignable(
         return Err((
             EXIT_USAGE,
             format!("{id} 做不了 {slot} 要的「{capability}」"),
-        ));
-    }
-    if slot == "default_embedding" && !luna_vault::production_embedding_entry(id) {
-        return Err((
-            EXIT_USAGE,
-            format!("{id} 还没有经过验证的分块基准，不能当默认嵌入模型"),
         ));
     }
     Ok(())
@@ -683,9 +669,7 @@ mod tests {
             &payload[10..],
         ));
         let spec = entry(url, &payload);
-        install(root.path(), &spec, SourcePreference::Auto)
-            .await
-            .expect("续传装好");
+        install(root.path(), &spec).await.expect("续传装好");
         assert!(server.join().unwrap().contains("range: bytes=10-"));
         let weight = luna_model_fetch::layout::spec_weight_path(root.path(), &spec);
         assert_eq!(std::fs::read(weight).unwrap(), payload);
@@ -697,7 +681,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (url, server) = serve_once(response("200 OK", "", b"lunarca-cli-evil-bytes"));
         let spec = entry(url, &payload);
-        let error = install(root.path(), &spec, SourcePreference::Auto)
+        let error = install(root.path(), &spec)
             .await
             .expect_err("摘要不符必须失败");
         server.join().unwrap();
@@ -771,16 +755,16 @@ mod tests {
                 .err()
                 .map(|(code, _)| code)
         };
-        assert_eq!(code("batch_asr", "no-such-model"), Some(EXIT_USAGE));
+        assert_eq!(code("realtime_asr", "no-such-model"), Some(EXIT_USAGE));
         assert_eq!(
-            code("batch_asr", "whisper-small-q5_1-ggml"),
+            code("realtime_asr", "whisper-small-q5_1-ggml"),
             Some(EXIT_UNREADABLE)
         );
         let small = luna_model_catalog::lookup("whisper-small-q5_1-ggml").unwrap();
         let weight = luna_model_fetch::layout::spec_weight_path(root.path(), small);
         std::fs::create_dir_all(weight.parent().unwrap()).unwrap();
         std::fs::write(&weight, b"w").unwrap();
-        assert_eq!(code("batch_asr", "whisper-small-q5_1-ggml"), None);
+        assert_eq!(code("realtime_asr", "whisper-small-q5_1-ggml"), None);
         assert_eq!(
             code("default_llm", "whisper-small-q5_1-ggml"),
             Some(EXIT_USAGE)

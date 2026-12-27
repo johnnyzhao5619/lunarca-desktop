@@ -10,7 +10,7 @@ import {
   translateForTest,
 } from "./settings-test-fixture";
 
-function render(conflict: string | null): string {
+function render(conflict: { key: string; route: string | null } | null): string {
   const spec = createSettingSpecFixture({
     key: "shortcuts.toggle_reading_view",
     group: "shortcuts",
@@ -34,9 +34,9 @@ function render(conflict: string | null): string {
 describe("快捷键行的存量撞键提示", () => {
   it("把另一项翻成名字说出来", () => {
     const other = translateForTest("settings:shortcuts.voice_input");
-    expect(render("shortcuts.voice_input")).toContain(
-      translateForTest("settings:shortcuts.existing_conflict", { other }),
-    );
+    const html = render({ key: "shortcuts.voice_input", route: "settings://shortcuts/shortcuts.voice_input" });
+    expect(html).toContain(translateForTest("settings:shortcuts.existing_conflict", { other }));
+    expect(html).toContain(translateForTest("settings:shortcuts.view_conflict"));
   });
 
   it("没撞就没有这句", () => {

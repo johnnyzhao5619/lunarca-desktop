@@ -1156,7 +1156,14 @@ impl Vault {
                 return Err(PlanRejection::OriginalClaimChanged(*original_id));
             }
         }
+        let spaces = self
+            .spaces()
+            .map_err(|error| PlanRejection::VaultRead(error.to_string()))?;
+        let home = crate::space_of(&spaces, &plan.baseline.target_path);
         for evidence in &plan.evidence {
+            if crate::space_of(&spaces, &evidence.source_path) != home {
+                return Err(PlanRejection::ScopeChanged);
+            }
             let source = match self.read(&evidence.source_path) {
                 Ok(source) => source,
                 Err(VaultError::NotFound(_)) => {
@@ -1474,6 +1481,22 @@ mod tests {
             result_hash: String::new(),
         };
         (dir, vault, plan, existing_id)
+    }
+
+    /// 计划封存之后，来源与主题页分到了两个空间：不再写进去（ADR-195 ⑧）。
+    #[test]
+    fn a_plan_is_void_once_its_source_is_in_another_space() {
+        let (_dir, vault, plan, _) = fixture();
+        let sealed = vault.seal_ingest_plan(plan).unwrap();
+        vault.set_space("Notes", true).unwrap();
+        let before = vault.read(TARGET).unwrap().content;
+        assert_eq!(
+            vault.apply_ingest_plan(&sealed),
+            Err(PlanRejection::ScopeChanged)
+        );
+        assert_eq!(vault.read(TARGET).unwrap().content, before);
+        vault.set_space("Notes", false).unwrap();
+        vault.apply_ingest_plan(&sealed).unwrap();
     }
 
     /// 标了「只在本机处理」的来源写进主题页：标记盖在页上，源笔记删了也还认得（ADR-042 ①）。
@@ -2666,7 +2689,7 @@ mod tests {
                 .any(|s| s.tag == "项目/C"),
             "夹具须先让「项目/C」够格被建议"
         );
-        assert_eq!(vault.topic_page_for_tag("项目/C").unwrap(), None);
+        assert_eq!(vault.topic_page_for_tag("项目/C", None).unwrap(), None);
 
         let umbrella = "Knowledge/项目群.md";
         let source_hash = vault.body_fingerprint(SOURCE).unwrap();
@@ -2696,7 +2719,7 @@ mod tests {
             .iter()
             .any(|s| s.tag == "项目/C"));
         assert_eq!(
-            vault.topic_page_for_tag("项目/C").unwrap().as_deref(),
+            vault.topic_page_for_tag("项目/C", None).unwrap().as_deref(),
             Some(umbrella)
         );
     }

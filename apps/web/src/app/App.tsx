@@ -13,9 +13,10 @@ import type { UnsavedDraft } from "../features/editor/session-registry";
 import { LockScreen } from "../features/session/LockScreen";
 import { UnsavedNotice } from "../features/session/UnsavedNotice";
 import { SignInPage } from "../features/session/SignInPage";
-import { SignUpPage } from "../features/session/SignUpPage";
+import { EmailCodePage } from "../features/session/EmailCodePage";
 import { SignedOutHeader } from "../features/session/SignedOutHeader";
 import { Workspace } from "../features/workspace/Workspace";
+import { Spinner } from "../lib/empty-state";
 import { messageFor } from "../lib/error-message";
 import type { SealedDrafts, SessionSummary, WorkerEvent } from "../worker/protocol";
 import { spawnWorker } from "../worker/spawn-worker";
@@ -57,7 +58,8 @@ export interface AppProps {
 export function App({ spawn = spawnWorker }: AppProps) {
   const { t, i18n } = useTranslation("web");
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
-  const [signingUp, setSigningUp] = useState(false);
+  /** 登录页之外的两条路：注册、忘记口令。 */
+  const [codePage, setCodePage] = useState<{ purpose: "signup" | "reset"; email: string } | null>(null);
   const worker = useRef<WorkerClient | null>(null);
   const unsavedProbe = useRef<(() => UnsavedDraft[]) | null>(null);
   // 离线锁定时封存的改动：只在这一页的内存里，密文；解锁后由 Workspace 解开接着存（TDD-17 §4）。
@@ -146,7 +148,7 @@ export function App({ spawn = spawnWorker }: AppProps) {
     }
   }
 
-  /** 注册的一步：失败回一句话（验证码不对单独说，别说成「邮箱或口令不对」）。 */
+  /** 注册或重设的一步：失败回一句话（验证码不对单独说，别说成「邮箱或口令不对」）。 */
   async function signupStep(run: () => Promise<unknown>): Promise<string | null> {
     try {
       await run();
@@ -198,7 +200,8 @@ export function App({ spawn = spawnWorker }: AppProps) {
     await enterLock(session);
   }
 
-  async function signOut(): Promise<void> {
+  /** `resetEmail`：退出后直接去凭邮箱验证码设口令。 */
+  async function signOut(resetEmail?: string): Promise<void> {
     try {
       await worker.current?.call("logout", {});
     } catch {
@@ -207,6 +210,7 @@ export function App({ spawn = spawnWorker }: AppProps) {
     sealed.current = null;
     lockPending.current = false;
     fresh();
+    if (resetEmail !== undefined) setCodePage({ purpose: "reset", email: resetEmail });
     setPhase({ kind: "signed_out", notice: null });
   }
 
@@ -259,24 +263,40 @@ export function App({ spawn = spawnWorker }: AppProps) {
       case "booting":
         return (
           <main className="luna-web-auth" aria-busy="true">
-            <p className="luna-web-hint">{t("app.connecting")}</p>
+            <Spinner block label={t("app.connecting")} />
           </main>
         );
       case "signed_out":
-        return signingUp ? (
-          <SignUpPage
-            onBack={() => setSigningUp(false)}
-            onStart={(email) => signupStep(() => signupClient().call("signup_start", { email, locale: i18n.language }))}
+        return codePage ? (
+          <EmailCodePage
+            key={codePage.purpose}
+            purpose={codePage.purpose}
+            initialEmail={codePage.email}
+            onBack={() => setCodePage(null)}
+            onStart={(email) =>
+              signupStep(() =>
+                signupClient().call(codePage.purpose === "reset" ? "password_forgot" : "signup_start", { email, locale: i18n.language }),
+              )
+            }
             onVerify={(email, code) => signupStep(() => signupClient().call("signup_verify", { email, code }))}
             onComplete={(password, keep, termsVersion) =>
               signupStep(async () => {
-                ready(await signupClient().call("signup_complete", { password, keep, terms_version: termsVersion }));
-                setSigningUp(false);
+                ready(
+                  codePage.purpose === "reset"
+                    ? await signupClient().call("password_reset", { password, keep })
+                    : await signupClient().call("signup_complete", { password, keep, terms_version: termsVersion }),
+                );
+                setCodePage(null);
               })
             }
           />
         ) : (
-          <SignInPage notice={phase.notice} onSubmit={signIn} onSignUp={() => setSigningUp(true)} />
+          <SignInPage
+            notice={phase.notice}
+            onSubmit={signIn}
+            onSignUp={() => setCodePage({ purpose: "signup", email: "" })}
+            onForgot={(email) => setCodePage({ purpose: "reset", email })}
+          />
         );
       case "locked":
         return (
@@ -321,7 +341,7 @@ export function App({ spawn = spawnWorker }: AppProps) {
     <DialogHost key={phase.kind === "booting" ? "signed_out" : phase.kind}>
       {signedOut ? (
         <div className="luna-web-shell">
-          <SignedOutHeader />
+          <SignedOutHeader booting={phase.kind === "booting"} />
           {screen}
         </div>
       ) : screen}

@@ -10,6 +10,7 @@
 //! `tags`（顶层，用户拥有）MVP 只读不写（§2.3），本模块不提供其写入路径。
 
 use crate::error::{Result, VaultError};
+pub use luna_sync_core::frontmatter::{body_base_line, body_of};
 use luna_sync_core::frontmatter::{
     find_frontmatter, has_unclosed_frontmatter, line_at, trim_cr, FmSpan,
 };
@@ -85,7 +86,7 @@ impl NoteType {
     /// 图谱默认隐藏、搜索分组降权、快速切换器降权（口径见 PRD-06-043）。
     ///
     /// 速记**不在**其中：它是用户自己说的话（意图的直接表达），不是机器产物，故照常
-    /// 参与知识面；它走的是「收件箱 → 升级为笔记」那条线（PRD-02-055）。
+    /// 参与知识面；它走的是「收件箱 → 转为笔记」那条线（PRD-02-055）。
     #[must_use]
     pub fn is_source_material(self) -> bool {
         matches!(
@@ -100,8 +101,8 @@ impl NoteType {
 /// 全仓只有这一处写下这个字符串——写盘、派生索引列、判定三边共用它，
 /// 由 `scripts/check-note-stage-single-source.py` 机器守护。
 pub const STAGE_DRAFT: &str = "draft";
-/// `luna.compute` 唯一有含义的取值：只在本机处理。
-pub const COMPUTE_LOCAL: &str = "local";
+/// 「只在本机处理」的判定与它唯一有含义的取值：桌面与网页版共用一份（ADR-042 ①、TDD-17 §5.8）。
+pub use luna_sync_core::luna_fields::{content_local_only, COMPUTE_LOCAL};
 
 /// **记录层三态**（ADR-086 来源 × 成熟度双轴的判定结论）：资料 / 记录 / 知识，**互斥**。
 ///
@@ -486,6 +487,15 @@ pub struct LunaMeta {
         deserialize_with = "de_stage_raw"
     )]
     pub project_stage: Option<String>,
+    /// 手动定阶段的那一刻，按文件看已经做到哪一步（frontmatter `luna.project_stage_baseline`）：只在
+    /// 用户把项目放回更早的阶段时写。之后只有做到了**比它更远**的一步才再自动推进——拖回去改稿的
+    /// 项目不会一打开又被推走。没写 = 没有这回事。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_stage_raw"
+    )]
+    pub project_stage_baseline: Option<String>,
     /// 视频项目要发到哪些渠道（frontmatter `luna.project_channels`，ADR-166）：有序的渠道 id，
     /// 决定发布清单有哪几步。存原始字符串，判定只经 [`crate::channel::resolve_channels`]；
     /// 空 = 默认渠道（YouTube 与 B 站）。
@@ -653,6 +663,7 @@ impl Default for LunaMeta {
             stage_raw: None,
             compute_raw: None,
             project_stage: None,
+            project_stage_baseline: None,
             project_channels: Vec::new(),
             project_publish_date: None,
             project_archived: false,
@@ -803,54 +814,6 @@ pub fn read_luna_checked(content: &str) -> Result<LunaMeta> {
         .map_err(|error| VaultError::Decode(error.to_string()))
 }
 
-/// 这份原文标了「只在本机处理」吗（ADR-042 ①）。
-///
-/// 别的键写坏时 [`read_luna`] 会回落缺省值，标记随之静默失效；所以解析失败改为逐行找，宁可多拦。
-/// 说明里写的就是 `luna.compute: local`，照着写成一行的也算。
-#[must_use]
-pub fn content_local_only(content: &str) -> bool {
-    let parsed = read_luna_checked(content);
-    if parsed.as_ref().is_ok_and(LunaMeta::local_only) {
-        return true;
-    }
-    let Some(region) = find_frontmatter(content)
-        .map(|span| &content[span.inner_start..span.inner_end])
-        .or(parsed.is_err().then_some(content))
-    else {
-        return false;
-    };
-    region.lines().any(|line| {
-        let key = line.trim_start_matches(['"', '\'']);
-        key.strip_prefix("luna.").is_some_and(line_marks_local)
-            || (parsed.is_err() && line_marks_local(line))
-    })
-}
-
-/// 一行里写着 `compute: local`（容许缩进、引号、大小写、流式写法与行尾注释；整行注释不算）。
-fn line_marks_local(line: &str) -> bool {
-    const QUOTES: [char; 2] = ['"', '\''];
-    let line = line.trim().to_ascii_lowercase();
-    if line.starts_with('#') {
-        return false;
-    }
-    line.match_indices("compute").any(|(at, key)| {
-        let boundary = |c: char| c.is_whitespace() || QUOTES.contains(&c) || "{},#".contains(c);
-        line[..at].chars().next_back().is_none_or(boundary)
-            && line[at + key.len()..]
-                .trim_start_matches(QUOTES)
-                .trim_start()
-                .strip_prefix([':', '：'])
-                .and_then(|value| {
-                    value
-                        .trim_start()
-                        .trim_start_matches(QUOTES)
-                        .trim_start()
-                        .strip_prefix(COMPUTE_LOCAL)
-                })
-                .is_some_and(|rest| rest.chars().next().is_none_or(boundary))
-    })
-}
-
 /// 局部改写：返回**只替换了 `luna:` 块字节**、其余逐字保留的新内容。
 ///
 /// - frontmatter 存在且有 `luna:` 块 → 原位替换块字节。
@@ -885,15 +848,6 @@ pub fn update_luna(content: &str, meta: &LunaMeta) -> Result<String> {
     }
 }
 
-/// 正文（frontmatter 之后；无 frontmatter 则全文）。供 FTS 入库与字数统计（§3）。
-#[must_use]
-pub fn body_of(content: &str) -> &str {
-    match find_frontmatter(content) {
-        Some(span) => &content[span.body_start..],
-        None => content,
-    }
-}
-
 /// 「候选正文」与「落盘后 `body_of`」共用的**唯一**指纹口径（TDD-06 §3.7.1）。
 ///
 /// 写盘之前，生产者手上只有一段候选正文；写盘之后，[`body_of`] 拿到的是
@@ -909,21 +863,6 @@ pub fn body_of(content: &str) -> &str {
 #[must_use]
 pub fn knowledge_body_hash(body: &str) -> String {
     luna_sync_core::hashing::ContentHash::of(body.trim_matches('\n').as_bytes()).to_string()
-}
-
-/// 正文第一行**在整篇文件里**的 0-based 行号（= frontmatter 占掉的行数）。
-///
-/// 一切"行号"对外都是相对整篇文件的（引用跳转、搜索命中、体检卡片跳行），而算行号的地方
-/// 拿到的多半是 [`body_of`] 之后的正文——差着 frontmatter 这段高度。收敛成一个函数是因为
-/// 它已有五个调用面（摘录锚点 / 锚点解析 / 未链接提及 / 体检声明…），各写一遍 `filter(=='\n')`
-/// 必然有一处忘了 `+1`，而那种偏差表现为「跳过去差几行」，没有任何报错。
-#[must_use]
-pub fn body_base_line(content: &str) -> usize {
-    let body = body_of(content);
-    content[..content.len() - body.len()]
-        .bytes()
-        .filter(|b| *b == b'\n')
-        .count()
 }
 
 #[cfg(test)]
@@ -1288,6 +1227,140 @@ nested:
         assert!(!content_local_only(
             "---\ntitle: 会议: 周一\n---\ncompute: local\n"
         ));
+    }
+
+    /// 共享规则（luna-sync-core，网页版也用）与桌面严格读取同一判据：`luna` 块的每个字段、每层嵌套换成
+    /// 各种类型的值或删掉，「顶层那行 `compute: local` 算不算」都恰好等于 `read_luna_checked` 失败与否。
+    /// 下面的字面量不带 `..Default`：`LunaMeta` 加字段就编不过，提醒去共享形状里补同类型的一项。
+    #[test]
+    fn the_shared_rule_falls_back_exactly_when_the_strict_read_fails() {
+        use serde_yaml_ng::{Mapping, Value};
+        let full = LunaMeta {
+            schema: 1,
+            note_type: NoteType::Recording,
+            stage_raw: Some("draft".into()),
+            compute_raw: Some("cloud".into()),
+            created: Some("c".into()),
+            meeting_id: Some("m".into()),
+            refined_at: Some("r".into()),
+            adopted: Some("a".into()),
+            dates: vec!["d".into()],
+            project_stage: Some("p".into()),
+            project_stage_baseline: Some("pb".into()),
+            project_channels: vec!["ch".into()],
+            project_publish_date: Some("pd".into()),
+            project_archived: true,
+            word_goal: Some(5),
+            desktop_note: Some(DesktopNote {
+                x: Some(1),
+                y: Some(2),
+                w: Some(3),
+                h: Some(4),
+                color: Some("blue".into()),
+                pinned: false,
+            }),
+            media: vec![MediaRef {
+                path: "a.m4a".into(),
+                duration: Some(1.5),
+                transcript: true,
+                translation: true,
+                model: Some("m".into()),
+                lang: Some("zh".into()),
+                segments: Some("s".into()),
+                part_start_ms: Some(1),
+                part_end_ms: Some(2),
+                tracks: Some("mic_system".into()),
+            }],
+            bookmarks: vec![1],
+            speakers: [("a".to_owned(), "b".to_owned())].into(),
+            ai_tags: vec!["t".into()],
+            ai_tags_src: Some("s".into()),
+            source_url: Some("u".into()),
+            original: Some(OriginalFile {
+                path: "p".into(),
+                sha256: "h".into(),
+                format: "docx".into(),
+            }),
+            clip: Some(WebClip {
+                author: Some("a".into()),
+                published: Some("p".into()),
+                site: Some("s".into()),
+            }),
+            distill_note: Some("n".into()),
+            distill_source: Some("s".into()),
+            distill_src: Some("s".into()),
+            distill_body: Some("b".into()),
+            distill_template: Some("t".into()),
+            distill_full_text: Some(true),
+            distill_output_truncated: Some("t".into()),
+            topic: true,
+            knowledge_map: true,
+            memory: true,
+            entity: true,
+            topic_src: Some("s".into()),
+            knowledge: Some(Value::Mapping(Mapping::new())),
+            synth_body: Some("b".into()),
+            transcript_authoritative: true,
+        };
+        fn variants(value: &Value) -> Vec<Value> {
+            let mut out: Vec<Value> = [
+                "~", "x", "1", "-1", "1.5", "true", "[]", "[x]", "[1]", "{}", "{k: v}",
+            ]
+            .iter()
+            .map(|probe| serde_yaml_ng::from_str(probe).unwrap())
+            .collect();
+            match value {
+                Value::Mapping(map) => {
+                    for (key, child) in map {
+                        let mut without = map.clone();
+                        without.remove(key);
+                        out.push(Value::Mapping(without));
+                        for variant in variants(child) {
+                            let mut changed = map.clone();
+                            changed.insert(key.clone(), variant);
+                            out.push(Value::Mapping(changed));
+                        }
+                    }
+                }
+                Value::Sequence(items) => {
+                    for (at, child) in items.iter().enumerate() {
+                        for variant in variants(child) {
+                            let mut changed = items.clone();
+                            changed[at] = variant;
+                            out.push(Value::Sequence(changed));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            out
+        }
+        let full = serde_yaml_ng::to_value(&full).unwrap();
+        let mut lunas = variants(&full);
+        lunas.push(full.clone());
+        for key in NoteType::ALL.map(NoteType::key) {
+            let mut typed = full.as_mapping().unwrap().clone();
+            typed.insert("type".into(), key.into());
+            lunas.push(Value::Mapping(typed));
+        }
+        let (mut strict_ok, mut strict_err) = (0, 0);
+        for luna in lunas {
+            let mut top = Mapping::new();
+            top.insert("luna".into(), luna);
+            top.insert("compute".into(), "local".into());
+            let doc = format!("---\n{}---\n", serde_yaml_ng::to_string(&top).unwrap());
+            let failed = read_luna_checked(&doc).is_err();
+            assert_eq!(content_local_only(&doc), failed, "{doc}");
+            if failed {
+                strict_err += 1;
+            } else {
+                strict_ok += 1;
+            }
+        }
+        assert!(
+            strict_ok > 50 && strict_err > 50,
+            "{strict_ok} / {strict_err}"
+        );
     }
 
     /// 显式写下的 `stage` 原样保留（含未知取值——Lunarca 不「顺手改对」用户的文件）。

@@ -42,7 +42,7 @@ function NotificationItem({
   // 事件参数（如模型名）由后端脱敏后随 DTO 下发，文案占位符 {{param}} 在此插值。
   const title = t(`${baseKey}.title`, item.params);
   const body = t(`${baseKey}.body`, item.params);
-  const actionLabel = i18n.exists(`${baseKey}.action`) ? t(`${baseKey}.action`) : null;
+  const actionLabel = i18n.exists(`${baseKey}.action`) ? t(`${baseKey}.action`, item.params) : null;
 
   return (
     <article

@@ -109,7 +109,7 @@ describe("升级与购买 · 呈现", () => {
   it("未订阅：每个订阅档可订阅、每个流量包可购买，价目按币种与最小单位格式化", () => {
     const onCheckout = vi.fn();
     section({ onCheckout });
-    expect(screen.getByRole("heading", { name: t("cloud:billing.title") })).toBeTruthy();
+    expect(screen.getByRole("group", { name: t("cloud:billing.title") })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: t("cloud:billing.subscribe") })).toHaveLength(2);
     expect(screen.queryByRole("button", { name: t("cloud:billing.manage") })).toBeNull();
 
@@ -268,6 +268,8 @@ describe("升级与购买 · 账户页接线", () => {
     fireEvent.click(await screen.findByRole("button", { name: t("cloud:billing.buy") }));
     await screen.findByText(t("cloud:billing.opened"));
     expect(commandMock("billingCheckout")).toHaveBeenCalledWith("pack-600");
+    // 提示先画出来，聚焦监听在随后的副作用里才挂上：先等副作用跑完再派发。
+    await act(async () => {});
     const before = commandMock("billingOffer").mock.calls.length;
     act(() => {
       window.dispatchEvent(new Event("focus"));

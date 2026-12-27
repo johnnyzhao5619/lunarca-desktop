@@ -8,8 +8,9 @@ import { commands, type SearchHitDto, type SwitcherEntryDto } from "../../ipc/bi
 import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { vaultErrorText } from "../../lib/vault-error";
 import { FilteredList } from "./FilteredList";
-import { highlightParts } from "./fuzzy";
+import { highlightParts } from "@lunarca/editor-core/fuzzy";
 import { matchSwitcherItem, type QuickSwitcherItem } from "./quick-switcher-match";
+import { Loading } from "../../components/ui/Loading";
 
 export interface QuickSwitcherProps {
   open: boolean;
@@ -17,6 +18,8 @@ export interface QuickSwitcherProps {
   onOpenPath: (path: string) => void;
   /** `⌘Enter` / `⌘` 点击：在右侧分屏打开（PRD-07-040 ③）。 */
   onOpenInSplit: (path: string) => void;
+  /** 去搜索侧栏看全部正文命中（这里只并进最相关的几条）。 */
+  onSearchContent: (query: string) => void;
 }
 
 /** 全文搜索防抖（本地 FTS 很快，只为避免逐键请求）。 */
@@ -40,7 +43,7 @@ function toItem(entry: SwitcherEntryDto): QuickSwitcherItem {
   };
 }
 
-export function QuickSwitcher({ open, onClose, onOpenPath, onOpenInSplit }: QuickSwitcherProps) {
+export function QuickSwitcher({ open, onClose, onOpenPath, onOpenInSplit, onSearchContent }: QuickSwitcherProps) {
   const { t } = useTranslation(["command", "common"]);
   const indexStatus = useIndexStatus();
   const [query, setQuery] = useState("");
@@ -104,7 +107,7 @@ export function QuickSwitcher({ open, onClose, onOpenPath, onOpenInSplit }: Quic
       void commands
         .search({
           text,
-          note_type: null,
+          note_types: [],
           tag: null,
           path_prefix: null,
           limit: CONTENT_SEARCH_LIMIT,
@@ -178,7 +181,7 @@ export function QuickSwitcher({ open, onClose, onOpenPath, onOpenInSplit }: Quic
 
   const empty = useMemo(() => {
     if (status === "loading") {
-      return <p className="luna-empty">{t("common:status.loading")}</p>;
+      return <Loading />;
     }
     if (status === "error") {
       return <p className="luna-empty">{t("common:status.error")}</p>;
@@ -280,6 +283,18 @@ export function QuickSwitcher({ open, onClose, onOpenPath, onOpenInSplit }: Quic
             </>
           )}
         />
+        {query.trim() && (
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary luna-btn--sm luna-quick-switcher__more"
+            onClick={() => {
+              onSearchContent(query.trim());
+              onClose();
+            }}
+          >
+            {t("quick_switcher.search_content", { query: query.trim() })}
+          </button>
+        )}
         {query.trim() && (
           <p className="luna-quick-switcher__notice" role={createError ? "alert" : undefined}>
             {createError ??

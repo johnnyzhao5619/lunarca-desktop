@@ -5,6 +5,7 @@ import { useConfirm } from "../../components/ConfirmHost";
 import { commands, type CloudError, type WebSessionDto } from "../../ipc/cloud-bindings";
 import { errorText } from "../../lib/cloud-error";
 import { formatInstant } from "../../lib/format-datetime";
+import { Loading } from "../../components/ui/Loading";
 
 /** 已登录的浏览器：逐个或全部退出（PRD-21-005）。 */
 export function WebSessions() {
@@ -68,11 +69,12 @@ export function WebSessions() {
     await load();
   }
 
+  if (sessions?.length === 0 && !error) return null;
   return (
     <div aria-busy={busy}>
       <div className="luna-settings-panel__row">
         <span className="luna-settings-panel__row-title">{t("web_sessions.title")}</span>
-        {sessions !== null && sessions.length > 0 ? (
+        {sessions !== null && sessions.length > 1 ? (
           <button
             type="button"
             className="luna-btn luna-btn--danger-subtle luna-btn--sm"
@@ -88,9 +90,7 @@ export function WebSessions() {
           <button type="button" className="luna-btn luna-btn--secondary" onClick={() => void load()}>
             {t("web_sessions.retry")}
           </button>
-        ) : <p className="luna-empty" role="status">{t("web_sessions.loading")}</p>
-      ) : sessions.length === 0 ? (
-        <p className="luna-empty">{t("web_sessions.empty")}</p>
+        ) : <Loading />
       ) : (
         <ul className="luna-settings-panel__rows">
           {sessions.map((session) => (

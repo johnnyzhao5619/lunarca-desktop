@@ -30,7 +30,7 @@ export type UrlImportPhase = "idle" | "probing" | "confirm";
 
 export interface UrlImport {
   phase: UrlImportPhase;
-  /** 抓取工具链：状态、安装计划与安装（与「外部工具」面板同一实现）。 */
+  /** 抓取工具链：状态、安装计划与安装（与「从链接导入」应用页同一实现）。 */
   toolchain: FetchToolchain;
   /** 探测结果（`confirm` 阶段必在场）。 */
   probe: UrlProbeDto | null;
@@ -38,7 +38,7 @@ export interface UrlImport {
   error: string | null;
   /** 勾选的条目 url 集合（单条媒体默认选中；播放列表默认全选可抓条目）。 */
   selected: Set<string>;
-  /** 抓取形态（初值取设置 `transcribe.fetch_media`，可在确认卡上就地改）。 */
+  /** 抓取形态：上次的选择（设置 `transcribe.fetch_media`），在确认卡上改。 */
   media: FetchMediaChoice;
   /** 入队进行中（按钮禁用）。 */
   submitting: boolean;
@@ -63,13 +63,11 @@ export function useUrlImport(home: string | null = null): UrlImport {
   const [probe, setProbe] = useState<UrlProbeDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [media, setMedia] = useState<FetchMediaChoice>("audio");
+  const [media, setMediaChoice] = useState<FetchMediaChoice>("audio");
   const [submitting, setSubmitting] = useState(false);
   /** 探测序号：只认最后一次发起的结果（用户改了地址再点，旧结果不得覆盖新结果）。 */
   const probeSeq = useRef(0);
 
-  // 形态初值取设置（`transcribe.fetch_media`）——设置只提供"下次的默认"，用户在确认卡上
-  // 就地改的选择随任务走、不回写设置（那会让"这次破例要视频"变成永久默认）。
   useEffect(() => {
     void commands.listSettings().then((result) => {
       if (result.status !== "ok") {
@@ -79,10 +77,15 @@ export function useUrlImport(home: string | null = null): UrlImport {
       if (value?.kind === "str") {
         const choice = FETCH_MEDIA_CHOICES.find((c) => c === value.value);
         if (choice) {
-          setMedia(choice);
+          setMediaChoice(choice);
         }
       }
     });
+  }, []);
+
+  const setMedia = useCallback((choice: FetchMediaChoice) => {
+    setMediaChoice(choice);
+    void commands.setSetting(MEDIA_SETTING_KEY, { kind: "str", value: choice });
   }, []);
 
   const probeUrl = useCallback(async (url: string) => {

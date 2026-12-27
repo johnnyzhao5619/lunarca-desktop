@@ -12,7 +12,7 @@ import {
   resetBindingsDouble,
   setCommandReply,
 } from "../../ipc/bindings-test-double";
-import { withI18n } from "../../i18n/i18n-test-fixture";
+import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { matchSwitcherItem, type QuickSwitcherItem } from "./quick-switcher-match";
 
@@ -65,7 +65,7 @@ describe("matchSwitcherItem", () => {
 });
 
 describe("QuickSwitcher", () => {
-  function open(onOpenPath = vi.fn(), onOpenInSplit = vi.fn()) {
+  function open(onOpenPath = vi.fn(), onOpenInSplit = vi.fn(), onSearchContent = vi.fn()) {
     const view = render(
       withI18n(
         <QuickSwitcher
@@ -73,10 +73,11 @@ describe("QuickSwitcher", () => {
           onClose={() => {}}
           onOpenPath={onOpenPath}
           onOpenInSplit={onOpenInSplit}
+          onSearchContent={onSearchContent}
         />,
       ),
     );
-    return { view, onOpenPath, onOpenInSplit };
+    return { view, onOpenPath, onOpenInSplit, onSearchContent };
   }
 
   it("空查询列最近打开，别名与拼音能找到笔记", async () => {
@@ -99,6 +100,17 @@ describe("QuickSwitcher", () => {
     expect(rows()).toEqual(["会议纪要"]);
     fireEvent.change(input, { target: { value: "hyjy" } });
     expect(rows()).toEqual(["会议纪要"]);
+  });
+
+  it("有查询词时可以带着它去搜全部正文", async () => {
+    setCommandReply("quickSwitcher", ok({ entries: [entry("Weekly.md")], recent: [] }));
+    const { view, onSearchContent } = open();
+    await flush();
+    const label = t("command:quick_switcher.search_content", { query: "周报" });
+    expect(view.queryByText(label)).toBeNull();
+    fireEvent.change(view.getByRole("searchbox"), { target: { value: " 周报 " } });
+    fireEvent.click(view.getByText(label));
+    expect(onSearchContent).toHaveBeenCalledWith("周报");
   });
 
   it("⇧Enter 按查询词新建并打开，⌘Enter 在分屏打开", async () => {

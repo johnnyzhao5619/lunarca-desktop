@@ -13,7 +13,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { useConfirm } from "../../components/ConfirmHost";
 import { notificationSearchText } from "./notification-search";
 import { bucketByTime } from "../../lib/time-buckets";
-import { formatRelativeTime } from "../../lib/format-relative-time";
+import { formatRelativeTime } from "@lunarca/editor-core/format-relative-time";
 import { useNotificationLabels } from "./use-notification-labels";
 import { NotificationDetail } from "./NotificationDetail";
 import { NOTIFICATIONS_CHANGED_EVENT } from "../../lib/app-events";
@@ -40,6 +40,7 @@ import {
   toggleNotificationClass,
   type NotificationFilter,
 } from "./notification-filter";
+import { Loading } from "../../components/ui/Loading";
 
 export interface NotificationHistoryProps {
   /**
@@ -274,7 +275,7 @@ export function NotificationHistory({ onClose, onDetailOpenChange }: Notificatio
      （说清这里会记录什么，别把人晾在四个字前面）。 */
   const empty = useMemo(() => {
     if (loading) {
-      return <p className="luna-empty">{t("history.loading")}</p>;
+      return <Loading />;
     }
     if (isNotificationFilterActive(filter) || query) {
       return (
@@ -522,7 +523,9 @@ export function NotificationHistory({ onClose, onDetailOpenChange }: Notificatio
                   默认状态，每行写一次只是噪声，而"没有未读标记"本身就是读屏读得出的同一
                   件事（邮件类产品同此惯例）。 */}
               <small>
-                {classLabel} · {severityLabel}
+                {classLabel}
+                {/* 「信息」是默认级别，逐行写一遍只是噪声；警告与错误才写。 */}
+                {item.severity === "info" ? null : <> · {severityLabel}</>}
                 {/* 分隔符是**版式**不是译文：拼进字符串会让标点与词序随语言写死一份
                     （`luna/no-translation-concatenation`）。 */}
                 {item.read ? null : <> · {t("history.unread")}</>}

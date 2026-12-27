@@ -18,6 +18,7 @@ import {
 import { useVaultReload } from "../../hooks/use-vault-reload";
 import { reportCitationOutcome } from "../../lib/app-events";
 import { formatDate } from "../../lib/format-datetime";
+import { Loading } from "../../components/ui/Loading";
 
 const FILTER_HEADINGS = {
   conflicts: "topicSummary.filteredConflicts",
@@ -97,9 +98,7 @@ export function TopicClaimFilterList({
         <p className="luna-topic-summary__muted">{t("topicSummary.conflictsHint")}</p>
       )}
       {list === undefined ? (
-        <p className="luna-empty" role="status">
-          {t("common:status.loading")}
-        </p>
+        <Loading />
       ) : list === null || list.claims.length === 0 ? (
         <p className="luna-empty" role="status">
           {t("topicSummary.filterEmpty")}

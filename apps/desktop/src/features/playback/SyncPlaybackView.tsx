@@ -7,19 +7,20 @@
  * - timeupdate + rAF 驱动高亮（不新增 IPC）
  * - follow-mode：用户滚动 → manual；点击「回到当前」→ following
  * - 进度条拖动/点击 seek + 倍速（0.75–2x，对标 Teams）+ 书签跳转（PRD-04-005）
- * - 双语三态（译文为空时禁用 translation/both 切换）
+ * - 双语三态（有译文才给切换）
  * - 非颜色-only 高亮（active item 同时有边框+背景，a11y）
- * - 二次翻译（PRD-04-034）：对既有转写段按目标语言批量转译并权威回写，点亮译文/双语；
- *   改目标语言可重译（幂等清旧译）。
+ * - 翻译（PRD-04-034）：对既有转写段按目标语言批量翻译并权威回写，点亮译文/双语；换语言可重译
+ *   （幂等清旧译）。
+ * - 对整篇做的事（重新转写 / 翻译 / 区分说话人 / 质检 / 导出）都在页头「⋯」里。
  * - 字幕质量校验（PRD-05-033）：每条按 CPS/行长/时长标注超标（只提示不阻断——观众读不完
- *   的字幕等于没有字幕，但用户有权导出一条超标的），底栏给整篇汇总供交付前自检。
+ *   的字幕等于没有字幕，但用户有权导出一条超标的），在「⋯」里打开才逐行标出来。
  * - 布局契约（PRD-04-058 真机反馈）：本视图**自己撑满主区并在内部滚动**——播放控制（时间/
- *   进度条/播放·倍速·显示模式）常驻顶部、处理动作常驻底部，中间只有转写列表滚动。控制条随
+ *   进度条/播放·倍速·显示模式）常驻顶部，中间只有转写列表滚动。控制条随
  *   正文滚走等于「读到第 300 句就没法暂停」；更要命的是分屏态下画面容器会被拉到与整篇转写
  *   等高，`object-fit: contain` 把画面居中到几千像素之下 = 有声无画面。
  * - 编辑交互（PRD-04-031）：
  *   · **双击单条** = 就地编辑该句（连续校对的轻量入口），含**删除本条**（两步确认）；
- *   · **文本编辑模式** = 进入**整篇校对编辑器**（逐行编辑全文、批量原子保存，类笔记文档体验）。
+ *   · **校对** = 进入**整篇校对编辑器**（逐行编辑全文、批量原子保存，类笔记文档体验）。
  * - 视频笔记（导入 mp4/mov/m4v，PRD-04-058）：主体区挂**视频舞台** [VideoStage]——画面与
  *   转写并排分屏（默认）/ 剧场 / 悬浮小窗 / 仅音频四选，转写与译文作为字幕叠在画面上。
  * - 说话人手动校正（PRD-04-056，Otter/Descript 对标）：徽标点开指派菜单（目标 × 范围
@@ -38,13 +39,8 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { requestExportOptions } from "../../lib/app-events";
-import {
-  TRANSCRIPT_EXPORT_FORMATS,
-  currentExportOptions,
-  exportOptionsCustomized,
-  useExportOptions,
-} from "../transcribe/export-options";
+import { exportFormatItems } from "../transcribe/export-menu";
+import { currentExportOptions } from "../transcribe/export-options";
 import {
   commands,
   events,
@@ -56,10 +52,13 @@ import {
 } from "../../ipc/bindings";
 import { TRANSLATE_TARGET_SETTING, useSettingOptions } from "../settings/language-options";
 import { ProcessingProgress } from "../processing/ProcessingProgress";
-import { isTaskActive } from "../processing/processing-labels";
+import { isTaskActive, isTaskRetryable } from "../processing/processing-labels";
 import { useNoteTasks } from "../processing/use-processing-queue";
-import { taskFailureText } from "../../lib/task-failure";
+import { taskFailureCode, taskFailureText } from "../../lib/task-failure";
+import { FailureCard } from "../../components/ui/FailureCard";
+import { EmptyState } from "../../components/ui/EmptyState";
 import { QueryBox } from "../../components/ui/QueryBox";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { IconButton } from "../../components/ui/IconButton";
 import {
   BookmarkIcon,
@@ -67,6 +66,7 @@ import {
   ChevronUpIcon,
   CopyIcon,
   DownloadIcon,
+  EllipsisIcon,
   FilmIcon,
   LinkIcon,
   MergeIcon,
@@ -74,6 +74,7 @@ import {
   PencilIcon,
   PlayIcon,
   ScissorsIcon,
+  SearchIcon,
   TrashIcon,
   UserIcon,
 } from "@lunarca/editor-core/Icon";
@@ -81,16 +82,16 @@ import { PLAYBACK_RATES } from "./use-playback";
 import { usePlaybackHost } from "./playback-host";
 import { findCueMatches, splitByMatch, stepMatch } from "./transcript-find";
 import { VideoStage, VideoStageControls } from "./VideoStage";
-import { SelectBox } from "../../components/ui/SelectBox";
 import { cssVariables } from "../../lib/css-variables";
 import { SpeakerMenu } from "./SpeakerMenu";
 import { useConfirm } from "../../components/ConfirmHost";
 import { clearToStart } from "../../hooks/use-task-start-gate";
 import { useContextMenu } from "../../components/ContextMenuHost";
-import { buildMenu, separator } from "../../lib/context-menu";
+import { buildMenu, separator, type ContextMenuItem } from "../../lib/context-menu";
 import { glossaryTermFromDocumentSelection } from "../settings/glossary-term";
 import { requestGlossaryAdd } from "../settings/GlossaryQuickAdd";
 import { SpeakerRoster } from "./SpeakerRoster";
+import { startDiarize } from "./start-diarize";
 import { speakerDisplayName, speakerSlot } from "./speaker-view";
 import { DistillBadge } from "../distill/DistillBadge";
 import { formatClock } from "../../lib/format-duration";
@@ -160,6 +161,8 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   // 是它的一个投影。于是切到别的空间只卸掉这层投影，声音继续（PRD-04-064）。
   // 视频呈现偏好同样取自宿主（设置仍是唯一事实源），两边不各订一次 settings://changed。
   const { playbackState, actions, videoPrefs, open, registerStage } = usePlaybackHost();
+  // 单独取出来当依赖：`actions` 每次渲染都是新对象，拿它做依赖会让滚动类效果每一帧重跑。
+  const { onUserScroll } = actions;
   // 本篇在统一处理队列中的任务（入队序，PRD-04-055）：驱动内联进度/排队/按钮态。
   // 自己按篇订：别的任务推进时这一篇的切片不变，回放视图不重渲染；也不再经工作区根转手。
   const tasks = useNoteTasks(noteRel);
@@ -218,6 +221,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   /** 逐条质检徽标默认收起（PRD-05-033）：它服务导出前的校对，不该常驻在每一行的阅读视线里。 */
   const [showQuality, setShowQuality] = useState(false);
   // 视图内查找（PRD-04-028 补记）：在已加载的整篇 cue 里定位"那句话"；命中只高亮不过滤。
+  const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findIndex, setFindIndex] = useState(-1);
   const findMatches = useMemo(
@@ -235,10 +239,14 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     const row = listRef.current?.querySelector<HTMLElement>(`#cue-${currentMatchCue}`);
     row?.scrollIntoView({ block: "center" });
     // 跳到命中处 = 用户接管了滚动：跟随回放的自动滚动让位（与手动滚动同一口径）。
-    actions.onUserScroll();
-  }, [currentMatchCue, editingSegment, actions]);
+    onUserScroll();
+  }, [currentMatchCue, editingSegment, onUserScroll]);
   function stepFind(delta: 1 | -1) {
     setFindIndex((current) => stepMatch(current, findMatches.length, delta));
+  }
+  function closeFind() {
+    setFindOpen(false);
+    setFindQuery("");
   }
   function renderFindable(text: string): ReactNode {
     if (!findQuery.trim()) return text;
@@ -265,9 +273,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [savingAll, setSavingAll] = useState(false);
 
-  // 二次翻译（PRD-04-034）目标语言：可选、改语言可重译。候选语言与实时转译同源
-  // （取自设置规格，Rust 注册表唯一事实源），"smart" = 智能双向不属语言清单故单列。
-  const [translateTarget, setTranslateTarget] = useState<string>("smart");
+  // 翻译的候选语言与实时翻译同源（取自设置规格，Rust 注册表唯一事实源）。
   const translateTargets = useSettingOptions(TRANSLATE_TARGET_SETTING);
   // 入队命令的即时错误（如模型未装 / 尚无转写）；处理中失败经队列面板反馈。
   const [enqueueError, setEnqueueError] = useState<string | null>(null);
@@ -574,7 +580,6 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
 
   // ── 导出（PRD-04 §3.4）：菜单选格式，内容跟随当前双语显示模式 ──────────────
   const [exporting, setExporting] = useState(false);
-  const exportOptions = useExportOptions();
 
   async function runExport(format: TranscriptExportFormat) {
     if (exporting) return;
@@ -614,14 +619,10 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   const retranscribeTask = activeKindTask("retranscribe");
   const translateTask = activeKindTask("translate");
   const diarizeTask = activeKindTask("diarize");
-  /** 处理按钮文案：未入队=空闲文案；运行中=运行文案；排队中=「排队中」。 */
-  const actionLabel = (task: ProcTaskDto | undefined, running: string, idle: string): string =>
-    task ? (task.status.state === "running" ? running : t("queued")) : idle;
-
   // 队列命令入队失败（模型未装 / 尚无转写）即时提示；成功入队清错。
   /**
-   * 二次转写：服务端转写时先问一句够不够（PRD-13-040 ②）——不够当场说清、不入队；够或在本机跑则
-   * 照常。两个入口（操作栏与知识提示）共用这一处。
+   * 重新转写：服务端转写时先问一句够不够（PRD-13-040 ②）——不够当场说清、不入队；够或在本机跑则
+   * 照常。三个入口（「⋯」、空文稿、知识提示）共用这一处。
    */
   async function retranscribe() {
     if (await clearToStart({ kind: "retranscribe", note_rel: noteRel }, ask)) {
@@ -629,14 +630,14 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     }
   }
 
-  async function enqueue(run: Promise<{ status: "ok" | "error"; error?: string }>) {
+  async function enqueue(run: Promise<{ status: "ok" } | { status: "error"; error: string } | null>) {
     setEnqueueError(null);
     setEditStatus(null);
     const result = await run;
-    if (result.status === "error") setEnqueueError(result.error ?? null);
+    if (result?.status === "error") setEnqueueError(vaultErrorText(result.error));
   }
 
-  // 二次翻译完成后自动切「双语」（重载后 hasTranslation 即为真，立刻可见成果）。
+  // 翻译完成后自动切「双语」（重载后 hasTranslation 即为真，立刻可见成果）。
   const seenDoneTranslateRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     for (const task of tasks) {
@@ -662,6 +663,70 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     setEditStatus(null);
   }
 
+  /**
+   * 「⋯」：对整篇做的事——重新转写、翻译、区分说话人、字幕质检、导出。跑起来的进度在底部那一行。
+   * 转写与区分说话人要读本地媒体，只留了链接的文稿没有，故不给（取回媒体的入口在顶部）。
+   */
+  function noteActions(): (ContextMenuItem | false)[] {
+    const noText = cues.length === 0;
+    return [
+      hasMedia && {
+        kind: "action",
+        id: "retranscribe",
+        label: t(noText && playbackState.transcript !== "no_speech" ? "status.transcribe" : "secondPass.run"),
+        disabled: Boolean(retranscribeTask),
+        onSelect: () => void retranscribe(),
+      },
+      {
+        kind: "submenu",
+        id: "translate",
+        label: t(hasTranslation ? "translate.rerun" : "translate.run"),
+        disabled: Boolean(translateTask) || noText,
+        items: ["smart", ...translateTargets].map((lang) => ({
+          kind: "action" as const,
+          id: `translate-${lang}`,
+          label: lang === "smart" ? t("translate.smart") : tCommon(`editor-core:lang.${lang}`),
+          onSelect: () => void enqueue(commands.enqueueTranslate(noteRel, lang)),
+        })),
+      },
+      hasMedia && speakers.length === 0 && {
+        kind: "action",
+        id: "diarize",
+        label: t("diarize.run"),
+        disabled: Boolean(diarizeTask) || noText,
+        onSelect: () => void enqueue(startDiarize(noteRel, null, ask)),
+      },
+      // 已经分过：再来一次时说清上一次错在哪边，聚类松紧由 Rust 挪一步。
+      hasMedia && speakers.length > 0 && {
+        kind: "submenu",
+        id: "diarize",
+        label: t("diarize.run"),
+        disabled: Boolean(diarizeTask) || noText,
+        items: ([null, "fewer_speakers", "more_speakers"] as const).map((adjust) => ({
+          kind: "action" as const,
+          id: adjust ?? "again",
+          label: t(`diarize.${adjust ?? "again"}`),
+          onSelect: () => void enqueue(startDiarize(noteRel, adjust, ask)),
+        })),
+      },
+      flaggedCount > 0 && {
+        kind: "action",
+        id: "quality",
+        label: t("quality.show", { count: flaggedCount }),
+        checked: showQuality,
+        onSelect: () => setShowQuality((current) => !current),
+      },
+      separator("export"),
+      {
+        kind: "submenu",
+        id: "export",
+        label: t("export.label"),
+        disabled: noText || exporting,
+        items: exportFormatItems(tTranscribe, (format) => void runExport(format)),
+      },
+    ];
+  }
+
   function cancelCueEdit() {
     setEditingSegment(null);
     setEditingText("");
@@ -671,7 +736,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   async function saveCueEdit(cue: CuePoint) {
     const nextText = editingText.trim();
     if (!nextText) {
-      setEditingError(t("edit.empty"));
+      setEditingError(t("fullEdit.empty"));
       return;
     }
     setEditingSaving(true);
@@ -793,7 +858,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
       if (scrollTimer !== null) return;
       scrollTimer = window.setTimeout(() => {
         scrollTimer = null;
-        actions.onUserScroll();
+        onUserScroll();
       }, 50);
     }
 
@@ -802,7 +867,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
       list.removeEventListener("scroll", onScroll);
       if (scrollTimer !== null) window.clearTimeout(scrollTimer);
     };
-  }, [actions]);
+  }, [onUserScroll]);
 
   // ── 键盘处理 ─────────────────────────────────────────────────────────────
 
@@ -853,22 +918,11 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
     }
   }
 
-  // ── 双语模式：是否有任何译文（实时转译/二次转译/二次翻译产物，PRD-04-025）──────
+  // ── 双语模式：是否有任何译文（PRD-04-025）──────
   const hasTranslation = cues.some((cue) => Boolean(cue.translation));
 
-  const bilingualOptions: {
-    mode: BilingualMode;
-    label: string;
-    disabled: boolean;
-  }[] = [
-    { mode: "source", label: t("bilingual.source"), disabled: false },
-    {
-      mode: "translation",
-      label: t("bilingual.translation"),
-      disabled: !hasTranslation,
-    },
-    { mode: "both", label: t("bilingual.both"), disabled: !hasTranslation },
-  ];
+  /** 正在改字或改名时，那边的「保存 / 完成」才是主动作，播放键让位。 */
+  const editing = fullEditMode || editingSegment !== null || renamingSpeaker !== null;
 
   // 进度条上限：聚合包时长 → 媒体元素解码时长兜底 → 1（防 0 除）
   const scrubberMax = Math.max(durationMs, 1);
@@ -880,6 +934,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
   const theaterMode = isVideo && videoLayout === "theater";
   /** 转写空态：加载完成、无错误、无 cue，且不在剧场态（剧场态整个列表让位于画面）。 */
   const transcriptEmpty = !loading && !error && cues.length === 0 && !theaterMode;
+  const noSpeech = playbackState.transcript === "no_speech";
 
   // ── 渲染 ─────────────────────────────────────────────────────────────────
 
@@ -888,47 +943,57 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
       {/* 播放控制区：**常驻不随转写滚动**——读到第 300 句时同样要能暂停/调速/切显示模式 */}
       <div className="luna-playback__transport">
         <header className="luna-main-header luna-playback__header">
-          {/* 页头答的是"这是哪一篇、多长、几个人说、从哪来"（PRD-07-065）——不再写死
-              「同步回放」四个字：这一屏没有别的标题，而用户要认的是自己的那场会。 */}
+          {/* 页头答的是"这是哪一篇、多长、从哪来"（PRD-07-065）；几个人说由下面的说话人一行答。 */}
           <div className="luna-main-header__title luna-playback__identity">
             <h1>{noteTitle}</h1>
-            <p className="luna-playback__meta" aria-label={isVideo ? t("video.title") : t("title")}>
-              <span>{formatClock(durationMs)}</span>
-              {speakers.length > 0 && (
-                <span>{t("meta.speakers", { count: speakers.length })}</span>
-              )}
-              {/* 来源（PRD-05-006）：从链接导入的转写稿带一枚可点的原页地址——三个月后回看，
-                  用户要能一键回到原视频核对上下文。经系统浏览器打开（不在应用内加载外部页面）。 */}
-              {playbackState.sourceUrl !== null && (
-                <button
-                  type="button"
-                  className="luna-playback__source"
-                  title={playbackState.sourceUrl}
-                  onClick={() => {
-                    void commands.openExternalUrl(playbackState.sourceUrl as string);
-                  }}
-                >
-                  <LinkIcon size={12} />
-                  <span>{tTranscribe("sourceLink")}</span>
-                </button>
-              )}
-            </p>
+            {((!hasMedia && durationMs > 0) || playbackState.sourceUrl !== null) && (
+              <p className="luna-playback__meta">
+                {/* 能播时长度写在右边的「位置 / 时长」里，不写两遍。 */}
+                {!hasMedia && durationMs > 0 && <span>{formatClock(durationMs)}</span>}
+                {/* 来源（PRD-05-006）：从链接导入的转写稿带一枚可点的原页地址——三个月后回看，
+                    用户要能一键回到原视频核对上下文。经系统浏览器打开（不在应用内加载外部页面）。 */}
+                {playbackState.sourceUrl !== null && (
+                  <button
+                    type="button"
+                    className="luna-playback__source"
+                    title={playbackState.sourceUrl}
+                    onClick={() => {
+                      void commands.openExternalUrl(playbackState.sourceUrl as string);
+                    }}
+                  >
+                    <LinkIcon size={12} />
+                    <span>{tTranscribe("sourceLink")}</span>
+                  </button>
+                )}
+              </p>
+            )}
           </div>
-          {/* 沉淀入口（PRD-06-044）。「来源层」身份不再挂徽标——它的三条待遇改在上下文面板
-              「信息」页签说明（PRD-06-048②）。 */}
-          <DistillBadge
-            notePath={noteRel}
-            onOpenNote={(path) => {
-              openNote(path);
-            }}
-          />
-          <span className="luna-playback__position" aria-live="off" aria-label={t("aria.position")}>
-            {formatClock(positionMs)}
-            <span className="luna-playback__duration" aria-hidden="true">
-              {" / "}
-              {formatClock(durationMs)}
+          {/* 沉淀入口（PRD-06-044）。「来源层」身份不再挂徽标——它的三条待遇改在信息面板
+              「信息」页签说明（PRD-06-048②）。没有文稿就没有可整理的东西。 */}
+          {cues.length > 0 && (
+            <DistillBadge
+              notePath={noteRel}
+              onOpenNote={(path) => {
+                openNote(path);
+              }}
+            />
+          )}
+          {hasMedia && (
+            <span className="luna-playback__position" aria-live="off" aria-label={t("aria.position")}>
+              {formatClock(positionMs)}
+              <span className="luna-playback__duration" aria-hidden="true">
+                {" / "}
+                {formatClock(durationMs)}
+              </span>
             </span>
-          </span>
+          )}
+          <IconButton
+            label={tCommon("action.more")}
+            icon={<EllipsisIcon size={16} />}
+            aria-haspopup="menu"
+            disabled={loading || fullEditMode}
+            onClick={(event) => contextMenu.open(event, buildMenu(noteActions()))}
+          />
         </header>
 
         {/* 仅存链接的转写（PRD-05-006）没有本地媒体：**不给一排点了没反应的播放控件**，
@@ -961,18 +1026,6 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
                 <FilmIcon size={14} />
                 <span>{tTranscribe("linkOnly.fetchVideo")}</span>
               </button>
-              {playbackState.sourceUrl !== null && (
-                <button
-                  type="button"
-                  className="luna-btn luna-btn--secondary"
-                  onClick={() => {
-                    void commands.openExternalUrl(playbackState.sourceUrl as string);
-                  }}
-                >
-                  <LinkIcon size={14} />
-                  <span>{tTranscribe("linkOnly.openSource")}</span>
-                </button>
-              )}
             </div>
             {refetchError !== null && (
               <p className="luna-playback__no-media-error" role="alert">
@@ -983,117 +1036,120 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
         )}
 
         {/* 这一篇能不能作主题依据（PRD-16-058/065）：只有实时稿时说实话，已完成转写而这台设备
-            还没回答过时在这里问一次。 */}
-        <TranscriptKnowledgeNotice
-          noteRel={noteRel}
-          onRetranscribe={
-            hasMedia ? () => void retranscribe() : null
-          }
-          retranscribing={Boolean(retranscribeTask)}
-        />
+            还没回答过时在这里问一次。一条文稿都没有时不说：下面的空态已经给了「转写」。 */}
+        {cues.length > 0 && (
+          <TranscriptKnowledgeNotice
+            noteRel={noteRel}
+            onRetranscribe={hasMedia ? () => void retranscribe() : null}
+            retranscribing={Boolean(retranscribeTask)}
+          />
+        )}
 
         {/* 进度条（点击/拖动 seek，PRD-04-024） */}
-        <input
-          type="range"
-          className="luna-range"
-          min={0}
-          max={scrubberMax}
-          step={100}
-          value={Math.min(positionMs, scrubberMax)}
-          disabled={durationMs <= 0}
-          style={cssVariables({
-            "--range-fill": `${scrubberMax > 0 ? (Math.min(positionMs, scrubberMax) / scrubberMax) * 100 : 0}%`,
-          })}
-          aria-label={t("aria.scrubber")}
-          aria-valuetext={formatClock(positionMs)}
-          onChange={(event) => actions.seekToMs(Number(event.currentTarget.value))}
-        />
+        {hasMedia && (
+          <input
+            type="range"
+            className="luna-range"
+            min={0}
+            max={scrubberMax}
+            step={100}
+            value={Math.min(positionMs, scrubberMax)}
+            disabled={durationMs <= 0}
+            style={cssVariables({
+              "--range-fill": `${scrubberMax > 0 ? (Math.min(positionMs, scrubberMax) / scrubberMax) * 100 : 0}%`,
+            })}
+            aria-label={t("aria.scrubber")}
+            aria-valuetext={formatClock(positionMs)}
+            onChange={(event) => actions.seekToMs(Number(event.currentTarget.value))}
+          />
+        )}
 
         {/* 控制栏 */}
         <div className="luna-playback__controls" role="group" aria-label={t("aria.controls")}>
           {/* 走带组：后退 10 秒 · 播放/暂停 · 前进 10 秒 · 倍速（PRD-04 §3.4）。
               ±10 秒是回放里最高频的动作（"刚那句没听清"），此前只能拖进度条。 */}
-          <div className="luna-playback__transport-group">
-            <button
-              type="button"
-              className="luna-btn luna-btn--secondary luna-playback__btn--skip"
-              disabled={durationMs <= 0}
-              aria-label={t("action.back10")}
-              title={t("action.back10")}
-              onClick={() => actions.seekToMs(Math.max(0, positionMs - SKIP_MS))}
-            >
-              {t("action.back10Short")}
-            </button>
-            <button
-              type="button"
-              className="luna-btn luna-btn--primary"
-              onClick={() => actions.togglePlay()}
-              aria-label={playing ? t("action.pause") : t("action.play")}
-              aria-pressed={playing}
-            >
-              {/* 非颜色-only：播放/暂停靠**形状**区分，不是只改颜色。图形走 Icon 组件——
-                  字符 ▶/⏸ 的字形、基线与粗细随系统字体变，与整套图标对不齐。 */}
-              {playing ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
-              <span className="luna-playback__btn-label">
-                {playing ? t("action.pause") : t("action.play")}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="luna-btn luna-btn--secondary luna-playback__btn--skip"
-              disabled={durationMs <= 0}
-              aria-label={t("action.forward10")}
-              title={t("action.forward10")}
-              onClick={() => actions.seekToMs(Math.min(durationMs, positionMs + SKIP_MS))}
-            >
-              {t("action.forward10Short")}
-            </button>
-            {/* 倍速：一枚胶囊，点一下轮到下一档（对标 Teams / Podcasts）——五颗并排的按钮
-                把最不常改的设置摆成了最占地的控件。 */}
-            <button
-              type="button"
-              className="luna-btn luna-btn--secondary luna-playback__rate-cycle"
-              aria-label={t("speed.cycle", { rate: playbackRate })}
-              title={t("speed.cycle", { rate: playbackRate })}
-              onClick={() => {
-                const next = PLAYBACK_RATES[(PLAYBACK_RATES.indexOf(playbackRate) + 1) % PLAYBACK_RATES.length] as PlaybackRate;
-                actions.setPlaybackRate(next);
-              }}
-            >
-              {t("speed.option", { rate: playbackRate })}
-            </button>
-          </div>
-
-          {/* 双语切换（译文缺失时禁用并提示先翻译） */}
-          <div className="luna-playback__bilingual" role="group" aria-label={t("bilingual.label")}>
-            {bilingualOptions.map(({ mode, label, disabled }) => (
+          {hasMedia && (
+            <div className="luna-playback__transport-group">
               <button
-                key={mode}
                 type="button"
-                className="luna-btn luna-btn--secondary"
-                aria-pressed={bilingualMode === mode}
-                disabled={disabled}
-                title={disabled ? t("bilingual.needTranslation") : undefined}
-                onClick={() => actions.setBilingualMode(mode)}
+                className="luna-btn luna-btn--secondary luna-playback__btn--skip"
+                disabled={durationMs <= 0}
+                aria-label={t("action.back10")}
+                title={t("action.back10")}
+                onClick={() => actions.seekToMs(Math.max(0, positionMs - SKIP_MS))}
               >
-                {label}
+                {t("action.back10Short")}
               </button>
-            ))}
-          </div>
+              <button
+                type="button"
+                className={`luna-btn ${editing ? "luna-btn--secondary" : "luna-btn--primary"}`}
+                onClick={() => actions.togglePlay()}
+                aria-label={playing ? t("action.pause") : t("action.play")}
+                aria-pressed={playing}
+              >
+                {/* 非颜色-only：播放/暂停靠**形状**区分，不是只改颜色。图形走 Icon 组件——
+                    字符 ▶/⏸ 的字形、基线与粗细随系统字体变，与整套图标对不齐。 */}
+                {playing ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+                <span className="luna-playback__btn-label">
+                  {playing ? t("action.pause") : t("action.play")}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="luna-btn luna-btn--secondary luna-playback__btn--skip"
+                disabled={durationMs <= 0}
+                aria-label={t("action.forward10")}
+                title={t("action.forward10")}
+                onClick={() => actions.seekToMs(Math.min(durationMs, positionMs + SKIP_MS))}
+              >
+                {t("action.forward10Short")}
+              </button>
+              {/* 倍速：一枚胶囊，点一下轮到下一档（对标 Teams / Podcasts）——五颗并排的按钮
+                  把最不常改的设置摆成了最占地的控件。 */}
+              <button
+                type="button"
+                className="luna-btn luna-btn--secondary luna-playback__rate-cycle"
+                aria-label={t("speed.cycle", { rate: playbackRate })}
+                title={t("speed.cycle", { rate: playbackRate })}
+                onClick={() => {
+                  const next = PLAYBACK_RATES[(PLAYBACK_RATES.indexOf(playbackRate) + 1) % PLAYBACK_RATES.length] as PlaybackRate;
+                  actions.setPlaybackRate(next);
+                }}
+              >
+                {t("speed.option", { rate: playbackRate })}
+              </button>
+            </div>
+          )}
 
-          {/* 校对（PRD-04-031：进入整篇校对编辑器）——用用户的词，不叫"文本编辑模式" */}
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary"
-            aria-pressed={fullEditMode}
-            disabled={cues.length === 0}
-            onClick={() => {
-              if (fullEditMode) void finishFullEdit();
-              else enterFullEdit();
-            }}
-          >
-            {t("edit.modeToggle")}
-          </button>
+          {/* 有译文才有得选（PRD-04-025）。 */}
+          {hasTranslation && (
+            <SegmentedControl<BilingualMode>
+              label={t("bilingual.label")}
+              value={bilingualMode}
+              options={[
+                { value: "source", label: t("bilingual.source") },
+                { value: "translation", label: t("bilingual.translation") },
+                { value: "both", label: t("bilingual.both") },
+              ]}
+              onChange={actions.setBilingualMode}
+            />
+          )}
+
+          {/* 校对（PRD-04-031：进入整篇校对编辑器）；退出在底部那一行。 */}
+          {!fullEditMode && cues.length > 0 && (
+            <button type="button" className="luna-btn luna-btn--secondary" onClick={enterFullEdit}>
+              {t("edit.modeToggle")}
+            </button>
+          )}
+
+          {cues.length > 0 && (
+            <IconButton
+              label={t("find.label")}
+              icon={<SearchIcon size={14} />}
+              aria-expanded={findOpen}
+              onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
+            />
+          )}
 
           {/* follow-mode 指示器：手动滚动后在这一行给「回到当前行」（整篇编辑态下不打扰） */}
           {follow.mode === "manual" && !fullEditMode && (
@@ -1106,24 +1162,26 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
               {t("action.returnToCurrent")}
             </button>
           )}
+        </div>
 
-          {/* 视图内查找：在这一篇里找"那句话"。命中只高亮、不隐藏别的行——转写的上下文就是价值。
-              Enter / Shift+Enter 在命中之间跳，Esc 清除。 */}
+        {/* 视图内查找：在这一篇里找"那句话"。命中只高亮、不隐藏别的行——转写的上下文就是价值。
+            Enter / Shift+Enter 在命中之间跳，Esc 收起。 */}
+        {findOpen && (
           <div className="luna-playback__find" role="search" aria-label={t("find.label")}>
-            {/* 与侧栏 / 全库搜索同一个查询框原语（`QueryBox`）：同一副外形、同一枚清空钮。 */}
             <QueryBox
               value={findQuery}
               onChange={setFindQuery}
               placeholder={t("find.placeholder")}
               ariaLabel={t("find.label")}
               className="luna-playback__find-box"
+              autoFocus
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
                   stepFind(event.shiftKey ? -1 : 1);
-                } else if (event.key === "Escape" && findQuery) {
+                } else if (event.key === "Escape") {
                   event.preventDefault();
-                  setFindQuery("");
+                  closeFind();
                 }
               }}
             >
@@ -1154,7 +1212,7 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
               </>
             )}
           </div>
-        </div>
+        )}
 
         {/* 书签跳转条（PRD-04-005：可点击时间锚点） */}
         {bookmarks.length > 0 && (
@@ -1281,9 +1339,16 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
       <div className="luna-playback__body" data-layout={isVideo ? videoLayout : "audio_only"}>
         {/* 空态与列表**二选一**：两者并存会各占一个网格位，分屏态下把画面挤出主行 */}
         {transcriptEmpty ? (
-          <p className="luna-playback__empty" role="status">
-            {t("status.noCues")}
-          </p>
+          <EmptyState
+            title={noSpeech ? t("workspace:archive.status.no_speech") : t("status.noCues")}
+            action={
+              hasMedia && !retranscribeTask ? (
+                <button type="button" className="luna-btn luna-btn--secondary" onClick={() => void retranscribe()}>
+                  {noSpeech ? t("secondPass.run") : t("status.transcribe")}
+                </button>
+              ) : undefined
+            }
+          />
         ) : (
           /* role="listbox" + role="option" a11y pattern */
           <ol
@@ -1519,21 +1584,15 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
         />
       )}
 
-      {/* 底栏：整篇编辑态 = 校对保存条；常态 = 处理动作（转写/翻译/细分/导出）+ cue 计数 */}
-      {!loading && fullEditMode && (
+      {/* 底部那一行：校对时是保存条；平时只在有任务在跑或没成时才有。 */}
+      {fullEditMode ? (
         <footer className="luna-playback__footer luna-playback__footer--edit">
-          <div className="luna-playback__edit-bar" role="group" aria-label={t("fullEdit.title")}>
-            <span className="luna-playback__edit-bar-title">{t("fullEdit.title")}</span>
-            <span
-              className="luna-playback__edit-bar-dirty"
-              data-dirty={dirtyCount > 0}
-              role="status"
-            >
-              {dirtyCount > 0 ? t("fullEdit.dirty", { count: dirtyCount }) : t("fullEdit.clean")}
-            </span>
-            <span className="luna-playback__edit-bar-hint">{t("fullEdit.hint")}</span>
-            {/* 放弃仅在有未保存改动时出现，避免误触丢失校对；「完成」= 保存并退出（安全默认） */}
-            {dirtyCount > 0 && (
+          {dirtyCount > 0 && (
+            <>
+              <span className="luna-playback__edit-dirty" role="status">
+                {t("fullEdit.dirty", { count: dirtyCount })}
+              </span>
+              {/* 放弃仅在有未保存改动时出现，避免误触丢失校对；「完成」= 保存并退出。 */}
               <button
                 type="button"
                 className="luna-btn luna-btn--secondary"
@@ -1542,162 +1601,48 @@ export function SyncPlaybackView({ noteRel }: SyncPlaybackViewProps) {
               >
                 {t("fullEdit.discard")}
               </button>
-            )}
-            <button
-              type="button"
-              className="luna-btn luna-btn--primary"
-              onClick={() => void finishFullEdit()}
-              disabled={savingAll}
-            >
-              {savingAll ? t("fullEdit.saving") : t("fullEdit.done")}
-            </button>
-          </div>
+            </>
+          )}
+          <button
+            type="button"
+            className="luna-btn luna-btn--primary"
+            onClick={() => void finishFullEdit()}
+            disabled={savingAll}
+          >
+            {savingAll ? t("fullEdit.saving") : t("fullEdit.done")}
+          </button>
         </footer>
-      )}
-
-      {!loading && !fullEditMode && (
-        <footer className="luna-playback__footer">
-          <div className="luna-playback__actions">
-            {/* 字幕质检（PRD-05-033）默认收起：一枚开关说清有几条，点开才在逐行挂徽标。
-                与其余动作同一行、同一尺寸——它是这一排里的一颗，不是一行说明文字。 */}
-            {flaggedCount > 0 && (
-              <button
-                type="button"
-                className="luna-btn luna-btn--secondary luna-playback__quality-toggle"
-                aria-pressed={showQuality}
-                title={t("quality.summary", { flagged: flaggedCount, total: cues.length })}
-                onClick={() => setShowQuality((current) => !current)}
-              >
-                {showQuality ? t("quality.hide") : t("quality.show", { count: flaggedCount })}
-              </button>
-            )}
-            {/* 二次转写与说话人细分要**读本地音频**，仅存链接的转写（PRD-05-006）没有，
-                故这两个动作不渲染而不是渲染成禁用——点了才知道不行是误导；取回媒体的入口
-                已在顶部说明区。**翻译只吃文本、导出只吃 cue**，二者不受影响照常可用。 */}
-            {hasMedia && (
-              /* 二次转写（PRD-04-030）：入队重跑 whisper；开启自动转译时其内部转写完成后再逐句译 */
-              <button
-                type="button"
-                className="luna-btn luna-btn--secondary"
-                onClick={() => void retranscribe()}
-                disabled={Boolean(retranscribeTask)}
-              >
-                {actionLabel(retranscribeTask, t("secondPass.running"), t("secondPass.run"))}
-              </button>
-            )}
-
-            {/* 二次翻译（PRD-04-034）：分段下拉选目标语言 + 入队触发，段控式一体化 */}
-            <span
-              className="luna-playback__translate"
-              role="group"
-              aria-label={t("translate.label")}
-            >
-              <span className="luna-playback__translate-label">{t("translate.targetPrefix")}</span>
-              <SelectBox
-                size="sm"
-                className="luna-select--flush luna-playback__translate-target"
-                value={translateTarget}
-                disabled={Boolean(translateTask) || cues.length === 0}
-                ariaLabel={t("translate.targetLabel")}
-                onChange={(event) => setTranslateTarget(event.currentTarget.value)}
-              >
-                <option value="smart">{t("translate.smart")}</option>
-                {translateTargets.map((lang) => (
-                  <option key={lang} value={lang}>
-                    {tCommon(`lang.${lang}`)}
-                  </option>
-                ))}
-              </SelectBox>
-              <button
-                type="button"
-                className="luna-btn luna-btn--secondary luna-playback__translate-run"
-                onClick={() => void enqueue(commands.enqueueTranslate(noteRel, translateTarget))}
-                disabled={Boolean(translateTask) || cues.length === 0}
-              >
-                {actionLabel(
-                  translateTask,
-                  t("translate.running"),
-                  hasTranslation ? t("translate.rerun") : t("translate.run"),
-                )}
-              </button>
-            </span>
-
-            {hasMedia && (
-              /* 说话人细分（PRD-04-054）：入队本地 diarization（同样要读音频） */
-              <button
-                type="button"
-                className="luna-btn luna-btn--secondary"
-                onClick={() => void enqueue(commands.enqueueDiarize(noteRel))}
-                disabled={Boolean(diarizeTask) || cues.length === 0}
-              >
-                {actionLabel(diarizeTask, t("diarize.running"), t("diarize.run"))}
-              </button>
-            )}
-
-            {/* 导出菜单（PRD-04 §3.4）：内容跟随双语显示模式。
-                此前是 `<details>` + `role="menu"` 自绘的第三份菜单——声明了菜单角色却
-                没有 Esc、没有方向键。已收编到全应用唯一的菜单实现（`useContextMenu`）。 */}
-            <button
-              type="button"
-              className="luna-btn luna-btn--secondary"
-              disabled={cues.length === 0 || exporting}
-              aria-haspopup="menu"
-              onClick={(event) => {
-                contextMenu.open(
-                  event,
-                  buildMenu([
-                    ...TRANSCRIPT_EXPORT_FORMATS.map((format) => ({
-                      kind: "action" as const,
-                      id: format,
-                      label: t(`transcribe:format.${format}`),
-                      onSelect: () => void runExport(format),
-                    })),
-                    // 时移 / 折行 / BOM / 说话人前缀（PRD-11-004/007）：应用级同一张对话框。
-                    {
-                      kind: "action" as const,
-                      id: "export-options",
-                      label: tTranscribe(
-                        exportOptionsCustomized(exportOptions)
-                          ? "exportOptions.menuCustomized"
-                          : "exportOptions.menu",
-                      ),
-                      onSelect: () => requestExportOptions(),
-                    },
-                  ]),
-                );
-              }}
-            >
-              {exporting ? t("export.running") : t("export.label")}
-            </button>
-          </div>
-
-          {/* 本录音在处理队列中的内联状态（进度条/排队/失败与全局队列面板同源呈现） */}
-          <div className="luna-playback__action-status">
+      ) : (
+        (anyActive || lastFailed || enqueueError) && (
+          <footer className="luna-playback__footer">
             {runningTask && <ProcessingProgress task={runningTask} />}
-            {!runningTask && anyActive && (
-              <span className="luna-playback__second-pass-progress" role="status">
-                {t("queuedHint")}
-              </span>
-            )}
+            {!runningTask && anyActive && <span role="status">{t("queuedHint")}</span>}
             {lastFailed && lastFailed.status.state === "failed" && (
-              <span className="luna-playback__second-pass-error" role="alert">
-                {t("processFailed")}
-                <small>{taskFailureText(lastFailed.status.data.code, tTranscribe)}</small>
-              </span>
+              <FailureCard
+                code={taskFailureCode(lastFailed.status.data.code)}
+                message={taskFailureText(lastFailed.status.data.code, tTranscribe)}
+                capability={lastFailed.kind === "translate" ? "translate" : "chat"}
+                retry={
+                  isTaskRetryable(lastFailed)
+                    ? {
+                        label: t(
+                          lastFailed.status.data.retry_charges_again
+                            ? "workspace:processing.retryCharged"
+                            : "workspace:processing.retry",
+                        ),
+                        onClick: () => void commands.processingQueueRetry(lastFailed.id),
+                      }
+                    : undefined
+                }
+              />
             )}
             {enqueueError && (
-              <span className="luna-playback__second-pass-error" role="alert">
+              <span className="luna-playback__task-error" role="alert">
                 {enqueueError}
               </span>
             )}
-          </div>
-
-          {cues.length > 0 && (
-            <span className="luna-playback__cue-count">
-              {t("status.cueCount", { count: cues.length })}
-            </span>
-          )}
-        </footer>
+          </footer>
+        )
       )}
     </section>
   );

@@ -1,6 +1,6 @@
 /* ─── 同步回放视图（TDD-07 §3.1 / PRD-04 §3.4）──────────────────────────────── */
 
-/* 三段式定高骨架（PRD-04-058 真机反馈）：**控制区常驻 / 只有转写滚 / 底栏常驻**。
+/* 三段式定高骨架（PRD-04-058 真机反馈）：**控制区常驻 / 只有转写滚**，底部那一行有事才有。
    早先整块随内容长高、由主区统一滚动，代价有二：读到第 300 句就够不着播放控制；分屏态下
    画面容器被拉到与整篇转写等高，`object-fit: contain` 把画面居中到几千像素之下 = 有声无画面。 */
 .luna-playback {
@@ -11,7 +11,7 @@
   container-type: inline-size;
   container-name: playback;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: var(--space-3);
   block-size: var(--size-full);
   min-block-size: 0;
@@ -126,11 +126,6 @@
   border-radius: var(--radius-full);
 }
 
-.luna-playback__bilingual {
-  display: inline-flex;
-  gap: var(--space-1);
-}
-
 /* 书签条：常驻区里数量不可预测（一场会可以标几十个），故横向成轨自滚，
    绝不用换行把控制区顶到没有转写可看 */
 .luna-playback__bookmarks {
@@ -167,14 +162,6 @@
   align-items: center;
   gap: var(--space-2);
   color: var(--color-status-error);
-}
-
-.luna-playback__empty {
-  margin: var(--space-0);
-  padding: var(--space-4);
-  color: var(--color-text-muted);
-  background: var(--color-bg-panel);
-  border-radius: var(--radius-sm);
 }
 
 .luna-playback__cuelist {
@@ -232,14 +219,10 @@
 }
 
 /* 视图内查找：查询框走 `QueryBox` 原语，计数放在框内清空钮之后，上下一对图标钮跳命中 */
-/* 同一行放得下就接在控制项后面吃掉余量；放不下就整组换行、靠左——不用 margin:auto
-   把它推到右边，否则换行后左边空一大片（真机 2026-09-03）。 */
 .luna-playback__find {
-  display: inline-flex;
-  flex: 1 1 14rem;
+  display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-inline-size: 12rem;
   max-inline-size: 28rem;
 }
 
@@ -354,76 +337,20 @@
   font-size: var(--font-size-sm);
 }
 
-.luna-playback__cue-count {
-  margin-inline-start: auto;
-  white-space: nowrap;
-}
-
-/* 文本编辑模式开关（选中态非颜色-only：背景 + 边框，与 aria-pressed 配套） */
-.luna-playback__second-pass-error {
+.luna-playback__task-error {
   display: inline-flex;
   flex-direction: column;
   gap: var(--space-0-5);
   color: var(--color-status-error);
 }
 
-.luna-playback__second-pass-error small {
+.luna-playback__task-error small {
   max-inline-size: 420px;
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
-.luna-playback__second-pass-progress {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-/* 底栏处理动作组（转写/翻译/细分/导出）+ 进度状态区，窄视口自动换行；控件等高对齐 */
-.luna-playback__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.luna-playback__action-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-/* 二次翻译（PRD-04-034）：目标语言下拉 + 翻译按钮 = 一体化段控（描边外壳内分隔） */
-.luna-playback__translate {
-  display: inline-flex;
-  align-items: stretch;
-  min-block-size: var(--space-7);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-muted);
-  overflow: hidden;
-}
-
-/* 目标语言是段控的一段：外形归 `.luna-select--flush`（关掉原生外观、箭头是应用自己的
-   chevron），这里只有与右侧「翻译」之间的那条分隔线。 */
-.luna-playback__translate-target {
-  border-inline-end: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-/* 段控内的「翻译」按钮：去自带描边、命中态浮出底色，与下拉拼成整体 */
-.luna-playback .luna-playback__translate-run {
-  min-block-size: auto;
-  border: var(--border-width-thin) solid transparent;
-  border-radius: var(--radius-none);
-  background: transparent;
-}
-
-.luna-playback__translate-run:hover:not(:disabled) {
-  background: var(--color-bg-hover);
-}
-
-/* 主操作按钮（整篇编辑「完成」）：accent 填充，与 inline-btn--primary 同族 */
 /* ── 整篇校对编辑器（PRD-04-031）：连续文档观感 ─────────────────────────── */
 .luna-playback__cuelist[data-full-edit="true"] {
   gap: var(--space-0);
@@ -492,38 +419,14 @@ button.luna-playback__cue-time--seek:focus-visible {
   background: var(--color-bg-surface);
 }
 
-/* 整篇校对保存条（底栏编辑态） */
+/* 整篇校对保存条 */
 .luna-playback__footer--edit {
-  justify-content: stretch;
+  justify-content: flex-end;
 }
 
-.luna-playback__edit-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  inline-size: var(--size-full);
-}
-
-.luna-playback__edit-bar-title {
-  color: var(--color-text-primary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-}
-
-.luna-playback__edit-bar-dirty {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.luna-playback__edit-bar-dirty[data-dirty="true"] {
-  color: var(--color-accent);
-}
-
-.luna-playback__edit-bar-hint {
+.luna-playback__edit-dirty {
   margin-inline-end: auto;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--color-accent);
 }
 
 /* ── 视频同步回放（PRD-04-058 / PRD-05-023）────────────────────────────────────
@@ -1141,8 +1044,6 @@ button.luna-playback__cue-time--seek:focus-visible {
   opacity: 1;
 }
 
-/* 批量导出菜单 的样式已按 TDD-15 §2.3 归位到 features/transcribe/transcribe.css。 */
-
 /* 仅存链接的转写：无本地媒体时替代播放控件的说明区（PRD-05-006）。
    不给一排点了没反应的控件，而是给两个真正可用的动作。
    「能不能作主题依据」的说明（PRD-16-058/065）与它同一形态：都是这一篇的现状 + 下一步。 */
@@ -1177,7 +1078,7 @@ button.luna-playback__cue-time--seek:focus-visible {
   color: var(--color-status-error);
 }
 
-/* 字幕质量提示（PRD-05-033）：安静的行尾角标 + 底栏汇总。
+/* 字幕质量提示（PRD-05-033）：安静的行尾角标。
    刻意用「注意」而非「错误」色——超标是待复核，不是坏掉。 */
 .luna-playback__cue-quality {
   flex: 0 0 auto;
@@ -1190,20 +1091,6 @@ button.luna-playback__cue-time--seek:focus-visible {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: help;
-}
-
-.luna-playback__quality-toggle {
-  color: var(--color-status-warning);
-}
-
-.luna-playback__quality-toggle[aria-pressed="true"] {
-  background: var(--color-status-warning-surface);
-  border-color: var(--color-status-warning);
-}
-
-.luna-playback__translate-label {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
 }
 
 /* 编辑面页头上的「同步回放」入口（PRD-04-020，`PlaybackEntryBadge`）。

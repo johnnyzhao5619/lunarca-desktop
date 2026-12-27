@@ -78,17 +78,15 @@ describe("i18n 全 namespace 中英键集一致", () => {
 /**
  * 英文界面不冒中文：键集一致挡不住「英文那一条里写了中文」——2026-09-28 审读时在
  * `checkup.card.broken-link.desc` 发现一对中文直角引号「」，typecheck / lint / 键集守护全绿。
- * 豁免只列**本来就该是中文**的值（例：首启引导里拿来演示翻译的中文原文），逐条具名。
  */
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
-const CJK_ALLOWED_IN_EN = new Set(["onboarding.json:step.first_task.sample_text"]);
 
 function cjkValues(file: string, dict: LocaleDict, prefix = ""): string[] {
   return Object.entries(dict).flatMap(([key, value]) => {
     const path = prefix ? `${prefix}.${key}` : key;
     if (typeof value === "string") {
       const id = `${file}:${path}`;
-      return CJK.test(value) && !CJK_ALLOWED_IN_EN.has(id) ? [id] : [];
+      return CJK.test(value) ? [id] : [];
     }
     return cjkValues(file, value as LocaleDict, path);
   });
@@ -97,20 +95,11 @@ function cjkValues(file: string, dict: LocaleDict, prefix = ""): string[] {
 describe("英文界面不含中文字符", () => {
   const english = Object.entries(MODULES).filter(([path]) => path.includes("/en-US/"));
 
-  it("扫描面非空，且每条豁免都还指向一个真实存在的中文值", () => {
+  it("扫描面非空", () => {
     expect(english.length).toBeGreaterThan(10);
-    for (const id of CJK_ALLOWED_IN_EN) {
-      const [file, key] = id.split(":");
-      const module = english.find(([path]) => path.endsWith(`/${file}`));
-      const value = key!.split(".").reduce<unknown>(
-        (node, part) => (node as LocaleDict | undefined)?.[part],
-        module?.[1].default,
-      );
-      expect(typeof value === "string" && CJK.test(value), `豁免 ${id} 已失效，删掉它`).toBe(true);
-    }
   });
 
-  it("en-US 各 namespace 没有中文字符（具名豁免除外）", () => {
+  it("en-US 各 namespace 没有中文字符", () => {
     const hits = english.flatMap(([path, module]) =>
       cjkValues(path.split("/").pop()!, module.default),
     );

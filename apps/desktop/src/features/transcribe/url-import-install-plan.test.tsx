@@ -68,6 +68,22 @@ afterEach(() => {
   resetBindingsDouble();
 });
 
+it("从「导入网页」带着视频链接转过来：直接填好，不拿剪贴板里的盖掉", async () => {
+  setCommandReply("fetchToolStatus", ok(READY));
+  setCommandReply("readClipboardText", ok("https://example.com/other"));
+  setCommandReply("listSettings", ok([]));
+  setCommandReply("externalToolGuides", []);
+  render(
+    withI18n(
+      <ConfirmHost>
+        <UrlImportDialog initialUrl="https://youtu.be/abc" onClose={vi.fn()} onQueued={vi.fn()} onOpenSettings={vi.fn()} />
+      </ConfirmHost>,
+    ),
+  );
+  await flush();
+  expect(screen.getByDisplayValue("https://youtu.be/abc")).toBeTruthy();
+});
+
 describe("从链接导入 · 安装计划", () => {
   it("缺工具时先列出这台机器的计划，安装时把看过的组件交回核对", async () => {
     setCommandReply("fetchToolStatus", ok(MISSING));

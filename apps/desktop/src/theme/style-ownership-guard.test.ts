@@ -195,7 +195,7 @@ export function phantomTokenRefs(
 export const VIEWPORT_BREAKPOINT_ALLOWED = [
   "caption.css", // 实时字幕：独立 HUD 窗口，视口 = 窗口
   "popup-translate.css", // 弹窗翻译：同上
-  "onboarding.css", // 引导全屏层（`.luna-onboarding-viewport`）覆盖整个窗口
+  "onboarding.css", // 首次启动那一屏（`.luna-vault-setup`）覆盖整个窗口
   "workspace-responsive.css", // 整个工作区外壳的响应式，量的就是窗口
 ] as const;
 
@@ -233,6 +233,9 @@ describe("样式归属 · 位置、Token 与响应式判据", () => {
       // 工作区外壳按**层次**拆成三个文件（骨架 / 导航 / 响应式）是刻意的信息架构，
       // 三处都在 `styles/layout/`、都叫 `.luna-workspace*`——它没有"寄居"这回事。
       if (prefix === "luna-workspace") continue;
+      // AI 面板按**归属**拆开也是刻意的（TDD-17 §5.8）：指令框与结果区随组件进了共享样式包，桌面与网页
+      // 共用；面板容器与桌面专属部件（预设、库内搜索、关系标签）跟着只在桌面的组件留在桌面。
+      if (prefix === "luna-floating-menu") continue;
       const substantial = [...files.entries()]
         .filter(([f]) => !f.endsWith("styles/base.css"))
         // CM 集成层是刻意跨 feature 的第三方 DOM 边界：它只覆写供应商类，并以编辑面
@@ -273,6 +276,15 @@ describe("样式归属 · 位置、Token 与响应式判据", () => {
     ).toEqual([]);
   });
 
+  // `hidden` 只拦得住人，拦不住程序：编辑器定位会给每一层祖先写 scrollTop，外壳有一点余量就整窗上移且不复位。
+  it("应用外壳不能被程序滚动：`.luna-workspace` 只声明一次 overflow，值是 clip", () => {
+    const declared = Object.values(CSS).flatMap((css) =>
+      [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(([, selectors]) => selectors.split(",").some((one) => /^\.luna-workspace(?:$|\[|:)/.test(one.trim())))
+        .flatMap(([, , body]) => [...body.matchAll(/(?:^|;)\s*overflow[\w-]*\s*:\s*([^;]+)/g)].map((m) => m[1].trim())),
+    );
+    expect(declared).toEqual(["clip"]);
+  });
 
   it(".cm-line 的内距只走 --cm-line-pad-* 钩子（§3.3d：分层声明会被无层注入静默压制）", () => {
     const offenders = Object.entries(CSS)

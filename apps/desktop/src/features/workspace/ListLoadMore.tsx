@@ -68,7 +68,8 @@ export function ListLoadMore({
         disabled={loading}
         onClick={onLoadMore}
       >
-        {loading ? t("list.loading") : t("list.loadMore")}
+        {loading && <span className="luna-spinner" aria-hidden="true" />}
+        {t("list.loadMore")}
       </button>
     </div>
   );

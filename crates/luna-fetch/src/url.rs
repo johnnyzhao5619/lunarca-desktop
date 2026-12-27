@@ -59,6 +59,30 @@ pub fn host_of(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// 这个地址是不是一条视频：抓网页只会得到一个空壳，得走「从链接导入」（PRD-06-065）。只认常见
+/// 站点的视频页，这些站点上的专栏、动态照常当网页。
+#[must_use]
+pub fn is_video_page(url: &str) -> bool {
+    let host = host_of(url);
+    let page = url.split(['?', '#']).next().unwrap_or(url);
+    let path = page
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map_or("", |(_, path)| path.trim_matches('/'));
+    match host.strip_prefix("m.").unwrap_or(&host) {
+        "youtu.be" | "b23.tv" => !path.is_empty(),
+        "youtube.com" => {
+            ["watch", "playlist"].contains(&path)
+                || path.starts_with("shorts/")
+                || path.starts_with("live/")
+        }
+        "bilibili.com" | "douyin.com" => path.starts_with("video/"),
+        "vimeo.com" => !path.is_empty() && path.bytes().all(|b| b.is_ascii_digit()),
+        "tiktok.com" => path.contains("/video/"),
+        _ => false,
+    }
+}
+
 /// 日志安全的 URL 投影：**只留主机名**（`https://host/…`）。
 ///
 /// 路径与查询串都可能是身份（私享 id、签名 token），故一并抹掉——诊断"下载失败"需要知道的
@@ -152,5 +176,34 @@ mod tests {
             "youtu.be/…"
         );
         assert_eq!(redact(""), "<url>");
+    }
+
+    #[test]
+    fn video_pages_are_told_apart_from_articles_on_the_same_site() {
+        for video in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s",
+            "https://m.youtube.com/shorts/abc",
+            "https://YouTube.com/live/abc",
+            "https://www.youtube.com/playlist?list=PL1",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.bilibili.com/video/BV1xx",
+            "https://b23.tv/abc",
+            "https://vimeo.com/123456",
+            "https://www.tiktok.com/@someone/video/123",
+            "https://www.douyin.com/video/123",
+        ] {
+            assert!(is_video_page(video), "{video}");
+        }
+        for page in [
+            "https://example.com/watch?v=1",
+            "https://www.youtube.com/@channel",
+            "https://youtu.be/",
+            "https://www.bilibili.com/read/cv123",
+            "https://vimeo.com/blog/post",
+            "https://notyoutube.com/watch?v=1",
+            "https://example.com/?next=https://youtu.be/abc",
+        ] {
+            assert!(!is_video_page(page), "{page}");
+        }
     }
 }

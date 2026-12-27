@@ -13,7 +13,7 @@ use crate::vault::{NoteDoc, Vault};
 /// 一期视频所处的阶段（PRD-19-003 的七列）。顺序即看板列序。
 ///
 /// 与成熟度轴 `luna.stage`（ADR-086）无关：一篇项目主页可以是知识态，同时停在「剪辑」。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProjectStage {
     /// 选题。
     Idea,
@@ -82,8 +82,8 @@ pub enum NextAction {
     WriteIdea,
     /// 研究：把访谈、参考资料导进项目。
     ImportMaterial,
-    /// 撰稿：照着脚本念一遍（手动滚动的提词器）。
-    OpenTeleprompter,
+    /// 撰稿：接着写脚本。
+    WriteScript,
     /// 录制：提词器跟着说话走。
     StartFollow,
     /// 剪辑：把剪好的成片导进来转写。
@@ -100,7 +100,7 @@ pub fn next_action(stage: ProjectStage) -> Option<NextAction> {
     match stage {
         ProjectStage::Idea => Some(NextAction::WriteIdea),
         ProjectStage::Research => Some(NextAction::ImportMaterial),
-        ProjectStage::Writing => Some(NextAction::OpenTeleprompter),
+        ProjectStage::Writing => Some(NextAction::WriteScript),
         ProjectStage::Recording => Some(NextAction::StartFollow),
         ProjectStage::Editing => Some(NextAction::ImportFinalCut),
         ProjectStage::Publishing => Some(NextAction::OpenPublish),
@@ -185,6 +185,8 @@ pub struct PublishSource {
     pub source_lang: Option<String>,
     /// 是否已有译文。
     pub has_translation: bool,
+    /// 应用里录的（录音笔记）；`false` = 导进来转写的（剪好的成片走这条）。
+    pub recorded: bool,
 }
 
 /// 项目概览里的一类（ADR-162 ⑫，PRD-19-004）。顺序即页面上的顺序。
@@ -253,7 +255,7 @@ pub struct ProjectLayout<'a> {
     pub export_dir: &'a str,
 }
 
-/// 项目概览里的一篇笔记：它是什么、跟项目什么关系。
+/// 项目概览里的一篇笔记。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverviewItem {
     pub path: String,
@@ -262,14 +264,10 @@ pub struct OverviewItem {
     pub group: OverviewGroup,
     /// 来源的类型；不在「素材与来源」里为 `None`。
     pub kind: Option<SourceKind>,
-    /// 研究笔记链到它（「从库里选」链进来的、导入后自动链上的）。
-    pub linked_from_research: bool,
-    /// 项目主页链到它。
-    pub linked_from_home: bool,
-    /// 它链到项目主页。
-    pub links_to_home: bool,
-    /// 它在项目文件夹（含子文件夹）里。
-    pub in_folder: bool,
+    /// 能「移出项目」：研究笔记链到它、文件又不在项目文件夹里（拿掉那条链接它就不属于项目了）。
+    pub removable: bool,
+    /// 动笔了没有：骨架建出来、还只有小节标题的脚本 / 研究 / 发布笔记为 `false`。
+    pub started: bool,
 }
 
 /// 一个项目的概览：与项目有关的笔记（同一类里新的在前）与已导出的发布文件。
@@ -292,46 +290,14 @@ pub struct ProjectChild {
     pub body: String,
 }
 
-/// 删除一个视频项目会删掉什么（[`Vault::project_deletion`]）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectDeletion {
-    /// 交给 [`Vault::delete`] 的库相对路径：整个文件夹一项，或主页与以项目命名的笔记。
-    pub targets: Vec<String>,
-    /// 是否删的是整个项目文件夹。
-    pub whole_folder: bool,
-    /// 会删掉几篇笔记（`.md`，含子文件夹）。
-    pub notes: usize,
-    /// 会一起删掉的其它文件（素材、附件、导出文件；只在删整个文件夹时计）。
-    pub other_files: usize,
-}
-
-/// 数一个文件夹里（含子文件夹）的笔记与其它文件；隐藏文件不算。
-fn count_files(dir: &std::path::Path) -> (usize, usize) {
-    let mut notes = 0;
-    let mut others = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.filter_map(std::result::Result::ok) {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => stack.push(entry.path()),
-                Ok(kind) if kind.is_file() => {
-                    if entry.path().extension().is_some_and(|ext| ext == "md") {
-                        notes += 1;
-                    } else {
-                        others += 1;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    (notes, others)
+/// 正文里除了小节标题还有没有字。
+fn has_words(content: &str) -> bool {
+    crate::frontmatter::body_of(content).lines().any(|line| {
+        let line = line.trim();
+        let heading = line.trim_start_matches('#');
+        let is_heading = heading.len() < line.len() && heading.starts_with([' ', '\t']);
+        !line.is_empty() && !is_heading
+    })
 }
 
 /// 列看板时一页取多少（只决定分几次查索引，不截断结果）。
@@ -431,16 +397,23 @@ impl Vault {
             };
             let kind =
                 (group == OverviewGroup::Sources).then(|| self.source_kind(&entry.path, note_type));
+            // 只有项目自己的几篇骨架才读正文；素材与转写可能很长、也不会是空的。
+            let started = !in_folder
+                || !matches!(
+                    group,
+                    OverviewGroup::Scripts | OverviewGroup::Research | OverviewGroup::Publish
+                )
+                || self
+                    .read(&entry.path)
+                    .map_or(true, |doc| has_words(&doc.content));
             items.push(OverviewItem {
                 path: entry.path,
                 title: entry.title,
                 modified_ms: entry.modified_ms,
                 group,
                 kind,
-                linked_from_research: from_research,
-                linked_from_home: from_home,
-                links_to_home: to_home,
-                in_folder,
+                removable: from_research && !in_folder,
+                started,
             });
         }
         items.sort_by(|a, b| {
@@ -455,6 +428,24 @@ impl Vault {
             items,
             exports: self.publish_exports(layout.export_dir),
         })
+    }
+
+    /// 项目自己的每一篇（主页与它所在文件夹里的）；主页在库根时没有自己的文件夹，只有主页。
+    ///
+    /// # Errors
+    /// 索引查询失败时返回错误。
+    pub fn project_notes(&self, home_rel: &str) -> Result<Vec<String>> {
+        let Some((folder, _)) = home_rel.rsplit_once('/') else {
+            return Ok(vec![home_rel.to_owned()]);
+        };
+        let folder = format!("{folder}/");
+        Ok(self
+            .index()
+            .notes_by_path()?
+            .into_iter()
+            .map(|entry| entry.path)
+            .filter(|path| path.starts_with(&folder))
+            .collect())
     }
 
     /// 库里全部视频项目主页的路径（只查索引，不读盘）。
@@ -554,6 +545,7 @@ impl Vault {
                         duration_secs: (!durations.is_empty()).then(|| durations.iter().sum()),
                         source_lang: media.iter().find_map(|m| m.lang.clone()),
                         has_translation: media.iter().any(|m| m.translation),
+                        recorded: note_type == NoteType::Recording,
                     });
                 }
                 match next {
@@ -570,22 +562,36 @@ impl Vault {
         Ok(sources)
     }
 
-    /// 把一个视频项目移到另一个阶段（看板拖动卡片）。
+    /// 把一个视频项目移到另一个阶段（看板拖动、菜单「移到」，或按完成情况自动推进）。
+    ///
+    /// `baseline`：手动定阶段时，按文件看已经做到的那一步（见
+    /// [`crate::frontmatter::LunaMeta::project_stage_baseline`]）；只在它比 `stage` 更远时才写。
     ///
     /// 返回落盘后的全文；`None` = 无需写盘（已在该阶段，或这一篇已不是视频项目——
     /// 后者不写一个谁都不读的键，看板刷新后卡片自然消失）。
     ///
     /// # Errors
     /// 读写失败时返回错误。
-    pub fn set_project_stage(&self, rel: &str, stage: ProjectStage) -> Result<Option<String>> {
+    pub fn set_project_stage(
+        &self,
+        rel: &str,
+        stage: ProjectStage,
+        baseline: Option<ProjectStage>,
+    ) -> Result<Option<String>> {
+        let baseline = baseline
+            .filter(|reached| *reached > stage)
+            .map(|reached| reached.key().to_owned());
         self.rewrite_luna(rel, |meta| {
             if meta.note_type != NoteType::VideoProject {
                 return false;
             }
-            if meta.project_stage.as_deref() == Some(stage.key()) {
+            if meta.project_stage.as_deref() == Some(stage.key())
+                && meta.project_stage_baseline == baseline
+            {
                 return false;
             }
             meta.project_stage = Some(stage.key().to_owned());
+            meta.project_stage_baseline.clone_from(&baseline);
             true
         })
     }
@@ -769,8 +775,8 @@ impl Vault {
             .collect())
     }
 
-    /// 删除一个视频项目会删掉什么（ADR-167 ②，PRD-19-043）——先列清单、由用户确认，再交给
-    /// [`Vault::delete`] 按设置里的删除方式逐项移走。
+    /// 删除一个视频项目要移走哪几项（ADR-167 ②，PRD-19-043），库相对路径，逐项交给
+    /// [`Vault::delete`]。
     ///
     /// 主页在与它同名的专属文件夹里（新建项目的默认形态）、且文件夹里没有别的视频项目时，删的是
     /// **整个文件夹**（素材、导出文件一起）；否则只删主页与同一文件夹里以「<项目>-」开头的笔记，
@@ -778,7 +784,7 @@ impl Vault {
     ///
     /// # Errors
     /// 主页读不出或不是视频项目、文件夹读不出时返回错误。
-    pub fn project_deletion(&self, home_rel: &str) -> Result<ProjectDeletion> {
+    pub fn project_deletion(&self, home_rel: &str) -> Result<Vec<String>> {
         let home = self.read(home_rel)?;
         if home.meta.note_type != NoteType::VideoProject {
             return Err(VaultError::NotFound(home_rel.into()));
@@ -793,13 +799,7 @@ impl Vault {
                 && NoteType::from_key(&entry.note_type) == Some(NoteType::VideoProject)
         });
         if !folder.is_empty() && folder_name == stem && !other_project_inside {
-            let (notes, other_files) = count_files(&self.root().join(folder));
-            return Ok(ProjectDeletion {
-                targets: vec![folder.to_owned()],
-                whole_folder: true,
-                notes,
-                other_files,
-            });
+            return Ok(vec![folder.to_owned()]);
         }
         let mut targets: Vec<String> = self
             .project_named_notes(folder, stem)?
@@ -813,12 +813,7 @@ impl Vault {
             })
             .collect();
         targets.sort();
-        Ok(ProjectDeletion {
-            notes: targets.len(),
-            targets,
-            whole_folder: false,
-            other_files: 0,
-        })
+        Ok(targets)
     }
 
     /// 项目主页的阶段（主页读不出或不是视频项目时报错）。
@@ -908,6 +903,33 @@ pub fn is_already_exists(err: &VaultError) -> bool {
 mod tests {
     use super::*;
 
+    /// 起草时项目自己的文件不算参考：旧脚本放进去，模型会逐句照抄。
+    #[test]
+    fn a_project_owns_every_note_in_its_folder_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        for path in [
+            "Creator/P/P.md",
+            "Creator/P/P-脚本.md",
+            "Creator/P/素材/访谈.md",
+            "Creator/P2/P2.md",
+            "主页.md",
+        ] {
+            vault.write(path, "正文\n").unwrap();
+        }
+        let mut own = vault.project_notes("Creator/P/P.md").unwrap();
+        own.sort();
+        assert_eq!(
+            own,
+            [
+                "Creator/P/P-脚本.md",
+                "Creator/P/P.md",
+                "Creator/P/素材/访谈.md"
+            ]
+        );
+        assert_eq!(vault.project_notes("主页.md").unwrap(), ["主页.md"]);
+    }
+
     #[test]
     fn project_channels_round_trip_in_written_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -957,10 +979,10 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Creator/P/素材")).unwrap();
         std::fs::write(dir.path().join("Creator/P/素材/访谈.m4a"), b"x").unwrap();
         std::fs::write(dir.path().join("Creator/P/素材/访谈.md"), "# 访谈\n").unwrap();
-        let plan = vault.project_deletion("Creator/P/P.md").unwrap();
-        assert_eq!(plan.targets, ["Creator/P"]);
-        assert!(plan.whole_folder);
-        assert_eq!((plan.notes, plan.other_files), (4, 1));
+        assert_eq!(
+            vault.project_deletion("Creator/P/P.md").unwrap(),
+            ["Creator/P"]
+        );
     }
 
     #[test]
@@ -978,13 +1000,10 @@ mod tests {
             .unwrap();
         std::fs::write(dir.path().join("Creator/合集/别人的笔记.md"), "# x\n").unwrap();
         std::fs::write(dir.path().join("Creator/合集/PX.md"), "# 不是 P 的子笔记\n").unwrap();
-        let plan = vault.project_deletion("Creator/合集/P.md").unwrap();
         assert_eq!(
-            plan.targets,
+            vault.project_deletion("Creator/合集/P.md").unwrap(),
             ["Creator/合集/P-研究.md", "Creator/合集/P.md"]
         );
-        assert!(!plan.whole_folder);
-        assert_eq!((plan.notes, plan.other_files), (2, 0));
     }
 
     #[test]
@@ -997,14 +1016,13 @@ mod tests {
         vault
             .create_video_project("Creator/P/Q", "Q", "", &[])
             .unwrap();
-        let plan = vault.project_deletion("Creator/P/P.md").unwrap();
-        assert_eq!(plan.targets, ["Creator/P/P.md"]);
-        assert!(!plan.whole_folder);
-        assert!(
-            vault
-                .project_deletion("Creator/P/Q/Q.md")
-                .unwrap()
-                .whole_folder
+        assert_eq!(
+            vault.project_deletion("Creator/P/P.md").unwrap(),
+            ["Creator/P/P.md"]
+        );
+        assert_eq!(
+            vault.project_deletion("Creator/P/Q/Q.md").unwrap(),
+            ["Creator/P/Q"]
         );
     }
 
@@ -1017,7 +1035,7 @@ mod tests {
         );
         assert_eq!(
             next_action(ProjectStage::Writing),
-            Some(NextAction::OpenTeleprompter)
+            Some(NextAction::WriteScript)
         );
         assert_eq!(
             next_action(ProjectStage::Recording),
@@ -1168,7 +1186,7 @@ mod tests {
             .create_video_project("Creator/P", "P", "正文保持不变\n", &[])
             .unwrap();
         let written = vault
-            .set_project_stage("Creator/P/P.md", ProjectStage::Writing)
+            .set_project_stage("Creator/P/P.md", ProjectStage::Writing, None)
             .unwrap();
         assert!(written.is_some());
         let doc = vault.read("Creator/P/P.md").unwrap();
@@ -1178,7 +1196,7 @@ mod tests {
         // 已在该阶段：不写盘。
         assert_eq!(
             vault
-                .set_project_stage("Creator/P/P.md", ProjectStage::Writing)
+                .set_project_stage("Creator/P/P.md", ProjectStage::Writing, None)
                 .unwrap(),
             None
         );
@@ -1186,6 +1204,27 @@ mod tests {
             vault.video_projects().unwrap()[0].stage,
             ProjectStage::Writing
         );
+        // 放回更早的一步：记下当时已经做到哪；往前移就不留它。
+        let baseline = |doc: NoteDoc| doc.meta.project_stage_baseline;
+        vault
+            .set_project_stage(
+                "Creator/P/P.md",
+                ProjectStage::Writing,
+                Some(ProjectStage::Editing),
+            )
+            .unwrap();
+        assert_eq!(
+            baseline(vault.read("Creator/P/P.md").unwrap()).as_deref(),
+            Some("editing")
+        );
+        vault
+            .set_project_stage(
+                "Creator/P/P.md",
+                ProjectStage::Publishing,
+                Some(ProjectStage::Editing),
+            )
+            .unwrap();
+        assert_eq!(baseline(vault.read("Creator/P/P.md").unwrap()), None);
     }
 
     #[test]
@@ -1234,7 +1273,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             vault
-                .set_project_stage("Notes/a.md", ProjectStage::Editing)
+                .set_project_stage("Notes/a.md", ProjectStage::Editing, None)
                 .unwrap(),
             None
         );
@@ -1315,7 +1354,7 @@ mod tests {
             .items
             .iter()
             .filter(|i| i.group == OverviewGroup::Sources)
-            .map(|i| (i.path.as_str(), i.kind, i.linked_from_research))
+            .map(|i| (i.path.as_str(), i.kind, i.removable))
             .collect();
         let mut sources = sources;
         sources.sort_by(|a, b| a.0.cmp(b.0));
@@ -1332,60 +1371,30 @@ mod tests {
                 ("Notes/外部资料.md", Some(SourceKind::Text), true),
             ]
         );
-        let rows: Vec<(&str, OverviewGroup, bool, bool, bool)> = overview
+        let rows: Vec<(&str, OverviewGroup)> = overview
             .items
             .iter()
             .filter(|i| i.group != OverviewGroup::Sources && i.path != "Creator/P/P-研究.md")
-            .map(|i| {
-                (
-                    i.path.as_str(),
-                    i.group,
-                    i.linked_from_home,
-                    i.links_to_home,
-                    i.in_folder,
-                )
-            })
+            .map(|i| (i.path.as_str(), i.group))
             .collect();
         assert_eq!(
             rows,
             [
-                (
-                    "Creator/P/P-脚本.md",
-                    OverviewGroup::Scripts,
-                    true,
-                    false,
-                    true
-                ),
-                (
-                    "Creator/P/成片.md",
-                    OverviewGroup::Footage,
-                    false,
-                    false,
-                    true
-                ),
-                (
-                    "Notes/别处的研究.md",
-                    OverviewGroup::Research,
-                    true,
-                    false,
-                    false
-                ),
-                (
-                    "Creator/Swipe/好开头.md",
-                    OverviewGroup::Swipes,
-                    false,
-                    true,
-                    false
-                ),
-                (
-                    "Creator/P/P-发布.md",
-                    OverviewGroup::Publish,
-                    false,
-                    false,
-                    true
-                ),
+                ("Creator/P/P-脚本.md", OverviewGroup::Scripts),
+                ("Creator/P/成片.md", OverviewGroup::Footage),
+                ("Notes/别处的研究.md", OverviewGroup::Research),
+                ("Creator/Swipe/好开头.md", OverviewGroup::Swipes),
+                ("Creator/P/P-发布.md", OverviewGroup::Publish),
             ]
         );
+        // 只有小节标题的骨架还没开始；写了字的、项目外的都算开始了。
+        let idle: Vec<&str> = overview
+            .items
+            .iter()
+            .filter(|i| !i.started)
+            .map(|i| i.path.as_str())
+            .collect();
+        assert_eq!(idle, ["Creator/P/P-脚本.md", "Creator/P/P-发布.md"]);
         assert_eq!(overview.exports, ["Creator/P/发布/P.zh.srt"]);
         assert_eq!(overview.stage, ProjectStage::Idea);
         // 不是项目主页：报错，不猜。
@@ -1470,7 +1479,7 @@ mod tests {
             .create_video_project("Creator/P", "P", "", &[])
             .unwrap();
         vault
-            .set_project_stage("Creator/P/P.md", ProjectStage::Writing)
+            .set_project_stage("Creator/P/P.md", ProjectStage::Writing, None)
             .unwrap();
         assert!(vault
             .set_project_archived("Creator/P/P.md", true)

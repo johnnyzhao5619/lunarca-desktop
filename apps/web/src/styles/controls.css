@@ -1,4 +1,8 @@
-/* 网页版的控件原语（TDD-15 §3.3a）：按钮、输入框、字段、勾选、提示与错误。 */
+/*
+ * 网页版的控件原语（TDD-15 §3.3a）：按钮、输入框、下拉、字段、勾选、提示与错误、浮层。
+ * 按钮只有这几种：`.luna-web-button`（次要，带框）、`--primary`（主要）、`--danger`（危险）、`--quiet`（幽灵，工具性的小动作）、
+ * `.luna-web-icon-button`（只有图标）、`.luna-web-link`（像链接的文字按钮）。高度都取 `--control-height-*`。
+ */
 
 .luna-web-button {
   display: inline-flex;
@@ -32,16 +36,97 @@
   color: var(--color-action-primary-text);
 }
 
+/* 主按钮悬停不换成灰底，只浮起一点（与桌面 `.luna-btn--primary` 同）。 */
+.luna-web-button--primary:hover:not(:disabled) {
+  background: var(--color-action-primary);
+  box-shadow: var(--shadow-sm);
+}
+
 .luna-web-button--danger {
   border-color: var(--color-status-error);
   background: var(--color-status-error);
   color: var(--color-bg-surface);
 }
 
+/* 危险按钮悬停同样不换成灰底（否则红底按钮一悬停就变成一颗普通按钮）。 */
+.luna-web-button--danger:hover:not(:disabled) {
+  background: var(--color-status-error);
+  box-shadow: var(--shadow-sm);
+}
+
 .luna-web-button--quiet {
   border-color: transparent;
   background: transparent;
   color: var(--color-text-secondary);
+}
+
+.luna-web-button--quiet[aria-pressed="true"] {
+  background: var(--color-bg-selected);
+  color: var(--color-text-primary);
+}
+
+/* 小一号：列表行尾的动作（「退出此会话」「恢复」）。 */
+.luna-web-button--sm {
+  min-block-size: var(--control-height-sm);
+  padding-block: var(--space-0-5);
+  padding-inline: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+/* 开关（与桌面 `.luna-switch` 同形）：单个条件的开 / 关，`role="switch"` 的按钮，只画一个滑块。 */
+.luna-web-switch {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  box-sizing: border-box;
+  inline-size: calc(var(--space-6) + var(--space-4));
+  block-size: var(--space-6);
+  padding: calc(var(--border-width-thin) * 3);
+  border: var(--border-width-thin) solid var(--color-border-control);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-muted);
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.luna-web-switch__thumb {
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+  border-radius: var(--radius-full);
+  background: var(--color-text-muted);
+  transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.luna-web-switch[aria-checked="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+
+.luna-web-switch[aria-checked="true"] .luna-web-switch__thumb {
+  background: var(--color-bg-panel);
+  /* 滑到头 = 槽内宽 − 滑块宽（槽宽 − 两侧边框与内距 − 滑块）。 */
+  transform: translateX(calc(var(--space-6) - var(--border-width-thin) * 8));
+}
+
+.luna-web-switch:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+/* 像链接的文字按钮（「忘记口令？」「换个邮箱」）：没有框与底色，只有强调色与下划线。 */
+.luna-web-link {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.luna-web-link:hover {
+  text-decoration-thickness: var(--border-width-thick);
 }
 
 .luna-web-input {
@@ -79,6 +164,34 @@
   color: var(--color-text-muted);
 }
 
+/* 说明列表（写在面板里的 `ul`）；`data-checks` = 检查列表，每条前面是对勾或叉。 */
+ul.luna-web-hint {
+  padding-inline-start: var(--space-4);
+}
+
+ul.luna-web-hint[data-checks] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 0;
+  list-style: none;
+}
+
+ul.luna-web-hint[data-checks] > li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+ul.luna-web-hint[data-checks] > li > svg {
+  flex: none;
+  color: var(--color-status-success);
+}
+
+ul.luna-web-hint[data-checks] > li[data-ok="false"] > svg {
+  color: var(--color-status-error);
+}
+
 .luna-web-error {
   margin: 0;
   font-size: var(--font-size-sm);
@@ -90,6 +203,74 @@
   min-block-size: var(--control-height-sm);
   padding-block: var(--space-0-5);
   font-size: var(--font-size-sm);
+}
+
+/* 下拉（`WebSelect`，与桌面 `SelectBox` 同构）：仍是原生 `<select>`（读屏、手机上的系统选择器都照旧），只关掉原生外观，
+   箭头换成应用自己的 chevron，盖在控件右侧、不吃点击。 */
+.luna-web-select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-inline-size: var(--space-0);
+}
+
+.luna-web-select > select {
+  appearance: none;
+  padding-inline-end: var(--space-7);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.luna-web-select > select:disabled {
+  cursor: default;
+  opacity: var(--opacity-disabled);
+}
+
+.luna-web-select__chevron {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+/* 浮起的一层（确认卡、输入卡、快速打开、本篇信息、AI 与「用我的声音说」面板）：同一种边框、圆角、底色与大阴影，深浅两套主题下边框都看得见。 */
+.luna-web-surface {
+  border: var(--border-width-thin) solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-panel);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-lg);
+}
+
+/* 浮层的头一行：标题在左，关闭（图标按钮）在右。左边放不下就折行，右边的按钮不被压窄。 */
+.luna-web-surface__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.luna-web-surface__head > :last-child {
+  flex: none;
+}
+
+.luna-web-surface__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-inline-size: 0;
+  margin: 0;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 浮层的底一行：按钮靠右，次要在前、主要（或危险）在最右。 */
+.luna-web-surface__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 /* 只承载一枚图标的按钮：方形、幽灵底；名字同时是可访问名与提示。破坏性动作常态不显红，hover 才显。 */
@@ -108,7 +289,23 @@
   cursor: pointer;
 }
 
-.luna-web-icon-button:hover {
+.luna-web-icon-button:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.luna-web-icon-button:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+/* 开关型的图标按钮（搜索正文）：开着是选中底色。 */
+.luna-web-icon-button[aria-pressed="true"] {
+  background: var(--color-bg-selected);
+  color: var(--color-accent);
+}
+
+.luna-web-icon-button[aria-haspopup][aria-expanded="true"] {
   background: var(--color-bg-hover);
   color: var(--color-text-primary);
 }
@@ -134,10 +331,11 @@
   min-inline-size: var(--web-menu-min-inline);
   margin-block-start: var(--space-1);
   padding: var(--space-1);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
+  /* 浮起的一层：深色下底色与侧栏同为 panel，靠看得见的边框与大阴影分出层次（与桌面 `.luna-context-menu` 同形）。 */
+  border: var(--border-width-thin) solid var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-bg-panel);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-lg);
 }
 
 .luna-web-menu[data-align="end"] .luna-web-menu__list {
@@ -178,6 +376,26 @@
 
 .luna-web-menu__label {
   flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 图标是方块标（换库菜单）：格子随它宽，标小一号。 */
+.luna-web-menu__icon:has(> .luna-web-avatar) {
+  inline-size: auto;
+}
+
+.luna-web-menu__icon > .luna-web-avatar {
+  inline-size: var(--space-5);
+  block-size: var(--space-5);
+}
+
+/* 有图标的勾选项，勾画在行尾。 */
+.luna-web-menu__check {
+  flex-shrink: 0;
+  color: var(--color-accent);
 }
 
 .luna-web-menu__shortcut {
@@ -186,8 +404,139 @@
   font-size: var(--font-size-xs);
 }
 
+/* 菜单底部的小字一段（账户菜单：服务端版本、源代码、条款、隐私政策）。 */
+.luna-web-menu__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  max-inline-size: var(--web-menu-min-inline);
+  margin-block-start: var(--space-1);
+  padding-block: var(--space-2) var(--space-1);
+  padding-inline: var(--space-2);
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-web-menu__footer > a {
+  border-radius: var(--radius-xs);
+  color: inherit;
+}
+
+.luna-web-menu__footer > a:hover,
+.luna-web-menu__footer > a:focus-visible {
+  color: var(--color-text-primary);
+}
+
 .luna-web-menu__separator {
   block-size: var(--border-width-thin);
   margin-block: var(--space-1);
   background: var(--color-border-subtle);
+}
+
+/* 空状态（`EmptyState`，照桌面 `.luna-empty-state`）：图标徽章、一句话、可选的下一步；`data-compact` 是侧栏里那一档。 */
+.luna-web-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  min-block-size: var(--size-full);
+  padding-block: var(--space-6);
+  padding-inline: var(--space-4);
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+.luna-web-empty[data-compact] {
+  min-block-size: 0;
+  padding-inline: var(--space-3);
+}
+
+.luna-web-empty__icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  inline-size: calc(var(--space-6) * 2);
+  block-size: calc(var(--space-6) * 2);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-hover);
+  color: var(--color-text-muted);
+}
+
+.luna-web-empty[data-compact] .luna-web-empty__icon {
+  inline-size: calc(var(--space-6) + var(--space-4));
+  block-size: calc(var(--space-6) + var(--space-4));
+}
+
+.luna-web-empty__title {
+  margin: 0;
+  max-inline-size: 32ch;
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.luna-web-empty[data-compact] .luna-web-empty__title {
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.luna-web-empty__description {
+  margin: 0;
+  max-inline-size: 32ch;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.luna-web-empty[data-compact] .luna-web-empty__description {
+  font-size: var(--font-size-xs);
+}
+
+.luna-web-empty__action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+/* 「重新检查」方案：按钮一行，说法在下面；居中还是靠左随所在的那一块。 */
+.luna-web-recheck {
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
+  gap: var(--space-1);
+}
+
+.luna-web-recheck__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 单独占一块的转圈（`Spinner block`）。 */
+.luna-web-loading {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--space-6);
+}
+
+/* 按键（快速打开底部的提示、空状态里的 ⌘O）。 */
+.luna-web-kbd {
+  min-inline-size: var(--space-4);
+  padding-inline: var(--space-1);
+  border: var(--border-width-thin) solid var(--color-border-default);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  text-align: center;
 }

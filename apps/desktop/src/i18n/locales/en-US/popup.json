@@ -19,11 +19,13 @@
     "speak_translation": "Read translation aloud",
     "speak_stop": "Stop reading",
     "pin": "Pin (stay open)",
-    "unpin": "Unpin"
+    "unpin": "Unpin",
+    "auto_copy": "Copy translation automatically"
   },
   "title": "Translate",
   "input": {
     "placeholder": "Enter text to translate...",
+    "placeholder_double": "Enter text, or select text anywhere and press {{shortcut}} twice",
     "hint": "Enter to generate · Shift+Enter for newline"
   },
   "preset": {
@@ -58,13 +60,12 @@
   "status": {
     "cache_hit": "Cache hit",
     "cancelled": "Cancelled",
-    "copied": "Copied. Paste with Cmd+V.",
     "done": "Done",
     "error": "Error",
     "error_detail": "Action failed: {{detail}}",
     "failed": "Failed",
     "idle": "Waiting",
-    "clipboard_not_restored": "Reading the selection borrowed the clipboard, and its previous contents could not be put back.",
+    "clipboard_not_restored": "Your previous clipboard contents couldn't be restored",
     "replace_copied_fallback": "The target app does not support automatic replacement. The text was copied for manual paste.",
     "replace_target_changed": "The original window is no longer in front. The text was copied for manual paste.",
     "replaced": "Source text replaced",
@@ -89,14 +90,14 @@
     "cancel": "Cancel"
   },
   "desktopLens": {
-    "frameAria": "Translate Space capture range",
-    "controlsAria": "Translate Space quick controls",
+    "frameAria": "Screen Translate capture range",
+    "controlsAria": "Screen Translate controls",
     "adjust": "Adjust capture range",
-    "editTitle": "Adjust Translate Space · drag to move, bottom-right to resize",
+    "editTitle": "Drag to move, drag the bottom-right corner to resize",
     "capture": "Capture and translate",
     "capturing": "Capturing…",
     "done": "Done",
-    "close": "Close Translate Space",
-    "resize": "Resize Translate Space"
+    "close": "Close Screen Translate",
+    "resize": "Resize"
   }
 }

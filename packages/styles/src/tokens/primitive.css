@@ -168,14 +168,8 @@
      压到一个字宽、宽表永远不出横向滚动（真机 2026-10-04，九列表每格折成四行）。约六个字。 */
   --table-cell-min-inline: 6em;
   --notification-host-width: 360px;
-  /* 仪表盘（PRD-07-050）：整幅可读宽度 / 侧列最窄 / 快速开始卡最窄（决定自适应列数） */
-  --dashboard-measure: 1280px;
-  --dashboard-side-min: 280px;
-  --dashboard-action-min: 148px;
-  --onboarding-card-max-inline: 960px;
-  --onboarding-step-min-inline: 104px;
-  /* 活动步圆点的强调环宽度（不是焦点环——焦点走 `--color-focus-ring`）。 */
-  --onboarding-step-ring: 3px;
+  /* 首次启动那一列的宽度：放得下一条常见的绝对路径。 */
+  --vault-setup-max-inline: 520px;
   /* 常驻画面层（ADR-118）：压在正文之上、**菜单与浮层之下**——它是内容不是浮层，
      此前用 overlay 档，于是页头的选项浮层、说话人菜单都被画面盖住（真机 2026-09-08）。 */
   --z-stage: 5;

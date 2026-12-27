@@ -480,6 +480,7 @@ mod tests {
                 samples: vec![0.0; 4],
                 abs_start: 0,
                 speech_len: 4,
+                peek: false,
             }))
             .expect("投窗");
         assert_eq!(reg.lang.auto_detected().as_deref(), Some("zh"));
@@ -575,6 +576,7 @@ mod tests {
                 samples: vec![0.0; 16],
                 abs_start: 0,
                 speech_len: 16,
+                peek: false,
             })
         };
         window_tx.try_send(window()).expect("登记还在，投窗应成功");

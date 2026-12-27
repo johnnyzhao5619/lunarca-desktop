@@ -41,6 +41,7 @@ const PAGE_CLASS_OWNERS: Record<string, readonly string[]> = {
   "luna-channel-manager": ["ChannelManager.tsx"],
   "luna-add-sources": ["AddSourcesDialog.tsx"],
   "luna-research": ["ResearchDialogs.tsx"],
+  "luna-youtube": ["YouTubeChannelPage.tsx", "YouTubeConnectDialog.tsx"],
 };
 
 /** `creator.*` 的各节 → 允许用它的文件。最长前缀优先；没落在任何一节里的键是看板级的散键。 */
@@ -61,16 +62,17 @@ const I18N_SECTION_OWNERS: Record<string, readonly string[]> = {
   "creator.publish.step": ["PublishView.tsx", "PackageSection.tsx"],
   "creator.publish.chapters": ["ChaptersSection.tsx", "publish-issues.ts"],
   "creator.publish.package": ["PackageSection.tsx", "publish-issues.ts"],
-  "creator.swipeLibrary": ["SwipeLibrary.tsx", "CreatorNotePage.tsx", "CreatorSidebar.tsx"],
+  "creator.swipeLibrary": ["SwipeLibrary.tsx", "CreatorNotePage.tsx"],
   "creator.calendar": ["CreatorCalendar.tsx"],
   "creator.card": ["CreatorViews.tsx"],
   "creator.table": ["CreatorViews.tsx"],
-  "creator.view": ["CreatorBoard.tsx"],
+  "creator.view": ["CreatorBoard.tsx", "CreatorSidebar.tsx"],
   "creator.setup": ["CreatorSetup.tsx"],
   "creator.distribute": ["DistributeView.tsx"],
   "creator.channels": ["ChannelPicker.tsx", "ChannelEditor.tsx", "ChannelManager.tsx"],
   "creator.extra": ["ExtraRequestField.tsx"],
   "creator.sidebar": ["CreatorSidebar.tsx"],
+  "creator.youtube": ["YouTubeChannelPage.tsx", "YouTubeConnectDialog.tsx", "CreatorSidebar.tsx"],
 };
 
 /** 全创作空间共用的词表（谁都能用）。 */

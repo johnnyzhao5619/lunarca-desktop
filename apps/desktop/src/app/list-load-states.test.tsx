@@ -22,7 +22,7 @@ function Harness({ kind, state }: { kind: "notes" | "chat"; state: ListLoadState
       loadState={state}
       selectedPath={null}
       onSelect={() => {}}
-      noteType="recording"
+      title=""
       selection={selection}
       footer={footer}
       emptyState={<div data-testid="empty" />}
@@ -30,7 +30,6 @@ function Harness({ kind, state }: { kind: "notes" | "chat"; state: ListLoadState
   ) : (
     <ChatHistoryList
       entries={[]}
-      total={0}
       loadState={state}
       activePath={null}
       canOpenInNotes={false}
@@ -58,11 +57,10 @@ describe.each(["notes", "chat"] as const)("%s 首次取数的真实状态", (kin
     ));
     const empty = view.container.querySelector('.luna-empty-state, [data-testid="empty"]');
     expect(empty !== null).toBe(state.exhausted);
-    expect(view.container.querySelector(".luna-count-badge") !== null).toBe(state.exhausted);
     if (state.failed) expect(view.getByRole("alert")).toBeDefined();
     if (state.loading) {
       expect(view.container.querySelector('[aria-busy="true"]')).not.toBeNull();
-      expect(view.getByRole("button", { name: "正在加载…" }).hasAttribute("disabled")).toBe(true);
+      expect(view.getByRole("button", { name: "加载更多" }).hasAttribute("disabled")).toBe(true);
     }
   });
 });

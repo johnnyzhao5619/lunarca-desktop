@@ -17,32 +17,24 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { IconButton } from "../../components/ui/IconButton";
 import { useTranslation } from "react-i18next";
-import type { NoteTypeDto, SearchHitDto } from "../../ipc/bindings";
-import { DiscIcon, FileIcon, FilmIcon, FolderPlusIcon } from "@lunarca/editor-core/Icon";
+import type { SearchHitDto } from "../../ipc/bindings";
 import { distillFolderAction } from "../distill/distill-actions";
 import { graphScopeSubmenu } from "../knowledge/graph-scope-menu";
 import { useGraphTagExclusions } from "../knowledge/use-graph-tag-exclusions";
 import { FolderedItems, type RowDragStart } from "./FolderedItems";
-import { listHasNothing } from "./note-folder-tree";
+import { listHasNothing } from "../../lib/note-folder-tree";
 import type { ListLoadState } from "./ListLoadMore";
 import { useVisibleRowsReport } from "./use-visible-rows";
 import type { NoteSelection } from "./use-note-selection";
 import { bucketByTime } from "../../lib/time-buckets";
 
 export interface FilteredNoteListProps {
-  /**
-   * 清单标题。**可缺省**：住在主侧栏时名字由二级分区导航给（PRD-07-065），
-   * 主区用法（标签结果）没有那条导航，仍要自己报名字。
-   */
-  title?: string;
+  title: string;
   /** 标题下的说明；由领域视图提供，不在通用列表里猜语义。 */
   subtitle?: string;
-  /** 头部权威总数；省略时等于当前已加载条目数。 */
+  /** 标题旁的权威总数；不给就不显示。 */
   count?: number;
-  /** null = show all types with generic icon */
-  noteType: NoteTypeDto | null;
   items: SearchHitDto[];
   loadState: ListLoadState;
   selectedPath: string | null;
@@ -56,16 +48,16 @@ export interface FilteredNoteListProps {
   selection: NoteSelection;
   /** 可见行上报（连选与方向键的取值域，见 `FolderedItems.onVisibleRows`）。 */
   onVisibleRows?: (paths: string[]) => void;
-  /** 头部右侧动作区（如「开始录音」主按钮）。 */
+  /** 标题下的产出动作（如标签结果的主题页动作）。 */
   action?: ReactNode;
-  /** 标题行右端的轻量工具（如标签结果的「在搜索中查找」）：查询细化类导航，
-      不与产出动作同排——量级不同（PRD-06-033 的轻重裁决）。 */
-  tools?: ReactNode;
+  /**
+   * 标题行右端的轻量工具（标签结果的「在搜索中查找」、录音的「＋」与「⋯」），不与产出动作同排。
+   * 给函数的会收到「新建文件夹」的发起方法：输入框由清单自己渲染。
+   */
+  tools?: ReactNode | ((startNewFolder: () => void) => ReactNode);
   /** 空态自定义内容（缺省为通用「暂无条目」文案）。 */
   emptyState?: ReactNode;
-  /** 行尾徽标（如转写列表的时长）；返回 `null` 即不渲染。列表基座不猜内容，由调用方给。 */
-  itemBadge?: (item: SearchHitDto) => string | null;
-  /** 标题下的次要元数据（如标签结果的路径与修改时间）。 */
+  /** 标题下的次要元数据（如标签结果的路径与修改时间、录音的时间与时长）。 */
   itemMeta?: (item: SearchHitDto) => ReactNode;
   /**
    * 时间分组（PRD-07-007）：给出每一行用来分桶的时间（毫秒），列表按今天 / 昨天 / 本周 / 更早
@@ -89,9 +81,11 @@ export interface FilteredNoteListProps {
    * 传入即启用文件夹分组；`undefined` 保持平铺。
    */
   rootDir?: string;
+  /** 清单里其余类型的归档目录，来自 `useNoteFolders`。 */
+  extraRoots?: readonly string[];
   /** 归档目录下真实存在的子目录（含空目录），来自 `useNoteFolders`。 */
   dirs?: readonly string[];
-  /** 新建文件夹（在归档目录下）；给了才渲染头部那枚按钮。 */
+  /** 新建文件夹（在归档目录下）；入口由 `tools` 给。 */
   onCreateFolder?: (name: string) => void;
   /** 重命名文件夹（`path` = 旧的 Vault 相对路径，`name` = 新的末级名）。 */
   onRenameFolder?: (path: string, name: string) => void;
@@ -115,7 +109,6 @@ export function FilteredNoteList({
   title,
   subtitle,
   count,
-  noteType,
   items,
   loadState,
   selectedPath,
@@ -125,13 +118,13 @@ export function FilteredNoteList({
   action,
   tools,
   emptyState,
-  itemBadge,
   itemMeta,
   groupTime,
   notice,
   className,
   onItemContextMenu,
   rootDir,
+  extraRoots,
   dirs,
   onCreateFolder,
   onRenameFolder,
@@ -145,13 +138,10 @@ export function FilteredNoteList({
   /** 文件夹右键「AI 关系标签 ▸」（PRD-06-035c，与笔记树/对话历史同一构建器）。 */
   const tagExclusions = useGraphTagExclusions();
 
-  const Icon = noteType === "recording" ? DiscIcon : noteType === "transcript" ? FilmIcon : FileIcon;
-
   /** 没有分节的平铺态：行不可拖。 */
   const noDrag: RowDragStart = () => {};
 
   function renderItem(item: SearchHitDto, beginDrag: RowDragStart) {
-    const badge = itemBadge?.(item);
     const meta = itemMeta?.(item);
     return (
       // `role="none"`：行的语义在按钮上（`option`），`<li>` 只是排版容器。
@@ -188,7 +178,6 @@ export function FilteredNoteList({
           }}
           title={item.path}
         >
-          <Icon size={14} className="luna-filtered-list__item-icon" />
           <div className="luna-filtered-list__item-content">
             <span className="luna-filtered-list__item-title">{item.title}</span>
             {meta && <small className="luna-filtered-list__item-meta">{meta}</small>}
@@ -196,7 +185,6 @@ export function FilteredNoteList({
               <small className="luna-filtered-list__item-snippet">{item.snippet}</small>
             )}
           </div>
-          {badge && <span className="luna-filtered-list__item-badge">{badge}</span>}
         </button>
       </li>
     );
@@ -223,32 +211,24 @@ export function FilteredNoteList({
   const rowsProps = {
     role: "listbox",
     "aria-multiselectable": true,
-    "aria-label": title ?? t("main.noteList"),
+    "aria-label": title,
     ...selection.containerProps,
   };
 
   return (
     <section
       className={["luna-filtered-list", className].filter(Boolean).join(" ")}
-      data-note-type={noteType ?? "all"}
       aria-busy={loadState.loading}
     >
       <header className="luna-filtered-list__header luna-sidebar-header">
         <div className="luna-sidebar-header__title">
-          {title ? <h1>{title}</h1> : null}
-          {(items.length > 0 || (loadState.exhausted && !loadState.loading && !loadState.failed)) && (
-            <span className="luna-count-badge">{count ?? items.length}</span>
+          <h1>{title}</h1>
+          {count !== undefined && <span className="luna-count-badge">{count}</span>}
+          {tools && (
+            <span className="luna-sidebar-header__actions">
+              {typeof tools === "function" ? tools(() => setCreating(true)) : tools}
+            </span>
           )}
-          {/* 与「笔记」文件树的头部同一形态（同一个类、同一枚图标、同一条文案）：
-              两处都是"在这份清单里新建文件夹"，没有理由长得不一样。 */}
-          {foldersEnabled && onCreateFolder && (
-            <IconButton
-              label={t("tree.newFolder")}
-              icon={<FolderPlusIcon size={14} />}
-              onClick={() => setCreating(true)}
-            />
-          )}
-          {tools && <span className="luna-filtered-list__tools">{tools}</span>}
         </div>
         {subtitle && <p className="luna-filtered-list__subtitle">{subtitle}</p>}
         {action && <div className="luna-filtered-list__toolbar">{action}</div>}
@@ -268,6 +248,7 @@ export function FilteredNoteList({
           onVisibleRows={onVisibleRows}
           items={items}
           rootDir={rootDir}
+          extraRoots={extraRoots}
           dirs={dirs}
           filtering={filtering}
           renderItem={renderItem}

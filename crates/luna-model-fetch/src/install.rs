@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use luna_model_catalog::{Gguf, ModelEntry, SourcePreference};
+use luna_model_catalog::{Gguf, ModelEntry};
 
 use crate::layout;
 
@@ -169,7 +169,6 @@ pub async fn install_luna_managed_model(
     spec: &ModelEntry,
     progress: &dyn ModelInstallProgressSink,
     fetcher: &dyn ArtifactFetcher,
-    preference: SourcePreference,
 ) -> Result<(), String> {
     use ModelInstallProgress as Stage;
 
@@ -206,7 +205,7 @@ pub async fn install_luna_managed_model(
     if let Err(err) = fetcher
         .fetch(
             ArtifactRequest {
-                urls: &spec.weights.urls_preferring(preference),
+                urls: &spec.weights.urls(),
                 dest: &part_path,
                 expected_size_bytes: spec.weights.size_bytes,
                 expected_sha256: &spec.weights.sha256,

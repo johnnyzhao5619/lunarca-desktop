@@ -129,7 +129,14 @@ fn render(events: &[CaptureEvent]) -> String {
                     fingerprint(samples)
                 );
             }
-            CaptureEvent::Window(other) => {
+            CaptureEvent::Lull(SpeechEvent::Window {
+                abs_start,
+                speech_len,
+                ..
+            }) => {
+                let _ = writeln!(out, "lull abs_start={abs_start} speech_len={speech_len}");
+            }
+            CaptureEvent::Window(other) | CaptureEvent::Lull(other) => {
                 let _ = writeln!(out, "window_event {}", diagnostic_like(other));
             }
             CaptureEvent::SpeechEdge(edge) => {

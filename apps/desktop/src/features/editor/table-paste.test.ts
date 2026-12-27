@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { history, undo } from "@codemirror/commands";
@@ -10,6 +9,7 @@ import { pasteRangeField } from "@lunarca/editor-core/paste-range";
 import { tableAt } from "@lunarca/editor-core/table-model";
 import { tableFillSpec } from "@lunarca/editor-core/table-edit";
 import { tablePreviewExtension } from "@lunarca/editor-core/table-preview";
+import { fullyParsed, starvedState } from "@lunarca/editor-core/syntax-tree-test-fixture";
 import { pasteTableCell } from "./table-paste";
 
 vi.mock("../../ipc/bindings", () => ({ commands: { convertClipboardHtml: vi.fn() } }));
@@ -19,17 +19,17 @@ const converted: HtmlPasteDto = { markdown: "unused", block: true, warnings: ["m
   header_markdown: "unused alternative", table_cells: [["4", "新增"], ["5", "续行"], ["6", "末行"]] };
 function mount() {
   const parent = document.createElement("div"); document.body.appendChild(parent);
-  const view = new EditorView({ parent, state: EditorState.create({ doc: documentText, extensions: [
+  const view = new EditorView({ parent, state: fullyParsed(starvedState({ doc: documentText, extensions: [
     history(), markdown({ base: markdownLanguage }), pasteRangeField,
     tablePreviewExtension({ cell: (r, c) => `${r}/${c}`, rowHandle: (r) => `row ${r}`, columnHandle: (c) => `column ${c}`, appendRow: "append row", appendColumn: "append column" }),
-  ] }) });
+  ] })) });
   views.push(view);
   const input = view.dom.querySelector<HTMLTextAreaElement>('textarea[data-row="1"][data-column="1"]')!;
   input.focus(); input.setSelectionRange(0, 1);
   return { view, input, model: tableAt(view.state, documentText.indexOf("苹果"))! };
 }
 function context(): PasteAssetsContext {
-  return { getNotePath: () => "test.md", ensureNotePath: async () => "test.md", localizeRemoteImages: () => false,
+  return { getNotePath: () => "test.md", ensureNotePath: async () => "test.md",
     onStatus: vi.fn(), richTextEnabled: () => true, confirmConversion: vi.fn(async (preview) => ({ kind: "converted" as const, markdown: preview.markdown })),
     messages: { saving: "saving", saveFirst: "saveFirst", failed: () => "failed", downloading: "downloading", converting: "converting", cancelled: "cancelled", conversionFailed: "failed", readFailed: "read failed" } };
 }

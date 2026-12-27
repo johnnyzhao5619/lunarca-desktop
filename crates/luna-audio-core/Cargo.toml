@@ -1,0 +1,28 @@
+# luna-audio-core —— 音频的纯逻辑（TDD-02、TDD-17 §5.8）：VAD、电平、归一化重采样与帧类型，
+# 不碰设备、线程与文件，原生编给 luna-audio，WASM 编给网页版（luna-web）。
+[package]
+name = "luna-audio-core"
+description = "音频纯逻辑：VAD · 电平 · 归一化重采样（桌面与网页版同一份，TDD-02、TDD-17 §5.8）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+rubato.workspace = true
+hound.workspace = true
+# 只给 `testsig` 的夹具比对用（产物不开）。
+serde_json = { workspace = true, optional = true }
+
+[features]
+# 语音克隆专属模块只在私有开发仓（ADR-182）；官方构建开启。
+voice-clone = []
+# 确定性测试信号与夹具比对（`testsig`）给下游 crate 的测试用；产物不开。
+testsig = ["dep:serde_json"]
+
+[dev-dependencies]
+serde_json.workspace = true

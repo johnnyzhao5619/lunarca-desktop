@@ -30,7 +30,6 @@ export type VoiceLandingAction = {
 
 export type VoiceModePatch = {
   landingMode?: VoiceInputState["landing_mode"];
-  inputMode?: VoiceInputState["input_mode"];
   autoRefine?: boolean;
   translateEnabled?: boolean;
   translateTargetLang?: string;
@@ -38,7 +37,6 @@ export type VoiceModePatch = {
 
 export type VoiceModePayload = {
   landingMode: VoiceInputState["landing_mode"];
-  inputMode: VoiceInputState["input_mode"];
   autoRefine: boolean;
   translateEnabled: boolean;
   translateTargetLang: string;
@@ -47,7 +45,6 @@ export type VoiceModePayload = {
 export function applyVoiceModePatch(state: VoiceInputState, patch: VoiceModePatch): VoiceModePayload {
   return {
     landingMode: patch.landingMode ?? state.landing_mode,
-    inputMode: patch.inputMode ?? state.input_mode,
     autoRefine: patch.autoRefine ?? state.auto_refine,
     translateEnabled: patch.translateEnabled ?? state.translate_enabled,
     translateTargetLang: patch.translateTargetLang ?? state.translate_target_lang,
@@ -56,6 +53,26 @@ export function applyVoiceModePatch(state: VoiceInputState, patch: VoiceModePatc
 
 export function isVoiceSessionActive(status: VoiceInputStatus): boolean {
   return status === "recording" || status === "recognizing" || status === "landing";
+}
+
+/** 按住超过这么久才算「按住说话」；更短的一下是「点一下开始，再点一下结束」。 */
+export const VOICE_HOLD_MS = 400;
+
+/**
+ * 说话键（全局快捷键与圆钮共用，PRD-02-017）：按下即开始；松开时按得够久就结束，点一下则
+ * 继续录，下一次按下再结束。双击修饰键只发「按下」，自然落在「点一下」这一支。
+ */
+export function voicePress(
+  action: "pressed" | "released",
+  { active, pressedAt, now }: { active: boolean; pressedAt: number | null; now: number },
+): { effect: "start" | "stop" | null; pressedAt: number | null } {
+  if (action === "pressed") {
+    return active ? { effect: "stop", pressedAt: null } : { effect: "start", pressedAt: now };
+  }
+  return {
+    effect: pressedAt !== null && now - pressedAt >= VOICE_HOLD_MS ? "stop" : null,
+    pressedAt: null,
+  };
 }
 
 export function buildVoicePrimaryAction(state: VoiceInputState): VoicePrimaryAction {

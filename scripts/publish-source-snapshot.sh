@@ -61,7 +61,7 @@ CONF_VERSION="$("${G[@]}" show "$COMMIT:src-tauri/tauri.conf.json" | node -e 'le
 TREE="$("$ROOT_DIR/scripts/public-tree.sh" "$COMMIT")"
 
 # 3. 发出去之前查一遍内容：私钥、常见云凭据、超大文件。命中就停，查清再发——公开仓推上去就收不回。
-SECRET_PATTERN='BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9]{20,}|(sk|rk)_live_[A-Za-z0-9]{20,}'
+SECRET_PATTERN='BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,}|[0-9]{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com|whsec_[A-Za-z0-9]{20,}|(sk|rk)_live_[A-Za-z0-9]{20,}'
 if hits="$("${G[@]}" grep -nIE "$SECRET_PATTERN" "$TREE" -- . 2>/dev/null)"; then
   printf '%s\n' "$hits" | sed "s/^$TREE://" | head -20 >&2
   fail "快照里有疑似私钥或凭据（见上）"

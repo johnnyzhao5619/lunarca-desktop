@@ -129,6 +129,8 @@ pub(crate) struct RetrievalSourceDto {
     pub draft: bool,
     /// hover 预览摘要。
     pub snippet: String,
+    /// 出自 PDF 时在第几页。
+    pub page: Option<u32>,
     /// 复合锚（点击跳转时回传给 `resolve_citation`）。
     pub anchor: CitationAnchorDto,
 }
@@ -147,6 +149,10 @@ pub(crate) struct RetrievalInfoDto {
     pub exclude_drafts: bool,
     /// 本次被剔除的笔记路径。
     pub excluded: Vec<String>,
+    /// 只在这个空间里找的（PRD-06-066）；`null` = 没限定，或这一条用 `@` 另定了范围。
+    pub space: Option<String>,
+    /// 这一问是用户点了「在整个库里找」（PRD-06-066）；再调整依据重答时照旧。
+    pub entire_library: bool,
     /// 候选触顶——结果不完整，UI 须如实提示。
     pub truncated: bool,
     /// 本轮语义那一半的状态（PRD-16-029：降级要诚实，也要看得见）。
@@ -188,13 +194,14 @@ pub(crate) struct AnswerMetaDto {
     pub grounding_outcome: GroundingOutcome,
 }
 
-/// 对终局回答做 fail-closed 分段。任何不合格证据段都宁可归模型补充，绝不把无依据文字
-/// 标成“来自知识库”。
+/// 对终局回答逐段做 fail-closed 分类（TDD-06 §3.7.2）：没标出处的段宁可归模型补充，绝不标成
+/// “来自知识库”。
 pub(crate) fn classify_grounded_answer(
     text: &str,
     sources: &[RetrievalSourceDto],
 ) -> AnswerMetaDto {
-    let normalized = normalize_citation_brackets(text);
+    let normalized =
+        attach_marker_lines(&unwrap_doubled_markers(&normalize_citation_brackets(text)));
     let text = normalized.as_str();
     let sentinel_lines = text
         .lines()
@@ -225,77 +232,92 @@ pub(crate) fn classify_grounded_answer(
     if valid.is_empty() {
         return model_only_meta(text, sources);
     }
-    // 证据段 = **前缀最长的、每一个单元都带合法引用的那一段**，其后的一切归补充。
-    //
-    // 从前这里是「任何一个单元不合格 → 整条回答降级」。它同样 fail closed，但真机上
-    // 让「混合」结构性地不可达：本地小模型总会写一句没编号的引导语、一个小标题、
-    // 或者把指令复述一遍，于是整篇带 `[2]`/`[4]` 的合格引用一起被判成「未由知识库支持」，
-    // 出处芯片全空、「存为知识笔记」也拒绝写回。契约要的是「未引用的**内容**归补充」
-    //（TDD-06 §3.7.2），不是「有一处未引用就整条不算数」。
-    //
-    // 切分保持**段落粒度**：不把一个列表从中间劈开，也不重排段落顺序，于是归档仍然是
-    // 「证据块在前、补充块在后」这一种形态。
-    let paragraphs = evidence.split("\n\n").collect::<Vec<_>>();
-    let mut grounded_paragraphs = 0usize;
-    let mut cited_units = 0usize;
-    for paragraph in &paragraphs {
-        // 空段与纯结构段（小标题、分隔线）本身不作断言，放行但也不算数。
-        let units = evidence_units(paragraph);
-        if units.iter().any(|part| !has_valid_citation(part, &valid)) {
-            break;
+    // 逐段判：每一条都标了本轮编号的段算有依据，其余算模型补充。段落不劈开、顺序不变，相邻同类合成一块。
+    let mut segments: Vec<AnswerSegmentDto> = Vec::new();
+    let mut add = |kind, markdown: &str| match segments.last_mut() {
+        Some(last) if last.kind == kind => {
+            last.markdown.push_str("\n\n");
+            last.markdown.push_str(markdown);
         }
-        cited_units += units.len();
-        grounded_paragraphs += 1;
+        _ => segments.push(AnswerSegmentDto {
+            kind,
+            markdown: markdown.to_owned(),
+        }),
+    };
+    // 标题、引导语、分隔线自己不作断言，先攒着，跟后面那段走。
+    let mut lead = String::new();
+    for paragraph in paragraphs(&evidence) {
+        lead.push_str(&paragraph);
+        let units = evidence_units(&paragraph);
+        if units.is_empty() {
+            lead.push_str("\n\n");
+            continue;
+        }
+        let kind = if units.iter().all(|unit| has_valid_citation(unit, &valid)) {
+            AnswerSegmentKind::KnowledgeEvidence
+        } else {
+            AnswerSegmentKind::ModelSupplement
+        };
+        add(kind, &std::mem::take(&mut lead));
     }
-    // 结尾若是纯结构段（多半正是那个引出后文的小标题），把它退回补充侧——它属于下面
-    // 那段没依据的内容，留在证据块尾巴上只会让两块的边界读起来是错的。
-    while grounded_paragraphs > 0 && evidence_units(paragraphs[grounded_paragraphs - 1]).is_empty()
-    {
-        grounded_paragraphs -= 1;
+    if let Some(supplement) = supplement {
+        lead.push_str(&supplement);
+        add(AnswerSegmentKind::ModelSupplement, &lead);
+    } else if let Some(last) = segments.last_mut() {
+        // 后面没有段了，收尾的分隔线跟着前面那段。
+        last.markdown.push_str("\n\n");
+        last.markdown.push_str(&lead);
     }
-    let grounded = paragraphs[..grounded_paragraphs].join("\n\n");
-    let grounded = grounded.trim();
-    // 只有小标题、没有任何带引用的断言，不叫「有依据」。
-    if grounded.is_empty() || cited_units == 0 {
+
+    let mut cited = std::collections::HashSet::new();
+    for segment in &mut segments {
+        segment.markdown = if segment.kind == AnswerSegmentKind::KnowledgeEvidence {
+            cited.extend(citation_indexes(&segment.markdown));
+            segment.markdown.trim().to_owned()
+        } else {
+            // 补充段里的 `[n]` 是死角标（出处区不列它们），留着只会制造「看着能点、点不开」的过度
+            // 信任（PRD-16-005）。
+            luna_core::strip_dead_citations(segment.markdown.trim())
+        };
+    }
+    segments.retain(|segment| !segment.markdown.trim().is_empty());
+    if cited.is_empty() {
         return model_only_meta(text, sources);
     }
-    let demoted = paragraphs[grounded_paragraphs..].join("\n\n");
-    let supplement = match (demoted.trim(), supplement.as_deref().map(str::trim)) {
-        ("", None) | ("", Some("")) => None,
-        ("", Some(tail)) => Some(tail.to_owned()),
-        (head, None) | (head, Some("")) => Some(head.to_owned()),
-        (head, Some(tail)) => Some(format!("{head}\n\n{tail}")),
-    };
-
-    let mut evidence_indexes = std::collections::HashSet::new();
-    for paragraph in evidence_units(grounded) {
-        evidence_indexes.extend(citation_indexes(paragraph));
-    }
-    let used = sources
+    let mixed = segments
         .iter()
-        .filter(|source| evidence_indexes.contains(&source.index))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut segments = vec![AnswerSegmentDto {
-        kind: AnswerSegmentKind::KnowledgeEvidence,
-        markdown: grounded.to_owned(),
-    }];
-    let grounding_outcome = if let Some(supplement) = supplement {
-        segments.push(AnswerSegmentDto {
-            kind: AnswerSegmentKind::ModelSupplement,
-            // 补充段里的 `[n]` 是死角标（协议规定哨兵之后不再标编号，出处区也不列它们），
-            // 留着只会制造"看着能点、点不开"的过度信任（PRD-16-005）。
-            markdown: luna_core::strip_dead_citations(&supplement),
-        });
-        GroundingOutcome::Mixed
-    } else {
-        GroundingOutcome::GroundedOnly
-    };
+        .any(|segment| segment.kind == AnswerSegmentKind::ModelSupplement);
     AnswerMetaDto {
         segments,
-        sources: used,
-        grounding_outcome,
+        sources: sources
+            .iter()
+            .filter(|source| cited.contains(&source.index))
+            .cloned()
+            .collect(),
+        grounding_outcome: if mixed {
+            GroundingOutcome::Mixed
+        } else {
+            GroundingOutcome::GroundedOnly
+        },
     }
+}
+
+/// 按空行切段。代码块里的空行、列表项下面缩进的续段不切：它们各自分开渲染会散架。
+fn paragraphs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split("\n\n") {
+        match out.last_mut() {
+            Some(open)
+                if part.trim_start_matches('\n').starts_with("  ")
+                    || open.matches("```").count() % 2 == 1 =>
+            {
+                open.push_str("\n\n");
+                open.push_str(part);
+            }
+            _ => out.push(part.to_owned()),
+        }
+    }
+    out
 }
 
 /// 把模型写成全角的引用角标（`【1】`、`［2，3］`、`【１】`）归一成协议的 `[n]`。
@@ -417,8 +439,70 @@ fn model_only_meta(text: &str, _sources: &[RetrievalSourceDto]) -> AnswerMetaDto
     }
 }
 
+/// 单独写成一行的编号归前一行正文（与分身同一约定）：本机 4B 常把 `[2]` 写在段落下面一行，隔着空行时
+/// 整段还会被当成没标出处。标题、小标签、表格、哨兵行后面的和代码块里的不动。
+fn attach_marker_lines(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let marker = line.trim();
+        fenced ^= marker.starts_with("```");
+        let only_markers = !fenced
+            && !citation_indexes(marker).is_empty()
+            && luna_core::strip_dead_citations(marker).trim().is_empty();
+        let before = lines
+            .iter_mut()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .filter(|line| {
+                let line = line.trim();
+                !is_structural_line(line)
+                    && !is_sentinel_line(line)
+                    && !line.ends_with('|')
+                    && !line.starts_with("```")
+            });
+        match before {
+            Some(before) if only_markers => {
+                before.push(' ');
+                before.push_str(marker);
+            }
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    lines.join("\n")
+}
+
+/// `[[2]]` → `[2]`：本机 4B 偶尔多套一层，整段对话都这么写。至多三位的数字才算编号，`[[2026]]` 是指向
+/// 年份笔记的双链。只给看得见原文的对话用；分身要念出口的稿更严，照旧不认（`voice_clone::answer`）。
+fn unwrap_doubled_markers(text: &str) -> String {
+    let is_index = |n: &str| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("[[") {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 2..];
+        match rest.split_once("]]") {
+            Some((inner, after)) if inner.split([',', '，']).all(|n| is_index(n.trim())) => {
+                out.push('[');
+                out.push_str(inner);
+                out.push(']');
+                rest = after;
+            }
+            _ => out.push_str("[["),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 正文标出的编号。代码里的 `a[1]` 是下标，不算。
 fn citation_indexes(text: &str) -> Vec<u32> {
-    cited_indices(text)
+    let prose: String = text
+        .split("```")
+        .step_by(2)
+        .flat_map(|part| part.split('`').step_by(2))
+        .collect();
+    cited_indices(&prose)
 }
 
 fn has_valid_citation(text: &str, valid: &std::collections::HashSet<u32>) -> bool {
@@ -523,10 +607,10 @@ impl From<luna_vault::TopicOwnership> for TopicOwnershipDto {
 /// 一条主题页建议（PRD-16-016）。仅下行。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub(crate) struct TopicSuggestionDto {
-    /// 跨启动概览/图谱稳定的版本化建议身份；度量落盘前还会再经设备密钥 HMAC。
-    pub suggestion_token: String,
     /// 出身标签（= 建议的主题名）。
     pub tag: String,
+    /// 在哪个空间建；`None` = 不在任何空间。准备、不采用时原样回传。
+    pub space: Option<String>,
     /// 该标签下的知识笔记（合成初稿的输入；「看看是哪几篇」也用它）。
     pub notes: Vec<String>,
     /// 该标签下**知识笔记**的精确篇数（不含速记、待整理与资料）；`notes` 截在门槛四倍，
@@ -536,145 +620,20 @@ pub(crate) struct TopicSuggestionDto {
     pub draft_items: Option<u32>,
 }
 
-fn topic_suggestion_dto(
+pub(crate) fn topic_suggestion_dto(
     vault: &luna_vault::Vault,
     suggestion: luna_vault::TopicSuggestion,
 ) -> TopicSuggestionDto {
-    let suggestion_token = suggestion_token(
-        vault.root(),
-        "topic",
-        &suggestion.tag,
-        &suggestion.notes.join("\n"),
-    );
     let draft_items = vault
-        .ready_topic_draft_for(&suggestion.tag)
+        .ready_topic_draft_for(&suggestion.tag, suggestion.space.as_deref())
         .map(|draft| u32::try_from(draft.claims.len()).unwrap_or(u32::MAX));
     TopicSuggestionDto {
-        suggestion_token,
         tag: suggestion.tag,
+        space: suggestion.space,
         notes: suggestion.notes,
         note_count: suggestion.note_count,
         draft_items,
     }
-}
-
-/// 知识库脉搏的**一次取数**（PRD-16-027 下一步引擎）。仅下行。
-///
-/// 三个来源（批量蒸馏预检 / 主题页建议 / 待归入）合成一个命令而不是三次 IPC：脉搏渲染的
-/// 是**一个优先级栈的栈顶**，三次往返里任何一次晚到都会让它先渲染一态再跳成另一态。
-#[derive(Debug, Clone, Serialize, Type)]
-pub(crate) struct KnowledgePulseDto {
-    /// 批量蒸馏四桶（判据与单篇徽标同源，不另造第二套盘点）。
-    pub distill: super::distill::DistillPreflightDto,
-    /// 主题页建议（纯 Rust 零 LLM）。
-    pub topics: Vec<TopicSuggestionDto>,
-}
-
-/// 图谱维护区的唯一推荐类型。排序与可执行性由 Rust 一次决定。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KnowledgeNextActionKind {
-    TopicOpportunity,
-    KnowledgeMapMissing,
-    KnowledgeMapConflict,
-    KnowledgeMapReview,
-    CheckupFinding,
-    /// 库内 AI 标签分裂成两种语言（PRD-06-035d ②）。排在 `MissingTags` **之前**：
-    /// 缺标签只是这一篇没参与进来，而语言分裂会让**每一个**标签的覆盖面减半，
-    /// 「同标签 ≥3 篇」的主题页判据因此整体失效——它坏掉的是机制，不是单篇。
-    TagLanguageMismatch,
-    MissingTags,
-    PendingDistill,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KnowledgeNextActionCommand {
-    CreateTopic,
-    OpenCheckup,
-    RescanTags,
-    /// 重扫并**预选「全部重新生成」档**（PRD-06-035d ①）。与 `RescanTags` 分成两个值
-    /// 而不是给 DTO 加一个布尔：前端只派发这个穷尽枚举、不按 kind 猜动作（本 DTO 的
-    /// 既有纪律），而「补缺口」与「全部重来」是两件代价差很远的事——语言分裂的笔记
-    /// 指纹是最新的，只补缺口一篇都扫不到，等于给一张按下去什么都不发生的卡。
-    RescanTagsForce,
-    DistillBatch,
-    ResolveAiReadiness,
-    CreateKnowledgeMap,
-    ResolveKnowledgeMapConflict,
-    ReviewKnowledgeMap,
-}
-
-/// 这一枚推荐要摆在哪一格（`PRD-16-039` 2026-08-30 修订）。
-///
-/// **判据一句话：这条建议做完之后，结果在图谱那一屏看得见吗？**
-/// 把维护区放在图谱的原始依据是「动机产生地（图谱怎么这么稀疏）与结果可见地（图谱变密）
-/// 都在同一屏」——补齐标签、收敛标签语言满足它（标签就是图谱的边，补完当场变密）；而
-/// 合成主题页 / 归入 / 蒸馏 / 体检**不满足**：它们产出的是笔记，图谱上至多多一个点，
-/// 用户看不到自己刚才那一下的结果。
-///
-/// **分流在 Rust，不在前端**：前端按 kind 自己挑该不该显示，就是把「哪条归哪一格」
-/// 这个判据复制到两个渲染面上，而它们必然各自演化（本文件既有纪律：前端只翻译 kind）。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KnowledgeActionScope {
-    /// 图谱维护区：只要**做完之后图谱当场变密**的那两档。
-    Graph,
-    /// 「知识库 → 概览」的下一步（PRD-07-024a ②）：其余全部。
-    Overview,
-}
-
-impl KnowledgeActionScope {
-    /// 这一格要不要这一类推荐。
-    /// 目标态已落地（2026-08-30 二阶段）：推荐卡提取成两处共用的组件之后，概览有了渲染
-    /// 面，`PRD-16-039` 修订注写的分工可以完整兑现。
-    fn accepts(self, kind: KnowledgeNextActionKind) -> bool {
-        // 图谱只留「做完之后图谱当场变密」的两档——标签就是图谱的边，补完当场看得见。
-        let graph_scoped = matches!(
-            kind,
-            KnowledgeNextActionKind::MissingTags | KnowledgeNextActionKind::TagLanguageMismatch
-        );
-        // 主题页机会归概览（2026-08-30 三阶段，`PRD-16-027` 收口）：概览此前同屏摆着
-        // 脉搏与推荐卡两套引擎，真机坐实了矛盾——上一行说「有 7 篇都在讲…」、下一行说
-        // 「暂时不用整理」。现在概览只剩本命令一个引擎，脉搏退居启动概览弹窗。
-        match self {
-            Self::Graph => graph_scoped,
-            Self::Overview => !graph_scoped,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KnowledgeActionBlocker {
-    LocalModelUnavailable,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub(crate) struct KnowledgeNextActionDto {
-    pub suggestion_token: String,
-    pub kind: KnowledgeNextActionKind,
-    pub count: u32,
-    /// 主动作由 Rust 决定；前端只派发这个穷尽枚举，不再按 kind 猜。
-    pub action: KnowledgeNextActionCommand,
-    pub blocker: Option<KnowledgeActionBlocker>,
-    /// 只有修复就绪性时携带精确深链。
-    pub target: Option<String>,
-    /// 地图冲突时的候选清单；其它种类恒空。
-    pub maps: Vec<NoteRefDto>,
-    /// 用户接管的地图需要更新时，携带基于当前磁盘正文生成的唯一差异。
-    pub map_review: Option<KnowledgeMapReviewDto>,
-    /// 仅主题机会携带；其余候选不让前端反查另一个来源决定动作。
-    pub topic: Option<TopicSuggestionDto>,
-    /// 仅「标签语言不一致」携带：出现最多的几条另一种语言的标签（C16）；其余种类恒空。
-    pub tags: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub(crate) struct KnowledgeMapReviewDto {
-    pub path: String,
-    pub current_hash: String,
-    pub diff: LineDiffDto,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -876,36 +835,12 @@ pub(crate) struct PreparedKnowledgeWrite {
     origin: String,
     note_rel: String,
     aggregate: bool,
-    created_new: bool,
-    topic_src: Option<String>,
-    rollback: Option<(String, String, String)>,
-}
-
-impl PreparedKnowledgeWrite {
-    pub(crate) fn with_topic_src(mut self, topic_src: &str) -> Self {
-        self.topic_src = Some(topic_src.to_owned());
-        self
-    }
-
-    pub(crate) fn with_rollback(
-        mut self,
-        suggestion_token: &str,
-        before_fingerprint: &str,
-        after_fingerprint: &str,
-    ) -> Self {
-        self.rollback = Some((
-            suggestion_token.to_owned(),
-            before_fingerprint.to_owned(),
-            after_fingerprint.to_owned(),
-        ));
-        self
-    }
 }
 
 /// 在 Markdown 写盘前持久化知识生命周期意图。`body` 必须是最终写入后的正文（不含
 /// frontmatter）；worker 也按 Vault 的 `body_fingerprint` 校验同一口径。
 ///
-/// **本函数自己要取 vault 锁**（为了回读判定 `created_new`），故**绝不能在已经持有
+/// **本函数自己要取 vault 锁**，故**绝不能在已经持有
 /// vault 锁的闭包里调用它**——`std::sync::Mutex` 不可重入，取即死锁。已经拿着锁的调用方
 /// 走 [`prepare_knowledge_write_locked`]。
 pub(crate) fn prepare_knowledge_write(
@@ -918,15 +853,7 @@ pub(crate) fn prepare_knowledge_write(
     let state = app.state::<AppState>();
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_owned())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    let created_new = match vault.read(note_rel) {
-        Ok(_) => false,
-        Err(luna_vault::VaultError::NotFound(_)) => true,
-        Err(error) => return Err(vault_err(error)),
-    };
-    let prepared =
-        prepare_knowledge_write_locked(app, vault, note_rel, body, origin, aggregate, created_new);
-    drop(guard);
-    prepared
+    prepare_knowledge_write_locked(app, vault, note_rel, body, origin, aggregate)
 }
 
 /// 纯登记版：**不碰 vault 锁**，供已经持有它的发布路径在同一个临界区里登记 intent。
@@ -936,11 +863,6 @@ pub(crate) fn prepare_knowledge_write(
 /// 修复前的形状——落点是在锁里挑的、intent 是在锁外登记的，两者之间存在一个谁都补不上的
 /// 窗口。直接在锁里调 [`prepare_knowledge_write`] 则是**当场死锁**（`std::sync::Mutex`
 /// 不可重入）。
-///
-/// **`created_new` 显式传入，不再靠回读推断**：发布路径的落点是刚由 `link(2)` 创建
-/// 出来的，"这是不是一次新建"是**已知事实**而不是需要猜的东西。回读推断在那条路上还必然
-/// 出错：任何"先在落点建个占位、再登记"的做法都会让回读看到文件、把新建判成 false，
-/// 于是汇总产物永远进不了知识度量的「新建知识笔记」那一类。
 ///
 /// **锁序方向：`vault → processing.inner`，只此一个方向。** 本函数在 `vault` 之内取
 /// `processing.inner`（`ProcessingQueue::prepare_knowledge`）；反方向（持 `processing.inner`
@@ -953,7 +875,6 @@ pub(crate) fn prepare_knowledge_write_locked(
     body: &str,
     origin: &str,
     aggregate: bool,
-    created_new: bool,
 ) -> Result<PreparedKnowledgeWrite, String> {
     let operation_id = uuid::Uuid::now_v7().to_string();
     let kind = crate::processing_queue::ProcTaskKind::KnowledgeLifecycle {
@@ -976,9 +897,6 @@ pub(crate) fn prepare_knowledge_write_locked(
         origin: origin.to_owned(),
         note_rel: note_rel.to_owned(),
         aggregate,
-        created_new,
-        topic_src: None,
-        rollback: None,
     })
 }
 
@@ -1004,21 +922,16 @@ pub(crate) fn commit_knowledge_write(
     super::transcribe::start_processing_worker_if_idle(app);
     let settings = app.state::<AppState>().settings_snapshot();
     let mut queued_steps = Vec::new();
-    if write.origin != "knowledge_map" && settings.get_bool("vault.graph_ai_tags").unwrap_or(true) {
+    if write.origin != "knowledge_map" && settings.auto_organize().tags() {
         queued_steps.push(KnowledgeMaintenanceStep::Tag);
     }
-    if super::embed::semantic_enabled(&app.state::<AppState>())
-        && super::embed::embed_model(&app.state::<AppState>()).is_some()
-    {
+    if super::embed::embed_model(&app.state::<AppState>()).is_some() {
         queued_steps.push(KnowledgeMaintenanceStep::Embed);
     }
     if write.origin != "knowledge_map" {
         if write.aggregate {
             queued_steps.push(KnowledgeMaintenanceStep::KnowledgeMap);
-        } else if settings
-            .get_str("knowledge.ingest_mode")
-            .is_some_and(|mode| mode != "off")
-        {
+        } else if settings.auto_organize() != luna_config::AutoOrganize::Off {
             queued_steps.push(KnowledgeMaintenanceStep::Ingest);
         }
     }
@@ -1031,64 +944,6 @@ pub(crate) fn commit_knowledge_write(
         queued_steps,
         KnowledgeReceiptFacts::default(),
     );
-    let state = app.state::<AppState>();
-    let enabled = state
-        .settings_snapshot()
-        .get_bool("privacy.local_knowledge_metrics")
-        .unwrap_or(false);
-    if enabled {
-        if let Some(root) = state.vault_root() {
-            let root = root.display().to_string();
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            let _ = app
-                .try_state::<crate::metrics::LocalKnowledgeMetrics>()
-                .and_then(|metrics| {
-                    // 授权凭据在这条知识写入的落定处取（TDD-12 §2.1）。
-                    let grant = metrics.begin()?;
-                    metrics.with_store(grant, |store| {
-                        if write.created_new
-                            && !write.aggregate
-                            && matches!(
-                                write.origin.as_str(),
-                                "distill" | "merge" | "chat_writeback" | "upgrade"
-                            )
-                        {
-                            store.leaf_created(
-                                &root,
-                                &write.operation_id,
-                                &write.note_rel,
-                                now_ms,
-                            )?;
-                        }
-                        if let Some(topic_src) = write.topic_src.as_deref() {
-                            store.topic_created(&root, topic_src, &write.operation_id, now_ms)?;
-                        }
-                        if let Some((suggestion_token, before, after)) = write.rollback.as_ref() {
-                            store.suggestion(
-                                &root,
-                                suggestion_token,
-                                luna_metrics::SuggestionEvent::Accepted,
-                                None,
-                                now_ms,
-                            )?;
-                            store.register_rollback(
-                                &root,
-                                luna_metrics::RollbackWindow {
-                                    suggestion_token,
-                                    operation_id: &write.operation_id,
-                                    note_path: &write.note_rel,
-                                    before_fingerprint: before,
-                                    after_fingerprint: after,
-                                    now_ms,
-                                },
-                            )?;
-                        }
-                        Ok(())
-                    })
-                });
-        }
-    }
-    super::schedule_local_knowledge_metrics_reconcile(app);
     result
 }
 
@@ -1118,71 +973,119 @@ pub(crate) struct RelatedNotesDto {
 // ── 检索与上下文合成 ─────────────────────────────────────────────────────────
 
 /// 把检索结果投影为出处 DTO（编号即 `[n]`）。
-pub(crate) fn sources_of(retrieval: &luna_vault::Retrieval) -> Vec<RetrievalSourceDto> {
-    retrieval
-        .passages
-        .iter()
-        .enumerate()
-        .map(|(i, passage)| RetrievalSourceDto {
-            index: FIRST_CITATION_INDEX + i as u32,
-            path: passage.path.clone(),
-            title: passage.title.clone(),
-            note_type: passage.note_type.clone(),
-            source_material: NoteType::from_key(&passage.note_type)
-                .is_some_and(NoteType::is_source_material),
-            draft: passage.draft,
-            snippet: passage.snippet(),
-            anchor: CitationAnchorDto::from(&passage.anchor),
-        })
+pub(crate) fn sources_of(passages: &[luna_vault::Passage]) -> Vec<RetrievalSourceDto> {
+    (FIRST_CITATION_INDEX..)
+        .zip(passages)
+        .map(|(index, passage)| source_of(index, passage))
         .collect()
 }
 
-/// 合成本轮的**瞬态上下文**（ADR-026 ⑤：随本轮提交、不进历史、不落归档）。
+pub(crate) fn source_of(index: u32, passage: &luna_vault::Passage) -> RetrievalSourceDto {
+    RetrievalSourceDto {
+        index,
+        path: passage.path.clone(),
+        title: passage.title.clone(),
+        note_type: passage.note_type.clone(),
+        source_material: NoteType::from_key(&passage.note_type)
+            .is_some_and(NoteType::is_source_material),
+        draft: passage.draft,
+        snippet: passage.snippet(),
+        page: passage.page,
+        anchor: CitationAnchorDto::from(&passage.anchor),
+    }
+}
+
+/// 依据摘录回答的规则（注册表 `knowledge.grounding`，ADR-050）。整段对话不变，排在历史之前；
+/// 摘录本身跟着各轮的用户消息走（[`super::evidence::Evidence::materials`]）。
 ///
-/// 三条排布纪律：① 指令在前、材料在后（模型对开头的指令遵循最好）；② 每段材料带
-/// `[n]` 与标题，模型据此产出可核对的引用编号；③ 明说「不要编造摘录之外的内容」并
-/// 允许如实说不知道——检索为空的降级由调用方处理，此处只管有材料时的纪律。
-///
-/// 语言跟随界面语言：让模型用用户读得懂的语言解释引用，比统一英文更少一次心智转换。
-///
-/// 参数取的是 **`Passage`（完整摘录）而非 DTO**：DTO 里的 `snippet` 是给 hover 预览用的
-/// 短摘要，拿它当模型的依据等于只喂了每篇的头一句——检索做了、上下文却是残缺的。
-pub(crate) fn compose_grounding_prompt(passages: &[luna_vault::Passage], zh: bool) -> String {
-    let mut out = String::new();
-    // 这里写的每一条都是 `classify_grounded_answer` **真的会去判**的规则，两边必须对齐：
-    // 判定是 fail closed 的，模型不知道的规则一旦违反，那一段就会被划到「模型补充」。
-    // 刻意写得短：真机上把规则写成五条带强调的清单，2B 模型会把规则本身复述进回答里。
-    // 前言归注册表 `knowledge.grounding`（ADR-050 修订 2026-09-05），中文是 zh-CN 变体。
-    // 补充分隔符由代码注入（`{supplement_marker}`）而不写死在模板里：它同时是
-    // `classify_grounded_answer` 的判定锚点，运营改一个字符就会让判定整体失效。
-    out.push_str(&luna_core::prompt::registry().render_for_locale(
+/// 模板里写的每一条都是 [`classify_grounded_answer`] **真的会去判**的规则，两边必须对齐：判定是
+/// fail closed 的，模型不知道的规则一旦违反，那一段就会被划到「模型补充」。刻意写得短：真机上把
+/// 规则写成五条带强调的清单，2B 模型会把规则本身复述进回答里。
+/// 补充分隔符由代码注入而不写死在模板里：它同时是判定锚点，运营改一个字符就会让判定整体失效。
+pub(crate) fn grounding_instructions(zh: bool) -> String {
+    luna_core::prompt::registry().render_for_locale(
         luna_core::PromptScope::Knowledge,
         "grounding",
         if zh { Some("zh-CN") } else { None },
         &[("supplement_marker", MODEL_SUPPLEMENT_SENTINEL)],
-    ));
-    out.push_str(&numbered_passages(passages));
-    out.trim_end().to_string()
+    )
 }
 
-/// 编了号的摘录（`[n] 标题` + 正文）：对话依据与分身回答共用同一种写法，编号与 [`sources_of`] 对齐。
-pub(crate) fn numbered_passages(passages: &[luna_vault::Passage]) -> String {
-    passages
-        .iter()
-        .enumerate()
-        .map(|(i, passage)| {
-            format!(
-                "[{}] {}\n{}\n\n",
-                FIRST_CITATION_INDEX + i as u32,
-                passage.title,
-                passage.text
-            )
-        })
+/// 编了号的摘录：分身回答一次给全的写法（对话走材料账本），编号与 [`sources_of`] 对齐。
+#[cfg(feature = "voice-clone")]
+pub(crate) fn numbered_passages(passages: &[luna_vault::Passage], zh: bool) -> String {
+    (FIRST_CITATION_INDEX..)
+        .zip(passages)
+        .map(|(index, passage)| numbered_passage(index, passage, zh))
         .collect()
 }
 
+/// 带编号的一段摘录：`[n] ` 加 [`plain_passage`]。
+pub(crate) fn numbered_passage(index: u32, passage: &luna_vault::Passage, zh: bool) -> String {
+    format!("[{index}] {}", plain_passage(passage, zh))
+}
+
+/// 一段摘录：`文件夹/标题 › 小节 · 页码 · 日期 · 类型` 加正文。普通笔记不写类型。
+///
+/// 要带文件夹：「设备清单」「周会」这类标题看不出是哪个项目的，模型会把甲项目的数字安到乙头上。
+pub(crate) fn plain_passage(passage: &luna_vault::Passage, zh: bool) -> String {
+    format!("{}\n{}\n\n", passage_heading(passage, zh), passage.text)
+}
+
+/// 一段摘录的抬头行。
+pub(crate) fn passage_heading(passage: &luna_vault::Passage, zh: bool) -> String {
+    let mut head = passage
+        .path
+        .strip_suffix(".md")
+        .unwrap_or(&passage.path)
+        .to_owned();
+    for section in &passage.section {
+        head.push_str(" › ");
+        head.push_str(section);
+    }
+    let page = passage.page.map_or_else(String::new, |page| {
+        if zh {
+            format!("第 {page} 页")
+        } else {
+            format!("page {page}")
+        }
+    });
+    let date = match &passage.date {
+        Some(luna_vault::PassageDate::Created(day)) => day.clone(),
+        Some(luna_vault::PassageDate::Edited(day)) if zh => format!("改于 {day}"),
+        Some(luna_vault::PassageDate::Edited(day)) => format!("edited {day}"),
+        None => String::new(),
+    };
+    let kind = match (NoteType::from_key(&passage.note_type), zh) {
+        (Some(NoteType::QuickNote), true) => "语音速记",
+        (Some(NoteType::QuickNote), false) => "voice memo",
+        (Some(NoteType::Recording), true) => "录音",
+        (Some(NoteType::Recording), false) => "recording",
+        (Some(NoteType::Transcript), true) => "转写稿",
+        (Some(NoteType::Transcript), false) => "transcript",
+        (Some(NoteType::Chat), true) => "对话存档",
+        (Some(NoteType::Chat), false) => "saved chat",
+        (Some(NoteType::Document), true) => "导入的文档",
+        (Some(NoteType::Document), false) => "imported document",
+        (Some(NoteType::VideoProject), true) => "视频项目",
+        (Some(NoteType::VideoProject), false) => "video project",
+        (Some(NoteType::Script), true) => "视频脚本",
+        (Some(NoteType::Script), false) => "video script",
+        (Some(NoteType::Swipe), true) => "灵感",
+        (Some(NoteType::Swipe), false) => "swipe file",
+        (Some(NoteType::Note) | None, _) => "",
+    };
+    for part in [page.as_str(), date.as_str(), kind] {
+        if !part.is_empty() {
+            head.push_str(" · ");
+            head.push_str(part);
+        }
+    }
+    head
+}
+
 /// 读取「默认是否检索知识库」（设置 `chat.grounding`，PRD-16 D1：它只是默认档）。
-pub(crate) fn grounding_default(state: &tauri::State<'_, AppState>) -> bool {
+pub(crate) fn grounding_default(state: &AppState) -> bool {
     state
         .settings_snapshot()
         .get_bool("chat.grounding")
@@ -1220,17 +1123,24 @@ pub(crate) fn strip_claim_notices(text: &str, notices: &luna_vault::ClaimNotices
     out
 }
 
-/// 依据前言 + 每篇标题行的开销（字符，按最长的英文前言约 820 字再留余量）。
+/// 依据规则与各段标题行的开销（字符）。
 const GROUNDING_OVERHEAD_CHARS: usize = 600;
 
-/// 依据摘录的字符预算跟着上下文窗走。`ChatSession::build_context` 只给依据留半个输入
-/// 预算，检索侧却按固定 6000 字打包：4K 窗的本机模型会被那道兜底按字符硬截，后几篇摘录
-/// 连同编号一起没了，模型写的 [n] 对不上出处（评审 2026-12-08）。
+/// 一次检索的摘录字数上限。本机每多一千字，开口就晚近一秒；服务端的模型窗口大、算得快，多给一些
+/// 换跨笔记的问题答得全（两个数由 `evals/` 的知识库问答评测定）。
+const LOCAL_GROUNDING_CHARS: usize = 4_000;
+const SERVER_GROUNDING_CHARS: usize = 16_000;
+
+/// 依据摘录的字符预算跟着上下文窗走：至多半个输入预算，窗口小的本机模型才放得下问题和历史。
 /// shortcut: 按 1 字 ≈ 1 token 估（中文贴近，英文约保守 4 倍）；要更准再接 token 计数器。
-pub(crate) fn grounding_char_budget(input_limit: u32) -> usize {
+pub(crate) fn grounding_char_budget(input_limit: u32, on_server: bool) -> usize {
     (input_limit as usize / 2)
         .saturating_sub(GROUNDING_OVERHEAD_CHARS)
-        .min(luna_vault::DEFAULT_CHAR_BUDGET)
+        .min(if on_server {
+            SERVER_GROUNDING_CHARS
+        } else {
+            LOCAL_GROUNDING_CHARS
+        })
 }
 
 /// 一次库内检索的结果：透明信息、完整摘录（喂模型用）与带上的记忆条目。
@@ -1240,85 +1150,50 @@ pub(crate) struct RetrievedPassages {
     pub memory_ids: Vec<String>,
     /// 摘录里有只在本机处理的内容：用它的任务必须限在本机。
     pub local_only: bool,
+    /// 这次检索的摘录字数上限。
+    pub budget: usize,
 }
 
-/// 检索并拼成对话的依据提示词（参数见 [`retrieve_passages`]）；末位 = 用了只在本机处理的内容。
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn retrieve_for_question(
-    app: &tauri::AppHandle,
-    state: &tauri::State<'_, AppState>,
-    question: &str,
-    previous: Option<&str>,
-    input_limit: u32,
-    overrides: &super::chat::RetrievalOverrides,
-    memory_purpose: super::memory::MemoryPurpose,
-    local_only: bool,
-) -> Option<(RetrievalInfoDto, String, Vec<String>, bool)> {
-    let found = retrieve_passages(
-        app,
-        state,
-        question,
-        previous,
-        input_limit,
-        overrides,
-        memory_purpose,
-        local_only,
-    )
-    .await?;
-    let prompt = if found.passages.is_empty() {
-        String::new()
-    } else {
-        compose_grounding_prompt(&found.passages, is_zh(app))
-    };
-    Some((found.info, prompt, found.memory_ids, found.local_only))
-}
-
-/// `previous` = 对话里的上一条用户消息：追问检索（所有者裁决 2026-12-08 ⑥）把它确定性地拼进
-/// 关键词与语义两路，不做 LLM 改写。`input_limit` 定摘录预算（[`grounding_char_budget`]）。
+/// `earlier` = 对话里前面的用户消息，近的在前：定出追问在问什么、在聊哪个地方（ADR-026 ⑤）。
+/// `input_limit` 定摘录预算（[`grounding_char_budget`]）。
 /// `local_only` = 这次已经限在本机；否则预计由服务端回答时，只在本机处理的笔记不进结果。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn retrieve_passages(
     app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
     question: &str,
-    previous: Option<&str>,
+    earlier: &[String],
     input_limit: u32,
     overrides: &super::chat::RetrievalOverrides,
     memory_purpose: super::memory::MemoryPurpose,
     local_only: bool,
 ) -> Option<RetrievedPassages> {
-    let (include_chat, excluded) = (overrides.include_chat(), overrides.excluded());
+    let on_server = !local_only
+        && super::models::llm_capability_on_server(
+            app,
+            state,
+            "chat",
+            luna_core::ComputeTask::Interactive,
+        );
+    let budget = grounding_char_budget(input_limit, on_server);
     // 「排除记录并重答」必须由 Rust 承担（PRD-16-041）：前端只能删掉它看得见的那几条，
     // 库里其余记录态会在下一轮补位——用户要的是**重新检索**，不是把清单擦干净。
-    let exclude_drafts = overrides.exclude_drafts();
-    // 静默升级（PRD-16-029）：缺模型 / 关掉语义 / 库里还没向量时命中恒为空，检索退回纯
-    // 关键词且与批次 1 逐字节一致；但**是哪一种**随透明行如实下发。
-    let semantic_query = match previous {
-        Some(previous) => format!("{question}\n{previous}"),
-        None => question.to_owned(),
-    };
-    let (semantic, semantic_state) = super::embed::semantic_hits(state, &semantic_query).await;
-    let options = luna_vault::RetrieveOptions {
-        include_chat,
-        exclude_drafts,
-        excluded: excluded.to_vec(),
-        scope: overrides.scope().to_vec(),
-        semantic,
+    let mut options = luna_vault::RetrieveOptions {
         // 主题页里出处已失效或有分歧说法的声明在摘录里标出来，模型不把它们当作当前已核实、无争议的事实（K4/K5）。
         claim_notices: claim_notices(app),
-        follow_up: previous.map(str::to_owned),
-        char_budget: grounding_char_budget(input_limit),
+        earlier: earlier.to_vec(),
+        char_budget: budget,
         // 「人与项目」按需检到（ADR-185）；总开关关掉或临时对话即零注入，检索同样不带。
         memory: memory_purpose.injects(&state.settings_snapshot()),
-        skip_local_only: !local_only
-            && super::models::llm_capability_on_server(
-                app,
-                state,
-                "chat",
-                luna_core::ComputeTask::Interactive,
-            ),
-        ..luna_vault::RetrieveOptions::default()
+        skip_local_only: on_server || overrides.withhold_local_only(),
+        ..overrides.options()
     };
+    // 静默升级（PRD-16-029）：缺模型 / 关掉语义 / 库里还没向量时命中恒为空，检索退回纯
+    // 关键词且与批次 1 逐字节一致；但**是哪一种**随透明行如实下发。
+    let semantic_query = luna_vault::retrieval_query(question, earlier);
+    let (semantic, semantic_state) =
+        super::embed::semantic_hits(state, &semantic_query, |path| options.in_space(path)).await;
+    options.semantic = semantic;
     let retrieved = {
         let guard = state.vault.lock().ok()?;
         let vault = guard.as_ref()?;
@@ -1334,14 +1209,17 @@ pub(crate) async fn retrieve_passages(
     // 检索出错不能和「关了知识库」长得一样：照常下发透明行并标出失败，回答走无依据降级。
     let failed = retrieved.is_err();
     let retrieval = retrieved.unwrap_or_default();
-    let sources = sources_of(&retrieval);
+    let sources = sources_of(&retrieval.passages);
     Some(RetrievedPassages {
+        budget,
         info: RetrievalInfoDto {
             scanned: retrieval.scanned,
             sources,
-            include_chat,
-            exclude_drafts,
-            excluded: excluded.to_vec(),
+            include_chat: options.include_chat,
+            exclude_drafts: options.exclude_drafts,
+            excluded: options.excluded,
+            space: options.space,
+            entire_library: overrides.entire_library(),
             truncated: retrieval.truncated,
             semantic: semantic_state,
             failed,
@@ -1406,21 +1284,58 @@ pub(crate) fn cited_indices(answer: &str) -> Vec<u32> {
 /// **刻意不用脚注**（`[^1]` 不在 CommonMark 核心，Lunarca 自己的渲染器会显示成字面量）。
 /// 链接恒为标准相对 md 链接（PRD-06-030 可移植性裁决，构造点唯一：
 /// `luna_vault::markdown_link`）。
+///
+/// `numbered`：每篇前面写上它在正文里的 `[n]`。离开对话的笔记要它（那里角标点不动，只能对着看）；
+/// 对话归档不要，它会被读回来。
 #[must_use]
 pub(crate) fn render_sources_line(
     from_note: &str,
     sources: &[RetrievalSourceDto],
+    numbered: bool,
     zh: bool,
 ) -> String {
     if sources.is_empty() {
         return String::new();
     }
     let label = if zh { "出处：" } else { "Sources: " };
+    // 一篇可以给出几段依据，出处只列一次，写上用到的各页。
+    let mut seen = std::collections::HashSet::new();
     let links: Vec<String> = sources
         .iter()
-        .map(|s| luna_vault::markdown_link(from_note, &s.path, &s.title))
+        .filter(|s| seen.insert(s.path.as_str()))
+        .map(|s| {
+            let link = luna_vault::markdown_link(from_note, &s.path, &s.title);
+            let same_note = || sources.iter().filter(|other| other.path == s.path);
+            let mut marks = String::new();
+            if numbered {
+                same_note().for_each(|s| marks.push_str(&format!("[{}]", s.index)));
+                marks.push(' ');
+            }
+            format!("{marks}{link}{}", cited_pages(same_note(), zh))
+        })
         .collect();
     format!("**{label}**{}", links.join(" · "))
+}
+
+/// 链接后面的页码：`（第 3、5 页）`；没有页码就是空的。写在链接外面，重新载入时标题里才不会混进页码。
+pub(crate) fn cited_pages<'a>(
+    sources: impl IntoIterator<Item = &'a RetrievalSourceDto>,
+    zh: bool,
+) -> String {
+    let pages: std::collections::BTreeSet<u32> =
+        sources.into_iter().filter_map(|s| s.page).collect();
+    if pages.is_empty() {
+        return String::new();
+    }
+    let list = |separator: &str| {
+        let pages: Vec<String> = pages.iter().map(u32::to_string).collect();
+        pages.join(separator)
+    };
+    if zh {
+        format!("（第 {} 页）", list("、"))
+    } else {
+        format!(" (p. {})", list(", "))
+    }
 }
 
 /// 计数的计算边界。下界不得显示成精确总数，未生成计划不得显示为零条可添加声明。
@@ -1438,6 +1353,8 @@ pub(crate) enum KnowledgeCountDto {
 pub(crate) struct TopicDirectoryRowDto {
     /// 库相对路径（行动作的落点；主题页是一篇真实 Markdown）。
     pub path: String,
+    /// 这一页在哪个空间；`None` = 不在任何空间。
+    pub space: Option<String>,
     /// 页名（= 文件名 stem，与文件树同一口径）。
     pub title: String,
     /// **确定性一句摘要**——与知识地图同一条规则、同一个函数（`luna_vault::topic_summary`）。
@@ -1452,25 +1369,20 @@ pub(crate) struct TopicDirectoryRowDto {
     /// 系统最近一次写入这一页的时刻（Unix 毫秒）；没有系统底版为 `None`——与知识地图
     /// 「最近更新」同一个事实（PRD-16-061）。人工改正文不算：那不是 Lunarca 整理过。
     pub updated_ms: Option<f64>,
-    /// 相关主题的路径（与本页引用了同一篇来源，按共同来源数降序，至多 3 条）——与知识地图
-    /// 同一个函数（`luna_vault::related_topics`）。
-    pub related: Vec<String>,
 }
 
-/// 0 页时那句空态说什么（PRD-16-016 的三态，**判据在 Rust，前端只渲染**）。
+/// 0 页时那句空态说什么（PRD-16-016，**判据在 Rust，前端只渲染**）。够格建页的标签簇不在这里：
+/// 那是「待你看」的一条（[`super::knowledge_curation::knowledge_review_inbox`]）。
 ///
-/// **③「一个字都不提」是靠结构成立的**，不是靠前端记得别渲染：总开关关着时
-/// `checkup_t0` 根本不产出「还没有标签的知识笔记」这条发现（PRD-16-030），于是
-/// [`Self::Untagged`] 这一档**不可能**被取到，自然落到教学空态。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// 总开关关着时 `checkup_t0` 根本不产出「还没有标签的知识笔记」这条发现（PRD-16-030），
+/// [`Self::Untagged`] 这一档就取不到，自然落到教学空态。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub(crate) enum TopicDirectoryEmptyDto {
-    /// ① 有合格标签簇 → 建议一行 + [合成主题页]。与另外两个表面**同一份状态与动作**。
-    Suggestion { suggestion: TopicSuggestionDto },
-    /// ② 无簇，但体检存在「还没有标签的知识笔记」→ 直说这件事 + 通向全库补齐。
+    /// 有「还没有标签的知识笔记」→ 直说这件事 + 通向全库补齐。
     Untagged { count: u32 },
-    /// ③ 无话可说 → 纯教学空态（含总开关关闭的情形）。
-    Teaching,
+    /// 无话可说 → 纯教学空态（含总开关关闭的情形）。库里已有笔记时首页给「问问你的笔记」。
+    Teaching { has_notes: bool },
 }
 
 /// 「知识库 → 主题页」分区的一次取数。
@@ -1482,8 +1394,6 @@ pub(crate) struct TopicDirectoryDto {
     pub groups: Vec<TopicDirectoryGroupDto>,
     /// 只在 `rows` 为空时有值——有页的时候不去跑体检扫描（那是一次全库遍历）。
     pub empty: Option<TopicDirectoryEmptyDto>,
-    /// 「最近更新」的那几页（路径，至多 5 页）——与知识地图同一个函数（`luna_vault::recent_topics`）。
-    pub recent: Vec<String>,
 }
 
 /// 目录里的一组主题（PRD-16-050）。
@@ -1645,6 +1555,7 @@ pub(crate) fn topic_directory_rows(
     vault: &luna_vault::Vault,
     policy: luna_vault::SourcePolicy,
 ) -> Result<TopicDirectoryDto, String> {
+    let spaces = vault.spaces().unwrap_or_default();
     let mut rows = Vec::new();
     let mut contents: Vec<(String, String)> = Vec::new();
     for path in vault.topic_pages().map_err(vault_err)? {
@@ -1652,13 +1563,12 @@ pub(crate) fn topic_directory_rows(
         contents.push((path.clone(), doc.content.clone()));
         // 用刚读到的那份正文，不再为同一行把文件读第二遍（也保证这一行的四个字段同源）。
         // 与「检查可添加内容」同一个候选判据（剔除当前版本已被否决的来源）。随库决定
-        // 读不出时退回未剔除的下界查询：一个坏掉的决定文件不该让整个目录打不开。
-        let pending = match vault.topic_candidate_sources_of(&path, &doc.content, policy) {
-            Ok(pending) => pending,
-            Err(_) => vault
-                .topic_ingest_pending_of(&path, &doc.content)
-                .map_err(vault_err)?,
-        };
+        // 读不出时退回未剔除的下界查询：一个坏掉的决定文件不该让整个目录打不开；空间名单读不出时
+        // 分不清哪些是别处的，按没有候选算。
+        let pending = vault
+            .topic_candidate_sources_of(&path, &doc.content, policy)
+            .or_else(|_| vault.topic_ingest_pending_of(&path, &doc.content))
+            .unwrap_or_default();
         rows.push(TopicDirectoryRowDto {
             title: luna_sync_core::links::title_of(&path).to_owned(),
             // **就是地图那一条规则**：不为目录另写一份摘要、也不落第二份缓存
@@ -1683,7 +1593,7 @@ pub(crate) fn topic_directory_rows(
                 .unwrap_or(KnowledgeCountDto::NotComputed),
             #[allow(clippy::cast_precision_loss)]
             updated_ms: vault.topic_updated_ms(&path).map(|at| at as f64),
-            related: Vec::new(),
+            space: luna_vault::space_of(&spaces, &path).map(str::to_owned),
             path,
         });
     }
@@ -1694,7 +1604,7 @@ pub(crate) fn topic_directory_rows(
             .cmp(&b.title.to_lowercase())
             .then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase()))
     });
-    // 分组、最近更新与相关主题读的就是上面这一轮读到的正文，与地图同一组函数、同一种顺序。
+    // 分组读的就是上面这一轮读到的正文，与地图同一组函数、同一种顺序。
     let topics: Vec<luna_vault::KnowledgeMapTopic<'_>> = contents
         .iter()
         .map(|(path, content)| luna_vault::KnowledgeMapTopic {
@@ -1702,16 +1612,6 @@ pub(crate) fn topic_directory_rows(
             content,
             updated_ms: vault.topic_updated_ms(path),
         })
-        .collect();
-    let related = luna_vault::related_topics(&topics);
-    for row in &mut rows {
-        if let Some(others) = related.get(row.path.as_str()) {
-            row.related = others.iter().map(|other| (*other).to_owned()).collect();
-        }
-    }
-    let recent = luna_vault::recent_topics(&topics)
-        .into_iter()
-        .map(str::to_owned)
         .collect();
     let groups = luna_vault::group_topics(&topics)
         .into_iter()
@@ -1728,7 +1628,6 @@ pub(crate) fn topic_directory_rows(
         rows,
         groups,
         empty: None,
-        recent,
     })
 }
 
@@ -1757,39 +1656,33 @@ pub(crate) async fn topic_directory(
     if !listing.rows.is_empty() {
         return Ok(listing);
     }
-    // ① 有合格标签簇：与启动概览、图谱侧栏同一份建议状态与同一条动作命令。
-    //
-    // **忽略态不参与这里**：`✕` 消掉的只是那两枚主动冒出来的提醒，分区空态恒显
-    //（PRD-16-016 / TDD-07 §4.1c）。故这里取的是**未经忽略清单过滤**的建议——把
-    // `dismissed` 也接到它的显隐上，等于让这个分区从此答不出「这里为什么是空的」。
-    let empty = if let Some(suggestion) = vault
-        .topic_suggestions(&[])
-        .map_err(vault_err)?
-        .into_iter()
-        .next()
-    {
-        TopicDirectoryEmptyDto::Suggestion {
-            suggestion: topic_suggestion_dto(vault, suggestion),
-        }
-    } else {
-        // ② 无簇但「还没有标签的知识笔记」：直接说出这件事，而不是让用户对着一句
-        // 「还没有主题页」自己去猜为什么簇凑不出来（PRD-16-016 ②）。
-        let findings = vault
-            .checkup_t0(
-                settings.get_bool("vault.graph_ai_tags").unwrap_or(true),
-                super::checkup::now_ms(),
-                super::memory::resident_cap(true, crate::hardware::probe_tier()),
-            )
-            .map_err(vault_err)?;
-        match untagged_finding(&findings).map_or(0, |finding| finding.count) {
-            0 => TopicDirectoryEmptyDto::Teaching,
-            count => TopicDirectoryEmptyDto::Untagged { count },
-        }
-    };
+    // 0 页时直接说出「还没有标签的知识笔记」，而不是让用户自己去猜为什么没有主题（PRD-16-016）。
+    let findings = vault
+        .checkup_t0(
+            settings.auto_organize().tags(),
+            super::checkup::now_ms(),
+            super::memory::resident_cap(true, crate::hardware::probe_tier()),
+        )
+        .map_err(vault_err)?;
     Ok(TopicDirectoryDto {
-        empty: Some(empty),
+        empty: Some(empty_directory(vault, &findings)?),
         ..listing
     })
+}
+
+/// 一页主题都没有时那句空态说什么。
+fn empty_directory(
+    vault: &luna_vault::Vault,
+    findings: &[luna_vault::Finding],
+) -> Result<TopicDirectoryEmptyDto, String> {
+    Ok(
+        match untagged_finding(findings).map_or(0, |finding| finding.count) {
+            0 => TopicDirectoryEmptyDto::Teaching {
+                has_notes: !vault.indexed_notes().map_err(vault_err)?.is_empty(),
+            },
+            count => TopicDirectoryEmptyDto::Untagged { count },
+        },
+    )
 }
 
 /// 新证据主题的只读状态；旧/未知格式返回具名维护状态，出处为 `None`。
@@ -1816,6 +1709,8 @@ pub(crate) async fn topic_evidence_detail(
 /// 一条标签此刻的**动作资格**（PRD-06-033 的首选/次选分流）。仅下行、纯 Rust 零 LLM。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub(crate) struct TagTopicActionsDto {
+    /// 下面几项说的是哪个空间；`None` = 不在任何空间的那一组。准备初稿时原样回传。
+    pub space: Option<String>,
     /// 已有主题页以它为出身时的路径；`None` = 还没有。
     pub topic_page: Option<String>,
     /// 够不够合成一页：≥3 篇知识笔记 **且** 尚无主题页（PRD-16-016 判据，忽略态不参与）。
@@ -1828,8 +1723,6 @@ pub(crate) struct TagTopicActionsDto {
     /// 但**不消失**——他关掉的是一条建议，不是一个能力。故本位与 `can_create_topic`
     /// 分开下发，前端不得把它接到显隐上。
     pub dismissed: bool,
-    /// 建议身份（与另外两个表面同一个 token）；不够格时为空串。
-    pub suggestion_token: String,
 }
 
 /// 「知识库 → 标签」分区选中标签后的动作分流（PRD-06-033）。
@@ -1843,366 +1736,125 @@ pub(crate) async fn tag_topic_actions(
     state: tauri::State<'_, AppState>,
     tag: String,
 ) -> Result<TagTopicActionsDto, String> {
+    let now = state.spaces_now();
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    let topic_page = vault.topic_page_for_tag(&tag).map_err(vault_err)?;
-    let notes = vault.tag_knowledge_notes(&tag).map_err(vault_err)?;
-    let can_create_topic =
-        topic_page.is_none() && notes.len() >= luna_vault::TOPIC_SUGGESTION_MIN_NOTES;
-    let dismissed = vault
-        .topic_suggestion_ignores()
-        .unwrap_or_default()
-        .iter()
-        .any(|ignored| ignored.eq_ignore_ascii_case(&tag));
-    Ok(TagTopicActionsDto {
-        suggestion_token: if can_create_topic {
-            suggestion_token(vault.root(), "topic", &tag, &notes.join("\n"))
-        } else {
-            String::new()
-        },
-        notes: if can_create_topic { notes } else { Vec::new() },
-        topic_page,
-        can_create_topic,
-        dismissed,
-    })
+    tag_topic_actions_of(vault, &tag, &now).map_err(vault_err)
 }
 
-/// 知识库脉搏的一次取数（PRD-16-027）。
-///
-/// 两个来源合成一个命令：脉搏渲染的是**一个优先级栈的栈顶**，分两次 IPC 取会让它先渲染
-/// 一态、再跳成另一态——那正是「只渲染栈顶一行」想避免的抖动。两者都是纯 Rust 零 LLM。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn knowledge_pulse(
-    state: tauri::State<'_, AppState>,
-) -> Result<KnowledgePulseDto, String> {
-    let distill = super::distill::distill_preflight(state.clone(), None)?;
-    let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    let ignored = vault.topic_suggestion_ignores().unwrap_or_default();
-    Ok(KnowledgePulseDto {
-        distill,
-        topics: vault
-            .topic_suggestions(&ignored)
-            .map_err(vault_err)?
-            .into_iter()
-            .map(|suggestion| topic_suggestion_dto(vault, suggestion))
-            .collect(),
-    })
+/// 依次看当前空间、不在任何空间的、其余空间，取第一个已有主题页或够篇数的；都没有就是第一个。
+fn tag_topic_actions_of(
+    vault: &luna_vault::Vault,
+    tag: &str,
+    (spaces, current): &super::spaces::SpacesNow,
+) -> luna_vault::Result<TagTopicActionsDto> {
+    let actions = |space: Option<&str>| -> luna_vault::Result<TagTopicActionsDto> {
+        let topic_page = vault.topic_page_for_tag(tag, space)?;
+        let notes = vault.tag_knowledge_notes(tag, space)?;
+        let can_create_topic =
+            topic_page.is_none() && notes.len() >= luna_vault::TOPIC_SUGGESTION_MIN_NOTES;
+        let ignored = vault.topic_suggestion_ignores().unwrap_or_default();
+        Ok(TagTopicActionsDto {
+            space: space.map(str::to_owned),
+            notes: if can_create_topic { notes } else { Vec::new() },
+            topic_page,
+            can_create_topic,
+            dismissed: luna_vault::is_topic_ignored(&ignored, tag, space),
+        })
+    };
+    let first = actions(current.as_deref())?;
+    let useful = |found: &TagTopicActionsDto| found.topic_page.is_some() || found.can_create_topic;
+    if useful(&first) {
+        return Ok(first);
+    }
+    let rest = std::iter::once(None).chain(spaces.iter().map(|space| Some(space.as_str())));
+    for space in rest.filter(|space| *space != current.as_deref()) {
+        let found = actions(space)?;
+        if useful(&found) {
+            return Ok(found);
+        }
+    }
+    Ok(first)
 }
 
-/// 默认维护位的单推荐（TDD-06 §3.7.5）。候选彼此互斥，前端只消费结果、不再对各 hook 的
-/// 到达顺序做排序。运行态由各任务自身的进度卡接管。
-///
-/// `scope` = 这一枚要摆在哪一格（`PRD-16-039` 2026-08-30 修订）。**排序对两格是同一条**，
-/// 变的只是各自取其中哪几档：不合本格的候选**跳过并继续往下找**，而不是让这一格空着——
-/// 否则图谱那格会因为「此刻排第一的是主题页机会」而显示「暂时不用整理」，而它自己那两档
-/// 明明有事可做。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn knowledge_next_action(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    scope: KnowledgeActionScope,
-) -> Result<Option<KnowledgeNextActionDto>, String> {
-    let settings = state.settings_snapshot();
-    // 与设置引导同一判据（`AppState::local_chat_ready`）：对话在服务端跑时不受本机模型约束。
-    let llm_ready = super::current_chat_compute_location(&app, &state).is_server()
-        || state.local_chat_ready(&app);
-    let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    let ignored = vault.topic_suggestion_ignores().unwrap_or_default();
-    if let Some(topic) = vault
-        .topic_suggestions(&ignored)
-        .map_err(vault_err)?
-        .into_iter()
-        .next()
-    {
-        let revision = topic.notes.join("\n");
-        let stable_token = suggestion_token(vault.root(), "topic", &topic.tag, &revision);
-        if scope.accepts(KnowledgeNextActionKind::TopicOpportunity) {
-            return Ok(Some(KnowledgeNextActionDto {
-                suggestion_token: stable_token.clone(),
-                kind: KnowledgeNextActionKind::TopicOpportunity,
-                count: topic.note_count,
-                action: if llm_ready {
-                    KnowledgeNextActionCommand::CreateTopic
-                } else {
-                    KnowledgeNextActionCommand::ResolveAiReadiness
-                },
-                blocker: (!llm_ready).then_some(KnowledgeActionBlocker::LocalModelUnavailable),
-                target: (!llm_ready).then(|| "settings://local_models/models".to_owned()),
-                maps: Vec::new(),
-                map_review: None,
-                topic: Some(TopicSuggestionDto {
-                    suggestion_token: stable_token,
-                    draft_items: vault
-                        .ready_topic_draft_for(&topic.tag)
-                        .map(|draft| u32::try_from(draft.claims.len()).unwrap_or(u32::MAX)),
-                    tag: topic.tag,
-                    notes: topic.notes,
-                    note_count: topic.note_count,
-                }),
-                tags: Vec::new(),
-            }));
-        }
-    }
-    let topic_pages = vault.topic_pages().map_err(vault_err)?;
-    let maps = vault.knowledge_maps().map_err(vault_err)?;
-    if !topic_pages.is_empty()
-        && maps.is_empty()
-        && scope.accepts(KnowledgeNextActionKind::KnowledgeMapMissing)
-    {
-        return Ok(Some(KnowledgeNextActionDto {
-            suggestion_token: suggestion_token(
-                vault.root(),
-                "map",
-                "missing",
-                &topic_pages.join("\n"),
-            ),
-            kind: KnowledgeNextActionKind::KnowledgeMapMissing,
-            count: u32::try_from(topic_pages.len()).unwrap_or(u32::MAX),
-            action: KnowledgeNextActionCommand::CreateKnowledgeMap,
-            blocker: None,
-            target: None,
-            maps: Vec::new(),
-            map_review: None,
-            topic: None,
-            tags: Vec::new(),
-        }));
-    }
-    if maps.len() > 1 && scope.accepts(KnowledgeNextActionKind::KnowledgeMapConflict) {
-        return Ok(Some(KnowledgeNextActionDto {
-            suggestion_token: suggestion_token(vault.root(), "map", "conflict", &maps.join("\n")),
-            kind: KnowledgeNextActionKind::KnowledgeMapConflict,
-            count: u32::try_from(maps.len()).unwrap_or(u32::MAX),
-            action: KnowledgeNextActionCommand::ResolveKnowledgeMapConflict,
-            blocker: None,
-            target: None,
-            maps: maps.into_iter().map(|path| NoteRefDto { path }).collect(),
-            map_review: None,
-            topic: None,
-            tags: Vec::new(),
-        }));
-    }
-    if let Some(path) = maps.first() {
-        if vault.topic_ownership(path) == luna_vault::TopicOwnership::UserOwned {
-            let doc = vault.read(path).map_err(vault_err)?;
-            // 差异与「有没有差异」都在归一化后的基准上算：拿 `body_of` 原样去比，
-            // 首行那个分隔空行会让每一页用户接管的地图恒显示一条假差异。
-            let current = luna_vault::body_of(&doc.content).trim_matches('\n');
-            let expected_body = vault
-                .knowledge_map_body(path, is_zh(&app))
-                .map_err(vault_err)?;
-            let expected = expected_body.trim_matches('\n');
-            if current != expected {
-                let current_hash = luna_vault::knowledge_body_hash(current);
-                let expected_hash = luna_vault::knowledge_body_hash(expected);
-                if scope.accepts(KnowledgeNextActionKind::KnowledgeMapReview) {
-                    return Ok(Some(KnowledgeNextActionDto {
-                        suggestion_token: suggestion_token(
-                            vault.root(),
-                            "map",
-                            path,
-                            &format!("{current_hash}|{expected_hash}"),
-                        ),
-                        kind: KnowledgeNextActionKind::KnowledgeMapReview,
-                        count: u32::try_from(topic_pages.len()).unwrap_or(u32::MAX),
-                        action: KnowledgeNextActionCommand::ReviewKnowledgeMap,
-                        blocker: None,
-                        target: None,
-                        maps: Vec::new(),
-                        map_review: Some(KnowledgeMapReviewDto {
-                            path: path.clone(),
-                            current_hash,
-                            diff: luna_sync_core::diff::diff_lines(current, expected).into(),
-                        }),
-                        topic: None,
-                        tags: Vec::new(),
-                    }));
-                }
-            }
-        }
-    }
-    // `is_backlog` 同时覆盖 MissingTags/待整理/待归入，故这里严格只取完整性发现。
-    let findings = vault
-        .checkup_t0(
-            settings.get_bool("vault.graph_ai_tags").unwrap_or(true),
-            super::checkup::now_ms(),
-            super::memory::resident_cap(true, crate::hardware::probe_tier()),
-        )
-        .map_err(vault_err)?;
-    let integrity = findings
-        .iter()
-        .filter(|finding| !finding.kind.is_backlog())
-        .count();
-    if integrity > 0 {
-        let revision = findings
-            .iter()
-            .filter(|finding| !finding.kind.is_backlog())
-            .map(|finding| finding.id.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if scope.accepts(KnowledgeNextActionKind::CheckupFinding) {
-            return Ok(Some(KnowledgeNextActionDto {
-                suggestion_token: suggestion_token(vault.root(), "checkup", "integrity", &revision),
-                kind: KnowledgeNextActionKind::CheckupFinding,
-                count: u32::try_from(integrity).unwrap_or(u32::MAX),
-                action: KnowledgeNextActionCommand::OpenCheckup,
-                blocker: None,
-                target: None,
-                maps: Vec::new(),
-                map_review: None,
-                topic: None,
-                tags: Vec::new(),
-            }));
-        }
-    }
-    // 标签语言分裂（PRD-06-035d ②）：排在「缺标签」之前——缺标签只是这一篇没参与进来，
-    // 而语言分裂让每一个标签的覆盖面减半，主题页判据整体失效。
-    //
-    // **两个门槛都要满足才提示，拿不准就不说**（同 PRD-16-039「不为凑数硬推操作」）：
-    // ① 另一种语言的笔记确实存在；② 本语言的笔记也确实存在。只有 ② 为零时那是「整个库
-    // 都是另一种语言」——很可能是用户刚换了界面语言而库本来就是那种语言写的，此时催他把
-    // 全库标签重生成一遍是自作主张；只有 ① 为零时则根本没有分裂。
-    let tag_language = vault
-        .graph_tag_language_scan(super::knowledge::is_zh(&app))
-        .map_err(vault_err)?;
-    if tag_language.mismatched > 0 && tag_language.matched > 0 {
-        let count = u32::try_from(tag_language.mismatched).unwrap_or(u32::MAX);
-        if scope.accepts(KnowledgeNextActionKind::TagLanguageMismatch) {
-            return Ok(Some(KnowledgeNextActionDto {
-                suggestion_token: suggestion_token(
-                    vault.root(),
-                    "tags",
-                    "language_mismatch",
-                    &count.to_string(),
-                ),
-                kind: KnowledgeNextActionKind::TagLanguageMismatch,
-                count,
-                action: if llm_ready {
-                    KnowledgeNextActionCommand::RescanTagsForce
-                } else {
-                    KnowledgeNextActionCommand::ResolveAiReadiness
-                },
-                blocker: (!llm_ready).then_some(KnowledgeActionBlocker::LocalModelUnavailable),
-                target: (!llm_ready).then(|| "settings://local_models/models".to_owned()),
-                maps: Vec::new(),
-                map_review: None,
-                topic: None,
-                tags: tag_language.sample_tags.clone(),
-            }));
-        }
-    }
-    if let Some(untagged) = untagged_finding(&findings) {
-        let revision = untagged.id.as_str();
-        if scope.accepts(KnowledgeNextActionKind::MissingTags) {
-            return Ok(Some(KnowledgeNextActionDto {
-                suggestion_token: suggestion_token(vault.root(), "tags", "untagged", revision),
-                kind: KnowledgeNextActionKind::MissingTags,
-                count: untagged.count,
-                action: if llm_ready {
-                    KnowledgeNextActionCommand::RescanTags
-                } else {
-                    KnowledgeNextActionCommand::ResolveAiReadiness
-                },
-                blocker: (!llm_ready).then_some(KnowledgeActionBlocker::LocalModelUnavailable),
-                target: (!llm_ready).then(|| "settings://local_models/models".to_owned()),
-                maps: Vec::new(),
-                map_review: None,
-                topic: None,
-                tags: Vec::new(),
-            }));
-        }
-    }
-    let distill = vault.distill_scan(None).map_err(vault_err)?;
-    if !distill.pending.is_empty() {
-        let count = u32::try_from(distill.pending.len()).unwrap_or(u32::MAX);
-        let revision = distill.pending.join("\n");
-        if scope.accepts(KnowledgeNextActionKind::PendingDistill) {
-            return Ok(Some(KnowledgeNextActionDto {
-                suggestion_token: suggestion_token(vault.root(), "distill", "pending", &revision),
-                kind: KnowledgeNextActionKind::PendingDistill,
-                count,
-                action: if llm_ready {
-                    KnowledgeNextActionCommand::DistillBatch
-                } else {
-                    KnowledgeNextActionCommand::ResolveAiReadiness
-                },
-                blocker: (!llm_ready).then_some(KnowledgeActionBlocker::LocalModelUnavailable),
-                target: (!llm_ready).then(|| "settings://local_models/models".to_owned()),
-                maps: Vec::new(),
-                map_review: None,
-                topic: None,
-                tags: Vec::new(),
-            }));
-        }
-    }
-    Ok(None)
-}
-
-/// 首个新主题页之后自动创建；既有库/用户主动删除则只由推荐卡显式调用本命令。
+/// 建好一页新主题之后调用：它是那个空间的第一页就顺手生成地图，已有地图就刷新。
 pub(crate) fn ensure_knowledge_map_after_topic(
     app: &tauri::AppHandle,
+    topic_rel: &str,
 ) -> Result<Option<String>, String> {
-    create_or_refresh_knowledge_map(app, false, true)
+    let (spaces, _) = app.state::<AppState>().spaces_now();
+    create_or_refresh_knowledge_map(app, luna_vault::space_of(&spaces, topic_rel), true)
+}
+
+/// 一个空间（`None` = 不在任何空间的那一组）的知识地图该写到哪、写什么；`None` = 这一处不用写。
+/// 每处一份，只看自己的主题页（ADR-195 ⑧）。
+fn knowledge_map_due(
+    state: &AppState,
+    space: Option<&str>,
+    allow_create: bool,
+    zh: bool,
+) -> Result<Option<(String, String)>, String> {
+    let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
+    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
+    let spaces = vault.spaces().map_err(vault_err)?;
+    let here = |path: &String| luna_vault::space_of(&spaces, path) == space;
+    let mut topic_pages = vault.topic_pages().map_err(vault_err)?;
+    topic_pages.retain(here);
+    let mut maps = vault.knowledge_maps().map_err(vault_err)?;
+    maps.retain(here);
+    if topic_pages.is_empty() && maps.is_empty() {
+        return Err(coded_error_with(
+            state.copy(),
+            "KNOWLEDGE_MAP_NO_TOPICS",
+            "knowledge-map-no-topics",
+        ));
+    }
+    if maps.len() > 1 {
+        return Err(coded_error_with(
+            state.copy(),
+            "KNOWLEDGE_MAP_CONFLICT",
+            "knowledge-map-conflict",
+        ));
+    }
+    let rel = if let Some(path) = maps.first() {
+        match vault.topic_ownership(path) {
+            luna_vault::TopicOwnership::AiOwned => path.clone(),
+            luna_vault::TopicOwnership::UserOwned => return Ok(None),
+            luna_vault::TopicOwnership::NotTopic => {
+                return Err(coded_error_with(
+                    state.copy(),
+                    "KNOWLEDGE_MAP_INVALID",
+                    "knowledge-map-invalid",
+                ))
+            }
+        }
+    } else {
+        if !allow_create || topic_pages.len() != 1 {
+            // 只在刚建好第一页主题时生成：用户删掉的地图不会又被造回来。
+            return Ok(None);
+        }
+        // 新地图落知识产物目录（ADR-096 ②）；既有地图在哪就在哪维护。
+        let dir = super::spaces::knowledge_dir_in(&state.settings_snapshot(), &spaces, space);
+        let stem = if zh { "知识地图" } else { "Knowledge Map" };
+        super::distill::unique_note_path_in(vault, &dir, stem)
+    };
+    let body = vault.knowledge_map_body(&rel, zh).map_err(vault_err)?;
+    // 「已经是这份内容」必须与写盘口径一致，否则它恒不成立：每次去抖刷新都会重写
+    // 同样的字节，而写入事件又会排下一次刷新——地图自己把自己转成死循环。
+    if vault.knowledge_body_fingerprint(&rel) == Some(luna_vault::knowledge_body_hash(&body)) {
+        return Ok(None);
+    }
+    Ok(Some((rel, body)))
 }
 
 fn create_or_refresh_knowledge_map(
     app: &tauri::AppHandle,
-    explicit: bool,
+    space: Option<&str>,
     allow_create: bool,
 ) -> Result<Option<String>, String> {
     let state = app.state::<AppState>();
-    let zh = is_zh(app);
-    let (path, body) = {
-        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        let topic_pages = vault.topic_pages().map_err(vault_err)?;
-        let maps = vault.knowledge_maps().map_err(vault_err)?;
-        if topic_pages.is_empty() && maps.is_empty() {
-            return Err(coded_error(
-                app,
-                "KNOWLEDGE_MAP_NO_TOPICS",
-                "knowledge-map-no-topics",
-            ));
-        }
-        if maps.len() > 1 {
-            return Err(coded_error(
-                app,
-                "KNOWLEDGE_MAP_CONFLICT",
-                "knowledge-map-conflict",
-            ));
-        }
-        let rel = if let Some(path) = maps.first() {
-            match vault.topic_ownership(path) {
-                luna_vault::TopicOwnership::AiOwned => path.clone(),
-                luna_vault::TopicOwnership::UserOwned => return Ok(None),
-                luna_vault::TopicOwnership::NotTopic => {
-                    return Err(coded_error(
-                        app,
-                        "KNOWLEDGE_MAP_INVALID",
-                        "knowledge-map-invalid",
-                    ))
-                }
-            }
-        } else {
-            if !allow_create || (!explicit && topic_pages.len() != 1) {
-                // 自动出生只允许发生在本次刚创建首个主题页的边界；既有多主题页库必须由用户确认。
-                return Ok(None);
-            }
-            // 新地图落知识产物目录（ADR-096 ②）；既有地图在哪就在哪维护。
-            let dir = super::knowledge_product_dir(&state.settings_snapshot());
-            let stem = if zh { "知识地图" } else { "Knowledge Map" };
-            super::distill::unique_note_path_in(vault, &dir, stem)
-        };
-        let body = vault.knowledge_map_body(&rel, zh).map_err(vault_err)?;
-        // 「已经是这份内容」必须与写盘口径一致，否则它恒不成立：每次去抖刷新都会重写
-        // 同样的字节，而写入事件又会排下一次刷新——地图自己把自己转成死循环。
-        if vault.knowledge_body_fingerprint(&rel) == Some(luna_vault::knowledge_body_hash(&body)) {
-            return Ok(None);
-        }
-        (rel, body)
+    let Some((path, body)) = knowledge_map_due(&state, space, allow_create, is_zh(app))? else {
+        return Ok(None);
     };
     let intent = prepare_knowledge_write(app, &path, &body, "knowledge_map", false)?;
     let write_result = (|| -> Result<(), String> {
@@ -2219,68 +1871,6 @@ fn create_or_refresh_knowledge_map(
     Ok(Some(path))
 }
 
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn knowledge_map_create(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    create_or_refresh_knowledge_map(&app, true, true)
-}
-
-/// 知识地图此刻在哪（[PRD-16-023] 的「入口在知识库 → 概览与图谱侧栏」中的前一半）。
-///
-/// **只回答位置，不承担建议**：不存在（还没有主题页）与存在多份（外部操作造出的
-/// 冲突态）都返回 `None`——这两种情形各自有自己的闭环，都在图谱维护区那一条排好序的
-/// 建议里（「建立知识地图」/「选择保留的知识地图」）。概览这个入口若也去处理它们，
-/// 应用就有了第二个维护推荐面，两处排序迟早不一致。
-///
-/// **身份由 frontmatter 判、路径按真实 path 回**：地图是普通 Markdown，用户重命名或
-/// 移动之后仍是同一页（PRD-16-023），故前端不得按固定文件名去猜它在哪。
-/// 「知识库 → 概览」上半部的**现状**（PRD-07-024a ①）。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub(crate) struct KnowledgeOverviewDto {
-    /// 知识面的篇数（笔记 + 速记）。
-    pub knowledge_notes: u32,
-    /// 资料区的篇数（录音 + 转写 + 对话）。
-    pub materials: u32,
-    /// 还没有任何关系（既无链接也无标签）的知识笔记篇数——「图谱稀疏」的用户语言版。
-    /// 与体检的孤儿页**同源同数**（判据在 `luna_vault::checkup::classify_connectivity`）。
-    pub unlinked_notes: u32,
-    /// 近期活跃标签，按窗口内命中篇数降序。
-    pub active_tags: Vec<ActiveTagDto>,
-    /// 一条值得回看的旧笔记；`None` = 没有够旧的（新库或刚全面整理过）。
-    pub revisit: Option<NoteRefLabelDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub(crate) struct NoteRefLabelDto {
-    pub path: String,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub(crate) struct ActiveTagDto {
-    pub tag: String,
-    pub count: u32,
-}
-
-/// 「最近在写什么」的时间窗：两周。
-///
-/// 取两周而不是「本周」：一周的窗口在真实使用里经常整周为空（出差、休假、手上正忙别的），
-/// 而一个**经常空着的现状块**会被用户学会忽略——那比不做更糟。
-const ACTIVE_TAG_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-
-/// 活跃标签最多列几个。多于这个数就不再是「最近在写什么」，而是另一棵标签树了。
-const ACTIVE_TAG_LIMIT: u32 = 5;
-
-/// 「值得回看」的陈化门槛：30 天没动过。
-///
-/// **必须真的旧**：库里最久没动的那一篇，在一个刚建的库里可能是昨天写的——把它端出来
-/// 说「值得回看」是无中生有。取 30 天而不是更短：两周那个窗口是「最近在写什么」用的，
-/// 两者若挨着，同一篇笔记会同时出现在「最近」和「很久没看」两行里。
-const REVISIT_STALE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-
-/// 概览的现状事实（PRD-07-024a ①）。
-///
-/// **「知识 vs 资料」的折叠在这里做，判据取 [`NoteType::is_source_material`]**——索引层
 /// 全部知识产物的路径（主题页 + 知识地图，ADR-096）。
 ///
 /// 前端拿它做**路由闸口**：编辑桌、独立窗口与「在全部笔记中显示」据此把产物让路到
@@ -2296,163 +1886,24 @@ pub(crate) async fn knowledge_product_paths(
     vault.knowledge_product_paths().map_err(vault_err)
 }
 
-/// 只回原始分组，刻意不在 SQL 里写第二遍 `type IN (…)`：那条线已经被四五个面共用，
-/// 再画一次必然漏掉将来新增的类型。认不出的 type 值一律计入知识面（与 `luna.type` 缺省
-/// 即 `note` 的互操作口径一致，不把陌生类型丢掉）。
-///
-/// **本命令只回「现状」，不回任何建议**：下一步归 `knowledge_next_action` 与
-/// `knowledge_pulse`，两处排序不得在这里出现第三份。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn knowledge_overview(
-    state: tauri::State<'_, AppState>,
-    now_ms: f64,
-) -> Result<KnowledgeOverviewDto, String> {
-    let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-
-    let mut knowledge_notes = 0u32;
-    let mut materials = 0u32;
-    for (key, count) in vault.note_counts_by_type().map_err(vault_err)? {
-        let is_material = luna_vault::NoteType::from_key(&key)
-            .is_some_and(luna_vault::NoteType::is_source_material);
-        if is_material {
-            materials = materials.saturating_add(count);
-        } else {
-            knowledge_notes = knowledge_notes.saturating_add(count);
-        }
-    }
-
-    // 时间基准由调用方给：Rust 侧没有「用户此刻的本地时间」这个事实，而窗口的两端必须
-    // 与用户看到的日期同一口径（TDD-11 §1.4b 绝对时间随界面 locale 的同一取向）。
-    let since_ms = (now_ms as i64).saturating_sub(ACTIVE_TAG_WINDOW_MS);
-    let active_tags = vault
-        .active_tags(since_ms, ACTIVE_TAG_LIMIT)
-        .map_err(vault_err)?
-        .into_iter()
-        .map(|(tag, count)| ActiveTagDto { tag, count })
-        .collect();
-
-    let revisit = vault
-        .revisit_candidate((now_ms as i64).saturating_sub(REVISIT_STALE_MS))
-        .map_err(vault_err)?
-        .map(|(path, title)| NoteRefLabelDto { path, title });
-
-    Ok(KnowledgeOverviewDto {
-        knowledge_notes,
-        materials,
-        unlinked_notes: vault.unlinked_knowledge_notes().map_err(vault_err)?,
-        active_tags,
-        revisit,
-    })
-}
-
+/// 当前空间的知识地图此刻在哪（PRD-16-023）；没选空间时是不在任何空间的那一份。只回答位置：没有、或有多份时都是 `None`。
+/// 身份由 frontmatter 判：用户重命名或移动之后仍是同一页，前端不得按文件名去猜。
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn knowledge_map_entry(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<String>, String> {
+    let (spaces, current) = state.spaces_now();
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
     let mut maps = vault.knowledge_maps().map_err(vault_err)?;
+    maps.retain(|map| luna_vault::space_of(&spaces, map) == current.as_deref());
     Ok((maps.len() == 1).then(|| maps.remove(0)))
-}
-
-/// 用户确认地图差异后应用。预览后的正文或所有权有变化即拒绝，不能拿旧差异覆盖新编辑。
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn knowledge_map_apply_review(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    path: String,
-    current_hash: String,
-    suggestion_token: String,
-) -> Result<(), String> {
-    let expected = {
-        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        if vault.topic_ownership(&path) != luna_vault::TopicOwnership::UserOwned {
-            return Err(coded_error(
-                &app,
-                "KNOWLEDGE_MAP_REVIEW_STALE",
-                "knowledge-map-review-stale-ownership",
-            ));
-        }
-        if vault.knowledge_body_fingerprint(&path).as_deref() != Some(current_hash.as_str()) {
-            return Err(coded_error(
-                &app,
-                "KNOWLEDGE_MAP_REVIEW_STALE",
-                "knowledge-map-review-stale-body",
-            ));
-        }
-        vault
-            .knowledge_map_body(&path, is_zh(&app))
-            .map_err(vault_err)?
-    };
-    let after_hash = luna_vault::knowledge_body_hash(&expected);
-    let intent = prepare_knowledge_write(&app, &path, &expected, "knowledge_map", false)?
-        .with_rollback(&suggestion_token, &current_hash, &after_hash);
-    let write_result = (|| -> Result<(), String> {
-        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        if vault.knowledge_body_fingerprint(&path).as_deref() != Some(current_hash.as_str()) {
-            return Err(coded_error(
-                &app,
-                "KNOWLEDGE_MAP_REVIEW_STALE",
-                "knowledge-map-review-stale-body",
-            ));
-        }
-        vault
-            .write_knowledge_map(&path, &expected)
-            .map_err(vault_err)
-    })();
-    if let Err(error) = write_result {
-        abandon_knowledge_write(&app, intent);
-        return Err(error);
-    }
-    emit_vault_changed(&app, &path, false);
-    commit_knowledge_write(&app, intent)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn knowledge_map_resolve_conflict(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    keep_path: String,
-) -> Result<(), String> {
-    {
-        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        let maps = vault.knowledge_maps().map_err(vault_err)?;
-        if maps.len() < 2 || !maps.contains(&keep_path) {
-            return Err(coded_error(
-                &app,
-                "KNOWLEDGE_MAP_CONFLICT_STALE",
-                "knowledge-map-conflict-stale",
-            ));
-        }
-        for path in maps.into_iter().filter(|path| path != &keep_path) {
-            let doc = vault.read(&path).map_err(vault_err)?;
-            let mut meta = doc.meta;
-            meta.knowledge_map = false;
-            meta.synth_body = None;
-            vault
-                .write(
-                    &path,
-                    &luna_vault::update_luna(&doc.content, &meta).map_err(vault_err)?,
-                )
-                .map_err(vault_err)?;
-            emit_vault_changed(&app, &path, false);
-        }
-    }
-    let _ = create_or_refresh_knowledge_map(&app, true, false)?;
-    Ok(())
 }
 
 static MAP_REFRESH_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 任意 Vault 变更后的单例去抖刷新。缺地图时绝不创建；因此既有库与用户删除都只会回到建议。
+/// 任意 Vault 变更后的单例去抖刷新，逐处进行、一处出错不影响别处。缺地图时绝不创建。
 pub(crate) fn schedule_knowledge_map_refresh(app: &tauri::AppHandle) {
     use std::sync::atomic::Ordering;
     let revision = MAP_REFRESH_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2465,101 +1916,18 @@ pub(crate) fn schedule_knowledge_map_refresh(app: &tauri::AppHandle) {
         {
             return;
         }
-        if let Err(error) = create_or_refresh_knowledge_map(&app, false, false) {
-            if !error.starts_with("KNOWLEDGE_MAP_NO_TOPICS") {
-                eprintln!(
-                    "[knowledge-map] 刷新失败：{}",
-                    error.split(':').next().unwrap_or("UNKNOWN")
-                );
+        let (spaces, _) = app.state::<AppState>().spaces_now();
+        for space in std::iter::once(None).chain(spaces.iter().map(|space| Some(space.as_str()))) {
+            if let Err(error) = create_or_refresh_knowledge_map(&app, space, false) {
+                if !error.starts_with("KNOWLEDGE_MAP_NO_TOPICS") {
+                    eprintln!(
+                        "[knowledge-map] 刷新失败：{}",
+                        error.split(':').next().unwrap_or("UNKNOWN")
+                    );
+                }
             }
         }
     });
-}
-
-pub(crate) fn suggestion_token(
-    vault_root: &std::path::Path,
-    kind: &str,
-    subject: &str,
-    revision: &str,
-) -> String {
-    let vault_identity =
-        std::fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_owned());
-    luna_sync_core::hashing::ContentHash::of(
-        format!(
-            "knowledge-suggestion-v1|{}|{kind}|{subject}|{revision}",
-            vault_identity.display()
-        )
-        .as_bytes(),
-    )
-    .to_string()
-}
-
-/// Frontend may report only actual visibility. Rust owns dedupe and immediately transforms this
-/// stable Phase-10 token before it can touch disk.
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn knowledge_suggestion_shown(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    suggestion_token: String,
-    surface: SuggestionSurfaceDto,
-) -> Result<bool, String> {
-    let root = state.vault_root().ok_or_else(|| state.vault_not_open())?;
-    Ok(record_suggestion_metric(
-        &app,
-        &root.display().to_string(),
-        &suggestion_token,
-        luna_metrics::SuggestionEvent::Shown,
-        Some(surface.into()),
-    ))
-}
-
-/// Stable Phase-10 suggestion identity is HMAC-transformed by the metrics store before disk. This
-/// helper intentionally accepts no paths/titles at the metrics boundary.
-pub(crate) fn record_suggestion_metric(
-    app: &tauri::AppHandle,
-    vault_root: &str,
-    suggestion_token: &str,
-    event: luna_metrics::SuggestionEvent,
-    surface: Option<luna_metrics::SuggestionSurface>,
-) -> bool {
-    app.try_state::<crate::metrics::LocalKnowledgeMetrics>()
-        .and_then(|metrics| {
-            let grant = metrics.begin()?;
-            metrics.with_store(grant, |store| {
-                store.suggestion(
-                    vault_root,
-                    suggestion_token,
-                    event,
-                    surface,
-                    chrono::Utc::now().timestamp_millis(),
-                )
-            })
-        })
-        .is_some()
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SuggestionSurfaceDto {
-    /// 启动概览**弹窗**（每次运行只呈现一次）。
-    StartupOverview,
-    /// 「知识库 → 概览」这一格的常驻下一步。与上一格复用同一个组件，但**不是同一格**
-    /// ——合并上报会让这条度量答不出「用户到底在哪儿看见的」。
-    KnowledgeOverview,
-    Graph,
-    Note,
-}
-
-impl From<SuggestionSurfaceDto> for luna_metrics::SuggestionSurface {
-    fn from(value: SuggestionSurfaceDto) -> Self {
-        match value {
-            SuggestionSurfaceDto::StartupOverview => Self::StartupOverview,
-            SuggestionSurfaceDto::KnowledgeOverview => Self::KnowledgeOverview,
-            SuggestionSurfaceDto::Graph => Self::Graph,
-            SuggestionSurfaceDto::Note => Self::Note,
-        }
-    }
 }
 
 /// `@` 提及的候选（PRD-16-009）。判定与排序恒在 Rust，前端只渲染并原样回传选中项。
@@ -2593,8 +1961,6 @@ pub(crate) async fn related_notes(
     state: tauri::State<'_, AppState>,
     note_rel: String,
 ) -> Result<RelatedNotesDto, String> {
-    // 相关面板的主逻辑是同步读矩阵；异步命令入口先核实运行时身份，fresh launch 不丢语义路。
-    let _ = super::embed::prepare_embedding_identity(&state).await;
     // 静默升级（PRD-16-029）：语义近邻**排在标签共现之前**，两者并集去重。
     // 不是"替换"而是"补充 + 提前"：标签共现是用户亲手打的标，它表达的关系比模型算出来的
     // 更权威；语义近邻补的是"他还没来得及打标"的那些。缺模型时这一路为空 → 界面零变化。
@@ -2687,13 +2053,11 @@ pub(crate) async fn open_citation(
     source: RetrievalSourceDto,
 ) -> Result<CitationOpenOutcome, String> {
     let anchor = luna_vault::Anchor::from(&source.anchor);
-    let (vault_root, outcome) = open_source_at_anchor(&app, &state, &source.path, &anchor, false)?;
-    record_citation_metric(&app, &vault_root, outcome);
-    Ok(outcome)
+    open_source_at_anchor(&app, &state, &source.path, &anchor, false)
 }
 
 /// 按复合锚解析来源并导航到主工作区（对话出处与主题计划出处共用这一条路）。
-/// 返回库根（供调用方按各自口径记度量）与封闭定位终态；来源不在时不导航。
+/// 返回封闭的定位终态；来源不在时不导航。
 ///
 /// `version_first` = 先校验版本（TDD-06 §3.9.1）：来源正文仍等于锚点记录的指纹时，
 /// 记录的行号就是精确位置，直接用；变了才退到引文 → 标题 → 行提示的复合解析。
@@ -2704,15 +2068,14 @@ pub(crate) fn open_source_at_anchor(
     path: &str,
     anchor: &luna_vault::Anchor,
     version_first: bool,
-) -> Result<(String, CitationOpenOutcome), String> {
-    let (vault_root, hit) = {
+) -> Result<CitationOpenOutcome, String> {
+    let hit = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        let root = vault.root().display().to_string();
         match resolve_versioned_anchor(vault, path, anchor, version_first) {
-            Ok(hit) => (root, hit),
+            Ok(hit) => hit,
             Err(luna_vault::VaultError::NotFound(_)) => {
-                return Ok((root, CitationOpenOutcome::SourceMissing));
+                return Ok(CitationOpenOutcome::SourceMissing);
             }
             Err(error) => return Err(vault_err(error)),
         }
@@ -2727,7 +2090,7 @@ pub(crate) fn open_source_at_anchor(
         .line()
         .map_or_else(String::new, |line| format!("#L{line}"));
     super::open_workspace_route(app.clone(), format!("notes://{path}{suffix}"))?;
-    Ok((vault_root, outcome))
+    Ok(outcome)
 }
 
 pub(crate) fn resolve_versioned_anchor(
@@ -2760,31 +2123,9 @@ pub(crate) fn locator_anchor(
     }
 }
 
-/// The attempt is created only after the actual citation command starts. IPC failures intentionally
-/// return early above and never masquerade as a broken anchor in the product denominator.
-fn record_citation_metric(app: &tauri::AppHandle, vault_root: &str, outcome: CitationOpenOutcome) {
-    use luna_metrics::CitationOutcome as M;
-    let outcome = match outcome {
-        CitationOpenOutcome::Exact => M::Exact,
-        CitationOpenOutcome::Moved => M::Moved,
-        CitationOpenOutcome::HeadingOnly => M::HeadingOnly,
-        CitationOpenOutcome::Lost => M::Lost,
-        CitationOpenOutcome::SourceMissing => M::SourceMissing,
-    };
-    let _ = app
-        .try_state::<crate::metrics::LocalKnowledgeMetrics>()
-        .and_then(|metrics| {
-            let grant = metrics.begin()?;
-            metrics.with_store(grant, |store| {
-                store.citation(
-                    vault_root,
-                    &uuid::Uuid::now_v7().to_string(),
-                    outcome,
-                    chrono::Utc::now().timestamp_millis(),
-                )
-            })
-        });
-}
+#[cfg(test)]
+#[path = "knowledge_eval.rs"]
+mod knowledge_eval;
 
 #[cfg(test)]
 mod tests {
@@ -2794,16 +2135,14 @@ mod tests {
     fn grounding_budget_follows_the_context_window() {
         // 4K 窗（默认预留 512 输出）：依据只拿得到半个输入预算，再扣前言开销。
         assert_eq!(
-            grounding_char_budget(4_096 - 512),
+            grounding_char_budget(4_096 - 512, false),
             1_792 - GROUNDING_OVERHEAD_CHARS
         );
-        // 大窗口封顶在检索侧默认预算。
-        assert_eq!(
-            grounding_char_budget(128_000),
-            luna_vault::DEFAULT_CHAR_BUDGET
-        );
+        // 大窗口封顶：本机顾着开口快，服务端多给。
+        assert_eq!(grounding_char_budget(128_000, false), LOCAL_GROUNDING_CHARS);
+        assert_eq!(grounding_char_budget(128_000, true), SERVER_GROUNDING_CHARS);
         // 窗口小到不够开销时为零（装箱仍至少放一篇，`build_context` 兜底截断）。
-        assert_eq!(grounding_char_budget(0), 0);
+        assert_eq!(grounding_char_budget(0, false), 0);
     }
 
     #[test]
@@ -2898,36 +2237,6 @@ mod tests {
         );
     }
 
-    /// 每一档推荐**恰好归一格**（`PRD-16-039` 2026-08-30 修订、PRD-16-027 收口）。
-    ///
-    /// 互补是这条分工的全部内容：某一档两格都出 = 同一条建议在同一屏说两遍（真机第四轮
-    /// 坐实过的矛盾形态——概览上一行「有 7 篇都在讲…」、下一行「暂时不用整理」）；
-    /// 某一档两格都不出 = 这条建议从产品里凭空消失，且没有任何报错会告诉你。
-    #[test]
-    fn scope_split_is_exhaustive_and_complementary() {
-        use KnowledgeNextActionKind as K;
-        for kind in [
-            K::TopicOpportunity,
-            K::KnowledgeMapMissing,
-            K::KnowledgeMapConflict,
-            K::KnowledgeMapReview,
-            K::CheckupFinding,
-            K::TagLanguageMismatch,
-            K::MissingTags,
-            K::PendingDistill,
-        ] {
-            let graph = KnowledgeActionScope::Graph.accepts(kind);
-            let overview = KnowledgeActionScope::Overview.accepts(kind);
-            assert_ne!(graph, overview, "{kind:?} 必须恰好归一格");
-            // 图谱只留「做完之后图谱当场变密」的两档——标签就是图谱的边。
-            assert_eq!(
-                graph,
-                matches!(kind, K::MissingTags | K::TagLanguageMismatch),
-                "{kind:?} 的归属漂了"
-            );
-        }
-    }
-
     /// **「还没有标签」的篇数只有一个来源**（PRD-16-016 ②）。
     ///
     /// `Untagged` 是一条聚合发现：15 篇无标签笔记产出的是 **1 条** `count == 15` 的发现。
@@ -3006,54 +2315,153 @@ mod tests {
         );
     }
 
-    /// 目录即地图（PRD-16-061）：「相关主题」与「最近更新」同样与地图同源——目录给的页与
-    /// 地图那几行列出的页一致。
-    #[test]
-    fn the_directory_lists_the_same_recent_and_related_topics_as_the_map() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vault = luna_vault::Vault::open(dir.path()).expect("open vault");
-        vault
-            .write("Notes/周会.md", "# 周会\n\n原型已完成。\n")
-            .expect("source");
-        for (path, tag) in [("Notes/项目甲.md", "项目甲"), ("Notes/项目乙.md", "项目乙")]
-        {
-            vault
-                .write_topic(path, "# 题\n\n要点见 [周会](周会.md)。\n", Some(tag))
-                .expect("write topic");
+    fn tagged(state: &AppState, folder: &str, count: usize) {
+        let guard = state.vault.lock().unwrap();
+        for i in 1..=count {
+            let body = format!("---\ntags: [项目]\n---\n# {folder}{i}\n\n第 {i} 条。\n");
+            guard
+                .as_ref()
+                .unwrap()
+                .write(&format!("{folder}/{folder}{i}.md"), &body)
+                .unwrap();
         }
-        vault
-            .write_topic(
-                "Notes/无关.md",
-                "# 无关\n\n与别处都不相干。\n",
-                Some("杂项"),
-            )
-            .expect("write topic");
+    }
 
-        let listing =
-            topic_directory_rows(&vault, luna_vault::SourcePolicy::FORMAL_ONLY).expect("rows");
-        let row = |path: &str| listing.rows.iter().find(|row| row.path == path).unwrap();
-        assert_eq!(
-            row("Notes/项目甲.md").related,
-            vec!["Notes/项目乙.md".to_owned()]
-        );
-        assert_eq!(
-            row("Notes/项目乙.md").related,
-            vec!["Notes/项目甲.md".to_owned()]
-        );
-        assert!(row("Notes/无关.md").related.is_empty());
-        // 旧式写入不留系统底版：两处都不列「最近更新」（有底版时的排序由 `recent_topics` 的
-        // 单元测试钉住，地图与目录调的是它这一个函数）。
-        assert!(listing.recent.is_empty());
-        assert!(listing.rows.iter().all(|row| row.updated_ms.is_none()));
+    fn topic(state: &AppState, page: &str) {
+        let guard = state.vault.lock().unwrap();
+        let body = "# 主题\n\n一句话。\n";
+        guard
+            .as_ref()
+            .unwrap()
+            .write_topic(page, body, Some("项目"))
+            .unwrap();
+    }
 
-        let map = vault
-            .knowledge_map_body("Notes/知识地图.md", true)
-            .expect("map body");
-        assert!(!map.contains("## 最近更新"), "{map}");
+    /// 每个空间一份知识地图：各自的第一页主题带出自己的那份，一处出错不影响别处（ADR-195 ⑧）。
+    #[tokio::test]
+    async fn every_space_keeps_its_own_knowledge_map() {
+        let (_dir, state) = crate::ipc::spaces::tests::state_with_spaces();
+        let due = |space: Option<&str>, create| knowledge_map_due(&state, space, create, true);
+        let write = |rel: &str, body: &str| {
+            let guard = state.vault.lock().unwrap();
+            guard
+                .as_ref()
+                .unwrap()
+                .write_knowledge_map(rel, body)
+                .unwrap();
+        };
+        topic(&state, "Knowledge/项目.md");
+        let (map, body) = due(None, true).unwrap().unwrap();
+        assert_eq!(map, "Knowledge/知识地图.md");
+        write(&map, &body);
+
+        assert!(due(Some("工作"), true).is_err(), "那里还没有主题页");
+        topic(&state, "工作/Knowledge/项目.md");
+        assert_eq!(due(Some("工作"), false).unwrap(), None, "刷新时不凭空新建");
+        let (map, body) = due(Some("工作"), true).unwrap().unwrap();
+        assert_eq!(map, "工作/Knowledge/知识地图.md");
         assert!(
-            map.contains("相关：[项目乙]"),
-            "地图的相关主题与目录不同源：\n{map}"
+            body.contains("(项目.md)") && !body.contains("../"),
+            "{body}"
         );
+        write(&map, &body);
+        assert_eq!(
+            due(None, false).unwrap(),
+            None,
+            "别处多了一页，这一份一字不变"
+        );
+
+        // 个人那里有两份：只有它停下，工作的照常更新。
+        topic(&state, "个人/项目.md");
+        write("个人/地图一.md", "# 知识地图\n");
+        write("个人/地图二.md", "# 知识地图\n");
+        topic(&state, "工作/Knowledge/又一页.md");
+        assert!(due(Some("个人"), false)
+            .unwrap_err()
+            .starts_with("KNOWLEDGE_MAP_CONFLICT"));
+        let (map, body) = due(Some("工作"), false).unwrap().unwrap();
+        assert_eq!(map, "工作/Knowledge/知识地图.md");
+        assert!(body.contains("又一页"), "{body}");
+    }
+
+    /// 标签页的动作卡一次只说一处：先当前空间，再不在任何空间的，再其余空间。
+    #[tokio::test]
+    async fn a_tag_offers_the_topic_of_the_nearest_space() {
+        let (_dir, state) = crate::ipc::spaces::tests::state_with_spaces();
+        tagged(&state, "工作", 3);
+        let actions = |current: Option<&str>| {
+            let guard = state.vault.lock().unwrap();
+            let vault = guard.as_ref().unwrap();
+            let now = (vault.spaces().unwrap(), current.map(str::to_owned));
+            tag_topic_actions_of(vault, "项目", &now).unwrap()
+        };
+        for current in [None, Some("工作"), Some("个人")] {
+            let found = actions(current);
+            assert_eq!(found.space.as_deref(), Some("工作"), "{current:?}");
+            assert!(found.can_create_topic && !found.dismissed);
+            assert_eq!(found.notes.len(), 3);
+        }
+        tagged(&state, "个人", 3);
+        assert_eq!(actions(Some("个人")).space.as_deref(), Some("个人"));
+        topic(&state, "Knowledge/项目.md");
+        let found = actions(None);
+        assert_eq!((found.space, found.can_create_topic), (None, false));
+        assert_eq!(found.topic_page.as_deref(), Some("Knowledge/项目.md"));
+        let guard = state.vault.lock().unwrap();
+        let vault = guard.as_ref().unwrap();
+        vault.ignore_topic_suggestion("项目", Some("工作")).unwrap();
+        drop(guard);
+        assert!(actions(Some("工作")).dismissed && !actions(Some("个人")).dismissed);
+    }
+
+    /// 一页主题都没有时，库里有没有笔记可问（首页据此给「问问你的笔记」，PRD-07-024a）。
+    #[test]
+    fn the_empty_directory_says_whether_there_is_anything_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = luna_vault::Vault::open(dir.path()).unwrap();
+        let has_notes = || match empty_directory(&vault, &[]).unwrap() {
+            TopicDirectoryEmptyDto::Teaching { has_notes } => has_notes,
+            other @ TopicDirectoryEmptyDto::Untagged { .. } => panic!("{other:?}"),
+        };
+        assert!(!has_notes());
+        vault.write("甲.md", "# 甲\n\n第一条。\n").unwrap();
+        assert!(has_notes());
+    }
+
+    /// 目录的行说得出自己在哪个空间；名单读不了时照样打得开，只是不报候选。
+    #[tokio::test]
+    async fn the_topic_directory_names_the_space_of_every_page() {
+        let (_dir, state) = crate::ipc::spaces::tests::state_with_spaces();
+        for folder in ["工作", "个人", "其他"] {
+            tagged(&state, folder, 3);
+            topic(&state, &format!("{folder}/{folder}主题.md"));
+        }
+        let guard = state.vault.lock().unwrap();
+        let vault = guard.as_ref().unwrap();
+        let rows = || -> Vec<(String, Option<String>, u32)> {
+            topic_directory_rows(vault, luna_vault::SourcePolicy::FORMAL_ONLY)
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|row| match row.candidate_source_count {
+                    KnowledgeCountDto::LowerBound { count } => (row.title, row.space, count),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let row = |title: &str, space: Option<&str>, count| {
+            (title.to_owned(), space.map(str::to_owned), count)
+        };
+        let expected = [
+            row("个人主题", Some("个人"), 3),
+            row("其他主题", None, 3),
+            row("工作主题", Some("工作"), 3),
+        ];
+        assert_eq!(rows(), expected);
+        std::fs::write(vault.root().join(".luna/spaces.json"), "坏").unwrap();
+        assert!(rows()
+            .iter()
+            .all(|(_, space, count)| space.is_none() && *count == 0));
     }
 
     /// 目录只计算共享标签下界，不把它伪装成完整候选总数或有效计划条目数。
@@ -3137,34 +2545,6 @@ mod tests {
                 "纯登记版又去取 vault 锁了（`std::sync::Mutex` 不可重入 = 死锁）：{reentrant}"
             );
         }
-        // `created_new` 是**传进来的事实**，不是回读推断出来的。
-        assert!(code.contains("created_new,"), "{code}");
-        assert!(
-            !code.contains(".read(note_rel)"),
-            "又开始靠回读推断「是不是新建」了"
-        );
-    }
-
-    #[test]
-    fn suggestion_identity_matches_the_versioned_tdd_contract() {
-        let vault = tempfile::tempdir().unwrap();
-        let canonical = std::fs::canonicalize(vault.path()).unwrap();
-        let expected = luna_sync_core::hashing::ContentHash::of(
-            format!(
-                "knowledge-suggestion-v1|{}|topic|Planning|a.md\nb.md",
-                canonical.display()
-            )
-            .as_bytes(),
-        )
-        .to_string();
-        assert_eq!(
-            suggestion_token(vault.path(), "topic", "Planning", "a.md\nb.md"),
-            expected
-        );
-        assert_ne!(
-            suggestion_token(vault.path(), "topic", "Planning", "a.md\nb.md"),
-            suggestion_token(vault.path(), "topic", "Planning", "a.md\nc.md")
-        );
     }
 
     fn source(index: u32, title: &str, path: &str) -> RetrievalSourceDto {
@@ -3176,6 +2556,7 @@ mod tests {
             source_material: false,
             draft: false,
             snippet: format!("{title} 的摘录"),
+            page: None,
             anchor: CitationAnchorDto {
                 heading_path: vec![],
                 quote: String::new(),
@@ -3193,43 +2574,54 @@ mod tests {
             title: title.to_string(),
             note_type: "note".to_string(),
             draft: false,
+            section: Vec::new(),
+            page: None,
+            date: None,
             text: text.to_string(),
+            quoted: Vec::new(),
             anchor: luna_vault::Anchor::default(),
             score: 1.0,
         }
     }
 
-    /// 分身回答喂给模型的摘录与对话的逐字相同：编号对得上同一份来源。
     #[test]
-    fn numbered_passages_match_the_chat_prompt_tail() {
-        let passages = [passage("甲", "第一篇。"), passage("乙", "第二篇。")];
-        let numbered = numbered_passages(&passages);
-        assert_eq!(numbered, "[1] 甲\n第一篇。\n\n[2] 乙\n第二篇。\n\n");
-        assert!(compose_grounding_prompt(&passages, true).ends_with(numbered.trim_end()));
+    fn a_passage_says_where_when_and_what_it_is() {
+        let mut found = passage("青苔立项", "推广 10 万。");
+        found.section = vec!["预算".into()];
+        found.date = Some(luna_vault::PassageDate::Created("2026-08-03".into()));
+        found.note_type = "recording".into();
+        assert_eq!(
+            numbered_passage(3, &found, true),
+            "[3] Notes/青苔立项 › 预算 · 2026-08-03 · 录音\n推广 10 万。\n\n"
+        );
+        // 手写笔记只知道最后改动日，说清是改动日，不冒充成写下的日子。
+        found.date = Some(luna_vault::PassageDate::Edited("2026-08-03".into()));
+        found.note_type = "note".into();
+        assert!(numbered_passage(3, &found, false)
+            .starts_with("[3] Notes/青苔立项 › 预算 · edited 2026-08-03\n"));
     }
 
     #[test]
-    fn grounding_prompt_puts_instruction_first_and_carries_full_passages() {
-        let prompt =
-            compose_grounding_prompt(&[passage("甲", "完整的摘录正文，不是短摘要。")], true);
-        let instruction_at = prompt.find("写作要求").expect("指令在场");
-        let material_at = prompt.find("[1] 甲").expect("材料在场");
-        // 指令必须把 `classify_grounded_answer` 真会判的两条规则说出来，否则就是拿模型
-        // 没被告知的规则去 fail-closed 降级它（真机第七轮的实测缺陷）。
-        assert!(
-            prompt.contains("每个段落和每个列表项都要标上它依据的摘录编号"),
-            "逐段引用是判据，必须写进指令：{prompt}"
+    fn a_pdf_passage_says_which_page_it_is_on() {
+        let mut found = passage("年度报告", "房租占一半。");
+        found.page = Some(3);
+        found.note_type = "document".into();
+        assert_eq!(
+            numbered_passage(1, &found, true),
+            "[1] Notes/年度报告 · 第 3 页 · 导入的文档\n房租占一半。\n\n"
         );
-        assert!(
-            prompt.contains(MODEL_SUPPLEMENT_SENTINEL) && prompt.contains("单独占一行"),
-            "sentinel 必须独占一行的要求要写进指令：{prompt}"
-        );
-        assert!(
-            instruction_at < material_at,
-            "指令必须排在材料之前——模型对开头的指令遵循最好"
-        );
-        // 送给模型的是完整摘录；hover 用的短摘要绝不能顶替它（否则只喂了每篇头一句）。
-        assert!(prompt.contains("完整的摘录正文，不是短摘要。"), "{prompt}");
+        assert!(numbered_passage(1, &found, false)
+            .starts_with("[1] Notes/年度报告 · page 3 · imported document\n"));
+        assert_eq!(source_of(1, &found).page, Some(3));
+    }
+
+    /// 指令必须把 `classify_grounded_answer` 真会判的两条规则说出来，否则就是拿模型
+    /// 没被告知的规则去 fail-closed 降级它（真机第七轮的实测缺陷）。
+    #[test]
+    fn grounding_instructions_state_the_rules_that_are_checked() {
+        let rules = grounding_instructions(true);
+        assert!(rules.contains("每个段落和每个列表项都要标上它依据的摘录编号"));
+        assert!(rules.contains(MODEL_SUPPLEMENT_SENTINEL) && rules.contains("单独占一行"));
     }
 
     #[test]
@@ -3285,8 +2677,7 @@ mod tests {
             "没有引用的断言。",
             "越界引用。[2]",
             "结论 [1]，但把 <<<LUNA_MODEL_SUPPLEMENT>>> 塞在句子里。",
-            // **首段**没引用即整条无依据：证据段是「前缀」，不能从中间捡合格的段落
-            //（那会重排正文顺序，也会把没依据的引导语留在证据区里）。
+            // 同一段里有一条没标，整段算补充：段落不劈开。
             "列表前的无引用断言。\n- 有依据的列表项。[1]",
             "A。[1]\n<<<LUNA_MODEL_SUPPLEMENT>>>\nB\n<<<LUNA_MODEL_SUPPLEMENT>>>\nC",
         ] {
@@ -3296,6 +2687,68 @@ mod tests {
                 "{broken}"
             );
         }
+    }
+
+    /// 只有一条摘录时的分段：（有依据，正文）。
+    fn judged(text: &str) -> Vec<(bool, String)> {
+        classify_grounded_answer(text, &[source(1, "甲", "Notes/甲.md")])
+            .segments
+            .into_iter()
+            .map(|s| (s.kind == AnswerSegmentKind::KnowledgeEvidence, s.markdown))
+            .collect()
+    }
+
+    /// 本机 4B 常先写一句不带编号的结论，再逐段标出处：没标的那段自己算补充，后面照判。
+    #[test]
+    fn each_paragraph_is_judged_on_its_own() {
+        let text = "滞纳金取消了。\n\n改成暂停预约七天。[1]";
+        let meta = classify_grounded_answer(text, &[source(1, "甲", "Notes/甲.md")]);
+        assert_eq!(meta.grounding_outcome, GroundingOutcome::Mixed);
+        assert_eq!(meta.sources.len(), 1);
+        assert_eq!(
+            judged(text),
+            [
+                (false, "滞纳金取消了。".into()),
+                (true, "改成暂停预约七天。[1]".into())
+            ]
+        );
+        // 标题跟着后面那段走，收尾的分隔线跟着前面那段；相邻的同类合成一块。
+        assert_eq!(
+            judged("甲。[1]\n\n## 猜测\n\n乙。\n\n丙。\n\n## 结论\n\n丁。[1]\n\n---"),
+            [
+                (true, "甲。[1]".into()),
+                (false, "## 猜测\n\n乙。\n\n丙。".into()),
+                (true, "## 结论\n\n丁。[1]\n\n---".into())
+            ]
+        );
+        // 模型自己声明的补充照旧整块算补充，写了编号也不算；没标的那段与它并成一块。
+        assert_eq!(
+            judged("甲。[1]\n\n乙。\n<<<LUNA_MODEL_SUPPLEMENT>>>\n丙 [1]。"),
+            [(true, "甲。[1]".into()), (false, "乙。\n\n丙。".into())]
+        );
+        // 只写了一个越界编号的段，剥掉就什么都不剩：不留一块空的补充。
+        assert_eq!(judged("[9]\n\n甲。[1]"), [(true, "甲。[1]".into())]);
+    }
+
+    /// 代码里的下标不是编号；代码块和列表项下面缩进的续段不从中间切开，分开渲染会散架。
+    #[test]
+    fn code_and_list_continuations_stay_whole_and_prove_nothing() {
+        let code = "```js\nconst a = b[1];\n\nuse(a);\n```";
+        assert_eq!(
+            judged(&format!("{code}\n\n见笔记。[1]")),
+            [(false, code.into()), (true, "见笔记。[1]".into())]
+        );
+        assert_eq!(
+            judged("取 `b[1]` 就行。"),
+            [(false, "取 `b[1]` 就行。".into())]
+        );
+        assert_eq!(
+            judged("1. 推迟到三号。\n\n   - 支付没过。[1]\n\n2. 又推迟两周。[1]"),
+            [
+                (false, "1. 推迟到三号。\n\n   - 支付没过。".into()),
+                (true, "2. 又推迟两周。[1]".into())
+            ]
+        );
     }
 
     /// 真机 2026-09-08：模型把哨兵抄成 `>>>LUNA_MODEL_SUPPLEMENT>>>`，Markdown 把它渲染成
@@ -3394,6 +2847,63 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_on_its_own_line_belongs_to_the_line_before() {
+        let sources = vec![source(1, "甲", "Notes/甲.md")];
+        let meta = classify_grounded_answer("定了四月。\n[1]\n\n还差两项。\n\n[1]", &sources);
+        assert_eq!(meta.grounding_outcome, GroundingOutcome::GroundedOnly);
+        assert_eq!(
+            meta.segments[0].markdown,
+            "定了四月。 [1]\n\n还差两项。 [1]"
+        );
+        // 只归它紧挨着的那一行，前面没标的不沾光。
+        assert_eq!(
+            classify_grounded_answer("- 甲\n- 乙\n\n[1]", &sources).grounding_outcome,
+            GroundingOutcome::ModelOnly
+        );
+        assert_eq!(
+            judged("没标编号的一段。\n\n另一段。\n\n[1]"),
+            [
+                (false, "没标编号的一段。".into()),
+                (true, "另一段。 [1]".into())
+            ]
+        );
+        assert_eq!(attach_marker_lines("甲。\n\n[1]\n乙。"), "甲。 [1]\n\n乙。");
+        // 标题、表格、代码块里的不动。
+        for text in ["## 小结\n[1]", "| 甲 | 乙 |\n[1]", "```\nlet a =\n[1]\n```"] {
+            assert_eq!(attach_marker_lines(text), text);
+        }
+    }
+
+    #[test]
+    fn doubled_citation_markers_count_as_citations() {
+        let sources = vec![
+            source(1, "甲", "Notes/甲.md"),
+            source(12, "乙", "Notes/乙.md"),
+        ];
+        let meta = classify_grounded_answer(
+            "十二月六日开业 [[12]]。\n\n那天是周日 [[1]][[12]]。",
+            &sources,
+        );
+        assert!(matches!(
+            meta.grounding_outcome,
+            GroundingOutcome::GroundedOnly
+        ));
+        assert_eq!(
+            meta.segments[0].markdown,
+            "十二月六日开业 [12]。\n\n那天是周日 [1][12]。"
+        );
+        // 指向笔记的双链照旧，名字是年份的也一样。
+        for link in [
+            "见 [[某笔记]]",
+            "见 [[2026]]",
+            "见 [[2026-12-22]]",
+            "未闭合 [[1",
+        ] {
+            assert_eq!(unwrap_doubled_markers(link), link);
+        }
+    }
+
+    #[test]
     fn cited_indices_reads_answer_markers_and_ignores_links() {
         assert_eq!(cited_indices("依据 [1] 与 [3]。"), vec![1, 3]);
         assert_eq!(cited_indices("并列 [1][2] 与 [2,4]"), vec![1, 2, 4]);
@@ -3411,9 +2921,35 @@ mod tests {
             "Chats/对话.md",
             &[
                 source(1, "甲", "Notes/甲.md"),
-                source(2, "乙", "Notes/乙.md"),
+                source(2, "甲", "Notes/甲.md"),
+                source(3, "乙", "Notes/乙.md"),
             ],
+            false,
             true,
+        );
+        assert_eq!(
+            line.matches("[甲]").count(),
+            1,
+            "一篇给了两段也只列一次：{line}"
+        );
+        // 出自 PDF 的写明用了哪几页，仍只列一次。
+        let on_page = |index, page| RetrievalSourceDto {
+            page: Some(page),
+            ..source(index, "报告", "Documents/报告.md")
+        };
+        let cited = [on_page(1, 5), on_page(2, 3), on_page(3, 5)];
+        assert_eq!(
+            render_sources_line("Notes/a.md", &cited, false, true),
+            "**出处：**[报告](../Documents/报告.md)（第 3、5 页）"
+        );
+        // 带编号：一篇给了几段，几个编号都写在它前面。
+        assert_eq!(
+            render_sources_line("Notes/a.md", &cited, true, true),
+            "**出处：**[1][2][3] [报告](../Documents/报告.md)（第 3、5 页）"
+        );
+        assert_eq!(
+            render_sources_line("Notes/a.md", &cited[..1], false, false),
+            "**Sources: **[报告](../Documents/报告.md) (p. 5)"
         );
         // blockquote 会与 callout 语法争首行；脚注在 Lunarca 的渲染器里会显示成字面量。
         assert!(!line.starts_with('>'), "{line}");
@@ -3429,7 +2965,7 @@ mod tests {
             "{line}"
         );
         assert!(line.contains(" · "), "多条出处以中点分隔：{line}");
-        assert!(render_sources_line("a.md", &[], true).is_empty());
+        assert!(render_sources_line("a.md", &[], false, true).is_empty());
     }
 
     #[test]
@@ -3487,7 +3023,7 @@ mod tests {
     ///
     /// 读源码：命令要真 `AppState` + 真 Vault。要拦的是**职责膨胀**——谁在这里补一条
     /// 「没有就顺手建一个」或「有好几份就挑一个」，应用就有了第二个维护推荐面，两处
-    /// 排序迟早不一致（那两种情形的闭环都在图谱维护区那条排好序的建议里）。
+    /// 判断迟早不一致（自动生成与更新的唯一入口是 `create_or_refresh_knowledge_map`）。
     #[test]
     fn knowledge_map_entry_only_answers_where_and_stays_silent_when_ambiguous() {
         let body_src = crate::ipc::source_without_tests(include_str!("knowledge.rs"));
@@ -3513,7 +3049,6 @@ mod tests {
         // ② 不写盘、不建议、不挑一个：写入与收口的命令一个都不在这里。
         for escalation in [
             "create_or_refresh_knowledge_map",
-            "knowledge_map_resolve_conflict",
             "write_knowledge_map",
             "emit_vault_changed",
             "maps.first()",

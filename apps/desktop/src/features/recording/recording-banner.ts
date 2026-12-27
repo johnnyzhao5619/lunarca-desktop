@@ -1,29 +1,26 @@
 /**
- * 录音 HUD 的非阻断横幅**只挂一条**（PRD-04-003 修订 2026-09-07；纯函数）。
+ * 录音 HUD 与字幕窗的非阻断横幅（PRD-04-003；纯函数）：**一次只出一条，只有三句话**——
+ * 「实时字幕已停 / 实时译文已停 / 实时字幕变慢，录音继续」，原因收在横幅里点开看。
  *
- * 此前四条横幅各自独立渲染：转写掉线与重连做了互斥，但转译掉线与负载降级与前两者
- * 无互斥——420px 宽的窗里叠三条 30+ 字的长句，把字幕画布挤到几乎没有，再触发自动扩容
- * 把窗口撑高。现在按优先级取最高的一条上屏，其余折进它的悬停说明。
- *
- * 优先级（高 → 低）：转写掉线 > 重连中 > 转译掉线（仅转译开着时算）> 负载降级。
- * 「转写掉线」压过「重连中」是既有裁决：两条同时挂着会互相矛盾（已停止 vs 正在重连）。
+ * 优先级（高 → 低）：字幕停了 > 重连中 > 译文停了（仅转译开着时算）> 负载高。
+ * 「停了」压过「重连中」：两条同时挂着会互相矛盾。
  */
 
-export type RecordingBannerKind =
-  | "transcribe_stopped"
-  | "transcribe_reconnecting"
-  | "translate_stopped"
-  | "degraded";
+export type RecordingBannerHeadline = "captions_stopped" | "translation_stopped" | "captions_slow";
 
 export type RecordingBanner = {
-  kind: RecordingBannerKind;
+  headline: RecordingBannerHeadline;
   /** `data-tier`：样式档（stopped / reconnecting / yellow / orange / red）。 */
   tier: string;
-  /** 首选文案 key（`recording` 命名空间）。 */
-  key: string;
-  /** 首选缺失时的兜底 key（稳定码表会随服务端演进增加，认不出的码给准确的通用句）。 */
-  fallbackKey: string;
+  /** 原因码（`recording:banner.reason.<码>`；码表随服务端演进增加，认不出的走 `generic`）。 */
+  reason: string;
+  /** 停录后会不会自动重新转写补齐：账户正在注销、本机没有能补的模型时不承诺。 */
+  catchesUp: boolean;
+  /** 译文停了怎么接着译；`none` = 这一场恢复不了。字幕与负载由应用自己恢复，没有这一项。 */
+  recovery?: TranslationRecovery;
 };
+
+export type TranslationRecovery = "download_model" | "sign_in" | "retry" | "none";
 
 export type RecordingBannerInput = {
   transcribeStopped: string | null;
@@ -34,50 +31,57 @@ export type RecordingBannerInput = {
   degradedReason: string | null;
 };
 
-/** 全部候选横幅，按优先级排好；`shown` = 第一条，`folded` = 其余。 */
+/** 不是点「重试」就行的那几种：缺模型、要登录，或这一场里改不了。 */
+const TRANSLATION_RECOVERY: Record<string, TranslationRecovery> = {
+  model_missing: "download_model",
+  sign_in_required: "sign_in",
+  account_erasing: "none",
+  capability_not_allowed: "none",
+  strict_local_blocked: "none",
+};
+
+/** 全部候选横幅，按优先级排好；上屏的是第一条，其余的原因在点开后一起列出。 */
 export function recordingBanners(input: RecordingBannerInput): RecordingBanner[] {
   const banners: RecordingBanner[] = [];
   if (input.transcribeStopped) {
+    const reason = input.transcribeStopped.toLowerCase();
     banners.push({
-      kind: "transcribe_stopped",
+      headline: "captions_stopped",
       tier: "stopped",
-      key: `transcribe_stopped.${input.transcribeStopped.toLowerCase()}`,
-      fallbackKey: "transcribe_stopped.generic",
+      reason,
+      catchesUp: reason !== "account_erasing",
     });
   } else if (input.transcribeReconnecting) {
     banners.push({
-      kind: "transcribe_reconnecting",
+      headline: "captions_slow",
       tier: "reconnecting",
-      key: "transcribe_reconnecting",
-      fallbackKey: "transcribe_reconnecting",
+      reason: "reconnecting",
+      catchesUp: true,
     });
   }
   // 译文开着才算：关着的时候「转译停了」不是一件用户关心的事。
   if (input.translateStopped && input.translateEnabled) {
+    const code = input.translateStopped.toLowerCase();
+    // 「没有配置 AI 服务」就是本机缺翻译模型。
+    const reason = code === "provider_not_configured" ? "model_missing" : code;
+    const recovery = TRANSLATION_RECOVERY[reason] ?? "retry";
     banners.push({
-      kind: "translate_stopped",
+      headline: "translation_stopped",
       tier: "stopped",
-      key: `translate_stopped.${input.translateStopped.toLowerCase()}`,
-      fallbackKey: "translate_stopped.generic",
+      reason,
+      // 本机没有翻译模型、或这一场改不了的，停录后也没有东西能补。
+      catchesUp: recovery !== "none" && recovery !== "download_model",
+      recovery,
     });
   }
   if (input.degradedTier && input.degradedTier !== "green") {
     banners.push({
-      kind: "degraded",
+      // 红档 = 只录音、不出字，负载降下来自动恢复。
+      headline: input.degradedTier === "red" ? "captions_stopped" : "captions_slow",
       tier: input.degradedTier,
-      key: input.degradedReason
-        ? `degraded.${input.degradedReason}`
-        : `degraded.${input.degradedTier}`,
-      fallbackKey: `degraded.${input.degradedTier}`,
+      reason: input.degradedReason ?? "high_rtf",
+      catchesUp: true,
     });
   }
   return banners;
-}
-
-export function pickRecordingBanner(input: RecordingBannerInput): {
-  shown: RecordingBanner | null;
-  folded: RecordingBanner[];
-} {
-  const [shown = null, ...folded] = recordingBanners(input);
-  return { shown, folded };
 }

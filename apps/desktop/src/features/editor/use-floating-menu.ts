@@ -1,10 +1,19 @@
 import { useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import {
+  applyFloatingMenuEvent,
+  currentCandidate,
+  NO_OPTIONS,
+  pushCandidate,
+  updateCandidate,
+  type FloatingMenuCandidates,
+  type FloatingMenuMessages,
+  type FloatingMenuResult as SharedFloatingMenuResult,
+} from "@lunarca/editor-core/floating-menu-state";
+import {
   commands,
   type FloatingMenuAction,
   type FloatingMenuLanding,
-  type FloatingMenuMeta,
   type FloatingMenuOptionsDto,
   type FloatingMenuPendingDto,
   type FloatingMenuScope,
@@ -15,22 +24,8 @@ import {
 import { failureMessage } from "../../i18n/failure";
 import { i18n } from "../../i18n/i18n";
 
-export type FloatingMenuStatus = "idle" | "running" | "done" | "failed" | "cancelled" | "error";
-
-export interface FloatingMenuResult {
-  status: FloatingMenuStatus;
-  output: string;
-  message: string | null;
-  action: FloatingMenuAction | null;
-  /** 输入超长被截断时保留的字符数（PRD-06-025 显式质量边界提示）。 */
-  truncatedChars: number | null;
-  /** 本轮事实（建议落地 / 执行位置 / 发送字数），流首由 Rust 下发；提交前为 `null`。 */
-  meta: FloatingMenuMeta | null;
-  /** 分段摘要走到第几段；`null` = 不是分段任务。 */
-  chunkProgress: { done: number; total: number } | null;
-  /** 本轮带上的记忆（只有 Ask 会带，ADR-185 ⑥）；`null` = 这一轮没带。 */
-  memory: MemoryInfoDto | null;
-}
+/** 桌面的一份候选：动作名与记忆回执取生成的类型（形状与归约见 `@lunarca/editor-core/floating-menu-state`）。 */
+export type FloatingMenuResult = SharedFloatingMenuResult<FloatingMenuAction, MemoryInfoDto>;
 
 export interface FloatingMenuSearchState {
   status: "idle" | "loading" | "done" | "error";
@@ -55,37 +50,13 @@ export interface FloatingMenuRunOptions {
   options?: FloatingMenuOptionsDto;
 }
 
-/**
- * 候选列表（PRD-06-021，Word Copilot 版本导航对标）：重试 / 追问不覆盖上一版，而是追加
- * 一份候选，用户可左右翻；落地取当前候选。新动作开新列表。
- */
-export interface FloatingMenuCandidates {
-  items: FloatingMenuResult[];
-  /** 当前显示的候选下标。 */
-  index: number;
-}
-
-export const INITIAL_RESULT: FloatingMenuResult = {
-  status: "idle",
-  output: "",
-  message: null,
-  action: null,
-  truncatedChars: null,
-  meta: null,
-  chunkProgress: null,
-  memory: null,
+/** 归约器要的两句人话：错误码走唯一失败注册表，拒收原因用包自带的文案。 */
+const MESSAGES: FloatingMenuMessages = {
+  failure: failureMessage,
+  rejected: (reason) => i18n.t(`editor-core:floating.rejected.${reason}`),
 };
 
-/** 无子菜单选择（跟随设置）。 */
-export const NO_OPTIONS: FloatingMenuOptionsDto = {
-  target_lang: null,
-  summary_style: null,
-  table_column: null,
-  target_seconds: null,
-  excluded_memory: [],
-};
-
-const INITIAL_CANDIDATES: FloatingMenuCandidates = { items: [], index: 0 };
+const INITIAL_CANDIDATES: FloatingMenuCandidates<FloatingMenuAction, MemoryInfoDto> = { items: [], index: 0 };
 
 const INITIAL_SEARCH: FloatingMenuSearchState = {
   status: "idle",
@@ -94,114 +65,6 @@ const INITIAL_SEARCH: FloatingMenuSearchState = {
   message: null,
 };
 
-export function applyFloatingMenuEvent(
-  current: FloatingMenuResult,
-  event: TranslateEvent,
-): FloatingMenuResult {
-  switch (event.kind) {
-    case "started":
-      return {
-        ...current,
-        status: "running",
-        output: "",
-        message: null,
-      };
-    case "token":
-      return {
-        ...current,
-        status: "running",
-        output: current.output + event.data,
-        message: null,
-      };
-    case "done":
-    case "cache_hit":
-      return {
-        ...current,
-        status: "done",
-        output: event.data,
-        message: null,
-      };
-    case "failed":
-      return {
-        ...current,
-        status: "failed",
-        // 稳定错误码 → 本地化修复文案（绝不裸显错误码）。
-        message: failureMessage(event.data.code),
-      };
-    case "cancelled":
-      return {
-        ...current,
-        status: "cancelled",
-        message: null,
-      };
-    // 输入超长已截断（PRD-06-025）：随结果保留提示，直到下一轮提交。
-    case "truncated":
-      return {
-        ...current,
-        truncatedChars: event.data,
-      };
-    // 本轮事实（PRD-06-020/021）：建议落地方式、执行位置、实际发送字数。
-    case "floating_menu":
-      return {
-        ...current,
-        meta: event.data,
-      };
-    // 分段摘要的进度（PRD-06-025）：分段之间没有 token 流，不报进度就与卡死无法区分。
-    case "floating_chunk":
-      return {
-        ...current,
-        status: "running",
-        chunkProgress: { done: event.data.done, total: event.data.total },
-      };
-    // 表格 AI 跑完了但结果不能放进正文（抽不出表 / 不是一张表）：按失败呈现、不给落地。
-    case "floating_rejected":
-      return {
-        ...current,
-        status: "failed",
-        message: i18n.t(`editor:floating.rejected.${event.data}`),
-      };
-    // 本轮带上的记忆（ADR-185 ⑥）：只有 Ask 会发，透明行据此渲染。
-    case "memory":
-      return {
-        ...current,
-        memory: event.data,
-      };
-    case "meta":
-      return current;
-    // auto_copied 是弹窗翻译的剪贴板回执（PRD-01-032），悬浮菜单结果区无此动作。
-    case "auto_copied":
-      return current;
-  }
-}
-
-/** 当前候选（没有候选时为空闲态）。 */
-export function currentCandidate(candidates: FloatingMenuCandidates): FloatingMenuResult {
-  return candidates.items[candidates.index] ?? INITIAL_RESULT;
-}
-
-/** 追加一份新候选（生成中）并切到它；`fresh` = 新动作，先清空旧候选。 */
-export function pushCandidate(
-  candidates: FloatingMenuCandidates,
-  running: FloatingMenuResult,
-  fresh: boolean,
-): FloatingMenuCandidates {
-  const items = fresh ? [running] : [...candidates.items, running];
-  return { items, index: items.length - 1 };
-}
-
-/** 把流事件套到指定下标的候选上（其它候选不动）。 */
-export function updateCandidate(
-  candidates: FloatingMenuCandidates,
-  at: number,
-  update: (current: FloatingMenuResult) => FloatingMenuResult,
-): FloatingMenuCandidates {
-  if (!candidates.items[at]) {
-    return candidates;
-  }
-  const items = candidates.items.map((item, i) => (i === at ? update(item) : item));
-  return { ...candidates, items };
-}
-
 interface FloatingMenuRequest {
   text: string;
   action: FloatingMenuAction;
@@ -209,7 +72,7 @@ interface FloatingMenuRequest {
 }
 
 export function useFloatingMenu() {
-  const [candidates, setCandidates] = useState<FloatingMenuCandidates>(INITIAL_CANDIDATES);
+  const [candidates, setCandidates] = useState<FloatingMenuCandidates<FloatingMenuAction, MemoryInfoDto>>(INITIAL_CANDIDATES);
   const [lastRequest, setLastRequest] = useState<FloatingMenuRequest | null>(null);
   const [searchState, setSearchState] = useState<FloatingMenuSearchState>(INITIAL_SEARCH);
   const result = currentCandidate(candidates);
@@ -239,6 +102,7 @@ export function useFloatingMenu() {
       meta: null,
       chunkProgress: null,
       memory: null,
+      library: null,
     };
     // 这一轮候选的下标在提交那一刻定下来，流事件只改它自己那一份。
     let slot = -1;
@@ -249,8 +113,11 @@ export function useFloatingMenu() {
     });
     const channel = new Channel<TranslateEvent>();
     channel.onmessage = (event) => {
+      // `meta` 是弹窗翻译的结果性质、`auto_copied` 是它的剪贴板回执（PRD-01-029/032），悬浮菜单不归约；
+      // 其余各支原样交给共享归约器（字段与包里声明的形状对不上即类型错）。
+      if (event.kind === "meta" || event.kind === "auto_copied") return;
       setCandidates((current) =>
-        updateCandidate(current, slot, (item) => applyFloatingMenuEvent(item, event)),
+        updateCandidate(current, slot, (item) => applyFloatingMenuEvent(item, event, MESSAGES)),
       );
     };
     const outcome = await commands.submitFloatingMenu(
@@ -325,7 +192,7 @@ export function useFloatingMenu() {
     });
     const outcome = await commands.search({
       text: selectedText,
-      note_type: null,
+      note_types: [],
       tag: null,
       path_prefix: null,
       limit: 20,
@@ -396,6 +263,7 @@ export function useFloatingMenu() {
           meta: pending.meta,
           chunkProgress: null,
           memory: null,
+          library: null,
         },
       ],
       index: 0,

@@ -32,7 +32,8 @@ pub(crate) fn caption_start(
         crate::recording::RecordingCaptureSource::Both,
     );
     if capture_source.uses_microphone() {
-        ensure_microphone_permission()?;
+        // 与录音同一个码：字幕窗认得出是麦克风问题，给去打开权限的按钮。
+        ensure_microphone_permission().map_err(|_| "MICROPHONE_PERMISSION_REQUIRED")?;
     }
     state.ensure_asr_provider_ready(&app)?;
     let lang_hint = settings
@@ -76,7 +77,7 @@ pub(crate) fn caption_start(
         audio_dir: None,                          // 不落盘
         vault_root: None,                         // 不落盘，无需路径换算锚点
         format: luna_audio::RecordingFormat::Wav, // 字幕不落盘，仅为类型完备
-        tuning: capture_tuning(&settings),
+        tuning: luna_audio::CaptureTuning::default(),
         vad: state.vad_factory(&app),
         lang_hint,
         input_device,
@@ -303,8 +304,7 @@ pub(crate) fn caption_save_note(
         body.push('\n');
     }
 
-    let settings = state.settings_snapshot();
-    let dir = note_type_dir(&settings, NoteType::Note);
+    let dir = note_type_dir(&state.landing_settings("main"), NoteType::Note);
     let rel_path = format!(
         "{dir}/{}",
         draft_note_rel_path(&body, NoteType::Note, &lang)?
@@ -330,10 +330,7 @@ mod window_geometry_tests {
             let keys = caption_window_keys(label).expect("两扇字幕窗都有一组键");
             for key in keys {
                 assert!(luna_config::registry::spec(key).is_some(), "{key} 未注册");
-                assert!(
-                    luna_config::registry::is_internal(key),
-                    "{key} 不该出现在设置页"
-                );
+                assert!(luna_config::is_internal(key), "{key} 不该出现在设置页");
             }
         }
         assert!(caption_window_keys("voice-input-hud").is_none());

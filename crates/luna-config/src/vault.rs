@@ -4,7 +4,7 @@
 //! # 为什么不再一条秘密一个钥匙串条目
 //!
 //! macOS 的文件式钥匙串逐条目、按程序指纹记授权：每类秘密（每台服务器的 access / refresh /
-//! profile、每个同步库的库主密钥、本地度量钥匙）各占一条时，换一个版本就连弹五六个系统密码框。
+//! profile、每个同步库的库主密钥）各占一条时，换一个版本就连弹五六个系统密码框。
 //! Chromium / Electron 系应用的做法是钥匙串里只放一把「<应用> Safe Storage」随机密钥、其余秘密
 //! 用它加密落盘——于是一个版本至多问一次，「始终允许」之后该版本不再问。本模块照此实现；威胁
 //! 模型与之相同：磁盘上只有密文，钥匙在钥匙串里。
@@ -19,11 +19,11 @@
 //!   "entries": { "<逻辑条目名>": base64(nonce ‖ AES-256-GCM(主密钥, 值, aad = 「entry/<名>」)) } }
 //! ```
 //!
-//! - **逐条加密**：读一条只解这一条——读度量钥匙不会把云端凭据解出来，坏一条只丢这一条；
+//! - **逐条加密**：读一条只解这一条，坏一条只丢这一条；
 //!   条目名进附加认证数据，把密文挪到别的名字下即认证失败。条目名本身是明文（与钥匙串里条目名
 //!   可见同一口径），于是「有没有这一条」不需要主密钥：没有的条目一次钥匙串都不碰。
 //! - **`key_check`**：认出「这份文件是不是用这把主密钥写的」。钥匙串里的主密钥丢了、被换了，
-//!   整份文件当作全部丢失（要求重新登录、同步密钥从托管信封重取、度量开新周期），下一次写入
+//!   整份文件当作全部丢失（要求重新登录、同步密钥从托管信封重取），下一次写入
 //!   从一份新文件开始，而不是把认不出的旧条目一直背着。
 //!
 //! # 读写纪律
@@ -54,8 +54,6 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
-
-use crate::secret::SecretError;
 
 /// 钥匙串里那一条的 service 名（Chromium / Electron 系的「<应用> Safe Storage」同一命名）。
 pub const MASTER_KEY_SERVICE: &str = "Lunarca Safe Storage";
@@ -99,6 +97,14 @@ pub enum VaultError {
     /// 条目（或整份文件）认证失败：被改过、截断过，或格式认不出。
     #[error("secret vault entry failed authentication")]
     Tampered,
+}
+
+/// 系统钥匙串后端报的错。
+#[derive(Debug, thiserror::Error)]
+pub enum SecretError {
+    /// 后端错误（原因不含条目内容）。
+    #[error("secret storage error: {0}")]
+    Backend(String),
 }
 
 /// 系统钥匙串的最小接口：保险箱只用它存取主密钥，旧条目清理只用它的 [`Self::delete_unread`]。
@@ -429,8 +435,8 @@ impl SecretVault {
 
     /// [`Self::get`]，但认证失败按「这一条丢了」处理（记一行不含内容的日志）。
     ///
-    /// 各类秘密的恢复路径都挂在「没有」上——没有会话就要求登录、没有库主密钥就从托管信封重取、
-    /// 没有度量钥匙就提示清除旧统计后开新周期。把篡改报成「读不出来」会落进「钥匙串暂时不可用、
+    /// 各类秘密的恢复路径都挂在「没有」上——没有会话就要求登录、没有库主密钥就从托管信封重取。
+    /// 把篡改报成「读不出来」会落进「钥匙串暂时不可用、
     /// 稍后重试」那条永远不会自愈的路，故统一归到「没有」。下一次写入这一条即覆盖掉坏的那份。
     ///
     /// # Errors
@@ -951,41 +957,29 @@ mod tests {
         let v = vault(dir.path(), &keyring);
         v.set("cloud/a/access-token", "a").unwrap();
         v.set("cloud/a/refresh-token", "r").unwrap();
-        v.set("knowledge-metrics.v1/device_metrics_key", "m")
-            .unwrap();
+        v.set("cloud/sync-cmk/v1", "m").unwrap();
         v.delete("cloud/a/refresh-token").unwrap();
         assert_eq!(v.get("cloud/a/refresh-token").unwrap(), None);
         assert_eq!(v.get("cloud/a/access-token").unwrap().as_deref(), Some("a"));
-        assert_eq!(
-            v.get("knowledge-metrics.v1/device_metrics_key")
-                .unwrap()
-                .as_deref(),
-            Some("m")
-        );
+        assert_eq!(v.get("cloud/sync-cmk/v1").unwrap().as_deref(), Some("m"));
         // 删不存在的也成功。
         v.delete("cloud/a/refresh-token").unwrap();
         v.delete("never-there").unwrap();
     }
 
-    /// 读一条只解这一条：坏掉的云端凭据不影响度量钥匙（反过来也一样）。
+    /// 读一条只解这一条：坏掉的会话不影响库主密钥（反过来也一样）。
     #[test]
     fn reading_one_entry_never_decrypts_another() {
         let dir = tempfile::tempdir().unwrap();
         let keyring = Arc::new(MemoryKeyring::new());
         let v = vault(dir.path(), &keyring);
         v.set("cloud/a/refresh-token", "r").unwrap();
-        v.set("knowledge-metrics.v1/device_metrics_key", "m")
-            .unwrap();
+        v.set("cloud/sync-cmk/v1", "m").unwrap();
         rewrite_entry(v.path(), "cloud/a/refresh-token", |raw| {
             let last = raw.len() - 1;
             raw[last] ^= 1;
         });
-        assert_eq!(
-            v.get("knowledge-metrics.v1/device_metrics_key")
-                .unwrap()
-                .as_deref(),
-            Some("m")
-        );
+        assert_eq!(v.get("cloud/sync-cmk/v1").unwrap().as_deref(), Some("m"));
         assert_eq!(v.get("cloud/a/refresh-token"), Err(VaultError::Tampered));
     }
 

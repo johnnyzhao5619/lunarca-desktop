@@ -99,6 +99,8 @@ pub enum CreateActionRepairDto {
     },
     /// 申请麦克风权限（复用既有 `request_permission`）。
     RequestMicrophonePermission,
+    /// 打开系统设置的麦克风那一页（复用 `open_permission_settings`）：被拒之后系统不再弹框，只能去那里改。
+    OpenMicrophoneSettings,
     /// 把已在进行的语音会话 HUD 显示出来（复用 `voice_input_show_hud` 的保留会话行为）。
     ShowVoiceSession,
     /// 回到进行中的录音（`recording_show_hud`：只显示常驻面板，不碰会话）。
@@ -114,11 +116,8 @@ pub enum CreateActionSettingsRouteDto {
     /// 笔记库路径那一行。
     #[serde(rename = "settings://notes/storage.vault_root")]
     VaultRoot,
-    /// 存储与隐私页。
-    #[serde(rename = "settings://notes")]
-    Storage,
-    /// AI 算力与模型页。
-    #[serde(rename = "settings://ai_services")]
+    /// AI 页。
+    #[serde(rename = "settings://ai")]
     ProviderModel,
 }
 
@@ -275,10 +274,7 @@ fn capture_block(
         }),
         PermissionStatus::Denied => Some(CreateActionStateDto::NeedsAttention {
             reason: CreateActionReasonDto::MicrophonePermissionDenied,
-            // 被拒之后系统不会再弹框，只能去系统设置——这里把用户送到我们能送到的最近处。
-            repair: CreateActionRepairDto::OpenSettings {
-                route: CreateActionSettingsRouteDto::Storage,
-            },
+            repair: CreateActionRepairDto::OpenMicrophoneSettings,
         }),
         // ⑤ 算力/同意由调用方接在本函数之后（只有语音速记要它，录音降级为纯录音照样可用）。
         // `Unsupported` = 本平台查不了逐应用授权（Windows）：不拦，被系统隐私开关挡住时由
@@ -340,7 +336,7 @@ fn recording_session_block(state: &AppState) -> Option<CreateActionStateDto> {
 ///
 /// **不建立第二套 readiness 逻辑**（TDD-07 §2.2）：装配那一侧只会因为两件事失败，
 /// 这里就只答这两件事——
-/// - 槽位**指向服务端**：唯一的门槛是「服务端转写」开关（= 把麦克风内容交给服务端的
+/// - 槽位**指向服务端**：唯一的门槛是「录音也用云端转写」开关（= 把麦克风内容交给服务端的
 ///   那一次同意）。没开就是 `service_consent_required`，去打开一个开关。
 /// - 槽位**不指向服务端**：那就该用本机权重；没有本机权重就是"没装模型"，
 ///   `asr_unavailable`，去装一个。
@@ -376,18 +372,30 @@ fn asr_block(state: &AppState, app: &tauri::AppHandle) -> Option<CreateActionSta
         shape.local.is_some(),
         crate::ipc::remote_asr_available(&settings),
     )
-    .map(|reason| CreateActionStateDto::NeedsAttention {
+    .map(asr_attention)
+}
+
+/// 转写用不了时的那一条。两种原因的修复入口都是「AI 引擎 / 模型」：一个去装模型，一个去开开关，
+/// 而它们就是同一块面板上的两行。
+const fn asr_attention(reason: CreateActionReasonDto) -> CreateActionStateDto {
+    CreateActionStateDto::NeedsAttention {
         reason,
-        // 两种原因的修复入口都是「AI 引擎 / 模型」：一个去装模型，一个去开开关，
-        // 而它们就是同一块面板上的两行。
         repair: CreateActionRepairDto::OpenSettings {
             route: CreateActionSettingsRouteDto::ProviderModel,
         },
-    })
+    }
 }
 
-/// 录制前检查（ADR-165 ⑧ / PRD-19-039）：跟读要麦克风与实时转写，判定与修复和「添加内容」
-/// 的语音速记同一套（不另起 readiness 逻辑）——返回（麦克风，转写）两条状态。纯读。
+/// 跟读的转写：只问跟读真正会用的那一份（`AppState::follow_stream_asr` 的同一个判据，ADR-176 ④）。
+/// 不看实时转写选了哪个模型、也不看上云同意——那两样跟读都不用，拿来拦就是误拦。
+fn follow_asr_block(models_root: &std::path::Path) -> Option<CreateActionStateDto> {
+    crate::model_store::fallback_asr_weight(models_root)
+        .is_none()
+        .then(|| asr_attention(CreateActionReasonDto::AsrUnavailable))
+}
+
+/// 录制前检查（ADR-165 ⑧ / PRD-19-039）：跟读要的麦克风与转写，麦克风的判定与修复和「添加内容」
+/// 的语音速记同一套——返回（麦克风，转写）两条状态。纯读。
 pub(crate) fn recording_readiness(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -401,7 +409,7 @@ pub(crate) fn recording_readiness(
     );
     (
         microphone.unwrap_or(CreateActionStateDto::Available),
-        asr_block(state, app).unwrap_or(CreateActionStateDto::Available),
+        follow_asr_block(&state.models_root(app)).unwrap_or(CreateActionStateDto::Available),
     )
 }
 
@@ -412,15 +420,11 @@ fn snapshot(app: &tauri::AppHandle, state: &AppState, revision: u32) -> CreateAc
     let vault_ok = vault_ready(state);
     let write_block = (!vault_ok).then(vault_unavailable);
 
-    // 排列跟随「快速开始」设置里的顺序（PRD-07-068）：已选项按用户顺序在前，其余按目录顺序
-    // 在后。菜单与概览消费的是同一份快照，用户不会在两处看到两种先后；设置写入会重发快照。
+    // 菜单与概览消费同一份快照，用户不会在两处看到两种先后（PRD-07-068）。
     let settings = state.settings_snapshot();
-    let preferred = settings
-        .get("workspace.quick_start_actions")
-        .and_then(|value| value.as_string_list().map(<[String]>::to_vec))
-        .unwrap_or_default();
-    let actions = luna_config::ordered_create_action_ids(&preferred)
-        .into_iter()
+    let actions = luna_config::CREATE_ACTION_IDS
+        .iter()
+        .copied()
         .filter_map(CreateActionIdDto::from_str)
         .map(|id| {
             let state_dto = match id {
@@ -476,12 +480,12 @@ pub(crate) fn create_action_states(
 /// 调用面按 TDD-07 §2.2 的四类状态源分工，一类都不能少：
 /// - **Vault**：切库 / 打开 / 关闭（`ipc/vaults.rs`）；
 /// - **设置**：写入与恢复默认（`ipc/settings.rs`）——它同时覆盖「算力/同意」那一档，
-///   因为模型槽位与「服务端转写」开关都是设置项；
+///   因为模型槽位与「录音也用云端转写」开关都是设置项；
 /// - **音频**：录音与实时字幕会话的起止（`ipc/recording.rs` / `ipc/caption.rs`）；
 /// - **既有语音会话**：语音输入会话的起止与落地（`ipc/voice.rs`）。
 ///
-/// **后两类此前一条都没接**：于是用户开始录音之后，已经打开的「添加内容」与常驻的
-/// 「快速开始」会一直停在录音前那份快照上；录完之后又一直停在 `audio_busy` 上——两次都是
+/// **后两类此前一条都没接**：于是用户开始录音之后，已经打开的「新建」菜单
+/// 会一直停在录音前那份快照上；录完之后又一直停在 `audio_busy` 上——两次都是
 /// 界面在说一件此刻不成立的事。
 ///
 /// 残留缺口（如实记下）：语音会话在**没有用户动作**的情况下自行收尾时（ASR 失败、
@@ -545,12 +549,8 @@ mod tests {
             r#""settings://notes/storage.vault_root""#
         );
         assert_eq!(
-            route(CreateActionSettingsRouteDto::Storage),
-            r#""settings://notes""#
-        );
-        assert_eq!(
             route(CreateActionSettingsRouteDto::ProviderModel),
-            r#""settings://ai_services""#
+            r#""settings://ai""#
         );
     }
 
@@ -560,7 +560,6 @@ mod tests {
         // 的深链会被拒绝，表现为"点了修复什么都没发生"。
         for route in [
             CreateActionSettingsRouteDto::VaultRoot,
-            CreateActionSettingsRouteDto::Storage,
             CreateActionSettingsRouteDto::ProviderModel,
         ] {
             let wire = serde_json::to_string(&route).unwrap();
@@ -591,6 +590,35 @@ mod tests {
             needs.contains(r#""kind":"open_settings""#),
             "修复动作也必须是判别联合：{needs}"
         );
+    }
+
+    #[test]
+    fn a_denied_microphone_leads_to_the_system_settings_not_to_ours() {
+        let state = capture_block(true, true, PermissionStatus::Denied, true, None);
+        assert_eq!(
+            state,
+            Some(CreateActionStateDto::NeedsAttention {
+                reason: CreateActionReasonDto::MicrophonePermissionDenied,
+                repair: CreateActionRepairDto::OpenMicrophoneSettings,
+            })
+        );
+    }
+
+    #[test]
+    fn follow_is_blocked_only_when_the_model_it_would_use_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            follow_asr_block(dir.path()),
+            Some(asr_attention(CreateActionReasonDto::AsrUnavailable)),
+        );
+        // 只有随包最小一档：实时转写选了别的、没下载的模型时，跟读照样能用。
+        let bundled = crate::model_store::luna_managed_weight_path(
+            dir.path(),
+            crate::model_store::BUNDLED_WHISPER_ID,
+        );
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"x").unwrap();
+        assert_eq!(follow_asr_block(dir.path()), None);
     }
 
     /// 会话忙时的那一条（语音速记专有）。

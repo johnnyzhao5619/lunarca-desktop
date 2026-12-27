@@ -17,6 +17,8 @@ export interface CreatorBoardState {
   moveProject: (path: string, stage: ProjectStageDto) => Promise<string | null>;
   /** 显示 / 收起一列（至少一列由 Rust 归一化保证）；失败时返回说明，成功返回 `null`。 */
   setStageVisible: (stage: ProjectStageDto, visible: boolean) => Promise<string | null>;
+  /** 把一列与相邻的显示列换位；失败时返回说明。 */
+  moveStage: (stage: ProjectStageDto, left: boolean) => Promise<string | null>;
   /** 切换视图（看板 / 列表 / 表格 / 日历），选择记在设置里；失败时返回说明。 */
   setView: (view: CreatorBoardViewDto) => Promise<string | null>;
   /** 改计划发布日期（`null` = 清掉排期，PRD-19-040）；失败时返回说明。 */
@@ -100,6 +102,19 @@ export function useCreatorBoard(enabled: boolean, revision: number): CreatorBoar
     return null;
   }, []);
 
+  const moveStage = useCallback(async (stage: ProjectStageDto, left: boolean) => {
+    const request = ++latest.current;
+    const result = await commands.creatorMoveStage(stage, left);
+    if (result.status !== "ok") {
+      return vaultErrorText(result.error);
+    }
+    if (request === latest.current) {
+      setBoard(result.data);
+      setError(null);
+    }
+    return null;
+  }, []);
+
   const setView = useCallback(async (view: CreatorBoardViewDto) => {
     const request = ++latest.current;
     const result = await commands.creatorSetBoardView(view);
@@ -126,5 +141,5 @@ export function useCreatorBoard(enabled: boolean, revision: number): CreatorBoar
     return null;
   }, []);
 
-  return { board, loading, error, reload, moveProject, setStageVisible, setView, setPublishDate };
+  return { board, loading, error, reload, moveProject, setStageVisible, moveStage, setView, setPublishDate };
 }

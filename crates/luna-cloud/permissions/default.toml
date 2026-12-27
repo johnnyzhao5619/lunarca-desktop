@@ -45,8 +45,6 @@ permissions = [
     "allow-billing-checkout",
     "allow-billing-portal",
     "allow-billing-verify-card",
-    "allow-catalog-status",
-    "allow-prompt-catalog-status",
     "allow-trust-status",
     "allow-trust-confirm-change",
 ]

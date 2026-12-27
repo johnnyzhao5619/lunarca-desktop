@@ -32,6 +32,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { IconButton } from "../../components/ui/IconButton";
 import { SendIcon } from "@lunarca/editor-core/Icon";
 import { type CompositionState, NO_COMPOSITION } from "@lunarca/editor-core/ime-composition";
@@ -67,6 +68,9 @@ export interface CaptureInputProps {
    */
   hint?: "visible" | "screen-reader";
 }
+
+/** 脚注里的两组键按平台写（⌘↩ / Ctrl+Enter）。 */
+const HINT_KEYS = { open: formatShortcut("cmd_or_ctrl+enter"), newline: formatShortcut("shift+enter") };
 
 export function CaptureInput({
   onCapture,
@@ -157,7 +161,9 @@ export function CaptureInput({
             rows={1}
             value={value}
             autoFocus={autoFocus}
-            disabled={busy || disabled}
+            // 存盘那一刻只读而不是禁用：禁用会丢掉焦点，下一条就打进了别处。
+            readOnly={busy}
+            disabled={disabled}
             placeholder={t("draft.capturePlaceholder")}
             aria-label={t("draft.captureLabel")}
             aria-describedby={hintId}
@@ -195,7 +201,7 @@ export function CaptureInput({
         id={hintId}
       >
         <span className="luna-capture-field__hint-short">{t("draft.captureHintShort")}</span>
-        <span className="luna-capture-field__hint-full">{t("draft.captureHint")}</span>
+        <span className="luna-capture-field__hint-full">{t("draft.captureHint", HINT_KEYS)}</span>
       </p>
     </div>
   );

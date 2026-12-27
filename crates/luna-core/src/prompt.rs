@@ -150,7 +150,7 @@ struct BundledPrompts {
 /// `prompts/manifest.json` 必须与代码一致）。它回答的是「客户端这一版要哪些模板」——
 /// 服务端发布校验按它要求齐备，客户端装载覆盖时按它判「这份目录齐备到第几版」
 /// （[`PromptRegistry::install_overlay`]）。
-pub const PROMPT_MANIFEST_VERSION: u32 = 17;
+pub const PROMPT_MANIFEST_VERSION: u32 = 18;
 
 /// 每个域**必须**齐备的模板名，以及各自**自哪一版 manifest 起成为必备**（`since`）。
 ///
@@ -276,6 +276,10 @@ pub const REQUIRED_TEMPLATES: &[(PromptScope, &[(&str, u32)])] = &[
         PromptScope::Knowledge,
         &[
             ("grounding", 2),
+            // v18：跟在问答摘录后面的一句，再说一遍要标编号（ADR-026 ⑤）。
+            ("cite", 18),
+            // v18：写进笔记的内容从笔记库带参考（ADR-026 ⑤、PRD-16-078）。
+            ("reference", 18),
             // v13：记忆层常驻消息的说明头（ADR-185 ⑥）。
             ("memory", 13),
             // v14：「记住」把原话规整成 {section, text}（ADR-185 ②）。
@@ -375,7 +379,12 @@ pub const APP_TEMPLATES: &[(&str, PromptScope, &[&str])] = &[
     (
         "voice_clone",
         PromptScope::Knowledge,
-        &["voice_clone.answer", "voice_clone.aside"],
+        &[
+            "voice_clone.answer",
+            "voice_clone.talk",
+            "voice_clone.auto_check",
+            "voice_clone.aside",
+        ],
     ),
 ];
 
@@ -622,7 +631,7 @@ pub struct PromptStamp {
     pub variant: Option<String>,
 }
 
-/// 注册表此刻的事实（设置页与通知读它；零 IO）。
+/// 注册表此刻的事实（零 IO）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptRegistryStatus {
     /// 当前生效的提示词版本；`0` = 随包默认。

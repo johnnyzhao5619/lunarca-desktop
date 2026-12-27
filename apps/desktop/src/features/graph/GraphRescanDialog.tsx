@@ -51,7 +51,7 @@ export function GraphRescanDialog({ controller }: { controller: GraphController 
         </p>
       );
     }
-    const { preflight, startError, scope, emphasis } = rescanDialog;
+    const { preflight, startError, scope } = rescanDialog;
     if (preflight.running) {
       return <p className="luna-dialog__note">{t("graph.rescanAlreadyRunning")}</p>;
     }
@@ -123,13 +123,10 @@ export function GraphRescanDialog({ controller }: { controller: GraphController 
           >
             {t("graph.rescanCancel")}
           </button>
-          {/* 「全部重新生成」在缺口为零但存量可刷时仍可用——那正是它存在的场景。
-              **主次由 `emphasis` 决定**：从「标签语言分裂」那张维护卡进来时，语言不
-              一致的笔记指纹是最新的，「只补缺口」按指纹跳过、一篇都扫不到（且多半是
-              禁用的）——默认主次在那个场景下恰好是反的。 */}
+          {/* 「全部重新生成」在缺口为零但存量可刷时仍可用——那正是它存在的场景。 */}
           <button
             type="button"
-            className={`luna-btn ${emphasis === "force" ? "luna-btn--primary" : "luna-btn--secondary"}`}
+            className="luna-btn luna-btn--secondary"
             disabled={preflight.stale === 0 && preflight.fresh === 0}
             onClick={() => void startRescan(true, scope)}
           >
@@ -137,7 +134,7 @@ export function GraphRescanDialog({ controller }: { controller: GraphController 
           </button>
           <button
             type="button"
-            className={`luna-btn ${emphasis === "force" ? "luna-btn--secondary" : "luna-btn--primary"}`}
+            className="luna-btn luna-btn--primary"
             disabled={preflight.stale === 0}
             onClick={() => void startRescan(false, scope)}
           >

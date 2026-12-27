@@ -1,17 +1,18 @@
 //! 单场本机预约（ADR-189）。采音选择与日程分开保存；到点先消费预约，再交给录音控制器。
 pub(crate) mod countdown;
-mod twin;
+mod meet;
 use super::*;
 use crate::ipc::recording;
+use crate::recording::RecordingCaptureSource;
 use chrono::{DateTime, TimeDelta};
 pub(crate) use countdown::MeetingCountdown;
 use countdown::{update_countdown, Countdown};
+#[cfg(feature = "voice-clone")]
+pub(crate) use meet::twin_ready;
+pub(crate) use meet::MeetAction;
+use meet::{meet_action, meet_option};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-pub(crate) use twin::TwinAction;
-use twin::{arm_twin, launch_twin, twin_action, twin_key, twin_option, twin_scope, twin_window};
-#[cfg(feature = "voice-clone")]
-pub(crate) use twin::{revoke_twins, twin_current, twin_finished, twin_may_open};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Window {
@@ -71,11 +72,15 @@ pub(crate) enum BookingState {
     Missed,
     Claimed,
     Skipped,
+    /// 日程或采音选择改了，约好的那次不作数，等人重新约。
+    Changed,
 }
 
 #[derive(Clone, Serialize, Type)]
 pub(crate) struct Projection {
     status: BookingState,
+    /// 约的是「开会」：会议分身一起开。
+    twin: bool,
     audio_to_server: bool,
     start: String,
     stop: String,
@@ -86,7 +91,11 @@ enum Purpose {
     #[default]
     Recording,
     Live,
-    Twin,
+    /// 「开会」：两路都录、实时转写，会议分身一起开。
+    Meeting,
+    /// 认不出的种类：不是录音授权，装载时丢掉。
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -103,10 +112,23 @@ struct Plan {
 }
 
 impl Plan {
+    /// 日程改了，这次授权收回。还没到点的留着「预约不作数了」给人看。
+    fn withdraw(&mut self) {
+        self.status = if self.status == BookingState::Armed {
+            BookingState::Changed
+        } else {
+            BookingState::Skipped
+        };
+    }
+
+    fn twin(&self) -> bool {
+        self.purpose == Purpose::Meeting
+    }
+
     fn matches(&self, m: &MeetingRecording) -> bool {
         self.window == m.window
-            && self.purpose != Purpose::Twin
-            && (self.purpose == Purpose::Live) == m.live
+            && self.twin() == m.twin
+            && (self.purpose != Purpose::Recording) == m.live
             && self.processing == m.transcribe.then(|| (m.target.clone(), m.organize))
     }
 }
@@ -148,6 +170,7 @@ impl Book {
 #[derive(Clone)]
 struct Active {
     session: String,
+    twin: bool,
     scope: String,
     window: Window,
     claimed_ms: i64,
@@ -180,6 +203,7 @@ impl Active {
         clock.set_deadline(Some(Duration::from_millis(remaining)));
         Self {
             session: plan.session.clone(),
+            twin: plan.twin(),
             scope: plan.scope.clone(),
             window: plan.window,
             claimed_ms,
@@ -309,19 +333,26 @@ impl Scheduler {
     }
 }
 
-fn scope(app: &tauri::AppHandle, state: &AppState) -> Option<String> {
+/// 预约绑定的采音选择：哪个账户、哪个库、哪只麦克风、录不录对方。改了任何一样，旧预约都不作数。
+fn scope(app: &tauri::AppHandle, state: &AppState, twin: bool) -> Option<String> {
     let root = state.vault_root()?;
     let settings = state.settings_snapshot();
-    // 系统音频试音记录不能证明此刻仍有授权。只允许已授权的麦克风单轨。
-    if settings.get_str("recording.capture_source").as_deref() != Some("input_device") {
-        return None;
-    }
     let owner = crate::account_scope::current_in(app)
         .as_ref()
         .map(crate::account_scope::account_key);
-    let bytes =
-        serde_json::to_vec(&(owner, root, settings.get_str("recording.input_device"))).ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
+    let microphone = (owner, root, settings.get_str("recording.input_device"));
+    let bytes = match recording::capture_source(&settings, twin) {
+        RecordingCaptureSource::Mic => serde_json::to_vec(&microphone),
+        RecordingCaptureSource::Both => serde_json::to_vec(&(microphone, "both")),
+        // 只录系统声音的，录不到时要当面问过才改录麦克风：没人在场不开。
+        RecordingCaptureSource::SystemAudio => return None,
+    };
+    Some(format!("{:x}", Sha256::digest(bytes.ok()?)))
+}
+
+fn capture_ready(app: &tauri::AppHandle, state: &AppState, twin: bool) -> bool {
+    let source = recording::capture_source(&state.settings_snapshot(), twin);
+    recording::automatic_ready(app, state, source)
 }
 
 fn unlocked() -> bool {
@@ -335,16 +366,45 @@ fn unlocked() -> bool {
     }
 }
 
+/// 日程卡上写哪种状态；`None` = 不写。
+fn shown(
+    plan: Option<&Plan>,
+    scope: &str,
+    window: Window,
+    active: Option<&Active>,
+    now: i64,
+) -> Option<BookingState> {
+    let ahead = window.start > now;
+    match plan {
+        Some(p)
+            if p.status == BookingState::Claimed
+                && active.is_none_or(|a| a.session != p.session || a.taken_over || a.stopping) =>
+        {
+            None
+        }
+        // 约过又不作数的要写出来：悄悄变回「可预约」，人会以为到点还会录。
+        Some(p) if p.status == BookingState::Changed => ahead.then_some(p.status),
+        Some(p) if p.scope == scope && p.window == window => {
+            if p.status == BookingState::Claimed && active.is_some_and(|a| !a.started()) {
+                Some(BookingState::Armed)
+            } else {
+                Some(p.status)
+            }
+        }
+        Some(p) if p.status == BookingState::Claimed => None,
+        Some(p) if p.status == BookingState::Armed => ahead.then_some(BookingState::Changed),
+        _ => ahead.then_some(BookingState::Available),
+    }
+}
+
 pub(super) fn project(app: &tauri::AppHandle, state: &AppState, events: &mut [Occurrence]) {
     let Some(scheduler) = app.try_state::<Scheduler>() else {
         return;
     };
-    let identity = scope(app, state);
-    let twin = twin_option(app, state);
+    let (own, both) = (scope(app, state, false), scope(app, state, true));
+    let option = meet_option(app, state);
     // 只展示当前分配。开录与会后处理仍由各自的 Provider 按当时的授权裁决。
-    let settings = state.settings_snapshot();
-    let remote_live = state.service_asr_assigned(&settings, "realtime_asr");
-    let remote_batch = state.service_asr_assigned(&settings, "batch_asr");
+    let remote_asr = state.service_asr_assigned(&state.settings_snapshot());
     let active = scheduler.active.lock().ok().and_then(|slot| slot.clone());
     let Ok(book) = scheduler.book.lock() else {
         return;
@@ -355,38 +415,27 @@ pub(super) fn project(app: &tauri::AppHandle, state: &AppState, events: &mut [Oc
             continue;
         }
         let id = occurrence_id(&event.id, &event.occurrence_date);
-        if let Some(window) = Window::timed(&event.fields, 0, 0).filter(|w| w.stop > now) {
-            event.twin =
-                twin.map(|option| twin_action(option, book.plans.get(&twin_key(&id)), window, now));
-        }
-        let Some(identity) = &identity else { continue };
-        if !event.settings.recordable() {
-            continue;
-        }
-        let Some(window) = Window::resolve(&event.fields, &event.settings) else {
+        let plan = book.plans.get(&id);
+        let running = plan
+            .zip(active.as_ref())
+            .is_some_and(|(p, a)| p.session == a.session && !a.stopping);
+        event.meet = option
+            .zip(Window::timed(&event.fields, 0, 0))
+            .and_then(|(option, window)| meet_action(option, plan, running, window, now));
+        let twin = plan.is_some_and(|p| p.twin() && Some(&p.scope) == both.as_ref());
+        let settings = if twin {
+            event.settings.for_twin()
+        } else {
+            event.settings.clone()
+        };
+        let Some(identity) = (if twin { &both } else { &own }) else {
             continue;
         };
-        let status = match book.plans.get(&id) {
-            Some(p)
-                if p.status == BookingState::Claimed
-                    && active
-                        .as_ref()
-                        .is_none_or(|a| a.session != p.session || a.taken_over || a.stopping) =>
-            {
-                continue
-            }
-            Some(p) if &p.scope == identity && p.window == window => {
-                if p.status == BookingState::Claimed
-                    && active.as_ref().is_some_and(|a| !a.started())
-                {
-                    BookingState::Armed
-                } else {
-                    p.status
-                }
-            }
-            Some(p) if p.status == BookingState::Claimed => continue,
-            _ if window.start > now => BookingState::Available,
-            _ => continue,
+        let Some(window) = Window::resolve(&event.fields, &settings) else {
+            continue;
+        };
+        let Some(status) = shown(plan, identity, window, active.as_ref(), now) else {
+            continue;
         };
         let stamp = |ms| {
             DateTime::<Utc>::from_timestamp_millis(ms)
@@ -395,8 +444,8 @@ pub(super) fn project(app: &tauri::AppHandle, state: &AppState, events: &mut [Oc
         };
         event.automation = Some(Projection {
             status,
-            audio_to_server: event.settings.mode != Mode::AudioOnly
-                && (remote_batch || (event.settings.mode == Mode::LiveAndSave && remote_live)),
+            twin,
+            audio_to_server: settings.mode != Mode::AudioOnly && remote_asr,
             start: stamp(window.start),
             stop: stamp(
                 active
@@ -429,8 +478,7 @@ pub(super) fn paused(app: &tauri::AppHandle) -> bool {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BookingAction {
     Arm,
-    ArmTwin,
-    SkipTwin,
+    ArmMeeting,
     Skip,
     Pause,
     Resume,
@@ -455,15 +503,6 @@ pub(crate) fn calendar_automation(
         .try_state::<Scheduler>()
         .ok_or_else(|| STORAGE.to_owned())?;
     match action {
-        BookingAction::ArmTwin | BookingAction::SkipTwin => {
-            let request = request.ok_or(INVALID)?;
-            let key = twin_key(&occurrence_id(&request.id, &request.occurrence_date));
-            if matches!(action, BookingAction::SkipTwin) {
-                scheduler.skip(&key, true)?;
-            } else {
-                arm_twin(&app, &state, &scheduler, request, key)?;
-            }
-        }
         BookingAction::Pause | BookingAction::Resume => {
             let mut active = scheduler.active.lock().map_err(|_| STORAGE.to_owned())?;
             let pause = matches!(action, BookingAction::Pause);
@@ -479,8 +518,7 @@ pub(crate) fn calendar_automation(
         }
         _ => {
             let request = request.ok_or_else(|| INVALID.to_owned())?;
-            let meeting = recording_request(&app, &state, &request)?;
-            let id = meeting.id.clone();
+            let id = occurrence_id(&request.id, &request.occurrence_date);
             if matches!(action, BookingAction::TakeOver | BookingAction::Extend) {
                 let mut active = scheduler.active.lock().map_err(|_| STORAGE.to_owned())?;
                 let book = scheduler.book.lock().map_err(|_| STORAGE.to_owned())?;
@@ -499,9 +537,17 @@ pub(crate) fn calendar_automation(
             } else if matches!(action, BookingAction::Skip) {
                 scheduler.skip(&id, true)?;
             } else {
-                let identity = scope(&app, &state).ok_or_else(|| CAPTURE_UNAVAILABLE.to_owned())?;
-                if !recording::automatic_mic_ready(&state) {
+                let twin = matches!(action, BookingAction::ArmMeeting);
+                if twin && meet_option(&app, &state) != Some(MeetAction::Arm) {
                     return Err(CAPTURE_UNAVAILABLE.into());
+                }
+                let meeting = recording_request(&app, &state, &request, twin)?;
+                let identity =
+                    scope(&app, &state, twin).ok_or_else(|| CAPTURE_UNAVAILABLE.to_owned())?;
+                // 到点没人在场，不能那时才弹授权：现在就打开试音。
+                if !capture_ready(&app, &state, twin) {
+                    let _ = recording::recording_show_audio_preparation(app.clone());
+                    return Err("CALENDAR_AUDIO_CHECK".into());
                 }
                 if !unlocked() {
                     return Err("CALENDAR_LOCK_UNKNOWN".into());
@@ -509,7 +555,7 @@ pub(crate) fn calendar_automation(
                 crate::ipc::apps::with_calendar_lifecycle(&app, || {
                     with_calendar(&app, &state, None, |calendar| {
                         if calendar.revision != request.revision
-                            || scope(&app, &state).as_ref() != Some(&identity)
+                            || scope(&app, &state, twin).as_ref() != Some(&identity)
                         {
                             return Err(CONFLICT.into());
                         }
@@ -528,7 +574,9 @@ pub(crate) fn calendar_automation(
                             book.plans.insert(
                                 id,
                                 Plan {
-                                    purpose: if meeting.live {
+                                    purpose: if twin {
+                                        Purpose::Meeting
+                                    } else if meeting.live {
                                         Purpose::Live
                                     } else {
                                         Purpose::Recording
@@ -562,13 +610,8 @@ pub(super) fn invalidate_changed(
     let Some(s) = app.try_state::<Scheduler>() else {
         return Ok(());
     };
-    let changed = |p: &Plan| {
-        if p.purpose == Purpose::Twin {
-            twin_window(calendar, &p.request) != Some(p.window)
-        } else {
-            !meeting_for(calendar, &p.request).is_ok_and(|m| p.matches(&m))
-        }
-    };
+    let changed =
+        |p: &Plan| !meeting_for(calendar, &p.request, p.twin()).is_ok_and(|m| p.matches(&m));
     let invalid: Vec<_> = s
         .book
         .lock()
@@ -584,7 +627,7 @@ pub(super) fn invalidate_changed(
     s.commit(|b| {
         for p in b.plans.values_mut() {
             if invalid.contains(&p.session) {
-                p.status = BookingState::Skipped;
+                p.withdraw();
             }
         }
         Ok(())
@@ -601,16 +644,11 @@ pub(crate) fn account_changed(app: &tauri::AppHandle, state: &AppState) {
     let Some(s) = app.try_state::<Scheduler>() else {
         return;
     };
-    let identity = scope(app, state);
-    let twin = twin_scope(app, state);
+    let (own, both) = (scope(app, state, false), scope(app, state, true));
     let stale = s.book.lock().is_ok_and(|book| {
-        book.plans.values().any(|p| {
-            if p.purpose == Purpose::Twin {
-                twin.as_ref() != Some(&p.scope)
-            } else {
-                identity.as_ref() != Some(&p.scope)
-            }
-        })
+        book.plans
+            .values()
+            .any(|p| (if p.twin() { &both } else { &own }).as_ref() != Some(&p.scope))
     });
     if stale {
         let _ = revoke(app);
@@ -700,10 +738,13 @@ pub(crate) fn cancel_pending(app: &tauri::AppHandle, id: &str) -> Result<(), Str
 }
 
 fn resolve(app: &tauri::AppHandle, state: &AppState, plan: &Plan) -> Option<MeetingRecording> {
-    if scope(app, state).as_ref() != Some(&plan.scope) {
+    if scope(app, state, plan.twin()).as_ref() != Some(&plan.scope) {
         return None;
     }
-    let mut m = with_calendar(app, state, None, |c| meeting_for(c, &plan.request)).ok()?;
+    let mut m = with_calendar(app, state, None, |c| {
+        meeting_for(c, &plan.request, plan.twin())
+    })
+    .ok()?;
     if !plan.matches(&m) {
         return None;
     }
@@ -726,14 +767,24 @@ pub(crate) fn capture_clock(
         .values()
         .find(|p| p.status == BookingState::Claimed && p.session == session)
         .cloned();
-    let first = !s.active.lock().ok()?.as_ref()?.started();
+    let (first, twin) = {
+        let active = s.active.lock().ok()?;
+        let a = active.as_ref()?;
+        (!a.started(), a.twin)
+    };
     if first && resolve(app, &state, &plan?).is_none() {
         return None;
     }
-    if !recording::automatic_mic_ready(&state) || !unlocked() {
+    // 暂停后续录只要麦克风还能用：对方那一路没了，和手动录音一样降级，不中断整场。
+    let ready = if first {
+        capture_ready(app, &state, twin)
+    } else {
+        recording::automatic_ready(app, &state, RecordingCaptureSource::Mic)
+    };
+    if !ready || !unlocked() {
         return None;
     }
-    let identity = scope(app, &state)?;
+    let identity = scope(app, &state, twin)?;
     let active = s.active.lock().ok()?;
     let a = active.as_ref()?;
     let now = Utc::now().timestamp_millis();
@@ -762,7 +813,7 @@ fn warm_candidate(book: &Book, now: i64) -> Option<&Plan> {
         .values()
         .filter(|p| {
             !book.paused
-                && p.purpose == Purpose::Live
+                && p.purpose != Purpose::Recording
                 && p.status == BookingState::Armed
                 && (10_000..=60_000).contains(&p.window.start.saturating_sub(now))
         })
@@ -864,29 +915,6 @@ fn tick(app: &tauri::AppHandle, uninterrupted: bool) {
             .collect()
     };
     for (id, plan) in due {
-        if plan.purpose == Purpose::Twin {
-            let ready = uninterrupted
-                && unlocked()
-                && twin_scope(app, &state).as_ref() == Some(&plan.scope)
-                && with_calendar(app, &state, None, |c| {
-                    Ok(twin_window(c, &plan.request) == Some(plan.window))
-                })
-                .unwrap_or(false);
-            if s.commit_decision(|b| {
-                b.claim(
-                    &id,
-                    &plan.session,
-                    Utc::now().timestamp_millis(),
-                    uninterrupted,
-                    ready,
-                )
-            }) == Ok(true)
-            {
-                launch_twin(app, plan.session);
-            }
-            let _ = CalendarChanged.emit(app);
-            continue;
-        }
         // 只有前场确实正按时停存，且本场准点到达，才允许等待交接。
         if let Ok(mut active) = s.active.lock() {
             if active
@@ -904,7 +932,7 @@ fn tick(app: &tauri::AppHandle, uninterrupted: bool) {
             && meeting.is_some()
             && !state.recording().state().session_open()
             && unlocked()
-            && recording::automatic_mic_ready(&state);
+            && capture_ready(app, &state, plan.twin());
         let (epoch, claimed_ms) = (Instant::now(), Utc::now().timestamp_millis());
         let result = s.commit_decision(|book| {
             let in_time =
@@ -943,7 +971,7 @@ fn tick(app: &tauri::AppHandle, uninterrupted: bool) {
             }
             *slot = Some(active);
             drop(slot);
-            let live = m.live;
+            let (live, twin) = (m.live, m.twin);
             let target = if live { m.target.clone() } else { None };
             let started = recording::start_scheduled(app, &state, &plan.session, m).is_ok();
             if std::env::var_os("LUNA_DEBUG_CALENDAR").is_some() {
@@ -956,8 +984,9 @@ fn tick(app: &tauri::AppHandle, uninterrupted: bool) {
             if started {
                 let _ = MeetingRecordingRequested(Some(MeetingLaunch {
                     automatic: true,
-                    request: plan.request.clone(),
+                    request: Some(plan.request.clone()),
                     live,
+                    twin,
                     target,
                 }))
                 .emit_to(app, "recording-hud");
@@ -985,9 +1014,10 @@ pub(crate) fn install(app: &tauri::App) {
     let book = match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice::<Book>(&bytes) {
             Ok(mut b) => {
-                b.plans.retain(|_, p| {
-                    p.purpose != Purpose::Twin
-                        || (cfg!(feature = "voice-clone") && p.status == BookingState::Armed)
+                b.plans.retain(|_, p| match p.purpose {
+                    Purpose::Recording | Purpose::Live => true,
+                    Purpose::Meeting => cfg!(feature = "voice-clone"),
+                    Purpose::Unknown => false,
                 });
                 b
             }
@@ -1073,6 +1103,45 @@ mod tests {
         assert!(warm_candidate(&b, 50_000).is_none());
     }
 
+    /// 改了时间，约好的那次就不作数；卡上得说出来，不能悄悄变回「可预约」。
+    #[test]
+    fn a_booking_withdrawn_by_an_edit_says_so_until_it_is_booked_again() {
+        let mut plan = booking().plans.remove("occurrence").unwrap();
+        let moved = Window {
+            start: 5_000,
+            stop: 25_000,
+        };
+        let at = |plan: &Plan, scope, window, now| shown(Some(plan), scope, window, None, now);
+        assert!(at(&plan, "fixture", plan.window, 0) == Some(BookingState::Armed));
+        assert!(
+            at(&plan, "another microphone", plan.window, 0) == Some(BookingState::Changed),
+            "换了麦克风，旧预约也不作数"
+        );
+        let original = plan.window;
+        plan.withdraw();
+        for window in [moved, original] {
+            assert!(
+                at(&plan, "fixture", window, 0) == Some(BookingState::Changed),
+                "改回原来的时间也不恢复"
+            );
+            assert!(at(&plan, "fixture", window, window.start).is_none());
+        }
+        let mut b = booking();
+        b.plans.insert("occurrence".into(), plan);
+        assert!(b.claim("occurrence", "one", 1000, true, true).is_err());
+
+        let mut skipped = booking().plans.remove("occurrence").unwrap();
+        skipped.status = BookingState::Skipped;
+        assert!(
+            at(&skipped, "fixture", moved, 0) == Some(BookingState::Available),
+            "自己取消的不算"
+        );
+        let mut running = booking().plans.remove("occurrence").unwrap();
+        running.status = BookingState::Claimed;
+        running.withdraw();
+        assert!(running.status == BookingState::Skipped);
+    }
+
     #[test]
     fn changing_the_processing_choice_invalidates_the_booking() {
         let mut plan = booking().plans.remove("occurrence").unwrap();
@@ -1082,6 +1151,7 @@ mod tests {
             automatic: false,
             live: false,
             transcribe: false,
+            twin: false,
             target: None,
             organize: Organizer::Off,
             title: String::new(),
@@ -1101,6 +1171,22 @@ mod tests {
         meeting.organize = Organizer::Off;
         meeting.target = Some("en".into());
         assert!(!plan.matches(&meeting));
+        // 「开会」多授权了对方那一路和分身：和只录音的预约互不冒充。
+        meeting.target = None;
+        meeting.twin = true;
+        assert!(!plan.matches(&meeting));
+        plan.purpose = Purpose::Meeting;
+        assert!(plan.matches(&meeting));
+        meeting.twin = false;
+        assert!(!plan.matches(&meeting));
+    }
+
+    #[test]
+    fn a_booking_of_an_unknown_kind_never_reads_as_a_recording() {
+        let mut saved = serde_json::to_value(booking()).unwrap();
+        saved["plans"]["occurrence"]["purpose"] = "Twin".into();
+        let read: Book = serde_json::from_value(saved).unwrap();
+        assert!(read.plans["occurrence"].purpose == Purpose::Unknown);
     }
 
     #[test]

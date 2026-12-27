@@ -62,19 +62,28 @@ fn replacement_took_effect(current_selected_text: Option<&str>, source_text: &st
 
 impl TextInjector for MacTextInjector {
     async fn inject_at_cursor(&self, text: String) -> Result<(), TextInjectionError> {
-        let has_confirmed_selection = super::selection::read_selected_text().is_some();
-        if has_confirmed_selection && inject_text_via_accessibility(&text).is_ok() {
-            eprintln!("[TextInjector] AX 直插成功。");
-            return Ok(());
-        }
-        eprintln!("[TextInjector] 使用合成粘贴兜底。");
-        safe_synthetic_paste(&text).await
+        inject_if_trusted(super::is_process_trusted(), &text).await
     }
 
     fn place_in_clipboard(&self, text: &str) -> Result<(), TextInjectionError> {
         super::clipboard::write_text(text);
         Ok(())
     }
+}
+
+/// 没有辅助功能权限时，系统悄悄丢掉合成的 Cmd+V、投递却照样报成功：那样文字既没写进去，剪贴板也已
+/// 还原，用户说的话就丢了。所以先看权限，没有就一个键都不发、剪贴板不碰，由调用方改放剪贴板。
+async fn inject_if_trusted(trusted: bool, text: &str) -> Result<(), TextInjectionError> {
+    if !trusted {
+        return Err(TextInjectionError::AccessibilityUnavailable);
+    }
+    let has_confirmed_selection = super::selection::read_selected_text().is_some();
+    if has_confirmed_selection && inject_text_via_accessibility(text).is_ok() {
+        eprintln!("[TextInjector] AX 直插成功。");
+        return Ok(());
+    }
+    eprintln!("[TextInjector] 使用合成粘贴兜底。");
+    safe_synthetic_paste(text).await
 }
 
 type AXUIElementRef = *mut c_void;
@@ -160,7 +169,17 @@ async fn safe_synthetic_paste(text: &str) -> Result<(), TextInjectionError> {
 
 #[cfg(test)]
 mod tests {
-    use super::replacement_took_effect;
+    use super::{inject_if_trusted, replacement_took_effect};
+    use crate::platform::TextInjectionError;
+
+    /// 合成粘贴自己只会报 `SyntheticPasteFailed`；拿到 `AccessibilityUnavailable` 就说明没走到那一步。
+    #[tokio::test]
+    async fn without_accessibility_nothing_is_typed_and_the_caller_falls_back() {
+        assert!(matches!(
+            inject_if_trusted(false, "你好").await,
+            Err(TextInjectionError::AccessibilityUnavailable)
+        ));
+    }
 
     #[test]
     fn replacement_confirmation_rejects_unchanged_source_selection() {

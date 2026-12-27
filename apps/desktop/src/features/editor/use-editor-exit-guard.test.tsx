@@ -12,7 +12,7 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, emitEvent, listenerCount, resetBindingsDouble } from "../../ipc/bindings-test-double";
-import { registerEditorSave } from "./editor-save-guard";
+import { registerEditorSave } from "../../lib/editor-save-guard";
 import { useEditorExitGuard } from "./use-editor-exit-guard";
 
 const disposers: (() => void)[] = [];

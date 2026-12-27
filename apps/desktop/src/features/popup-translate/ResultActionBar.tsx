@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { CopyIcon, CheckIcon, NotebookIcon, ArrowClockwiseIcon, ReplaceIcon } from "@lunarca/editor-core/Icon";
-import { HudActionMenu } from "../../components/ui/HudActionMenu";
+import { HudActionMenu, type HudActionMenuItem } from "../../components/ui/HudActionMenu";
 import { SpeakButton } from "../tts/SpeakButton";
 
 type ResultActionBarProps = {
@@ -29,6 +29,8 @@ type ResultActionBarProps = {
   speakLang: string | null;
   /** 朗读发起标识（区分对比双槽）。 */
   speakScope: string;
+  /** 宿主追加在「更多」末尾的项（翻译窗的「自动复制」）。 */
+  extraItems?: readonly HudActionMenuItem[];
 };
 
 export function ResultActionBar({
@@ -46,6 +48,7 @@ export function ResultActionBar({
   speakText,
   speakLang,
   speakScope,
+  extraItems = [],
 }: ResultActionBarProps) {
   const { t } = useTranslation("popup");
   // 一个主动作（ADR-137 V3）：有原文选区时「替换原文」才是用户要的那一下（Bob / Easydict
@@ -122,6 +125,7 @@ export function ResultActionBar({
             icon: <ArrowClockwiseIcon size={14} />,
             onSelect: onRegenerate,
           },
+          ...extraItems,
         ]}
       />
     </div>

@@ -22,27 +22,12 @@ pub(crate) fn start_byte_stream(channel: Channel<Vec<u8>>) -> Result<(), String>
     Ok(())
 }
 
-/// 笔记 AI 悬浮菜单单次输入上限（字符）的**上界**。本地 LLM 上下文有限（随包引擎按档位
-/// 8k–16k token，CJK 约 1 字符/token），超窗请求会被引擎拒收、外部端点则可能静默丢弃——
-/// 违反 PRD-06-025「不静默截断」，故在提交前显式截断，并经 `TranslateEvent::Truncated`
-/// 告知用户质量边界。
-///
-/// **有效上限由 [`floating_input_limit`] 按当前上下文窗算**，本常量只是它的封顶。
-pub(crate) const FLOATING_MENU_INPUT_MAX_CHARS: usize = 12_000;
-
-/// 悬浮菜单**有效**输入上限（字符）：按已探测的上下文窗收窄，未探测时取封顶值。
-///
-/// 口径刻意保守（1 字符 ≈ 1 token，即 CJK 的最坏情形）：宁可对英文多提示一次「只处理
-/// 了前 N 字」，也不让中文用户在没有任何提示的情况下丢掉后半段。留 1/4 给输出与
-/// 系统提示——不留的话，输入刚好填满窗时模型一个字都写不出来。
-#[must_use]
-pub(crate) fn floating_input_limit(ctx_window: u32) -> usize {
-    if ctx_window == 0 {
-        return FLOATING_MENU_INPUT_MAX_CHARS;
-    }
-    let usable = (ctx_window as usize / 4) * 3;
-    usable.clamp(1, FLOATING_MENU_INPUT_MAX_CHARS)
-}
+// 核心动作的纯逻辑在 `luna_core::note_ai`（TDD-17 §5.8，网页版共用）；这里沿用悬浮菜单的名字。
+pub(crate) use luna_core::note_ai::{
+    input_limit as floating_input_limit, strip_leading_overlap, tail_chars,
+    truncate_input as truncate_floating_input, NoteAction, NoteContext as FloatingMenuContext,
+    CONTINUE_MAX_CHARS as FLOATING_MENU_CONTINUE_MAX_CHARS,
+};
 
 /// 这个悬浮菜单动作此刻是不是交给服务端跑（面板上「本机 · 不联网 / 云」标记的唯一来源）。
 ///
@@ -66,16 +51,6 @@ fn floating_on_server(
     !local_only && super::models::llm_capability_on_server(app, state, capability, task)
 }
 
-/// 按字符边界截断悬浮菜单输入；返回（截断后文本, 保留字符数——未截断为 `None`）。
-pub(crate) fn truncate_floating_input(text: String, limit: usize) -> (String, Option<u32>) {
-    if text.chars().count() <= limit {
-        return (text, None);
-    }
-    let kept: String = text.chars().take(limit).collect();
-    #[allow(clippy::cast_possible_truncation)]
-    (kept, Some(limit as u32))
-}
-
 /// 把**本次输入命中**的术语约束注入 `Translate` / `Refine` Job 的 `instruction`
 /// （PRD-01-017）；其余 Job 类型原样穿过。
 ///
@@ -89,7 +64,7 @@ pub(crate) fn truncate_floating_input(text: String, limit: usize) -> (String, Op
 /// 错误形式，那与译错是同一种损失。
 ///
 /// **结构保真约束（PRD-01-021）不在这里**：`Translate` 与 `Refine` 的 system 模板都带
-/// `{structure}` 占位符，由 `luna_provider::llm_http::build_chat_messages` 统一渲染。
+/// `{structure}` 占位符，由 `luna_core::build_chat_messages` 统一渲染。
 ///
 /// 无命中时 `instruction` 原样返回（空指令仍是 `None`，让 Provider 用通用译文 prompt）。
 pub(crate) fn with_job_glossary(
@@ -128,36 +103,6 @@ pub(crate) fn with_job_glossary(
     }
 }
 
-/// 构造「优化/润色」指令：**语言无关地锁定输入语言与字形变体**，强制同语改写、禁翻译。
-///
-/// 根治「点『优化』却把选区改写成译文」：小模型（如 `qwen3:0.6b`）对全英文 system
-/// prompt + 非英文输入极易把「优化」退化成「翻译」，只说 "same language" 不足以约束。
-///
-/// 通用适配（非只中英，避免硬编码）：
-/// - **语言点名**——复用已检测源语言，可靠命中即点名其英文全称（`display_name` 覆盖检测器
-///   编译进的全部 17 种语言：英/法/日/韩/德/西/俄/意/葡/阿/印地/泰/越/印尼/荷/土/中），
-///   与翻译 prompt 同一显式语言策略（小模型对 "into French" 远比 "into fr" 敏感，[TDD-03 §3.3]）；
-///   检测不可靠时回退「与输入同语言」。
-/// - **字形/书写变体保持**——检测器只给 ISO 639-1（繁简中文同为 `zh`、西里尔/拉丁塞尔维亚语
-///   同为 `sr`），故「保持与输入完全相同的书写系统与字形变体」交由**能看见输入字形的 LLM**，
-///   而非在 Rust 端引入繁简字符表/转换依赖（那才是硬编码 + License 负担，ADR-005）。此约束
-///   对所有语言通用，繁简中文只是最典型的一例。
-///
-/// 措辞全在注册表的 `editor` 域（ADR-050 修订 2026-09-05）：本模块只准备变量、拼消息。
-/// 此前这些整句是 `format!` 字面量，运营改不动、评测覆盖不到。
-pub(crate) fn optimize_instruction(
-    detection: &Detection,
-    context: &FloatingMenuContext,
-) -> Instruction {
-    editor_instruction(
-        "optimize",
-        &[
-            ("lang_clause", &lang_lock_clause(detection)),
-            ("context", &context_clause(context)),
-        ],
-    )
-}
-
 /// 注册表 `editor` 域的一条**片段**模板（语言子句、语气名、上下文条款……），作为变量喂给
 /// 最外层那条模板；悬浮菜单指令零字面量的唯一取用口。
 fn editor(key: &str, vars: &[(&str, &str)]) -> String {
@@ -169,62 +114,25 @@ fn editor_instruction(key: &str, vars: &[(&str, &str)]) -> Instruction {
     luna_core::prompt::registry().instruction(luna_core::PromptScope::Editor, key, vars)
 }
 
-/// 「必须留在 X 语」子句：可靠命中即点名全称，否则「与输入同语言」。
-fn lang_lock_clause(detection: &Detection) -> String {
-    match detection.reliable_lang() {
-        Some(lang) => editor("lang_lock.named", &[("lang", lang.display_name())]),
-        None => editor("lang_lock.same", &[]),
-    }
-}
-
-/// 语言 / 字形锁定条款（优化、校对、改语气共用）：点名检测到的语言全称，保持书写变体。
-fn language_lock_clause(detection: &Detection) -> String {
-    editor(
-        "language_lock",
-        &[("lang_clause", &lang_lock_clause(detection))],
-    )
-}
-
-/// 校对指令（PRD-06-021 逐条差异的输入）：**只改错、不改写**，输出改正稿全文；前端拿
-/// 改正稿与原文算字符级差异。2026-09-03 用 qwen3.5:4b 跑 20 段中英样本：纯文本改正稿
-/// 20/20 干净、25 处错误修对 24 处、过度改写中位数 0；JSON 结构化反而 2/20 解析失败且
-/// 慢 4 倍——故这里不要结构化输出。
-pub(crate) fn proofread_instruction(detection: &Detection) -> Instruction {
-    editor_instruction(
-        "proofread",
-        &[("language_lock", &language_lock_clause(detection))],
-    )
-}
-
-/// 改语气指令：保持内容与事实，只换语气；语言 / 字形同样锁定。`tone_key` 是
-/// `editor.tone.*` 里的一档（正式 / 轻松 / 简洁），语气措辞本身也是模板。
-pub(crate) fn tone_instruction(
-    tone_key: &str,
-    detection: &Detection,
-    context: &FloatingMenuContext,
-) -> Instruction {
-    let tone = editor(tone_key, &[]);
-    editor_instruction(
-        "tone",
-        &[
-            ("tone", &tone),
-            ("language_lock", &language_lock_clause(detection)),
-            ("context", &context_clause(context)),
-        ],
-    )
-}
-
-/// 视频脚本改稿指令（PRD-19-013/014）：模板只要语言锁与前后文两个子句，同 [`tone_instruction`]。
+/// 视频脚本改稿指令（PRD-19-013/014）：模板只要语言锁与前后文两个子句，与改语气同取自
+/// `luna_core::note_ai`。
 pub(crate) fn script_instruction(
     key: &str,
-    detection: &Detection,
+    detected: Option<&Lang>,
     context: &FloatingMenuContext,
 ) -> Instruction {
+    let registry = luna_core::prompt::registry();
     editor_instruction(
         key,
         &[
-            ("language_lock", &language_lock_clause(detection)),
-            ("context", &context_clause(context)),
+            (
+                "language_lock",
+                &luna_core::note_ai::language_lock_clause(registry, detected),
+            ),
+            (
+                "context",
+                &luna_core::note_ai::context_clause(registry, context),
+            ),
         ],
     )
 }
@@ -241,142 +149,11 @@ fn fit_target_units(text: &str, seconds: u32, rate: luna_vault::SpeakingRate) ->
     }
 }
 
-/// 总结指令按风格生成。
-///
-/// 三档都**显式写出形态**，且语言用全称：此前要点档只写 `Write the summary in zh.`
-/// ——Provider 外套的通用前缀只说「concisely」，一个字没提要点，于是「要点」这一档实际
-/// 从未被要求过；而 `zh` 这种代码对小模型几乎不起作用（TDD-03 §3.3，同翻译模板策略）。
-fn summary_instruction(style: FloatingSummaryStyle, lang: &Lang) -> Instruction {
-    let key = match style {
-        FloatingSummaryStyle::Bullets => "summary.bullets",
-        FloatingSummaryStyle::Paragraph => "summary.paragraph",
-        FloatingSummaryStyle::OneLine => "summary.one_line",
-    };
-    editor_instruction(key, &[("lang", lang.display_name())])
-}
-
 /// 会议纪要总结指令（PRD-04-054：录音笔记 + 说话人显名转写输入时替代普通总结指令）。
 /// 输入行形如 `显示名: 文本`，要求产出「决议 / 谁负责什么 / 待决问题」结构
 /// （对标 Granola / 飞书妙记纪要形态），归属一律用给定说话人名。
 fn meeting_minutes_instruction(lang: &Lang) -> Instruction {
     editor_instruction("meeting_minutes", &[("lang", lang.display_name())])
-}
-
-/// 选区前后上下文**每侧**上限（字符）。只改选区、前后文仅供参考（PRD-06-020 上下文
-/// 策略）：它决定的是「短句润色不脱离语境」，不是「把整篇喂给模型」——本地小模型的窗口
-/// 有限，云路径下它还是出域字数，故封顶且用户可关（`editor.floating_context`）。
-pub(crate) const FLOATING_MENU_CONTEXT_MAX_CHARS: usize = 300;
-
-/// 续写输入上限（字符）：取光标**前文的尾部**——续写只需要最近的语境，整篇前文只会把
-/// 小模型的窗口挤满。
-pub(crate) const FLOATING_MENU_CONTINUE_MAX_CHARS: usize = 1_500;
-
-/// 选区前后段落。前端**如实切片**（纯文本，不判定取多少），Rust 在这里裁剪与拼装。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FloatingMenuContext {
-    pub before: String,
-    pub after: String,
-}
-
-impl FloatingMenuContext {
-    /// 按每侧上限裁剪：前文取**尾部**（离选区最近），后文取**头部**。
-    pub(crate) fn clamped(before: Option<&str>, after: Option<&str>) -> Self {
-        Self {
-            before: tail_chars(
-                before.unwrap_or_default().trim(),
-                FLOATING_MENU_CONTEXT_MAX_CHARS,
-            ),
-            after: head_chars(
-                after.unwrap_or_default().trim(),
-                FLOATING_MENU_CONTEXT_MAX_CHARS,
-            ),
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.before.is_empty() && self.after.is_empty()
-    }
-
-    /// 上下文字符数（回执给前端标注出域字数）。
-    pub(crate) fn chars(&self) -> usize {
-        self.before.chars().count() + self.after.chars().count()
-    }
-}
-
-fn head_chars(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
-fn tail_chars(text: &str, max: usize) -> String {
-    let total = text.chars().count();
-    if total <= max {
-        return text.to_owned();
-    }
-    text.chars().skip(total - max).collect()
-}
-
-/// 上下文条款：拼在 Refine 指令尾部。明确「仅供参考、不得改写/重复/输出」——否则小模型
-/// 会把前后文一起改了再吐出来，替换时正文就重复了。
-fn context_clause(context: &FloatingMenuContext) -> String {
-    if context.is_empty() {
-        return String::new();
-    }
-    let before = if context.before.is_empty() {
-        String::new()
-    } else {
-        editor("context.before", &[("before", &context.before)])
-    };
-    let after = if context.after.is_empty() {
-        String::new()
-    } else {
-        editor("context.after", &[("after", &context.after)])
-    };
-    editor("context.intro", &[("before", &before), ("after", &after)])
-}
-
-/// 续写指令（光标处作用域，PRD-06-020）：输入是光标前文，只输出接续内容。语言锁定与
-/// 优化指令同一策略（点名全称；检测不可靠时回退「与输入同语言」）。
-pub(crate) fn continue_instruction(detection: &Detection) -> Instruction {
-    let lang_clause = match detection.reliable_lang() {
-        Some(lang) => editor("continue_lang.named", &[("lang", lang.display_name())]),
-        None => editor("continue_lang.same", &[]),
-    };
-    editor_instruction("continue", &[("lang_clause", &lang_clause)])
-}
-
-/// 光标处生成的定稿整理：剥掉输出开头与**输入尾部重复**的行。
-///
-/// 小模型对「不要重复给定文本」并不可靠——续写时常先把光标所在的标题 / 上一行再吐一遍，
-/// 插入后正文里就多出一份。判据是确定性的：输出开头若与输入的最后几行（去空白后）逐行
-/// 相同，就去掉这几行；最多比对 3 行，比不上即原样返回。
-pub(crate) fn strip_leading_overlap(input: &str, output: &str) -> String {
-    let tail: Vec<&str> = input
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .rev()
-        .take(3)
-        .collect();
-    let mut remaining = output;
-    // 从离光标最近的那一行开始匹配：输出可能只重复了最后一行，也可能重复了最后两三行
-    // （顺序与输入一致）。先找输出开头命中的最远一行，再逐行往回吃。
-    for start in (0..tail.len()).rev() {
-        let mut probe = output;
-        let mut matched = true;
-        for line in tail[..=start].iter().rev() {
-            if let Some(rest) = probe.trim_start().strip_prefix(line) {
-                probe = rest;
-            } else {
-                matched = false;
-                break;
-            }
-        }
-        if matched {
-            remaining = probe;
-            break;
-        }
-    }
-    remaining.trim_start_matches(['\n', '\r']).to_owned()
 }
 
 /// 长文策略（PRD-06-025）：按字符数 × 作用域 × 动作定，提交前与提交时用同一判据。
@@ -428,30 +205,18 @@ pub(crate) async fn floating_menu_preflight(
     })
 }
 
-/// 建议落地方式（PRD-06-021）：按「动作 × 作用域」定，前端把它摆成主按钮。
-///
-/// - 选区：优化 / 自定义改写 → **替换**（改的就是这段）；翻译 / 总结 / 续写 → **插入下方**
-///   （原文要留着，Notion / Word 同口径）。
-/// - 光标处：一律 **插入此处**。
-/// - 整篇：总结 → **插入顶部**（摘要放在正文前面才读得到）；其余 → **插入文末**。
+/// 建议落地方式（PRD-06-021）：规则在 [`luna_core::note_ai::landing`]，非核心动作（脚本、提词器、
+/// 表格）按「是不是总结 / 是不是改写」走同一条。
 pub(crate) fn suggested_landing(
     action: FloatingMenuAction,
     scope: FloatingMenuScope,
 ) -> FloatingMenuLanding {
-    match scope {
-        FloatingMenuScope::Cursor => FloatingMenuLanding::InsertCursor,
-        FloatingMenuScope::Doc => match action {
-            FloatingMenuAction::Summarize => FloatingMenuLanding::InsertTop,
-            _ => FloatingMenuLanding::InsertEnd,
-        },
-        FloatingMenuScope::Selection => {
-            if action.rewrites_in_place() {
-                FloatingMenuLanding::Replace
-            } else {
-                FloatingMenuLanding::InsertBelow
-            }
-        }
-    }
+    luna_core::note_ai::landing(
+        scope.into(),
+        action == FloatingMenuAction::Summarize,
+        action.rewrites_in_place(),
+    )
+    .into()
 }
 
 /// 一次悬浮菜单请求（Job 构造的全部输入；`text` 已完成会议纪要换装与截断）。
@@ -492,175 +257,138 @@ pub(crate) fn floating_menu_job(
         glossary,
         speaking_rate,
     } = request;
-    let ctx = lang_context_from_settings(settings);
     let detection = detector.detect(&text);
+    let detected = detection.reliable_lang();
     // 术语约束按**原文**命中（截断后的那份正是要送出去的）；`text` 随后移进 Job。
     let source_for_glossary = text.clone();
-    let kind = match action {
-        FloatingMenuAction::Summarize => {
-            let lang = floating_summary_lang(settings, &ctx);
-            let style = options.summary_style.unwrap_or_else(|| {
-                FloatingSummaryStyle::from_setting(
-                    &settings
-                        .get_str("editor.floating_summary_style")
-                        .unwrap_or_else(|| "bullets".into()),
-                )
-            });
+    let kind = match action.note_action() {
+        // 会议纪要（PRD-04-054）：换装后的转写配「决议 / 谁负责什么」纪要指令；Job 形状如实记要点档。
+        Some(NoteAction::Summarize) if meeting_minutes => {
+            let lang = lang_context_from_settings(settings).native;
             JobKind::Summarize {
                 text: TextRef::Inline(text),
-                // Job 形状如实记录三档（账本与服务端读的是它，不是指令文本）；
-                // 会议纪要是结构化要点，归要点档。
-                style: if meeting_minutes {
-                    SummaryStyle::Bullets
-                } else {
-                    style.as_summary_style()
-                },
-                instruction: Some(if meeting_minutes {
-                    meeting_minutes_instruction(&lang)
-                } else {
-                    summary_instruction(style, &lang)
-                }),
+                style: SummaryStyle::Bullets,
+                instruction: Some(meeting_minutes_instruction(&lang)),
             }
         }
-        FloatingMenuAction::Optimize => JobKind::Refine {
-            instruction: Some(optimize_instruction(&detection, &context)),
-            text: TextRef::Inline(text),
-        },
-        FloatingMenuAction::Proofread => JobKind::Refine {
-            instruction: Some(proofread_instruction(&detection)),
-            text: TextRef::Inline(text),
-        },
-        FloatingMenuAction::ToneFormal
-        | FloatingMenuAction::ToneCasual
-        | FloatingMenuAction::ToneConcise => {
-            let tone = match action {
-                FloatingMenuAction::ToneCasual => "tone.casual",
-                FloatingMenuAction::ToneConcise => "tone.concise",
-                _ => "tone.formal",
-            };
-            JobKind::Refine {
-                instruction: Some(tone_instruction(tone, &detection, &context)),
-                text: TextRef::Inline(text),
-            }
-        }
-        FloatingMenuAction::Continue => JobKind::Refine {
-            instruction: Some(continue_instruction(&detection)),
-            text: TextRef::Inline(text),
-        },
-        // 视频脚本的四个改稿动作（PRD-19-013/014）：与改语气同一形状——指令取自 editor 域
-        // 的随包 / 目录模板，语言锁与前后文由同一组子句提供。
-        FloatingMenuAction::ScriptTighten
-        | FloatingMenuAction::ScriptHook
-        | FloatingMenuAction::ScriptSpoken
-        | FloatingMenuAction::ScriptDictation => {
-            let key = match action {
-                FloatingMenuAction::ScriptHook => "creator.script.hook",
-                FloatingMenuAction::ScriptSpoken => "creator.script.spoken",
-                FloatingMenuAction::ScriptDictation => "creator.script.dictation",
-                _ => "creator.script.tighten",
-            };
-            // 脚本改稿也带上设置里的「我的频道风格」（ADR-166 ⑤）：改成口语、重写开头都该像作者本人。
-            let mut instruction = script_instruction(key, &detection, &context);
-            super::creator_publish::CreatorNotes::new(settings, None).apply(&mut instruction);
-            JobKind::Refine {
-                instruction: Some(instruction),
-                text: TextRef::Inline(text),
-            }
-        }
-        // 提词器的 AI 口播动作（ADR-176 ⑧，PRD-20-016）：与脚本改稿同一形状，指令取自提词器应用自带的
-        // editor 域模板。「按时长压缩」按本人语速把目标秒数换算成字数写进指令——小模型对「秒」没有
-        // 概念，对「约 240 个中文字」有。
-        FloatingMenuAction::PrompterSpoken
-        | FloatingMenuAction::PrompterCues
-        | FloatingMenuAction::PrompterFit => {
-            let instruction = match action {
-                FloatingMenuAction::PrompterFit => {
-                    let rate = speaking_rate.unwrap_or(luna_vault::SpeakingRate::DEFAULT);
-                    let seconds = options.target_seconds.unwrap_or(60).clamp(5, 3600);
-                    let current = luna_vault::script_outline(&text, rate).total_seconds;
-                    let target = fit_target_units(&text, seconds, rate);
-                    editor_instruction(
-                        "teleprompter.fit",
-                        &[
-                            ("seconds", &seconds.to_string()),
-                            ("current_seconds", &current.to_string()),
-                            ("target", &target),
-                            ("language_lock", &language_lock_clause(&detection)),
-                            ("context", &context_clause(&context)),
-                        ],
-                    )
+        Some(core) => luna_core::note_ai::job_kind(
+            luna_core::prompt::registry(),
+            luna_core::note_ai::NoteJobRequest {
+                action: core,
+                scope: scope.into(),
+                text,
+                instruction,
+                context: &context,
+                target_lang: options.target_lang.as_deref(),
+                summary_style: options.summary_style.map(Into::into),
+            },
+            &note_prefs(settings, detected.cloned()),
+        )
+        .map_err(|_| coded_error_with(i18n, "EMPTY_INSTRUCTION", "empty-instruction"))?,
+        None => match action {
+            // 视频脚本的四个改稿动作（PRD-19-013/014）：与改语气同一形状——指令取自 editor 域
+            // 的随包 / 目录模板，语言锁与前后文由同一组子句提供。
+            FloatingMenuAction::ScriptTighten
+            | FloatingMenuAction::ScriptHook
+            | FloatingMenuAction::ScriptSpoken
+            | FloatingMenuAction::ScriptDictation => {
+                let key = match action {
+                    FloatingMenuAction::ScriptHook => "creator.script.hook",
+                    FloatingMenuAction::ScriptSpoken => "creator.script.spoken",
+                    FloatingMenuAction::ScriptDictation => "creator.script.dictation",
+                    _ => "creator.script.tighten",
+                };
+                // 脚本改稿也带上设置里的「我的频道风格」（ADR-166 ⑤）：改成口语、重写开头都该像作者本人。
+                let mut instruction = script_instruction(key, detected, &context);
+                super::creator_publish::CreatorNotes::new(settings, None).apply(&mut instruction);
+                JobKind::Refine {
+                    instruction: Some(instruction),
+                    text: TextRef::Inline(text),
                 }
-                FloatingMenuAction::PrompterCues => {
-                    script_instruction("teleprompter.cues", &detection, &context)
+            }
+            // 提词器的 AI 口播动作（ADR-176 ⑧，PRD-20-016）：与脚本改稿同一形状，指令取自提词器应用自带的
+            // editor 域模板。「按时长压缩」按本人语速把目标秒数换算成字数写进指令——小模型对「秒」没有
+            // 概念，对「约 240 个中文字」有。
+            FloatingMenuAction::PrompterSpoken
+            | FloatingMenuAction::PrompterCues
+            | FloatingMenuAction::PrompterFit => {
+                let instruction = match action {
+                    FloatingMenuAction::PrompterFit => {
+                        let registry = luna_core::prompt::registry();
+                        let rate = speaking_rate.unwrap_or(luna_vault::SpeakingRate::DEFAULT);
+                        let seconds = options.target_seconds.unwrap_or(60).clamp(5, 3600);
+                        let current = luna_vault::script_outline(&text, rate).total_seconds;
+                        let target = fit_target_units(&text, seconds, rate);
+                        editor_instruction(
+                            "teleprompter.fit",
+                            &[
+                                ("seconds", &seconds.to_string()),
+                                ("current_seconds", &current.to_string()),
+                                ("target", &target),
+                                (
+                                    "language_lock",
+                                    &luna_core::note_ai::language_lock_clause(registry, detected),
+                                ),
+                                (
+                                    "context",
+                                    &luna_core::note_ai::context_clause(registry, &context),
+                                ),
+                            ],
+                        )
+                    }
+                    FloatingMenuAction::PrompterCues => {
+                        script_instruction("teleprompter.cues", detected, &context)
+                    }
+                    _ => script_instruction("teleprompter.spoken", detected, &context),
+                };
+                JobKind::Refine {
+                    instruction: Some(instruction),
+                    text: TextRef::Inline(text),
                 }
-                _ => script_instruction("teleprompter.spoken", &detection, &context),
-            };
-            JobKind::Refine {
-                instruction: Some(instruction),
-                text: TextRef::Inline(text),
             }
-        }
-        FloatingMenuAction::Translate => {
-            // 子菜单点名了目标语言 → 固定目标；否则智能双向（设置）。
-            let mode = options
-                .target_lang
-                .as_deref()
-                .filter(|code| !code.is_empty())
-                .map_or(TargetLangMode::SmartBidirectional, |code| {
-                    TargetLangMode::Fixed(Lang::from(code))
-                });
-            let branch = decide_branch(&detection, &mode, &ctx);
-            compose_job_kind(luna_core::prompt::registry(), &branch, None, text)
-        }
-        FloatingMenuAction::Ask => {
-            let instruction = instruction
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| coded_error_with(i18n, "EMPTY_INSTRUCTION", "empty-instruction"))?;
-            // 光标处的自定义指令是**生成**而不是改写：给定文本只是光标前文（语境），
-            // 产物是要插进光标处的新文字，绝不能把前文改一遍再吐回来。
-            // 单趟渲染（`luna_core::prompt::render`）：用户指令里的花括号不会被二次展开。
-            let rule = if scope == FloatingMenuScope::Cursor {
-                editor_instruction("ask.cursor", &[("instruction", instruction)])
-            } else {
-                editor_instruction(
-                    "ask.selection",
-                    &[
-                        ("instruction", instruction),
-                        ("context", &context_clause(&context)),
-                    ],
-                )
-            };
-            JobKind::Refine {
+            // 表格 AI（对标方案 T6）：整理与解释各一趟；结果是否是一张合法的表由调用方校验。
+            FloatingMenuAction::TableFromText => JobKind::Refine {
+                instruction: Some(editor_instruction("table.from_text", &[])),
                 text: TextRef::Inline(text),
-                instruction: Some(rule),
+            },
+            FloatingMenuAction::TableExplain => JobKind::Refine {
+                instruction: Some(editor_instruction("table.explain", &[])),
+                text: TextRef::Inline(text),
+            },
+            // 按列填充是逐行多趟（`run_table_fill`），不是一个 Job；核心动作已在上一支走完。
+            _ => {
+                return Err(coded_error_with(
+                    i18n,
+                    "EMPTY_INSTRUCTION",
+                    "empty-instruction",
+                ));
             }
-        }
-        // 表格 AI（对标方案 T6）：整理与解释各一趟；结果是否是一张合法的表由调用方校验。
-        FloatingMenuAction::TableFromText => JobKind::Refine {
-            instruction: Some(editor_instruction("table.from_text", &[])),
-            text: TextRef::Inline(text),
         },
-        FloatingMenuAction::TableExplain => JobKind::Refine {
-            instruction: Some(editor_instruction("table.explain", &[])),
-            text: TextRef::Inline(text),
-        },
-        // 按列填充是逐行多趟（`run_table_fill`），不是一个 Job。
-        FloatingMenuAction::TableFillColumn => {
-            return Err(coded_error_with(
-                i18n,
-                "EMPTY_INSTRUCTION",
-                "empty-instruction",
-            ));
-        }
     };
     // 术语表注入（PRD-01-017）：翻译与全部改写类动作；总结原样穿过。
     let kind = with_job_glossary(kind, &source_for_glossary, glossary);
 
-    let mut job = Job::new(kind, JobOrigin::FloatingMenu);
-    job.priority = Priority::Interactive;
+    let mut job = luna_core::note_ai::job(kind);
     job.routing.local_only = local_only;
     Ok(job)
+}
+
+/// 设置 + 本机检测结果 → 笔记 AI 核心的偏好（`luna_core::note_ai::NotePrefs`）。
+fn note_prefs(settings: &Settings, detected_lang: Option<Lang>) -> luna_core::note_ai::NotePrefs {
+    let ctx = lang_context_from_settings(settings);
+    luna_core::note_ai::NotePrefs {
+        native_lang: ctx.native,
+        default_foreign: ctx.default_foreign,
+        summary_style: luna_core::note_ai::NoteSummaryStyle::from_setting(
+            &settings
+                .get_str("editor.floating_summary_style")
+                .unwrap_or_else(|| "bullets".into()),
+        ),
+        // 桌面的总结一律用母语；另外两档是网页与服务端共用的线格式（TDD-17 §5.8）。
+        summary_lang: "native".to_owned(),
+        context_enabled: settings.get_bool("editor.floating_context").unwrap_or(true),
+        detected_lang,
+    }
 }
 
 pub(crate) fn lang_context_from_settings(settings: &Settings) -> LangContext {
@@ -734,25 +462,13 @@ pub(crate) fn realtime_translate_config(
     .with_glossary(glossary)
 }
 
-pub(crate) fn floating_summary_lang(settings: &Settings, ctx: &LangContext) -> Lang {
-    match settings
-        .get_str("editor.floating_summary_lang")
-        .unwrap_or_else(|| "native".into())
-        .trim()
-    {
-        "" | "native" => ctx.native.clone(),
-        "default_foreign" => ctx.default_foreign.clone(),
-        lang => Lang::from(lang),
-    }
-}
-
 /// 提交笔记内 AI 悬浮菜单任务，并复用翻译流事件投影给前端。
 ///
 /// `scope` 是前端如实上报的召唤位置（选区 / 光标 / 整篇）；`instruction` 仅 `Ask` 动作
 /// 使用（自定义指令/追问，PRD-06-021）；`context_before` / `context_after` 是选区前后
 /// 段落的**原样切片**——取不取、取多少、怎么拼全在这里定（`editor.floating_context`、
 /// 每侧上限，ADR-003）。流首先发 `FloatingMenu` 事实（建议落地、执行位置、发送字数），
-/// 超长输入再按 `FLOATING_MENU_INPUT_MAX_CHARS` 截断并发 `Truncated`（PRD-06-025）。
+/// 超长输入再按 `luna_core::note_ai::INPUT_MAX_CHARS` 截断并发 `Truncated`（PRD-06-025）。
 /// 进行中任务登记取消令牌（单槽）：新任务顶替旧任务，`floating_menu_stop` 可随时停止。
 #[tauri::command]
 #[specta::specta]
@@ -771,6 +487,7 @@ pub(crate) async fn submit_floating_menu(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let excluded_memory = std::mem::take(&mut options.excluded_memory);
+    let use_library = options.use_library;
     let settings = state.settings_snapshot();
     let current: Vec<&str> = note_rel.as_deref().into_iter().collect();
     let local_only = routed_locally_in(&state, window.label(), &current);
@@ -818,22 +535,18 @@ pub(crate) async fn submit_floating_menu(
             truncate_floating_input(text, limit)
         }
     };
-    // 上下文只给「改这一段」的动作（优化 / 自定义改写）且只在选区作用域；翻译不带
-    // （译文要与原文一一对应，前后文只会诱使模型多译）；用户关掉开关即不带。
-    let context_enabled = settings.get_bool("editor.floating_context").unwrap_or(true);
-    // 校对刻意不带：改正稿要与原文逐字对齐算差异，前后文只会诱使模型多改。
-    let context = if context_enabled
-        && scope == FloatingMenuScope::Selection
-        && action.rewrites_in_place()
-        && action != FloatingMenuAction::Proofread
-    {
-        FloatingMenuContext::clamped(
-            context.as_ref().map(|c| c.before.as_str()),
-            context.as_ref().map(|c| c.after.as_str()),
-        )
-    } else {
-        FloatingMenuContext::default()
-    };
+    // 前后文只给选区里「改这一段」的动作（校对除外），用户关掉开关即不带（`luna_core::note_ai`）。
+    let context = luna_core::note_ai::effective_context(
+        settings.get_bool("editor.floating_context").unwrap_or(true),
+        scope.into(),
+        action.takes_context(),
+        context
+            .map(|c| FloatingMenuContext {
+                before: c.before,
+                after: c.after,
+            })
+            .as_ref(),
+    );
     let on_server = floating_on_server(&app, &state, action, text.chars().count(), local_only);
     #[allow(clippy::cast_possible_truncation)]
     let meta = FloatingMenuMeta {
@@ -925,10 +638,54 @@ pub(crate) async fn submit_floating_menu(
         )
     }) {
         memory_usage = (memory.used_ids(), memory.truncated_ids.clone());
-        job.options.memory = memory.system_text;
+        job.options.background = memory.system_text;
         on_event
             .send(TranslateEvent::Memory(memory.info))
             .map_err(|e| e.to_string())?;
+    }
+    // 参考笔记库（ADR-026 ⑤）：用户在面板上打开了才找。副库窗口没有向量与索引可查，不带。
+    if action == FloatingMenuAction::Ask
+        && use_library
+        && !AppState::is_secondary_window(window.label())
+    {
+        // 只有选区的文字是在说主题；光标处与整篇交上来的是大段正文，标题更准。
+        let selected = if scope == FloatingMenuScope::Selection {
+            sent_text.as_str()
+        } else {
+            ""
+        };
+        let instruction = instruction.as_deref().unwrap_or_default();
+        let query = super::reference::reference_query(
+            instruction,
+            &note_rel.as_deref().map(note_stem_of).unwrap_or_default(),
+            selected,
+        );
+        if let Some(found) = super::reference::library_reference(
+            &app,
+            &state,
+            &query,
+            &current,
+            Vec::new(),
+            limit.saturating_sub(sent_text.chars().count()),
+            super::memory::MemoryPurpose::NotePanel,
+            local_only,
+        )
+        .await
+        {
+            if !found.excerpts.is_empty() {
+                let zh = super::knowledge::is_zh(&app);
+                let reference =
+                    super::reference::reference_background(&found.excerpts, instruction, zh);
+                job.options.background = Some(match job.options.background.take() {
+                    Some(memory) => format!("{memory}\n\n{reference}"),
+                    None => reference,
+                });
+            }
+            memory_usage.0.extend(found.memory_ids);
+            on_event
+                .send(TranslateEvent::Library(found.info))
+                .map_err(|e| e.to_string())?;
+        }
     }
     if let Some(kept_chars) = truncated {
         on_event
@@ -1139,7 +896,7 @@ async fn reduce_long_input(
     let dropped = chunks.len() > super::distill::DISTILL_MAX_CHUNKS;
     chunks.truncate(super::distill::DISTILL_MAX_CHUNKS);
     let ctx = lang_context_from_settings(settings);
-    let lang = floating_summary_lang(settings, &ctx);
+    let lang = ctx.native.clone();
     let hint = editor_instruction("chunk_digest", &[("lang", lang.display_name())]);
     #[allow(clippy::cast_possible_truncation)]
     let total = chunks.len() as u32;
@@ -1441,10 +1198,11 @@ pub(crate) async fn run_note_ai(
         summary_style: summary_style
             .as_deref()
             .map(FloatingSummaryStyle::from_setting),
-        // 后台只跑整篇动作，没有「哪一列」，也没有「压到几秒」；Ask 不进后台，也就没有记忆可排除。
+        // 后台只跑整篇动作，没有「哪一列」，也没有「压到几秒」；Ask 不进后台，也就没有记忆可排除、没有参考要找。
         table_column: None,
         target_seconds: None,
         excluded_memory: Vec::new(),
+        use_library: false,
     };
     let glossary = load_glossary_entries(&state);
     let job = floating_menu_job(

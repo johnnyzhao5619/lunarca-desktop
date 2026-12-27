@@ -9,8 +9,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirm } from "../../components/ConfirmHost";
-import { HelpDetails } from "../../components/ui/HelpDetails";
-import { PathDetails } from "../../components/ui/PathDetails";
 import {
   commands,
   events,
@@ -37,10 +35,8 @@ const REASON_KEYS: Record<string, string> = {
 };
 
 export function ModelStorageRelocation({
-  modelsRoot,
   onRelocated,
 }: {
-  modelsRoot: string;
   /** 搬完（切换已生效）后让上层重取模型清单与存储事实。 */
   onRelocated: () => void;
 }) {
@@ -135,13 +131,6 @@ export function ModelStorageRelocation({
 
   return (
     <div className="luna-settings-relocate">
-      <div className="luna-settings-panel__actions">
-        <span className="luna-settings-panel__section-title">{t("models.storage_root")}</span>
-        <HelpDetails summary={t("models.storage_root")}>
-          <p>{t("models.relocate.hint")}</p>
-        </HelpDetails>
-      </div>
-      <PathDetails path={modelsRoot} />
       {progress ? (
         <div className="luna-settings-relocate__progress">
           <span className="luna-settings-panel__hint" role="status">

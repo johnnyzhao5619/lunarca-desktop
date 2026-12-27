@@ -8,6 +8,7 @@ import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { tableCellTargetOf, tablePreviewExtension } from "@lunarca/editor-core/table-preview";
 import { tableMenuItems, type TableMenuLabels } from "./table-menu";
 import { applyTableSpec, insertTableCommand, separateFromTableAboveSpec, tableAdvanceSpec } from "@lunarca/editor-core/table-edit";
+import { fullyParsed, starvedState } from "@lunarca/editor-core/syntax-tree-test-fixture";
 
 /** 菜单文案替身：键名即文案，断言按 id 找条目。 */
 const LABELS = new Proxy({}, { get: (_target, key) => String(key) }) as TableMenuLabels;
@@ -18,10 +19,10 @@ let copyRange: (markdown: string) => void = () => {};
 let openMenu: NonNullable<NonNullable<Parameters<typeof tablePreviewExtension>[0]>["openMenu"]> = () => {};
 function mount(content = doc, pasteCell?: NonNullable<Parameters<typeof tablePreviewExtension>[0]>["pasteCell"]) {
   const parent = document.createElement("div"); document.body.appendChild(parent);
-  const view = new EditorView({ parent, state: EditorState.create({ doc: content,
+  const view = new EditorView({ parent, state: fullyParsed(starvedState({ doc: content,
     extensions: [history(), markdown({ base: markdownLanguage }), tablePreviewExtension({
       cell: (r, c) => `${r}/${c}`, rowHandle: (r) => `Row ${r}`, columnHandle: (c) => `Column ${c}`, appendRow: "Append row", appendColumn: "Append column", pasteCell, openMenu, copyRange: (markdown) => copyRange(markdown),
-    })] }) });
+    })] })) });
   views.push(view); return view;
 }
 afterEach(() => { for (const view of views.splice(0)) view.destroy(); document.body.replaceChildren(); });

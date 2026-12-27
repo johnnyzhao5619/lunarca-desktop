@@ -35,6 +35,10 @@ export interface EditorContextMenuOptions {
   onAiActions: () => void;
   /** 朗读当前选区（TTS，非格式动作，单开通道；TDD-05 §9）。 */
   onReadSelection: () => void;
+  /** 用选中的文字找相关笔记；`null` = 没有选区或副库窗口，不渲染。 */
+  onRelated: (() => void) | null;
+  /** 「存为引文」（ADR-162 ⑭）；`null` = 没有选区或这类笔记不给（脚本、项目主页），不渲染。 */
+  onSaveQuote: (() => void) | null;
   /**
    * 选区收敛出的词条（`null` = 这段选区不适合当词条，该项不渲染）。
    * 判据在 `features/settings/glossary-term.ts`，与回放字幕行同一份。
@@ -119,6 +123,8 @@ export function editorContextMenuItems(options: EditorContextMenuOptions): Conte
     onAction,
     onAiActions,
     onReadSelection,
+    onRelated,
+    onSaveQuote,
     glossaryTerm,
     onAddToGlossary,
     onTidyListLevels,
@@ -234,6 +240,18 @@ export function editorContextMenuItems(options: EditorContextMenuOptions): Conte
       label: t("editor:read.selection"),
       disabled: !hasSelection,
       onSelect: onReadSelection,
+    },
+    onRelated && {
+      kind: "action",
+      id: "related",
+      label: t("editor:floating.bubble.related"),
+      onSelect: onRelated,
+    },
+    onSaveQuote && {
+      kind: "action",
+      id: "saveQuote",
+      label: t("editor:floating.bubble.quote"),
+      onSelect: onSaveQuote,
     },
     // 就地加词：只在选区**确实像一条词条**时出现（跨行/超长的选区不渲染，
     // 而不是渲染一个永远点不动的禁用项——那只是噪声）。

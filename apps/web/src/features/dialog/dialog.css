@@ -1,13 +1,8 @@
-/* 确认卡与单行输入卡（原生 `<dialog>` 模态）：外形对标桌面 `.luna-dialog`。 */
+/* 确认卡、单行输入卡与快速打开（原生 `<dialog>` 模态）：外形对标桌面 `.luna-dialog`；边框、底色、阴影是共用的浮层（`.luna-web-surface`）。 */
 
 .luna-web-dialog {
   inline-size: min(var(--web-dialog-max-inline), calc(var(--size-screen) - var(--space-7)));
   padding: var(--space-0);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-panel);
-  color: var(--color-text-primary);
-  box-shadow: var(--shadow-lg);
 }
 
 .luna-web-dialog::backdrop {
@@ -26,14 +21,127 @@
   max-inline-size: var(--size-full);
 }
 
-.luna-web-dialog__title {
-  margin: 0;
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-semibold);
+.luna-web-dialog__progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
 }
 
-.luna-web-dialog__actions {
+.luna-web-dialog__progress progress {
+  inline-size: var(--size-full);
+  accent-color: var(--color-accent);
+}
+
+.luna-web-dialog__list {
+  max-block-size: var(--web-dialog-list-max-block);
+  overflow: auto;
+}
+
+/* 快速打开：顶上一条不带框的搜索行，下面是结果（图标 + 名字，所在文件夹淡一档靠右），底下一行按键提示。 */
+.luna-web-quick {
+  margin-block-start: var(--web-quick-open-offset);
+  overflow: hidden;
+}
+
+.luna-web-quick__field {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: var(--space-2);
+  padding-inline: var(--space-4);
+  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
+  color: var(--color-text-muted);
+}
+
+.luna-web-quick__input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: calc(var(--control-height-md) + var(--space-3));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-md);
+}
+
+/* 焦点就在这一条上、光标在闪：外框不再画一圈（整张卡就是它的边界）。 */
+.luna-web-quick__input:focus-visible {
+  outline: none;
+}
+
+.luna-web-quick__list {
+  display: flex;
+  flex-direction: column;
+  max-block-size: var(--web-dialog-list-max-block);
+  padding: var(--space-1-5);
+  overflow: auto;
+}
+
+.luna-web-quick__list:empty {
+  display: none;
+}
+
+.luna-web-quick__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--control-height-md);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.luna-web-quick__row[aria-selected="true"] {
+  background: var(--color-bg-selected);
+}
+
+.luna-web-quick__icon {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.luna-web-quick__name {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.luna-web-quick__path {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.luna-web-quick__empty {
+  margin: 0;
+  padding: var(--space-6) var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.luna-web-quick__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-web-quick__key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }

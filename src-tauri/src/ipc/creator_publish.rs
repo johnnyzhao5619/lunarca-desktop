@@ -715,11 +715,38 @@ pub(crate) async fn creator_generate_chapters(
     })
 }
 
+/// 发布笔记里已写的章节（页面打开时填回）；没写过时为 `None`。
+///
+/// # Errors
+/// 库未打开时返回错误。
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn creator_chapters(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    home: String,
+) -> Result<Option<String>, String> {
+    let i18n = backend_copy_arc(&app);
+    let copy = i18n.as_deref();
+    let heading = backend_text_with(copy, "creator-publish-chapters", "章节");
+    let note_rel = publish_note_rel(&home, copy);
+    state.with_vault(window.label(), |vault| {
+        Ok(vault
+            .read(&note_rel)
+            .ok()
+            .and_then(|doc| luna_vault::section_body(&doc.content, &heading))
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty()))
+    })
+}
+
 /// 把章节写进项目的发布笔记（`<项目>-发布.md` 的「章节」一节；已有就替换，没有这篇就新建），
 /// 返回这篇笔记的库相对路径。
 ///
 /// # Errors
-/// 库未打开或写盘失败时返回错误。
+/// 库未打开、已有的那篇读不出来或写盘失败时返回错误。
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)]
@@ -735,13 +762,7 @@ pub(crate) fn creator_save_chapters(
     let heading = backend_text_with(copy, "creator-publish-chapters", "章节");
     let note_rel = publish_note_rel(&home, copy);
     let (content, created) = state.with_vault(window.label(), |vault| {
-        let (existing, created) = match vault.read(&note_rel) {
-            Ok(doc) => (doc.content, false),
-            Err(_) => (String::new(), true),
-        };
-        let content = luna_vault::upsert_section(&existing, &heading, &text);
-        vault.write(&note_rel, &content).map_err(vault_err)?;
-        Ok((content, created))
+        write_section(vault, &note_rel, &heading, &text)
     })?;
     broadcast_note_write(&app, window.label(), &note_rel, content);
     if created {
@@ -755,10 +776,41 @@ pub(crate) fn creator_save_chapters(
     Ok(note_rel)
 }
 
+/// 一篇笔记的全文；没有这篇为 `None`。读不出来（还在 iCloud、没权限、编码不对）是错误，不能当成
+/// 没有：调用方接着就要写回，会把用户那一篇盖掉。
+pub(crate) fn existing_note(vault: &Vault, rel: &str) -> Result<Option<String>, String> {
+    match vault.read(rel) {
+        Ok(doc) => Ok(Some(doc.content)),
+        Err(luna_vault::VaultError::NotFound(_)) => Ok(None),
+        Err(err) => Err(vault_err(err)),
+    }
+}
+
+/// 换掉一篇笔记里的一节（没有这篇就新建），返回写下的全文与「是不是新建的」。
+fn write_section(
+    vault: &Vault,
+    note_rel: &str,
+    heading: &str,
+    section: &str,
+) -> Result<(String, bool), String> {
+    let existing = existing_note(vault, note_rel)?;
+    let content =
+        luna_vault::upsert_section(existing.as_deref().unwrap_or_default(), heading, section);
+    vault.write(note_rel, &content).map_err(vault_err)?;
+    Ok((content, existing.is_none()))
+}
+
 /// 项目的发布笔记：`<项目文件夹>/<项目>-<发布>.md`（「发布」随界面语言，与字幕文件夹同一个词）。
 pub(crate) fn publish_note_rel(home: &str, copy: BackendCopy<'_>) -> String {
+    project_note_rel(
+        home,
+        &backend_text_with(copy, "creator-publish-folder", "发布"),
+    )
+}
+
+/// 项目文件夹里的一篇附属笔记：`<项目文件夹>/<项目>-<后缀>.md`。
+pub(super) fn project_note_rel(home: &str, suffix: &str) -> String {
     let project = note_stem_of(home);
-    let suffix = backend_text_with(copy, "creator-publish-folder", "发布");
     match project_folder(home) {
         "" => format!("{project}-{suffix}.md"),
         folder => format!("{folder}/{project}-{suffix}.md"),
@@ -949,7 +1001,7 @@ fn source_lines(section: &str) -> Vec<String> {
 }
 
 /// `[文字](地址)` → `文字 地址`；`[[笔记|别名]]` → `别名`（无别名留笔记名）。
-fn plain_link_text(line: &str) -> String {
+pub(crate) fn plain_link_text(line: &str) -> String {
     let mut out = String::new();
     let mut rest = line;
     while let Some(open) = rest.find('[') {
@@ -1369,7 +1421,7 @@ pub(crate) async fn creator_generate_package(
 /// 把一个渠道的包装写进发布笔记的「〈渠道〉包装」一节（已有就替换），返回这篇笔记的库相对路径。
 ///
 /// # Errors
-/// 库未打开、渠道不在目录里或写盘失败时返回错误。
+/// 库未打开、渠道不在目录里、已有的那篇读不出来或写盘失败时返回错误。
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)]
@@ -1387,17 +1439,12 @@ pub(crate) fn creator_save_package(
     let note_rel = publish_note_rel(&home, copy);
     let (content, created) = state.with_vault(window.label(), |vault| {
         let channel = channel_of(vault, &channel, &app)?;
-        let (existing, created) = match vault.read(&note_rel) {
-            Ok(doc) => (doc.content, false),
-            Err(_) => (String::new(), true),
-        };
-        let content = luna_vault::upsert_section(
-            &existing,
+        write_section(
+            vault,
+            &note_rel,
             &package_heading(&channel, copy),
             &package_section(&draft, &headings),
-        );
-        vault.write(&note_rel, &content).map_err(vault_err)?;
-        Ok((content, created))
+        )
     })?;
     broadcast_note_write(&app, window.label(), &note_rel, content);
     if created {
@@ -1472,14 +1519,10 @@ pub struct OverviewItemDto {
     pub group: OverviewGroupDto,
     /// 来源的类型；不在「素材与来源」里为 `null`。
     pub kind: Option<SourceKindDto>,
-    /// 研究笔记链到它（可「移出项目」）。
-    pub linked_from_research: bool,
-    /// 项目主页链到它。
-    pub linked_from_home: bool,
-    /// 它链到项目主页。
-    pub links_to_home: bool,
-    /// 它在项目文件夹里。
-    pub in_folder: bool,
+    /// 能「移出项目」（研究笔记链到它、文件不在项目文件夹里）。
+    pub removable: bool,
+    /// 动笔了没有：只有小节标题的骨架为 `false`。
+    pub started: bool,
 }
 
 /// 一个项目的概览（ADR-162 ⑫）：类与类内顺序都已由 Rust 排好。
@@ -1489,6 +1532,15 @@ pub struct ProjectOverviewDto {
     pub items: Vec<OverviewItemDto>,
     /// 「发布」文件夹里已导出的文件（库相对路径）。
     pub exports: Vec<String>,
+}
+
+/// 项目的「素材」文件夹（库相对路径；名字随界面语言）。
+pub(super) fn project_material_dir(home: &str, copy: BackendCopy<'_>) -> String {
+    let name = backend_text_with(copy, "creator-material-folder", "素材");
+    match project_folder(home) {
+        "" => name,
+        folder => format!("{folder}/{name}"),
+    }
 }
 
 /// 一个项目的概览（PRD-19-004）：主页链出、链入主页、位于项目文件夹的笔记，按类列出；只列出、
@@ -1514,11 +1566,7 @@ pub(crate) fn creator_project_overview(
         folder => format!("{folder}/{folder_name}"),
     };
     let research_note = super::creator_quote::research_note_rel(&home, copy);
-    let material_name = backend_text_with(copy, "creator-material-folder", "素材");
-    let material_dir = match project_folder(&home) {
-        "" => material_name,
-        folder => format!("{folder}/{material_name}"),
-    };
+    let material_dir = project_material_dir(&home, copy);
     let layout = luna_vault::ProjectLayout {
         publish_note: &publish_note,
         research_note: &research_note,
@@ -1540,10 +1588,8 @@ pub(crate) fn creator_project_overview(
                 title: item.title,
                 group: item.group.into(),
                 kind: item.kind.map(Into::into),
-                linked_from_research: item.linked_from_research,
-                linked_from_home: item.linked_from_home,
-                links_to_home: item.links_to_home,
-                in_folder: item.in_folder,
+                removable: item.removable,
+                started: item.started,
             })
             .collect(),
         exports: overview.exports,
@@ -1747,7 +1793,7 @@ fn publish_checklist(input: &ChecklistInput<'_>) -> PublishChecklistDto {
 }
 
 /// 一个项目的发布清单（PRD-19-039）：从项目的渠道、成片候选、发布笔记各节与「发布」文件夹
-/// 判定每一步（只读）。
+/// 判定每一步（只读）。`source` 是页面上选中的那一篇成片，章节按它的时长检查。
 ///
 /// # Errors
 /// 库未打开、`home` 不是视频项目主页时返回错误。
@@ -1759,18 +1805,21 @@ pub(crate) fn creator_publish_checklist(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     home: String,
+    source: Option<String>,
 ) -> Result<PublishChecklistDto, String> {
     let i18n = backend_copy_arc(&app);
     state.with_vault(window.label(), |vault| {
-        publish_checklist_of(vault, &home, i18n.as_deref())
+        publish_checklist_of(vault, &home, i18n.as_deref(), source.as_deref())
     })
 }
 
 /// 读盘、判定一个项目的发布清单——发布页签与看板卡片的进度（PRD-19-040）共用这一处。
+/// `source` 为空（看板不知道页面上选了哪篇）或已不在时，按最新的一篇成片。
 pub(crate) fn publish_checklist_of(
     vault: &Vault,
     home: &str,
     copy: BackendCopy<'_>,
+    source: Option<&str>,
 ) -> Result<PublishChecklistDto, String> {
     let headings = publish_headings(copy);
     let publish_rel = publish_note_rel(home, copy);
@@ -1804,8 +1853,10 @@ pub(crate) fn publish_checklist_of(
     let chapters = luna_vault::section_body(&note, &headings.chapters);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let duration_ms = sources
-        .first()
-        .and_then(|source| source.duration_secs)
+        .iter()
+        .find(|cut| Some(cut.path.as_str()) == source)
+        .or_else(|| sources.first())
+        .and_then(|cut| cut.duration_secs)
         .map(|secs| (secs * 1000.0) as u64);
     Ok(publish_checklist(&ChecklistInput {
         channels: &channels,
@@ -1848,6 +1899,83 @@ mod tests {
         luna_vault::channel::builtin_channel("bilibili")
             .unwrap()
             .limits
+    }
+
+    #[test]
+    fn saving_a_section_creates_the_note_once_and_keeps_the_other_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let rel = "Creator/P/P-发布.md";
+        let (_, created) = write_section(&vault, rel, "章节", "0:00 开场").unwrap();
+        assert!(created);
+        let (content, created) = write_section(&vault, rel, "简介", "一句话").unwrap();
+        assert!(!created);
+        assert!(content.contains("0:00 开场") && content.contains("一句话"));
+        assert_eq!(vault.read(rel).unwrap().content, content);
+    }
+
+    /// 编码不对的那篇读不出来，不等于没有：报错，一个字节都不动。
+    #[test]
+    fn a_note_that_is_not_utf8_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let rel = "Creator/P/P-发布.md";
+        write_section(&vault, rel, "章节", "0:00 开场").unwrap();
+        let file = dir.path().join(rel);
+        std::fs::write(&file, b"\xff\xfemine").unwrap();
+
+        let saved = write_section(&vault, rel, "章节", "0:00 新的");
+        assert_eq!(std::fs::read(&file).unwrap(), b"\xff\xfemine");
+        assert!(saved.unwrap_err().starts_with("VAULT_IO"));
+    }
+
+    /// 还在 iCloud 没下载的那篇也不等于没有：报错，不在占位旁边另写一篇。
+    #[test]
+    fn a_note_still_in_icloud_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let folder = dir.path().join("Creator/P");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".P-发布.md.icloud"), b"placeholder").unwrap();
+
+        let saved = write_section(&vault, "Creator/P/P-发布.md", "章节", "0:00 新的");
+        assert!(!folder.join("P-发布.md").exists());
+        assert!(saved.unwrap_err().starts_with("VAULT_CLOUD_PLACEHOLDER"));
+    }
+
+    #[test]
+    fn chapters_are_checked_against_the_chosen_final_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault
+            .create_video_project("Creator/P", "P", "", &[])
+            .unwrap();
+        for (name, secs) in [("短", 25.0), ("长", 1500.0)] {
+            vault
+                .write(
+                    &format!("Creator/P/{name}.md"),
+                    &format!("---\nluna:\n  type: transcript\n  media:\n    - path: {name}.mp4\n      duration: {secs}\n      transcript: true\n---\n正文\n"),
+                )
+                .unwrap();
+        }
+        vault
+            .write(
+                "Creator/P/P-发布.md",
+                "## 章节\n\n0:00 开场\n5:00 中段\n12:00 结尾\n",
+            )
+            .unwrap();
+        vault.rebuild_index().unwrap();
+        let chapter_issues = |source: &str| {
+            publish_checklist_of(&vault, "Creator/P/P.md", None, Some(source))
+                .unwrap()
+                .steps
+                .iter()
+                .find(|step| step.step == PublishStepDto::Chapters)
+                .unwrap()
+                .issues
+        };
+        assert_eq!(chapter_issues("Creator/P/长.md"), 0);
+        assert!(chapter_issues("Creator/P/短.md") > 0);
     }
 
     fn checklist_input<'a>(

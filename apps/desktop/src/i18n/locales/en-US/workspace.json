@@ -8,21 +8,14 @@
     "nextMeeting": "Up next",
     "inProgress": "In progress",
     "join": "Join meeting",
+    "prepare": "Find related notes",
     "localOnly": "Meeting links are unavailable in strict local mode.",
     "captionNow": "Start captions",
     "play": "Play recording",
     "minutes": "Open minutes",
     "processing": "Processing recording",
-    "scopeLocalAudio": "This event only. Current settings keep transcription audio on this device. Confirm participants consent to recording.",
-    "scopeServerAudio": "This event only. Current permissions allow audio to be sent to the server for transcription. Confirm participants consent to recording.",
-    "twin": {
-      "install": "Enable meeting twin",
-      "setup": "Set up meeting twin",
-      "arm": "Schedule twin (speaks when I click)",
-      "start": "Start twin (speaks when I click)",
-      "cancel": "Cancel scheduled twin",
-      "view": "View meeting twin"
-    },
+    "scopeLocalAudio": "Records this session only and transcribes it on this computer. Make sure everyone agrees to be recorded.",
+    "scopeServerAudio": "Records this session only; audio may be sent to the cloud for transcription. Make sure everyone agrees to be recorded.",
     "title": "Calendar",
     "today": "Today",
     "full": "Full calendar",
@@ -30,7 +23,6 @@
     "next": "Next month",
     "add": "New event",
     "defaults": "Meeting defaults",
-    "loading": "Loading calendar…",
     "changed": "Calendar changed. Reopen and try again.",
     "invalid": "Check the dates, times and meeting settings.",
     "unavailable": "Calendar is unavailable.",
@@ -76,18 +68,18 @@
     "synced": "Synced {{time}}",
     "untitled": "Untitled event",
     "takeOver": "Stop manually",
-    "scopeNotice": "This event only. Microphone audio is saved locally without transcription. Confirm that participants consent to recording.",
-    "lockUnknown": "Screen lock status is unknown. Unlock your Mac and retry, or start manually.",
+    "scopeNotice": "Records this session only, keeps it on this computer and doesn't transcribe it. Make sure everyone agrees to be recorded.",
+    "lockUnknown": "Unlock the screen first, or start manually.",
     "plan": {
       "available": "Available to schedule",
       "armed": "Recording scheduled",
       "claimed": "Automatic recording",
       "missed": "Missed automatic recording",
-      "skipped": "Skipped this event"
+      "skipped": "Skipped this event",
+      "changed": "Event or microphone changed; booking cancelled"
     },
-    "quick": "Quick calendar",
     "recordNow": "Start recording",
-    "captureUnavailable": "Recording is unavailable. Check the meeting settings and whether a recording is already running.",
+    "captureUnavailable": "Can't start right now. Make sure no other recording is running.",
     "repeat": "Repeat",
     "every": "Every",
     "unit": "Unit",
@@ -129,7 +121,7 @@
       "monthly": "Monthly",
       "custom": "Custom"
     },
-    "more": "More details",
+    "more": "More",
     "zone": "Time zone",
     "location": "Location",
     "link": "Meeting link",
@@ -146,7 +138,7 @@
       "off": "Off",
       "audio_only": "Audio only",
       "after_meeting": "Transcribe after meeting",
-      "live_and_save": "Live transcription and recording",
+      "live_and_save": "Live captions and recording",
       "captions_only": "Live captions only"
     },
     "language": "Translation language",
@@ -175,12 +167,18 @@
     "timing": "Timing",
     "early": "Start early (seconds)",
     "late": "Stop late (minutes)",
-    "inherit": "Use inherited settings"
+    "inherit": "Use inherited settings",
+    "meet": {
+      "install": "Enable meeting twin",
+      "setup": "Set up meeting twin",
+      "arm": "Schedule meeting",
+      "start": "Start meeting",
+      "armed": "Meeting scheduled",
+      "scope": "The other side is recorded too. Meeting Twin starts with it and speaks only when you click."
+    },
+    "audioCheck": "Test your microphone and computer audio first, then schedule."
   },
   "appTitle": "Lunarca",
-  "tabs": {
-    "overview": "Overview"
-  },
   "nav": {
     "mainNav": "Main navigation",
     "systemNav": "System navigation",
@@ -191,34 +189,34 @@
     "notes": "Notes",
     "quickNotes": "Quick Notes",
     "knowledge": "Knowledge",
-    "transcripts": "Transcripts",
     "creator": "Create",
     "teleprompter": "Teleprompter",
     "voiceClone": "Voice Clone",
     "apps": "Apps",
-    "sectionNav": "Sections",
     "section": {
       "topics": "Topic pages",
       "tags": "Tags",
-      "network": "Knowledge network"
+      "network": "Graph"
     }
   },
   "rail": {
-    "hide": "Hide “{{label}}” from the sidebar",
+    "hide": "Hide from sidebar",
     "showHidden": "Show hidden spaces",
-    "scrollUp": "Scroll spaces up",
-    "scrollDown": "Scroll spaces down"
+    "scrollUp": "Scroll up",
+    "scrollDown": "Scroll down",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moved": "“{{label}}” is {{position}} of {{total}}"
   },
   "tools": {
     "label": "Workspace tools",
     "translate": "Translate text",
     "caption": "Start live captions",
-    "desktopLens": "Open Translate Space",
-    "desktopLensClose": "Close Translate Space"
+    "desktopLens": "Open Screen Translate",
+    "desktopLensClose": "Close Screen Translate"
   },
   "trashPreview": {
     "meta": "{{path}} · deleted {{time}}",
-    "loading": "Loading content…",
     "error": "Cannot preview: {{error}}",
     "emptyNote": "This note is empty.",
     "truncated": "Content is long — showing the beginning only.",
@@ -232,65 +230,37 @@
     "trashTitle": "Trash",
     "trashSearchLabel": "Search trash",
     "trashSearchPlaceholder": "Search by file name or path",
-    "chatTitle": "Quick Chat",
-    "chatEmpty": "Waiting for input",
     "emptyTree": "No notes yet",
     "emptyTreeHint": "Create your first note.",
     "emptyList": "No matching items",
-    "noteList": "Note list",
     "noteTree": "Note file tree",
     "emptyTrash": "Trash is empty",
-    "emptyTrashHint": "Deleted notes land here first and can be restored at any time; delete them for good only once you are sure.",
+    "emptyTrashHint": "Deleted notes come here first.",
     "restoreFromTrash": "Restore",
     "deletedAt": "Deleted at {{time}}",
     "purgeOne": "Delete Forever",
     "purgeAll": "Empty Trash",
-    "deleteNoteTitle": "Delete this note?",
-    "deleteQuickNoteTitle": "Delete quick note \"{{path}}\"?",
-    "deleteRecordingTitle": "Delete recording \"{{path}}\"?",
-    "deleteRecordingDesc": "The recording note and its linked audio follow the current delete policy.",
-    "deleteFolderTitle": "Delete folder \"{{path}}\" and all its contents?",
     "purgeOneTitle": "Permanently delete \"{{path}}\"?",
     "purgeAllTitle": "Empty the Trash?",
     "irreversible": "This cannot be undone.",
     "purgeAllDesc": "Every note in the Trash will be permanently deleted. This cannot be undone.",
     "createNote": "New",
-    "editNote": "Edit",
-    "deleteNote": "Delete",
     "collapseAll": "Collapse All",
-    "loading": "Loading",
-    "recordingSelectHint": "Select a recording to play back",
-    "noVault": "No vault is open. Create one, open an existing folder as a vault, or download a cloud vault to this device.",
+    "noVault": "No vault is open. Create one, open a folder, or download a cloud vault.",
     "vaultMissingTitle": "The last vault can't be found",
-    "vaultMissing": "The vault you last opened was at {{path}} and isn't there now — it may be on an external drive, or was moved or deleted. Point to where it is now, or pick another vault.",
+    "vaultMissing": "The last vault isn't at {{path}} anymore. It may be on an external drive, or was moved or deleted.",
     "vaultInCloudTitle": "The vault is still downloading from iCloud",
-    "vaultInCloud": "iCloud moved the vault files in {{path}} to the cloud. Lunarca has asked iCloud to download them to this Mac and will open the vault as soon as they are back. iCloud downloads can be slow or stall; if nothing happens for a long time, check the folder’s download status in Finder. To keep this from happening again, right-click the folder and choose “Keep Downloaded”.",
+    "vaultInCloud": "iCloud moved the files in {{path}} to the cloud. They're downloading, and the vault opens when they're back. If nothing happens for a long time, check the download status in Finder. To prevent this, right-click the folder and choose “Keep Downloaded”.",
     "retryVaultInCloud": "Retry",
     "relocateVault": "Locate it…",
     "chooseAnotherVault": "Pick another vault",
-    "scanning": "Indexing in the background",
     "collapseSidebar": "Collapse list sidebar",
     "expandSidebar": "Expand list sidebar",
     "breadcrumbsLabel": "Breadcrumbs",
     "searchPlaceholder": "Search…",
     "trashPreview": "Preview",
-    "deleteConsequence": {
-      "trash": "Deleted items go to the system trash and can be put back from your file manager.",
-      "vaultTrash": "You can restore it from the trash.",
-      "permanent": "The current delete behaviour is Permanent — this cannot be undone.",
-      "unknown": "This follows your current delete behaviour setting."
-    },
-    "trashSystemTitle": "Deleted notes are in the system trash",
-    "trashSystemDesc": "Deleted notes are in the system trash; use Put Back there to restore them.",
-    "trashOpenSystem": "Open system trash",
-    "trashSwitchToVault": "Use the Vault trash instead",
-    "trashOpenSystemFailed": "Could not open the system trash: {{error}}",
-    "trashPermanentTitle": "The current delete behaviour is Permanent",
-    "trashPermanentDesc": "Deletion is permanent right now — deleted notes can't be restored.",
-    "trashChangeDeleteMode": "Change delete behaviour",
-    "trashLegacyNotice": "The current delete behaviour is {{mode}}, so newly deleted notes no longer land here. The {{count}} items below were left in the Vault trash earlier and can still be restored or purged.",
     "restoreConflictTitle": "Something already occupies the original location of “{{path}}”",
-    "restoreConflictDesc": "Another file sits there now. It can be restored as a copy under a non-conflicting name; the file already there is left untouched.",
+    "restoreConflictDesc": "Another file is already there. You can restore this one as a copy; the existing file isn't affected.",
     "restoreAsCopy": "Restore as a copy",
     "restoredAsCopy": "Restored as a copy: {{path}}",
     "purgeFailedSome": "{{count}} items could not be deleted (permissions or a read-only disk). They are still in the trash and can be retried.",
@@ -319,19 +289,18 @@
   "capture": {
     "startRecording": "Start Recording",
     "startVoiceInput": "Voice note",
-    "recordingActions": "Recording actions",
-    "shortcutHint": "Global shortcut (works in any app)",
-    "recordingEmptyTitle": "No recordings yet",
-    "recordingEmptyBody": "Your recordings appear here.",
     "recordingNoMatchTitle": "No matching recordings",
-    "recordingLandingTitle": "Start a recording",
-    "recordingLandingBody": "Recordings and their transcripts are saved in this notes folder.",
-    "recordingSettings": "Recording settings",
     "hud": {
       "title": "Quick Note",
       "savedCount": "{{count}} saved",
       "saveFailed": "Not saved. Your text is still here. Resolve the issue and try again.",
       "openLast": "Open"
+    },
+    "importMedia": "Import audio or video",
+    "where": {
+      "device": "Audio is transcribed only on this computer",
+      "official_cloud": "Audio is sent to Lunarca Cloud for transcription",
+      "organization": "Audio is sent to your organization's server for transcription"
     }
   },
   "template": {
@@ -362,8 +331,8 @@
     "fromPack": "From “{{name}}”",
     "shadowsOthers": "Has the same name as a built-in or pack template; this one is used",
     "userTitle": "My Markdown templates",
-    "userHint": "You maintain these locally. Choosing one creates a new note and never edits the template.",
-    "userEmpty": "No user templates yet. Open the template folder, add any .md file, then reopen this picker.",
+    "userHint": "These are your own templates. Choosing one creates a new note and never edits the template.",
+    "userEmpty": "No templates of your own yet. Put a .md file in the templates folder.",
     "variables": "Available: {{title}}  {{date}}  {{time}}  {{datetime}}  {{date:YYYY-MM-DD}}  {{time:HH:mm}}  {{cursor}}",
     "manage": "Open template folder",
     "manageError": "Could not open template folder: {{error}}",
@@ -385,11 +354,11 @@
     "rename": "Rename",
     "dragCount": "{{count}} items",
     "draft": "Unsorted",
-    "draftHint": "Needs sorting: work in progress, not a proper note yet. Kept out of the graph by default, never auto-tagged, and it yields to proper notes in vault Q&A — search treats it just the same. Right-click “Turn into a note” when it is ready.",
+    "draftHint": "Work in progress: kept out of the graph, not tagged, and ranked lower when you ask your notes. Right-click “Turn into a note”.",
     "hideDrafts": "Hide unsorted",
     "showDrafts": "Show unsorted",
     "emptyFiltered": "Everything here is hidden by the unsorted filter",
-    "emptyFilteredHint": "Every note in view still needs sorting. Turn the filter off to see them — nothing was moved.",
+    "emptyFilteredHint": "Everything here still needs sorting. Turn off the filter to see it.",
     "imported": "Copied {{count}} files into the vault",
     "imported_one": "Copied {{count}} file into the vault",
     "importedPartly": "Copied {{count}} files; {{skipped}} were not added ({{name}}: {{reason}})",
@@ -407,23 +376,18 @@
   },
   "list": {
     "loadMore": "Load more",
-    "loading": "Loading…",
     "loadFailed": "This page could not be loaded.",
     "retry": "Retry",
     "rebuildIndex": "Rebuild index"
   },
   "tags": {
-    "title": "Tags",
     "filterPlaceholder": "Filter tags…",
     "empty": "No tags yet",
-    "emptyHint": "Write #tags in note bodies or add a tags field to frontmatter; they aggregate here automatically.",
+    "emptyHint": "Write #tags in a note, or add them to its tags property.",
     "noMatch": "No matching tags",
     "emptyNotes": "No notes with this tag",
     "loadError": "Tags couldn’t be loaded",
     "notesLoadError": "Related notes couldn’t be loaded",
-    "loadingNotes": "Loading related notes…",
-    "resultHint": "Newest first · parent tags include nested tags.",
-    "resultHintAi": "Newest first · this branch is entirely AI-tagged.",
     "truncated": "{{total}} notes in total. Showing the {{shown}} most recently edited; use Find in search to narrow the list.",
     "expand": "Expand nested tags",
     "collapse": "Collapse nested tags",
@@ -434,15 +398,13 @@
     "collapseChildren": "Collapse all children",
     "aiOnly": "AI-generated tag",
     "aiBadge": "AI",
-    "onlyUser": "User tags only",
-    "onlyUserHint": "Hide {{count}} tags that come only from AI",
     "mergeIntoNote": "Merge into one note…",
     "mergeIntoNoteHint": "Won't update automatically afterwards; the source notes stay unchanged.",
-    "createTopic": "Synthesise a topic page…",
+    "createTopic": "Make a topic page…",
     "openTopic": "Open the topic page",
-    "livingPageHint": "A living page: related new content is shown to you first and written only after you confirm.",
+    "livingPageHint": "New related content is shown to you first and written only after you confirm.",
     "groupUser": "My tags",
-    "groupUserEmpty": "You haven’t tagged anything yourself yet. Write #tags in a note body, or add a tags field to its frontmatter.",
+    "groupUserEmpty": "No tags of your own yet. Write #tag in a note to add one.",
     "groupAi": "AI relation tags",
     "groupAiEmpty": "No relation tags generated yet.",
     "ignoreAiTag": "Ignore this AI tag everywhere",
@@ -451,32 +413,27 @@
     "ignoredAiNotes_one": "{{count}} note",
     "ignoredAiNotes": "{{count}} notes",
     "restoreAiTag": "Restore",
-    "countHint": "Notes with this tag or any of its subtags (each note counted once)"
+    "countHint": "Includes subtags; each note counts once"
   },
   "topics": {
-    "home": "Knowledge home",
-    "homeHint": "Recent changes and what to do next",
     "readError": "This page couldn’t be opened",
-    "filterPlaceholder": "Filter topic pages…",
+    "filterPlaceholder": "Filter topics",
     "noMatch": "No matching topic pages",
     "otherGroup": "Other topics",
     "loadError": "The topic page directory couldn’t be loaded",
     "emptyTitle": "No topic pages yet",
-    "emptyHint": "Once three notes share a tag, a topic page will be suggested here.",
-    "candidateLowerBound": "≥{{count}} candidates",
-    "readyItems": "{{count}} to review",
-    "readyItems_one": "{{count}} to review",
-    "readyItemsHint": "Prepared suggestions: open this page and confirm each item before anything is written.",
-    "candidateExact": "{{count}} candidates",
-    "candidateHint": "Uncited sources sharing a tag with this page. This is a lower bound on possible matches; search may find more, and addable items are known only after a valid plan exists.",
+    "emptyHint": "Once three notes share a tag, a topic page is suggested here.",
     "rowMenu": "Actions for “{{title}}”",
-    "recentGroup": "Recently updated",
-    "updated": "Organized {{time}}",
-    "updatedHint": "When Lunarca last wrote this page. Your own edits to the text don't count.",
-    "related": "Related:",
-    "mapMenu": "Knowledge map file",
-    "mapOpenExternal": "Open the map file in the default app",
-    "mapActionFailed": "Couldn't open the knowledge map file. Try again later."
+    "mapActionFailed": "Couldn't open the knowledge map file. Try again later.",
+    "emptyUntagged": "{{count}} notes have no tags yet. Topics are built from tags.",
+    "emptyUntagged_one": "{{count}} note has no tags yet. Topics are built from tags.",
+    "hasNew": "New content",
+    "menuCheckup": "Check knowledge base",
+    "menuDistill": "Organize sources…",
+    "menuRescan": "Add missing tags…",
+    "menuOpenMap": "Open the knowledge map",
+    "menuRevealMap": "Show the map in the file manager",
+    "ask": "Ask your notes"
   },
   "search": {
     "title": "Search",
@@ -489,7 +446,7 @@
     "previewReplace": "Preview replace",
     "applyReplaceAll": "Replace all ({{matches}} in {{notes}} notes)",
     "replaceThisNote": "Replace in this note",
-    "replacePreviewHint": "This is a preview. A version snapshot is taken for every note before it is rewritten.",
+    "replacePreviewHint": "A version is kept before replacing.",
     "replaceDone": "Replaced {{matches}} occurrences across {{notes}} notes.",
     "replaceNeedsSingleTerm": "Replace needs exactly one search term; filters (tag:/path:/file:/type:) still apply.",
     "summary": "{{matches}} matches in {{notes}} notes",
@@ -498,14 +455,14 @@
     "materialGroup": "Sources (recordings, transcripts, chats)",
     "draftGroup": "Unsorted",
     "truncated": "Too many results — add a term or narrow with a filter.",
-    "emptyIdle": "Type to search every note body. Matches are grouped per note — click one to open it on the right at that line.",
+    "emptyIdle": "Type to search the text of every note.",
     "emptyNoResult": "Try another keyword, or drop one of the filters.",
     "expandNote": "Expand matches",
     "collapseNote": "Collapse matches",
     "expandAll": "Expand all",
     "collapseAll": "Collapse all",
     "syntaxTitle": "Search syntax",
-    "syntaxLimits": "Conditions are combined with AND. OR and regular expressions are not supported; an unrecognised xxx: is searched as plain text. Search and replace cover the note body only — frontmatter and timecodes are never touched.",
+    "syntaxLimits": "Conditions are combined with AND; OR and regular expressions aren't supported. Only the note body is searched and replaced, not properties or timecodes.",
     "syntax": {
       "term": "Body contains all of these words",
       "phrase": "Match as one exact phrase",
@@ -530,30 +487,20 @@
     "emptyNoResultTitle": "No matching notes",
     "clearQuery": "Clear the query"
   },
-  "canvas": {
-    "noSelection": {
-      "notes": "No note selected",
-      "drafts": "No quick note selected"
-    }
-  },
   "panel": {
     "linkMissing": "not created",
-    "title": "Context",
-    "tabsLabel": "Note context",
-    "vaultStatus": "Vault status",
-    "selected": "Current selection",
+    "title": "Info panel",
+    "tabsLabel": "Info panel tabs",
     "noSelection": "No note selected",
     "backlinks": "Backlinks",
     "outgoing": "Outgoing",
     "version": "Version history",
     "empty": "None",
     "outline": "Outline",
+    "links": "Links",
     "outlineEmpty": "No headings in this note",
-    "openGraph": "View in knowledge network",
-    "related": "Related",
+    "openGraph": "View in graph",
     "noteTags": "Tags",
-    "noteTagsEmpty": "This note has no tags yet",
-    "noteTagsEmptyHint": "Write #tag in the body, or add one to the tags field in frontmatter.",
     "noteTagsOpen": "View “{{tag}}” under Tags",
     "noteTagsRemove": "Remove “{{tag}}” from this note",
     "noteTagsRemoveElsewhere": "“{{tag}}” isn't in the note's tags list: click to see how to remove it",
@@ -575,17 +522,16 @@
     "noteInfoUnknown": "Not recorded",
     "noteInfoUnavailable": "This note’s details could not be read",
     "noteInfoSource": "Layer",
-    "noteInfoSourceHint": "Source layer: kept out of the graph, not auto-tagged, folded into one group in search. Use “Generate knowledge note” to settle it into the knowledge base."
+    "noteInfoSourceHint": "Kept out of the graph and not tagged. Use “Generate knowledge note” to add it to the knowledge base."
   },
   "status": {
     "indexing": "Indexing ({{indexed}} / {{total}})",
-    "ready": "Ready",
-    "loading": "Syncing",
-    "error": "Error"
+    "error": "Error",
+    "cancelIndexing": "Cancel indexing"
   },
   "processing": {
     "kindPhase": "{{kind}} · {{phase}}",
-    "title": "Processing queue",
+    "title": "Tasks",
     "empty": "No processing tasks",
     "active": "In progress",
     "unsuccessful": "Unsuccessful",
@@ -607,7 +553,7 @@
     "clearUnsuccessful": "Clear unsuccessful",
     "clearUnsuccessfulConfirm": {
       "title": "Clear all unsuccessful tasks?",
-      "description": "Failed and cancelled tasks are removed from the panel and can no longer be retried. Running and queued tasks are not affected."
+      "description": "Failed and cancelled tasks are removed and can't be retried."
     },
     "close": "Close",
     "reorder": "Reorder",
@@ -619,13 +565,13 @@
       "fetch": "Link import",
       "import": "Import",
       "import_document": "Import document",
-      "clip_web": "Clip web page",
-      "retranscribe": "Re-transcribe",
+      "clip_web": "Import web page",
+      "retranscribe": "Transcribe",
       "translate": "Translate",
       "diarize": "Identify speakers",
       "distill": "Distill to note",
       "merge": "Merge into one note",
-      "topic": "Compose topic page",
+      "topic": "Make topic page",
       "ingest": "File into topic page",
       "note_ai": "Note AI action",
       "topic_prepare": "Preparing topic suggestions",
@@ -637,23 +583,24 @@
     "phase": {
       "fetching": "Downloading",
       "decoding": "Decoding",
+      "recognizing": "Recognizing text",
       "converting": "Converting",
       "ingesting": "Storing media",
-      "awaiting_server": "Waiting on server",
+      "awaiting_server": "Queued in the cloud",
       "transcribing": "Transcribing",
       "translating": "Translating",
-      "diarizing": "Diarizing",
+      "diarizing": "Identifying speakers",
       "distilling": "Summarizing",
       "rewriting": "Full text",
-      "filing": "Filing",
-      "maintaining_knowledge": "Maintaining knowledge"
+      "filing": "Adding to topic page",
+      "maintaining_knowledge": "Updating knowledge links"
     },
     "cancel": "Cancel",
     "cancelled": "Cancelled",
     "retry": "Retry",
     "retryCharged": "Transcribe again (billed again)",
     "executor": {
-      "local_runtime": "Server",
+      "local_runtime": "Cloud",
       "third_party": "Third party",
       "unknown": "Destination unknown",
       "detail": "Run by {{name}} · model {{model}}"
@@ -668,7 +615,57 @@
         "batch": "Background: yields to tasks someone is waiting on, so it may take longer"
       }
     },
-    "more": "Tidy the queue"
+    "more": "More",
+    "view": {
+      "now": "In progress",
+      "history": "History"
+    }
+  },
+  "dropped": {
+    "title": "{{count}} documents dropped",
+    "title_one": "1 document dropped",
+    "convertHint": "The text becomes a note you can search and ask about; the original is kept too",
+    "copyHint": "Copied as is, not converted",
+    "remember": "Always do this and stop asking"
+  },
+  "folderImport": {
+    "entry": "Folder…",
+    "fileEntry": "Files…",
+    "files_one": "Import 1 file",
+    "files_other": "Import {{count}} files",
+    "documentsInto_one": "1 document into “{{dir}}”",
+    "documentsInto_other": "{{count}} documents into “{{dir}}”",
+    "mediaInto_one": "1 recording into “{{dir}}”",
+    "mediaInto_other": "{{count}} recordings into “{{dir}}”",
+    "comma": ", ",
+    "split": "Each to its own folder",
+    "newName": "New folder",
+    "noNew": "Don't create it",
+    "title": "Import “{{name}}”",
+    "documents": "{{count}} documents",
+    "documents_one": "{{count}} document",
+    "media": "{{count}} audio or video files",
+    "media_one": "{{count}} audio or video file",
+    "into": "Put in",
+    "skipped": "{{count}} skipped",
+    "reason": "{{count}} files: {{reason}}",
+    "reason_one": "{{count}} file: {{reason}}",
+    "start": "Import",
+    "another": "Choose another folder",
+    "blocked": "This folder can't be imported",
+    "nothing": "No files to import",
+    "kind": "Folder",
+    "progress": "{{done}} of {{total}}",
+    "stop": "Stop",
+    "detail": "Details",
+    "imported": "{{count}} imported",
+    "existing": "{{count}} already in your vault",
+    "cancelled": "{{count}} cancelled",
+    "failed": "{{count}} unsuccessful",
+    "recent": "Imported folders",
+    "webEntry": "Web page link…",
+    "web": "Import web page",
+    "webHint": "Only this page is requested, without sign-in."
   },
   "statusbar": {
     "tabFocus": "Tab moves focus",
@@ -677,124 +674,25 @@
     "wordsSelected": "{{selected}} of {{count}} words",
     "wordsGoal": "{{count}} / {{goal}} words",
     "wordsGoalReached": "{{count}} / {{goal}} words · goal reached",
-    "dirty": "Unsaved",
-    "saved": "Saved",
-    "draft": "No file created yet",
-    "compute": {
-      "managedService": "Server-managed",
-      "deviceReady": "Text AI: On-device model {{model}}",
-      "deviceModelMissing": "Text AI: On-device model is not configured or installed",
-      "deviceRuntimeUnavailable": "Text AI: On-device runtime unavailable",
-      "loading": "Text AI: Checking status",
-      "unavailable": "Text AI: Status unavailable"
-    },
-    "cpu": "CPU {{pct}}%",
-    "gpu": "GPU {{pct}}%",
-    "resourceLabel": "System resource usage: CPU {{cpu}}%",
-    "resourceLabelGpu": "System resource usage: CPU {{cpu}}% · GPU {{gpu}}%",
-    "trash": "Trash",
     "notifications": "Notifications {{count}}",
-    "computeTitle": "Where text AI runs right now; click to open AI services settings",
     "recordingElapsed": "Recording · {{time}}",
     "recordingPaused": "Paused · {{time}}",
     "recordingStopping": "Stopping · {{time}}",
     "sync": {
-      "title": "Sync; click to open Account",
+      "title": "Sync; click for details",
       "awaitingConfirmation": "Sync: {{count}} deletions to confirm",
       "awaitingConfirmationEmpty": "Sync: needs confirmation",
       "locked": "Sync: key unavailable",
       "readOnly": "Sync: read-only",
       "accountFrozen": "Sync: uploads paused",
       "accountErasing": "Sync: account being deleted",
-      "offline": "Sync: offline",
       "error": "Sync error",
-      "paused": "Sync paused",
-      "syncing": "Syncing…",
       "conflicts": "Sync: {{count}} conflicts",
-      "synced": "Synced",
       "unavailable": "Sync: vault not found",
-      "syncedMany": "{{count}} vaults synced",
-      "largePausedMetered": "Large files paused: metered network",
-      "largePausedBattery": "Large files paused: low battery"
+      "drive": "Sync: {{drive}} also syncs"
     },
     "scriptDuration": "Read time {{duration}}",
     "scriptDurationApprox": "Read time about {{duration}}"
-  },
-  "dashboard": {
-    "continue": {
-      "title": "Continue where you left off",
-      "openHint": "Open {{path}}",
-      "empty": "Once you write your first note, the way back to it lives here.",
-      "emptyStatus": "Waiting"
-    },
-    "metrics": {
-      "title": "What you got done",
-      "totalJobs": "Handled by AI",
-      "dictationTime": "Spoken into text",
-      "tokens": "Text processed",
-      "savings": "Estimated Savings",
-      "savingsSetPrice": "Set a reference price to show this",
-      "localComputeDesc": "Running free on local compute",
-      "viewRecords": "See usage record by record"
-    },
-    "engine": {
-      "title": "AI Compute Status",
-      "asr": "Speech transcription",
-      "llm": "Text generation",
-      "server": "Server",
-      "device": "On device",
-      "needsSetup": "Set up",
-      "noModel": "No model detected",
-      "managedService": "Model selected automatically by the server",
-      "statusUnavailable": "Status unavailable",
-      "manage": "Manage compute and models"
-    },
-    "shortcuts": {
-      "title": "Global Shortcuts",
-      "translate": "Popup Translate",
-      "voice": "AI Voice Input",
-      "chat": "Quick AI Chat",
-      "manage": "Customize shortcuts",
-      "unbound": "Unbound"
-    },
-    "history": {
-      "title": "Recently edited",
-      "empty": "No notes yet. Start one from Quick start above and it will show up here."
-    },
-    "actions": {
-      "title": "Quick Start",
-      "description": "Start something new here. The full list lives in “Add content” in the sidebar; this row is the handful you picked."
-    },
-    "pulse": {
-      "label": "System status",
-      "queueIdle": "Queue idle",
-      "queueBusy": "{{count}} in progress",
-      "compute": {
-        "loading": "Checking AI compute route",
-        "unavailable": "Compute status unavailable — open settings",
-        "needs_setup": "Local model setup required",
-        "server": "AI is using server compute",
-        "device": "AI is using on-device compute"
-      }
-    },
-    "showOnLaunch": "Show the overview at launch (only when a task is running or setup is unfinished)",
-    "knowledgePulse": {
-      "label": "Knowledge pulse",
-      "pending": "{{count}} sources not yet distilled into notes",
-      "editedAside": "({{count}} more edited by you — never overwritten automatically)",
-      "settled": "All sources distilled into notes ({{count}})",
-      "empty": "No source material yet — record, import media, or chat with AI; it all lands here to distill.",
-      "viewMaterial": "View sources",
-      "distill": "Distill to notes…",
-      "topic": "{{count}} knowledge notes all talk about “{{tag}}”",
-      "topicMore": "{{count}} more topics could be composed",
-      "topicPeek": "See which ones",
-      "topicCreate": "Compose topic page",
-      "topicDraftReady": "First version ready · {{count}} items",
-      "topicDraftReady_one": "First version ready · {{count}} item",
-      "topicReview": "Review first version",
-      "topicIgnore": "Skip this topic"
-    }
   },
   "tabsbar": {
     "emptyTab": "New tab",
@@ -825,7 +723,7 @@
     "swipe": "Swipe"
   },
   "graph": {
-    "title": "Knowledge network",
+    "title": "Graph",
     "stats": "{{nodes}} nodes · {{edges}} links",
     "searchPlaceholder": "Search notes or tags…",
     "searchTopics": "Search topics…",
@@ -836,7 +734,7 @@
     "showOrphans": "Orphans",
     "relayout": "Re-layout",
     "focusLabel": "Local focus",
-    "depth": "{{depth}} hop",
+    "depth": "Depth {{depth}}",
     "exitFocus": "Exit focus",
     "lost": {
       "title": "No nodes are in view right now",
@@ -846,7 +744,7 @@
     },
     "noMatch": "No matching nodes",
     "resetFilters": "Clear search and filters",
-    "empty": "No connections yet — add a link or tag to grow the graph",
+    "empty": "Nothing to show yet. Add your first link or tag",
     "hint": "Drag nodes · Scroll to zoom · Click to open · ⌘Click to focus",
     "legend": "Solid: links   Dashed: tags (links or shared tags only, not support or causation)",
     "relationSummary": "Links and tags, not support or causation",
@@ -855,8 +753,8 @@
     "modeTopics": "Topics",
     "modeNotes": "Notes",
     "topicHint": "Click to preview · Double-click to open · Drag nodes · Scroll to zoom",
-    "topicLegend": "Lines: both pages cite the same source. Thicker means more sources only these two share; notes almost every page cites count for little (not support or causation)",
-    "topicEmpty": "No topic pages yet. Once you create one in Knowledge › Topics, it appears here",
+    "topicLegend": "Lines: both pages cite the same source; thicker means more sources only these two share (not support or causation)",
+    "topicEmpty": "No topic pages yet. Create one in Knowledge › Topic pages",
     "openTopic": "Open topic page",
     "previewTopic": "Preview",
     "list": {
@@ -869,8 +767,8 @@
       "open": "Open note",
       "openTag": "Open tag",
       "openTopic": "Open topic page",
-      "canvasFailed": "The canvas can't be drawn, so the same nodes and relations are shown as a list.",
-      "renderFailed": "The canvas ran into an error, so the same nodes and relations are shown as a list.",
+      "canvasFailed": "The canvas couldn't be drawn, so a list is shown instead.",
+      "renderFailed": "The canvas failed, so a list is shown instead.",
       "retry": "Retry canvas",
       "kind": {
         "links_to": "Links to",
@@ -880,63 +778,20 @@
         "shares_source": "Shares sources"
       }
     },
-    "canvasSummary": "Knowledge network: {{nodes}} nodes and {{edges}} links. Use Tab to browse nodes one by one.",
+    "canvasSummary": "Graph: {{nodes}} nodes and {{edges}} links. Use Tab to browse nodes one by one.",
     "accessibleNoteNode": "Open note “{{label}}”, {{count}} links",
     "accessibleTopicNode": "Topic “{{label}}”, {{count}} related topics. Focus to preview, press Enter to open",
     "accessibleTagNode": "Filter by tag “{{label}}”, {{count}} links",
     "accessibleGhostNode": "Focus unresolved note “{{label}}”, {{count}} links",
-    "focusDepth": "Focus this node ({{depth}} hop)",
+    "focusDepth": "Focus this node (depth {{depth}})",
     "createNote": "Create this note",
     "clearSearch": "Clear search",
     "refresh": "Refresh",
     "aiTags": "AI relation tags",
-    "aiTagsDesc": "A local model distils topic tags per note; shared tags become graph links.",
-    "nextAction": {
-      "loadError": "Couldn’t load the next suggestion.",
-      "title": "Keep your knowledge base improving",
-      "empty": "Nothing to tidy right now.",
-      "topicTitle": "Bring related notes into a topic page",
-      "topicDesc": "Found {{count}} notes sharing a topic.",
-      "mapMissingTitle": "Create a knowledge map",
-      "mapMissingDesc": "You have {{count}} topic pages. A map gives you one place to find them.",
-      "mapConflictTitle": "Choose the knowledge map to keep",
-      "mapConflictDesc": "{{count}} notes are marked as knowledge maps. Automatic updates are paused until you choose one.",
-      "mapReviewTitle": "Your knowledge map has suggested updates",
-      "mapReviewDesc": "{{count}} topic pages changed. Review the diff before updating your map.",
-      "mapReviewDesc_one": "{{count}} topic page changed. Review the diff before updating your map.",
-      "mapDiff": "Knowledge map update diff",
-      "reviewMap": "Review changes",
-      "applyMapReview": "Apply and hand maintenance back to Lunarca",
-      "cancelMapReview": "Not now",
-      "runningTitle": "Maintaining your knowledge base",
-      "runningTags": "Relationship tags are being updated. The next step will be recalculated afterward.",
-      "runningCheckup": "A knowledge checkup is running. The next step will be recalculated afterward.",
-      "runningDistill": "Knowledge notes are being distilled. The next step will be recalculated afterward.",
-      "createMap": "Create knowledge map",
-      "chooseMap": "Choose which one to keep",
-      "keepMap": "Keep this as the knowledge map",
-      "checkupTitle": "Review knowledge checkup findings first",
-      "checkupDesc": "{{count}} integrity findings are worth reviewing first.",
-      "tagLanguageTitle": "Bring tags back to one language",
-      "tagLanguageDesc": "{{count}} notes have tags in another language, so the same idea is split across two tags.",
-      "tagLanguageCta": "Regenerate those tags",
-      "tagLanguageSample": "Affected tags",
-      "tagsTitle": "Complete relationship tags",
-      "tagsDesc": "{{count}} notes have not received relationship tags yet.",
-      "distillTitle": "Organize pending materials",
-      "distillDesc": "{{count}} materials can become knowledge notes.",
-      "resolveReadiness": "Finish local AI setup",
-      "moreMaintenance": "More maintenance",
-      "hideMaintenance": "Hide maintenance",
-      "maintenanceTitle": "More maintenance",
-      "maintenanceDesc": "You rarely need these; run one by hand when you do.",
-      "maintenanceConnect": "Connect more notes",
-      "maintenanceTidy": "Tidy up existing material",
-      "maintenanceCheck": "Check the knowledge base"
-    },
-    "rescan": "Backfill relation tags…",
+    "aiTagsDesc": "Notes with the same tag are connected.",
+    "rescan": "Add missing tags…",
     "rescanTitle": "Backfill AI relation tags",
-    "rescanDesc": "Distils topic tags note by note so the graph can connect them.",
+    "rescanDesc": "Adds missing topic tags note by note so the graph can connect them.",
     "rescanPreflight": "Taking stock of your notes…",
     "rescanAlreadyRunning": "A rescan is already running — see the sidebar for progress.",
     "rescanStale": "To backfill (never tagged or body changed)",
@@ -955,7 +810,7 @@
     "scopeRescan": "Generate tags for this folder…",
     "rescanExcludedType": "Material (never tagged)",
     "rescanExcludedFolder": "In folders you disabled",
-    "rescanExclusionsHint": "AI tags are disabled for these folders, so notes inside them never get tagged — and without tags there will be no topic-page suggestions.",
+    "rescanExclusionsHint": "AI tags are off for these folders, so their notes get no topic-page suggestions.",
     "rescanExclusionRemove": "Re-enable",
     "rescanScopeAll": "Scope: entire vault",
     "rescanScopeFolder": "Scope: {{folder}}",
@@ -963,8 +818,8 @@
     "rescanScopeAllValue": "Entire vault",
     "rescanExecution": "Runs on",
     "rescanExecutionAt": {
-      "strict_local": "This device (strict local)",
-      "on_device": "This device",
+      "strict_local": "This computer (strict local)",
+      "on_device": "This computer",
       "official_cloud": "Lunarca Cloud",
       "organization": "Your organization's server"
     },
@@ -981,15 +836,14 @@
   },
   "folder": {
     "ungrouped": "Ungrouped",
-    "namePlaceholder": "Folder name",
-    "deleteConfirm": "Delete the folder “{{path}}” and everything inside it?"
+    "namePlaceholder": "Folder name"
   },
   "distill": {
     "phaseProgress": "{{phase}} {{progress}}",
     "templatePath": "{{template}} · {{path}}",
     "generate": "Create knowledge note",
     "generateSelected": "Create knowledge notes for {{count}} selected",
-    "generateHint": "Have the local AI write it up as a note for your knowledge base",
+    "generateHint": "Have AI write it up as a knowledge note",
     "running": "Distilling…",
     "open": "Open knowledge note",
     "stale": "Source changed — redo",
@@ -999,14 +853,13 @@
       "absolute": "Incomplete — deployment cap reached"
     },
     "outputTruncatedHint": {
-      "caller": "The last run hit Lunarca's own per-request output cap partway through. That cap is fixed by this build and the way material is split is fixed too, so distilling the same note again stops in the same place — split this material into shorter notes and distill those instead.",
-      "upstream": "The last run hit the output cap of the model that served it. Another run may land on a different model and finish the job; if it stops halfway again, split this material into shorter notes. Regenerating replaces the current note.",
-      "absolute": "The last run hit the deployment-wide output cap on the server. Another run may finish; if it stops halfway again, split this material into shorter notes, or ask whoever runs the server. Regenerating replaces the current note."
+      "caller": "This material is too long and distilling stopped partway. Retrying stops in the same place, so split it into shorter notes.",
+      "upstream": "This material is too long and the model stopped partway. Try again, or split it into shorter notes. Regenerating replaces the current note.",
+      "absolute": "This material is too long and the server stopped partway. Try again, split it into shorter notes, or contact your administrator. Regenerating replaces the current note."
     },
     "failed": "Distill failed",
-    "done": "Knowledge note created",
     "batchTitle": "Distill into knowledge notes",
-    "batchDesc": "Hand each piece of material to the local AI, one at a time. You can stop anytime; finished notes are kept.",
+    "batchDesc": "Turns recordings, transcripts and chats into knowledge notes one at a time. You can stop anytime; finished notes are kept.",
     "batchScopeAll": "Scope: entire vault",
     "batchScopeFolder": "Scope: {{folder}}",
     "batchPreflight": "Taking stock…",
@@ -1014,19 +867,17 @@
     "batchFresh": "already up to date (skipped)",
     "batchEdited": "edited by you (won't be overwritten)",
     "batchEmpty": "have no body text (skipped)",
-    "batchCost": "Distilling runs on the local AI; long recordings take a few minutes. You can keep working meanwhile.",
+    "batchCost": "Long recordings take a few minutes. You can keep working meanwhile.",
     "batchNothing": "Nothing in this scope needs distilling.",
     "batchCancel": "Cancel",
     "batchStart": "Distill {{count}}",
     "batchFolderAction": "Distill this folder into knowledge notes…",
-    "promote": "Promote to note",
-    "promoted": "Promoted to note",
     "review": "Review changes",
     "reviewHint": "Redistilling would overwrite what you wrote — review the diff first",
     "previewTitle": "Redistill: review the diff",
-    "previewDesc": "Here is what redistilling would change in this knowledge note. Nothing is written until you confirm, and a version is kept as usual.",
-    "previewRunning": "Redistilling… (runs on the local AI; long recordings can take minutes)",
-    "previewDegraded": "The differing region is large, shown as a whole-block replacement.",
+    "previewDesc": "Nothing is written until you confirm, and a version is kept first.",
+    "previewRunning": "Redistilling… (long recordings can take minutes)",
+    "previewDegraded": "The changes are large, so whole blocks are shown.",
     "previewIdentical": "The redistilled result matches the current content — nothing to apply.",
     "previewCounts": "{{added}} added · {{removed}} removed",
     "previewDiscard": "Discard",
@@ -1060,17 +911,16 @@
     "optionsStart": "Start",
     "queued": "Queued",
     "batchRejected": "{{count}} could not be added",
-    "batchRejectedToggle": "See which ones",
     "phase": {
       "distilling": "Summarizing",
       "rewriting": "Full text"
     },
     "batchQueueBusy": "Distill tasks are already queued; new ones run after them.",
     "manageTemplates": "Manage templates…",
-    "manageTemplatesDesc": "A custom template defines the sections of the resulting note. Section order is output order; the guidance tells the AI what belongs in each one.",
+    "manageTemplatesDesc": "A template sets the note's sections; the guidance tells the AI what goes in each one.",
     "customTemplate": "Custom template",
     "newTemplate": "New template",
-    "noCustomTemplates": "No custom templates yet. Create one to lock in a structure you use often.",
+    "noCustomTemplates": "No custom templates yet.",
     "templateName": "Template name",
     "templateNamePlaceholder": "e.g. Reading notes",
     "templateSections": "Sections",
@@ -1087,23 +937,25 @@
       "empty_heading": "One of the sections has no heading.",
       "heading_too_long": "That section heading is too long.",
       "guidance_too_long": "That guidance is too long.",
-      "duplicate_heading": "Two sections share a heading — the AI won't know which one to write into."
+      "duplicate_heading": "Two sections have the same heading."
     },
     "fullTextDefault": "Include cleaned-up transcript by default",
     "batchTemplate": "Structure to produce",
-    "batchTemplateAuto": "Auto (adapt per note)"
+    "batchTemplateAuto": "Auto (adapt per note)",
+    "openMinutes": "Open meeting minutes",
+    "generateMinutes": "Create meeting minutes",
+    "generateMinutesHint": "Have AI write it up as meeting minutes"
   },
   "draft": {
     "settle": "Turn into a note",
     "settled": "Turned into a note",
-    "badgeHint": "Unsorted: still a work in progress. It stays out of the graph, is never auto-tagged, and vault Q&A prefers proper notes. Click to turn it into a note.",
-    "title": "Unsorted",
+    "badgeHint": "Work in progress: kept out of the graph, not tagged, and ranked lower when you ask your notes. Click to turn it into a note.",
     "capturePlaceholder": "Jot something down…",
-    "captureLabel": "Quick capture",
-    "captureOpen": "Quick capture",
-    "captureCollapse": "Close quick capture",
+    "captureLabel": "Quick note",
+    "captureOpen": "Quick note",
+    "captureCollapse": "Close quick note",
     "captureSubmit": "Save quick note",
-    "captureHint": "Enter to save · ⌘/Ctrl+Enter to save and open · Shift+Enter for a new line",
+    "captureHint": "Enter to save · {{open}} to open · {{newline}} for a new line",
     "captureHintShort": "Enter to save",
     "emptyTitle": "No quick notes yet",
     "listLabel": "Quick notes",
@@ -1143,8 +995,7 @@
     "pin": "Pin to desktop",
     "unpin": "Unpin",
     "resize": "Drag to resize",
-    "loading": "Loading…",
-    "saveConflict": "This quick note changed elsewhere, so this text hasn't been saved. Save it as a new quick note, or switch to the other version.",
+    "saveConflict": "This quick note changed elsewhere, so this text isn't saved. Save it as a new one, or use the other version.",
     "saveAsNew": "Save as new quick note",
     "useDiskVersion": "Use the other version",
     "loadFailed": "Couldn't load this quick note.",
@@ -1166,34 +1017,34 @@
   "vault": {
     "manage": "Manage vaults…",
     "manageTitle": "Manage vaults",
-    "manageDesc": "Vaults known to this device. Each one is self-contained, with its own source material, knowledge notes, and index.",
+    "manageDesc": "Vaults on this computer. Each one is separate.",
     "current": "Current",
     "missing": "Path no longer exists",
     "open": "Open",
     "forget": "Remove",
     "forgetHint": "“Remove” only takes it off this list. Nothing on disk is deleted.",
     "forgetSyncTitle": "Remove “{{name}}”?",
-    "forgetSyncing": "This vault is syncing. After you remove it, this device stops syncing it; the cloud copy is kept. Nothing on disk is deleted.",
-    "forgetLinked": "On this device, this vault is connected to cloud sync for {{account}} ({{server}}). Removing it disconnects that link too; the cloud copy is kept. Nothing on disk is deleted.",
+    "forgetSyncing": "This computer stops syncing this vault. The cloud copy is kept, and nothing on disk is deleted.",
+    "forgetLinked": "This disconnects it from cloud sync for {{account}} ({{server}}). The cloud copy is kept, and nothing on disk is deleted.",
     "forgetConfirm": "Remove",
     "rename": "Rename (display name only — the folder is untouched)",
     "create": "New vault…",
     "openFolder": "Open folder as vault…",
-    "oneDrivePickTitle": "New vault — Documents is synced by OneDrive; suggested location: {{path}}",
-    "oneDriveConfirmTitle": "This location is inside OneDrive",
-    "oneDriveConfirmBody": "OneDrive and Lunarca sync may both change the files in this vault and create conflict copies. A location outside OneDrive is recommended.",
-    "oneDriveConfirmUse": "Use anyway",
+    "drivePickTitle": "New vault — Documents is synced by {{drive}}; suggested location: {{path}}",
+    "driveConfirmTitle": "This location is inside {{drive}}",
+    "driveConfirmBody": "{{drive}} and Lunarca changing the same files creates conflict copies. A location outside {{drive}} is better.",
+    "driveConfirmUse": "Use anyway",
     "switching": "Switching to {{name}}…",
     "switchTitle": "Switch vault",
     "switchTarget": "Target: {{name}}",
-    "blockedRecording": "A recording is in progress. Stop it before switching — the recording is writing into the current vault.",
+    "blockedRecording": "A recording is in progress. Stop it before switching vaults.",
     "confirmTasks": "{{count}} tasks in progress will pause, and resume when you come back to this vault.",
     "confirmMissing": "This vault's path no longer exists and can't be opened.",
     "switchAnyway": "Switch",
     "cancel": "Cancel",
     "gotIt": "Got it",
     "openWindow": "Open in new window",
-    "windowHint": "Secondary vault window: browse, edit, create and rename notes; switch to this vault for moving, deleting, or AI features.",
+    "windowHint": "This is another vault. You can browse and edit; switch to it for moving, deleting or AI.",
     "windowRefresh": "Refresh file tree",
     "windowGone": "This vault window is no longer valid. Reopen it from Manage vaults.",
     "windowGraph": "Graph",
@@ -1202,61 +1053,59 @@
     "windowEmptyTitle": "No note open",
     "windowEmptyBody": "Pick a note from the file tree, or create one with the + button.",
     "missingEntry": "{{name}} · missing",
-    "sectionDevice": "On this device",
+    "sectionDevice": "On this computer",
     "sectionAccount": "Vaults of {{account}}",
-    "sectionCloud": "In the cloud (not on this device)",
-    "cloudDownloadHint": "Pick an empty folder to download this cloud vault to this device and open it",
+    "sectionCloud": "In the cloud (not on this computer)",
+    "cloudDownloadHint": "Pick an empty folder to download this cloud vault to this computer and open it",
     "noneOpen": "No vault open"
   },
   "related": {
     "mentions": "Mentioned but not linked",
     "notes": "Related notes",
     "link": "Link",
-    "empty": "Nothing related yet",
-    "readonly": "Source material is read-only: add links in the distilled knowledge note instead, so the original record stays intact."
+    "readonly": "Links can't be added to sources such as recordings and chats. Add them in a knowledge note."
   },
   "topic": {
     "ai": "Topic page · maintained by Lunarca",
     "user": "Topic page · modified",
     "mapAi": "Knowledge map · maintained by Lunarca",
     "mapUser": "Knowledge map · modified",
-    "mapAiHint": "A readable directory of your topic pages; Lunarca refreshes it whenever they change.",
-    "mapUserHint": "This knowledge map has been modified, so automatic refresh is paused. Click to resolve: keep saves it as your note; discard restores automatic refresh.",
+    "mapAiHint": "Lunarca refreshes it when topic pages change.",
+    "mapUserHint": "This knowledge map was modified, so automatic refresh stopped. Keep saves it as your note; discard restores automatic refresh.",
     "mapMenu": "Knowledge map actions",
-    "aiHint": "Maintained by Lunarca: new content is shown to you first and written only after you confirm. To change it, edit the sources — or turn it into a note of your own.",
-    "userHint": "This page has been modified (likely in an external editor), so automatic upkeep is paused. Click to resolve: keep saves it as your note; discard restores automatic upkeep.",
+    "aiHint": "Maintained by Lunarca; new content is written only after you confirm. To change it, edit the sources or turn it into your own note.",
+    "userHint": "This page was modified, so automatic upkeep stopped. Keep saves it as your note; discard restores automatic upkeep.",
     "draftDone": "Topic page “{{title}}” is ready",
-    "open": "Open",
     "dismiss": "Dismiss",
     "menu": "Topic page actions",
-    "checkupThisPage": "Check up on this page",
-    "reviewTeach": "This page has been modified (likely in an external editor). Keeping saves it as your note; discarding restores automatic upkeep.",
+    "checkupThisPage": "Check this page",
+    "reviewTeach": "Keeping saves the changes as your note; discarding restores automatic upkeep.",
     "forkNote": "Turn into my note",
     "reviewKeep": "Keep my changes (save as a note)",
     "reviewDiscard": "Discard changes (restore upkeep)…",
-    "reviewDiscardConfirm": "Discarding restores Lunarca’s upkeep of this page; the discarded content stays recoverable in version history.",
+    "reviewDiscardConfirm": "Discarding restores automatic upkeep. You can still get the discarded text from version history.",
     "reviewDiscardYes": "Discard changes",
     "reviewDiscardNo": "Not now",
     "reviewDiscardDone": "Lunarca is maintaining this page again.",
     "reviewKeepDone": "Saved as your note “{{title}}”."
   },
   "topicEvidence": {
-    "readyHint": "Check notes that share a tag and are not cited yet for anything this page could add.",
+    "readyHint": "Checks notes with the same tag for anything that belongs on this page.",
     "check": "Check for additions",
-    "legacyHint": "This page uses the old format without per-item sources, so nothing can be added to it automatically.",
+    "legacyHint": "This page is in the old format without per-item sources, so nothing can be added automatically.",
     "upgrade": "Upgrade to evidence format…",
     "preparing": "Looking for content to add. This may take a few minutes…",
-    "backgroundPreparing": "Preparing additions for this page in the background. They'll appear here when ready.",
+    "backgroundPreparing": "Preparing content to add in the background.",
     "close": "Close",
-    "queued": "Added to the processing queue. You will be notified when it is written.",
+    "queued": "Added to Tasks. You will be notified when it is written.",
     "ignored": "Suggestion ignored. The same sources will not be suggested again.",
     "applied": "Written to this page.",
     "undoApply": "Undo this write",
     "undone": "Restored the version from before the write.",
-    "undoChanged": "This page changed after the write, and undoing would overwrite those changes, so nothing was undone. You can restore a version from version history.",
+    "undoChanged": "This page changed after the write, so undoing would overwrite those changes and wasn't done. You can restore a version from version history.",
     "undoUnavailable": "The version from before the write couldn't be found, so nothing was undone. You can restore a version from version history.",
-    "applyFailed": "The last attempt to apply didn't finish and this page was not changed. You can apply it again.",
-    "discarded": "Discarded this outdated plan. You can check again when there is new content.",
+    "applyFailed": "The last write didn't finish and this page is unchanged. You can try again.",
+    "discarded": "Discarded. You can check again when there's new content.",
     "rejectedByUser": "Suggestion rejected. The same sources will not be suggested again.",
     "failed": "This step could not be completed. Try again later.",
     "planTitle": "Content that can be added to this page",
@@ -1275,16 +1124,16 @@
     "noOp": "Nothing new to add.",
     "noOpDuplicates_one": "Nothing new: {{count}} item repeats existing content.",
     "noOpDuplicates": "Nothing new: {{count}} items repeat existing content.",
-    "noOpPartial": "Nothing new in this batch. Some content hasn't been read yet; checking again picks up where it left off.",
+    "noOpPartial": "Nothing new in this batch. Some content wasn't read yet; check again to continue.",
     "noOpClipped": "Nothing new to add, but some paragraphs were too long and only their beginnings were read.",
     "replacedText": "Was: {{text}}",
     "relatedText": "Original statement: {{text}}",
     "upgradeImpact_one": "After the upgrade this page's scope is “{{scope}}”. The text stays unchanged; its {{count}} existing line has no per-item source and is kept as is, with no guessed sources. Only content added later carries sources.",
     "upgradeImpact": "After the upgrade this page's scope is “{{scope}}”. The text stays unchanged; its {{count}} existing lines have no per-item sources and are kept as is, with no guessed sources. Only content added later carries sources.",
-    "upgradeUserEdited": "This page was edited by hand: the upgrade only changes the format. You still need to resolve the edits first, and nothing will be added automatically.",
+    "upgradeUserEdited": "This page was edited by hand. The upgrade only changes the format; you still need to resolve the edits first.",
     "upgradeConfirm": "Upgrade",
-    "upgraded": "Upgraded to the evidence format. You can now check for additions.",
-    "upgradedReview": "Upgraded to the evidence format. This page was edited by hand, so automatic additions stay paused.",
+    "upgraded": "Upgraded. You can now check for content to add.",
+    "upgradedReview": "Upgraded. This page was edited by hand, so automatic additions stay paused.",
     "upgradeUndo": "Undo upgrade",
     "upgradeRestored": "Restored the original file from before the upgrade.",
     "action": {
@@ -1297,7 +1146,7 @@
     "rejection": {
       "invalid_plan": "This plan is incomplete or no longer valid. Check again.",
       "incomplete_output": "The model output was incomplete, so nothing can be applied.",
-      "budget_exceeded": "This is more than one pass can handle. Narrow the scope and try again.",
+      "budget_exceeded": "There's too much content. Narrow it down and try again.",
       "wrong_vault": "This plan belongs to another vault.",
       "scope_changed": "This page's scope changed. Check again.",
       "target_changed": "This page was modified in the meantime. Check again.",
@@ -1314,70 +1163,45 @@
       "commit_lock_unavailable": "Another write is in progress. Try again shortly.",
       "plan_store_unavailable": "The saved plan could not be read. Check again.",
       "plan_missing": "This plan was already handled or is no longer valid. Check again.",
-      "intent_store_unavailable": "Could not write to the processing queue. This page was not changed; try again later.",
+      "intent_store_unavailable": "The task could not be saved. This page was not changed; try again later.",
       "apply_pending": "This plan is already being applied. Wait for it to finish."
     },
     "upgradeRejection": {
       "not_topic": "This is not a topic page; no upgrade needed.",
       "already_current": "This page already uses the evidence format.",
-      "unknown_schema": "This page uses a newer format that is not recognized. Nothing was changed.",
+      "unknown_schema": "This page uses a newer format. Nothing was changed.",
       "invalid_metadata": "This page's metadata is damaged. Nothing was changed.",
       "missing_scope": "This page has no origin tag, so its scope cannot be determined. Nothing was changed.",
       "budget_exceeded": "This page is too large to upgrade for now.",
-      "target_changed": "This page was modified in the meantime. Nothing was changed; preview again.",
+      "target_changed": "This page just changed, so nothing was written. Preview it again.",
       "target_missing": "This page no longer exists.",
       "vault_read_failed": "Could not read the vault. Try again later.",
-      "write_failed": "The write did not complete. The original was backed up; check it in version history.",
+      "write_failed": "The write didn't finish. The original is backed up; you can restore it from version history.",
       "backup_failed": "Could not save a backup before the upgrade. Nothing was changed.",
       "backup_missing": "The pre-upgrade backup was not found, so this cannot be undone.",
       "commit_lock_unavailable": "Another write is in progress. Try again shortly."
     },
     "paused": {
-      "metadata_changed": "This page's scope or source information was edited, so automatic additions are paused. Restore it from version history, or convert it to your own note.",
-      "missing_baseline": "This page's system baseline is missing, so unchanged content can't be confirmed and automatic additions are paused. Check version history, or convert it to your own note.",
-      "unknown_schema": "This page was written by a newer version of Lunarca. This version can only read it and won't change it automatically. Update Lunarca to keep maintaining it.",
-      "invalid_evidence": "This page's claims or source structure is damaged, so automatic additions have stopped. Restore an earlier version from version history."
+      "metadata_changed": "The scope or sources were edited, so automatic additions stopped. Restore it from version history, or turn it into your own note.",
+      "missing_baseline": "Lunarca can't tell whether this page was edited, so automatic additions stopped. Check version history, or turn it into your own note.",
+      "unknown_schema": "This page was written by a newer version of Lunarca and is read-only here. Update Lunarca to keep maintaining it.",
+      "invalid_evidence": "This page's sources are damaged, so automatic additions stopped. Restore it from version history."
     },
     "transcripts": {
       "available": "{{count}} completed recordings or transcripts in this page's scope can also be used as sources.",
       "available_one": "{{count}} completed recording or transcript in this page's scope can also be used as a source.",
       "ask": "Allow recordings and transcripts…",
-      "impact": "Once allowed, recordings and transcripts with a completed final transcript join formal notes when you check for content to add. Anything written from them is marked as a transcript record with a timestamped source: it is what was said, not a verified fact. Live previews and unfinished transcripts are never used.",
-      "scope": "This permission applies only on this device and to this vault, is not synced, and can be revoked at any time. It does not change other settings or network permissions.",
+      "impact": "If you allow it, finished transcripts are also used to find content to add. What's written from them is marked as a transcript record with a timestamp: it was said, not verified.",
+      "scope": "Applies only on this computer and to this vault, isn't synced, and can be turned off anytime.",
       "allow": "Allow",
       "notNow": "Not now",
-      "enabled": "Recordings and transcripts can be used as sources for this vault (this device only).",
+      "enabled": "Recordings and transcripts can be used as sources for this vault (this computer only).",
       "revoke": "Revoke"
     },
     "openHistory": "Open version history",
     "partialCoverage": "Only part of the source content was covered; the items describe only what was read.",
     "replan": "Check again",
     "discardStale": "Discard this plan"
-  },
-  "knowledgeRecent": {
-    "label": "Recent knowledge activity",
-    "continue": "Continue reading “{{title}}”",
-    "weekTitle": "Last 7 days",
-    "weekSources": "{{count}} items came in: {{parts}}",
-    "weekSources_one": "{{count}} item came in: {{parts}}",
-    "weekNotes": "{{count}} notes",
-    "weekNotes_one": "{{count}} note",
-    "weekQuickNotes": "{{count}} quick notes",
-    "weekQuickNotes_one": "{{count}} quick note",
-    "weekRecordings": "{{count}} recordings and transcripts",
-    "weekRecordings_one": "{{count}} recording or transcript",
-    "partSeparator": " · ",
-    "weekClaims": "{{count}} new claims on topic pages",
-    "weekClaims_one": "{{count}} new claim on topic pages",
-    "weekClaimsWithConflicts": "{{count}} new claims on topic pages, {{conflicts}} of them disagreements",
-    "weekTopic": "+{{count}} claims",
-    "weekTopic_one": "+{{count}} claim",
-    "weekTopicWithConflicts": "+{{count}} claims · {{conflicts}} disagreements",
-    "weekTopicsOmitted": "{{count}} more pages have new claims",
-    "weekTopicsOmitted_one": "{{count}} more page has new claims",
-    "weekUnfiled": "Not in any topic yet ({{count}})",
-    "weekUnfiledHint": "Items from the last 7 days that no topic page cites yet. Give them a topic's tag, or mention the topic's name in the text, and the next check for new content will find them.",
-    "weekUnfiledMore": "{{count}} more"
   },
   "topicPreview": {
     "label": "Topic preview",
@@ -1387,33 +1211,33 @@
     "counts": "{{count}} claims",
     "counts_one": "{{count}} claim",
     "countsWithConflicts": "{{count}} claims · {{conflicts}} disagreements",
-    "noSettled": "No claims with all sources still current right now. Open the topic page to see everything and the sources that need checking.",
-    "legacy": "This is an older-format topic page without per-claim sources. Open it to read the text."
+    "noSettled": "No claims with all sources current right now. Open the topic page to see everything.",
+    "legacy": "An old-format topic page without per-item sources."
   },
   "topicDraft": {
     "title": "New topic page · {{tag}}",
-    "preparing": "Gathering sourced content from notes with this tag. This may take a few minutes…",
+    "preparing": "Gathering content with sources. This can take a few minutes…",
     "publishing": "Creating the topic page…",
     "failed": "Couldn't prepare this topic page. Try again later.",
     "exists": "This tag already has a topic page. Add new content on that page.",
     "openExisting": "Open existing topic page",
-    "no_candidates": "There are no formal notes with this tag that can be used as sources yet.",
+    "no_candidates": "There are no notes with this tag that can be used as sources yet.",
     "no_evidence": "The source notes have no body content to extract.",
     "no_op": "Nothing to write was found, so no topic page was created.",
     "summary": "This will create “{{title}}” with {{count}} sourced items:",
     "summary_one": "This will create “{{title}}” with {{count}} sourced item:",
     "sources": "Sources: {{titles}}",
     "sourceSeparator": ", ",
-    "confirmHint": "Nothing is written until you choose Create topic page. Every item links to its source so you can check it on the topic page.",
+    "confirmHint": "Nothing is written until you choose Create topic page. Every item links to its source.",
     "create": "Create topic page",
     "discard": "Discard",
-    "prepared": "This first version was prepared in the background from the current sources and is replaced if they change. Closing keeps it; Discard stops preparing one for these sources.",
-    "teach": "New content related to this topic will first be shown on this page and written only after you confirm."
+    "prepared": "Prepared in the background from the current sources, and redone if they change. Discard stops preparing one for these sources.",
+    "teach": "New related content will be shown to you first and written only after you confirm."
   },
   "topicUpgrade": {
     "title": "Upgrade legacy topic pages",
     "open": "Upgrade legacy ({{count}})…",
-    "selectHint": "Choose the pages to upgrade. Only the file header metadata is added and the body stays byte-for-byte the same. The next step explains the impact per page; nothing is written until you confirm, and each page can be undone.",
+    "selectHint": "The upgrade only adds file header information; the text stays the same. You confirm each page before it's written, and each one can be undone.",
     "omitted": "{{count}} more pages; handle them after this batch.",
     "omitted_one": "{{count}} more page; handle it after this batch.",
     "preview": "Preview impact ({{count}} pages)",
@@ -1442,7 +1266,7 @@
     "filterOmitted": "{{count}} more not listed.",
     "conflictTag": "Conflict",
     "conflictsWith": "Original statement",
-    "conflictsHint": "Each conflict sits next to the original statement, with both sources and when they were recorded. Lunarca doesn't decide which side is right, and the newer one isn't necessarily correct.",
+    "conflictsHint": "Both versions are shown with their sources and dates. Lunarca doesn't decide which is right, and the newer one isn't necessarily correct.",
     "recordedOn": "recorded {{date}}",
     "citationState": {
       "current": "source unchanged",
@@ -1484,39 +1308,36 @@
     }
   },
   "checkup": {
-    "title": "Knowledge checkup",
+    "title": "Check knowledge base",
     "close": "Close",
     "cancel": "Cancel",
-    "deep": "Deep checkup…",
+    "deep": "Deep check…",
     "deepStart": "Start",
     "deepCancel": "Cancel",
     "deepProgress": "Checking claim {{done}} of {{total}}",
     "deepFound": " · {{count}} found",
     "deepFailed": " · {{count}} could not be judged",
-    "lastDeep": "Last deep checkup: {{when}}",
-    "neverDeep": "No deep checkup yet",
+    "lastDeep": "Last deep check: {{when}}",
+    "neverDeep": "No deep check yet",
     "confirmTitle": "This will check {{claims}} claims across {{topics}} topic pages against the sources they cite.",
-    "confirmWithSemantic": "One local-model judgement per claim, then a sweep for near-duplicate pages. You can cancel any time — whatever was judged is kept.",
-    "confirmNoSemantic": "One local-model judgement per claim. Near-duplicate detection will be skipped — the semantic index is not ready. You can cancel any time — whatever was judged is kept.",
+    "confirmWithSemantic": "One AI check per claim, then a sweep for near-duplicate pages. Cancel any time; what's already judged is kept.",
+    "confirmNoSemantic": "One AI check per claim. The semantic index isn't ready, so near-duplicates aren't checked. Cancel any time; what's already judged is kept.",
     "clean": "Nothing needs tidying up.",
-    "cleanHint": "Orphans, broken links, empty notes and backlog are all clear. A deep checkup also rereads every topic-page claim against its source.",
+    "cleanHint": "No problems found. A deep check also compares every topic-page claim with its source.",
     "focus": "Showing only findings that involve “{{title}}”.",
     "focusClear": "Show the whole vault",
     "truncated": "{{count}} more findings of the same kinds are folded away; they show up once these are handled.",
-    "dashboardLine": "{{count}} things in your vault could use a tidy-up",
-    "dashboardOpen": "Take a look",
-    "memoryForgetFailed": "Couldn’t move it to history: the memory page just changed or the entry is gone. The report was refreshed — please take another look.",
-    "memoryMergeFailed": "Couldn’t merge: the memory page just changed or one of the entries is gone. The report was refreshed — please take another look.",
-    "memoryMoveFailed": "Couldn’t move it to People & projects: the memory page just changed or the entry is gone. The report was refreshed — please take another look.",
+    "memoryForgetFailed": "Couldn’t move it to history: the memory page just changed. The report was refreshed; take another look.",
+    "memoryMergeFailed": "Couldn’t merge them: the memory page just changed. The report was refreshed; take another look.",
+    "memoryMoveFailed": "Couldn’t move it to People & projects: the memory page just changed. The report was refreshed; take another look.",
     "action": {
       "open": "Open",
-      "openNote": "Open the note",
       "openCiting": "Open the citing page",
       "distill": "Distill them",
       "showDrafts": "Show those items",
       "fix": "File into a topic…",
       "ignore": "Ignore this one",
-      "rescan": "Fill in relation tags…",
+      "rescan": "Add missing tags…",
       "reveal": "Show in Finder",
       "keep": "Keep",
       "moveToHistory": "Move to history",
@@ -1525,131 +1346,117 @@
     },
     "merge": {
       "label": "Merge into this sentence",
-      "hint": "Both entries move to history once you confirm, and you can restore them from the memory page anytime. The merged sentence has no source.",
+      "hint": "Both originals move to history and can be restored. The merged sentence has no source.",
       "confirm": "Merge",
       "cancel": "Cancel"
     },
     "card": {
       "contradiction": {
         "title": "This claim conflicts with the source it cites",
-        "desc": "The local model read the source note and thinks the claim contradicts it. It is a prompt to look, not a verdict.",
-        "todo": "What to do: open the page and check it against the source — rewrite the line if the source changed its mind, delete it if the line was wrong. Lunarca will not decide which is right."
+        "desc": "This is the AI's judgment. Whether to change it is up to you.",
+        "todo": "Check it against the source: rewrite the line if the source changed, delete it if it was wrong."
       },
       "outdated": {
         "title": "The source moved on — this claim looks stale",
-        "desc": "The local model thinks the source note has since changed while this line still reflects the old state.",
-        "todo": "What to do: open the page and update the line to what the source says now; press ✕ if it still holds. You can also run “File into a topic page…” on the source again and let Lunarca write a fresh one."
+        "desc": "This line on the topic page is still the old version.",
+        "todo": "Update it to what the source says now, or press ✕ if it still holds. You can also run “File into a topic page…” on the source again."
       },
       "stale-citation": {
         "title": "The cited source changed after this was written",
-        "desc": "The source note was edited after this claim landed on the topic page — worth a second look.",
-        "todo": "What to do: open the page and glance at the claim — press ✕ if it still holds, fix it if it does not. This one only tells you the source moved, not that the claim is wrong."
+        "desc": "The source was edited after this claim was written.",
+        "todo": "Take a look: press ✕ if it still holds, or fix it if it doesn't."
       },
       "near-duplicate": {
         "title": "Two pages say nearly the same thing",
-        "desc": "These two cover the same ground. Keeping both means every future filing has to pick one.",
-        "todo": "What to do: open both pages, keep one, fold the other into it and delete it — merging gets more expensive the longer you wait."
+        "desc": "These two pages cover the same thing.",
+        "todo": "Compare the two, merge them into one, then delete the other."
       },
       "broken-link": {
         "title": "A link points to a note that does not exist",
         "desc": "“{{subject}}” has no note yet and is referenced from {{count}} places.",
         "desc_one": "“{{subject}}” has no note yet and is referenced from {{count}} place.",
-        "todo": "What to do: open the citing page and pick one — point the link at the right note, or create a note under that name."
+        "todo": "Open the citing page and fix the link, or create a note with that name."
       },
       "unreadable-folder": {
         "title": "A folder can’t be read",
-        "desc": "Lunarca doesn’t have permission to open this folder, so the notes inside aren’t indexed — they won’t show up in search and links to them won’t resolve.",
-        "todo": "What to do: give this folder read access in Finder (Get Info › Sharing & Permissions), then reopen the vault or rebuild the index in Settings. This will go away."
+        "desc": "Lunarca can't open this folder, so its notes can't be found in search.",
+        "todo": "Give it read access in Finder (Get Info › Sharing & Permissions), then reopen the vault."
       },
       "memory-item-malformed": {
         "title": "Some memory entries are broken",
         "desc": "{{count}} memory entries have incomplete markers (an opening or closing comment is missing or misspelled, or one block holds more than one item), so the AI won’t use them.",
-        "todo": "What to do: open the memory page at that spot and complete the paired markers, or delete the markers and keep just the line of text — handwritten entries work too."
+        "todo": "Open the memory page and complete the paired markers, or delete the markers and keep the text."
       },
       "memory-source-missing": {
         "title": "This memory’s source was deleted",
-        "desc": "It was noted from a chat that is no longer in your vault. The AI still uses it, but marks it as unverified.",
-        "todo": "What to do: if it still holds, choose Keep and this card goes away; if not, Move to history so it’s no longer used — you can restore it from the memory page anytime."
+        "desc": "The chat it came from is no longer in your vault. The AI still uses it, marked as unverified.",
+        "todo": "If it still holds, choose Keep. If not, Move to history; you can restore it anytime."
       },
       "memory-conflict": {
         "title": "These two memories contradict each other",
-        "desc": "The on-device model judged that these two can't both be true. Both are still sent with your chats, and the model can't tell which one to trust.",
-        "todo": "What to do: move the one that no longer holds to history (you can restore it from the memory page anytime). If both are right, choose Keep. Lunarca won't decide which one is right for you."
+        "desc": "The on-device model judged that both can't be true, yet both are sent with your chats.",
+        "todo": "Move the one that no longer holds to history. If both are right, choose Keep."
       },
       "memory-duplicate": {
         "title": "These two memories say the same thing",
-        "desc": "The on-device model judged that these two mean the same. Duplicates take up room twice.",
-        "todo": "What to do: Merge… them into one sentence (you can edit it); both originals move to history and can be restored anytime. To keep them separate, choose Keep."
+        "desc": "The on-device model judged that they mean the same thing.",
+        "todo": "Merge… them into one and the originals move to history. To keep both, choose Keep."
       },
       "memory-resident-overflow": {
         "title": "Too many always-on memories",
         "desc": "{{count}} always-on memories don't fit. Only the most recently confirmed ones are sent each time; the rest are left out.",
-        "todo": "What to do: open the memory page and move details that only matter for specific topics to People & projects (they're looked up when relevant), or merge entries that say similar things."
+        "todo": "Move entries that only matter for specific topics to People & projects, or merge similar ones."
       },
       "memory-resident-stale": {
         "title": "This always-on memory hasn't been used in a while",
-        "desc": "It hasn't been sent with any request for 90 days. Always-on entries take up room every time, and unused ones crowd out others.",
-        "todo": "What to do: if it only matters sometimes, move it to People & projects; if it no longer holds, move it to history (you can restore it from the memory page anytime). To keep sending it every time, press ✕."
+        "desc": "It hasn't been used for 90 days but takes up room every time.",
+        "todo": "If it only matters sometimes, move it to People & projects; if it no longer holds, move it to history. To keep sending it, press ✕."
       },
       "memory-page-duplicate": {
         "title": "More than one memory page",
         "desc": "Only “{{subject}}” is in use; entries on the other {{count}} pages won’t be used by the AI.",
-        "todo": "What to do: move the entries you want into the page in use, then delete the extra pages or remove memory: true from their properties."
+        "todo": "Move the entries you want into the page in use, then delete the extra pages."
       },
       "untagged": {
         "title": "Some notes have no tags yet",
         "desc": "{{count}} knowledge notes have no AI relation tags. Topic-page suggestions need tags to form a cluster (3+ notes sharing one tag), so until these are tagged there will be no suggestions.",
-        "todo": "What to do: run a vault-wide pass on the right (a few minutes, cancellable). That card also lists the folders you disabled, so you can re-enable them there."
+        "todo": "Tag the whole vault on the right (a few minutes, cancellable). Disabled folders can be re-enabled there too."
       },
       "orphan": {
         "title": "Nothing connects to this note",
-        "desc": "No links, no tags — so it never shows up in the graph, the tag tree or any topic page.",
-        "todo": "What to do: use “File into a topic page…” to connect it (you get a diff preview first), or add a tag so it joins a cluster."
+        "desc": "No links and no tags, so it doesn't show up in the graph, the tag tree or topic pages.",
+        "todo": "Use “File into a topic page…” to connect it, or add a tag."
       },
       "empty-note": {
         "title": "This page is empty",
-        "desc": "A file with no body. Usually created and never written, or emptied out.",
-        "todo": "What to do: open it and either write it or delete it. Empty pages keep showing up in search and the tree."
+        "desc": "It was probably never written, or its content was cleared.",
+        "todo": "Write something, or delete it."
       },
       "distill-backlog": {
         "title": "Material has not been distilled yet",
-        "desc": "{{count}} recordings/transcripts/chats are still raw material. Distilling them is what puts them into the knowledge network.",
-        "todo": "What to do: open the batch dialog on the right, pick a template and let the queue run; single notes can also be distilled from the tree's context menu."
+        "desc": "{{count}} recordings/transcripts/chats haven't been organized yet. They join the graph once they become knowledge notes.",
+        "todo": "Batch them on the right, or right-click a single note in the tree."
       },
       "settle-backlog": {
         "title": "Unsorted items are piling up",
         "desc": "{{count}} items still need sorting, and the oldest hasn't been touched in over two weeks. Unsorted items stay out of the graph, are never auto-tagged, and yield to proper notes in vault Q&A.",
-        "todo": "What to do: open them from the button on the right — the “Unsorted” badge in the header turns one into a note in a single click; to have the AI write one up first, use “Write a knowledge note” next to it. Which ones are ready is your call, not Lunarca's."
+        "todo": "Open one and click the “Unsorted” badge to turn it into a note. To have the AI write one up first, use “Write a knowledge note”."
       }
     },
-    "deepNotReady": "Nothing to deep-check right now: there are no topic-page claims with sources yet, and the semantic index isn't ready. Once topic pages grow — or you enable semantic search and build the index — the deep checkup shows up here."
-  },
-  "knowledge": {
-    "status": {
-      "label": "Knowledge at a glance",
-      "scale": "{{notes}} knowledge notes · {{materials}} materials",
-      "activeTags": "Lately you have been writing about:",
-      "unlinked": "{{count}} notes are not connected to anything yet — they stay out of the knowledge network.",
-      "revisit": "Not revisited in a while:"
-    },
-    "landing": {
-      "title": "Start with a first note",
-      "body": "When related notes build up, suggestions appear here — nothing is written until you confirm."
-    }
+    "deepNotReady": "Nothing to deep-check yet: no topic-page claims with sources, and the semantic index isn't ready.",
+    "orphans": "Clean up unused attachments…"
   },
   "create": {
-    "title": "Add content",
+    "title": "New",
     "repair": "Fix this",
     "textQuickNote": "Text quick note",
     "voiceQuickNote": "Voice quick note",
     "newNote": "New note",
     "startRecording": "Start recording",
-    "importMaterial": "Import material",
+    "importMaterial": "Import",
     "destination": {
-      "quickNotes": "Saved to Quick Notes",
-      "allNotes": "Saved to Notes",
       "recordings": "Records continuously, saved to Recordings",
-      "imports": "Audio & video to Transcripts, documents to Notes"
+      "imports": "Audio & video to Recordings, documents to Notes"
     },
     "reason": {
       "vaultUnavailable": "No vault is open yet.",
@@ -1665,23 +1472,29 @@
     "repairReturnToRecording": "Back to recording",
     "creatorIntro": {
       "label": "Making videos? Try Creator",
-      "destination": "One project per video, from idea to publishing. Enable it in Apps"
+      "destination": "From idea to publishing in one place. Enable it in Apps"
     }
   },
   "archive": {
-    "searchRecordings": "Search recordings",
     "status": {
       "queued": "Queued",
       "running": "Processing",
       "failed": "Failed",
-      "untranscribed": "Not transcribed"
+      "untranscribed": "Not transcribed",
+      "no_speech": "No speech detected"
     },
-    "sortRecorded": "Recorded"
+    "source": {
+      "label": "Source",
+      "all": "All",
+      "recording": "Recorded",
+      "transcript": "Imported"
+    },
+    "more": "Filter and sort"
   },
   "tagRename": {
     "menu": "Rename or merge…",
     "title": "Rename or merge tag “{{tag}}”",
-    "hint": "The new name applies to every note with this tag (and its subtags), including #tags in the text. You'll see the impact before anything changes.",
+    "hint": "Changes every note with this tag (and its subtags), including #tags in the text. You'll see the impact before anything changes.",
     "newName": "New tag name",
     "preview": "Show impact",
     "impact_one": "Renames “{{from}}” and its subtags to “{{to}}” in {{count}} note.",
@@ -1720,37 +1533,37 @@
   "reviewInbox": {
     "title": "For you to review",
     "acceptLowRisk": "Accept {{count}} low-risk pages",
-    "acceptLowRiskHint": "Only new points that cite proper notes — no replacements, conflicts, transcript or quick note records. Every sentence to be written is listed below.",
-    "items": "{{count}} items",
-    "apply": "Apply to page",
-    "open": "Open topic page",
+    "acceptLowRiskHint": "Only additions that cite notes. Every sentence to be written is listed below.",
+    "apply": "Add to topic page",
     "ignore": "Don't use",
     "more": "{{count}} more — open the topic page to see all.",
     "partialInput": "This batch looked at only some of the sources; more will follow.",
     "omitted": "{{count}} more pages have suggestions waiting; open those topic pages to review them.",
     "queued": "Queued: {{count}} pages. You can undo each write on its topic page.",
     "queuedPartly": "Queued {{count}} pages; {{failed}} couldn't be accepted — their content may have changed, so check them again on the topic page.",
-    "items_one": "{{count}} item",
     "acceptLowRisk_one": "Accept 1 low-risk page",
     "more_one": "1 more — open the topic page to see all.",
     "omitted_one": "1 more page has suggestions waiting; open that topic page to review it.",
     "queued_one": "Queued: 1 page. You can undo the write on its topic page.",
-    "itemsLowRisk": "{{count}} items · low risk",
-    "itemsLowRisk_one": "{{count}} item · low risk"
+    "from": "From “{{title}}”",
+    "newTopic": "{{count}} notes are about this. They can become a topic page.",
+    "newTopic_one": "{{count}} note is about this. It can become a topic page.",
+    "createTopic": "Create topic page",
+    "viewDraft": "Review first version"
   },
   "cloud": {
     "badge": "Not downloaded",
-    "hint": "This file is still in iCloud and not on this Mac. Click to download it.",
+    "hint": "This file is still in iCloud and not on this computer. Click to download it.",
     "downloading": "Downloading “{{name}}” from iCloud. It can be opened once the download finishes.",
     "sync_badge": "Cloud only",
     "sync_hint": "This file is only in the cloud and not on this computer. Click to download and open it.",
     "sync_progress": "Downloading {{pct}}%",
     "sync_downloading": "Downloading “{{name}}” from the cloud…",
-    "sync_download": "Download to this device",
-    "sync_evict": "Free up space on this device",
+    "sync_download": "Download to this computer",
+    "sync_evict": "Free up space on this computer",
     "sync_missing": "This version of “{{name}}” is no longer in the cloud. The next sync will update it.",
     "sync_failed": "“{{name}}” could not be downloaded. Try again later.",
-    "sync_evicted": "Freed up the space “{{name}}” used on this device. It stays in the cloud; download it again when you need it.",
+    "sync_evicted": "Freed up the space “{{name}}” used on this computer. It stays in the cloud; download it again when you need it.",
     "sync_evict_unsynced": "“{{name}}” has changes that haven’t finished syncing. Free up its space once they have.",
     "sync_evict_not_synced": "“{{name}}” isn’t in the cloud yet, so freeing its space now would lose it.",
     "sync_evict_failed": "Couldn’t free up the space “{{name}}” uses. Try again later."
@@ -1760,13 +1573,13 @@
     "switch_desc": "This link points to something in “{{name}}”. Your open tabs in the current vault are kept, and you can switch back at any time.",
     "switch_confirm": "Switch and open",
     "new_title": "New note from link",
-    "new_desc": "An outside link asked to create this note. Nothing is created until you confirm the name, and the link can't write any text.",
+    "new_desc": "An outside link asked to create this note. Nothing is created until you confirm, and the link can't write any text.",
     "new_label": "Note name",
     "new_confirm": "Create",
     "rejected": {
       "invalid": "Can't open this Lunarca link: it's malformed or missing something.",
       "bad_path": "Can't open this Lunarca link: it points outside the vault or to hidden data.",
-      "unknown_vault": "Can't open this Lunarca link: its vault isn't on this device.",
+      "unknown_vault": "Can't open this Lunarca link: its vault isn't on this computer.",
       "not_found": "Can't open this Lunarca link: that note isn't in the vault (it may have been renamed or deleted)."
     }
   },
@@ -1795,12 +1608,15 @@
     "repairAll": "Fix all",
     "dismiss": "Ignore"
   },
-  "relocation": {
-    "updated_one": "Updated {{count}} link in {{notes}} note",
-    "updated": "Links updated: {{count}}, notes changed: {{notes}}",
-    "noLinks": "Moved; no links needed updating",
-    "undo": "Undo",
-    "undone": "Undone: names, locations and links are back as they were"
+  "undo": {
+    "action": "Undo",
+    "deletedOne": "“{{name}}” moved to Trash",
+    "deleted": "{{count}} items moved to Trash",
+    "moved": "Moved",
+    "relocated_one": "Updated {{count}} link in {{notes}} note",
+    "relocated": "Links updated: {{count}}, notes changed: {{notes}}",
+    "appPaused": "“{{name}}” is off",
+    "restored": "Restored"
   },
   "creator": {
     "projects": "Projects",
@@ -1809,7 +1625,7 @@
     "newSwipe": "New swipe entry",
     "boardLabel": "Video project board",
     "emptyTitle": "No video projects yet",
-    "emptyDescription": "One project per video: the idea, research and script live in one folder, and the board tracks each stage.",
+    "emptyDescription": "One project per video. Look through the example first; you can delete all of it afterwards.",
     "swipesEmptyTitle": "Your swipe file is empty",
     "swipesEmptyDescription": "Save great hooks and titles as you find them, then browse them while you write.",
     "loadFailedTitle": "The board could not be loaded",
@@ -1826,20 +1642,25 @@
     "nextAction": {
       "write_idea": "Write the one-line pitch",
       "import_material": "Add sources…",
-      "open_teleprompter": "Open teleprompter",
       "start_follow": "Get ready to record",
       "import_final_cut": "Import final cut…",
       "open_publish": "Build the publish kit",
-      "distribute": "Rewrite & clip"
+      "distribute": "Rewrite & clip",
+      "write_script": "Continue the script",
+      "mark_published": "Mark as published"
     },
     "page": {
       "crumbLabel": "Location",
       "openInNotes": "Open in Notes",
       "dismiss": "Dismiss this message",
-      "more": "More"
+      "openExample": "Open the example project",
+      "status": {
+        "running": "Processing",
+        "queued": "Queued",
+        "failed": "Failed"
+      }
     },
     "columns": "Columns",
-    "columnsInSettings": "Reorder columns in Settings…",
     "hideColumn": "Hide the “{{stage}}” column",
     "showHiddenColumns": "Show hidden columns",
     "atStage": "Stage: {{stage}}",
@@ -1854,12 +1675,12 @@
       "resetRate": "Use default",
       "sample": "From {{recordings}} recordings, about {{minutes}} minutes of your own speech",
       "calibrated": "Calibrated from {{recordings}} recordings",
-      "notEnough": "Your recordings contain about {{minutes}} minutes of your own speech. Calibration needs at least 1 minute of Chinese or English. Record a few more takes and try again.",
+      "notEnough": "You speak for about {{minutes}} minutes in your recordings. Calibration needs at least 1 minute of Chinese or English.",
       "reorderHint": "Drag a section, or press {{up}} / {{down}}, to reorder",
       "toolbarLabel": "Script tools",
       "rewrite": "AI rewrite",
       "sections": "Sections",
-      "noSections": "Split the script with level-2 headings (## ) to see how long each section runs and to reorder them by dragging.",
+      "noSections": "Split the script with level-2 headings (## ) to see how long each section runs and drag to reorder.",
       "swipes": "Swipe file",
       "inspectorLabel": "Script inspector",
       "banner": "This is the script for “{{project}}”",
@@ -1894,19 +1715,18 @@
       "failed": "Dictation didn't finish. Try again in a moment."
     },
     "quotes": {
-      "none": "No quotes in this project's research note yet. Select a passage in a transcript and click “Save as quote” on the selection bubble.",
+      "none": "No quotes yet. Select a passage in a transcript, right-click and choose “Save as quote”.",
       "title": "Quotes in this project",
       "insertHint": "Click to insert at the cursor in the script"
     },
     "swipeLibrary": {
       "title": "Swipe library",
-      "open": "Open swipe library",
       "count_one": "{{count}} swipe",
       "count": "{{count}} swipes",
       "suggest": "Group by pattern",
       "suggesting": "Grouping…",
       "proposal": "Proposed groups",
-      "proposalHint": "Rename groups or click × to take an entry out. When you confirm, each swipe gets a “pattern/name” tag.",
+      "proposalHint": "Rename groups or click × to take an entry out. Confirming adds a “pattern/name” tag to each one.",
       "proposalPartial": "Only the {{considered}} most recent of {{total}} swipes were grouped. Rename groups or click × to take an entry out.",
       "groupName": "Name of group {{index}}",
       "removeMember": "Take “{{title}}” out of this group",
@@ -1916,46 +1736,28 @@
       "applied": "Tagged {{count}} swipes with their patterns.",
       "appliedWithSkips_one": "Tagged {{count}} swipe with its pattern; {{skipped}} couldn't be written (unsupported tag format or just changed).",
       "appliedWithSkips": "Tagged {{count}} swipes with their patterns; {{skipped}} couldn't be written (unsupported tag format or just changed).",
-      "loose": "Not grouped"
+      "loose": "Not grouped",
+      "more": "More actions for “{{name}}”",
+      "needMore": "Add {{count}} more to group them."
     },
     "overview": {
-      "clipQueued": "Queued. Once clipped it goes into the project's Materials folder, and the original page is recorded under Sources in the research note.",
+      "clipQueued": "Queued. Once imported, it goes into the project's Materials folder.",
       "materialQueued_one": "Queued {{count}} file. Once transcribed or converted it goes into the project's Materials folder and is linked from the research note.",
       "materialQueued": "Queued {{count}} files. Once transcribed or converted they go into the project's Materials folder and are linked from the research note.",
-      "emptyTitle": "Nothing in this project yet",
-      "emptyHint": "Use “Add sources…” to bring in files, web pages, text or notes from your vault, or drop files here. Notes linked from the home note show up too.",
-      "linkedFromHome": "Linked from home",
-      "linksToHome": "Links to home",
-      "inFolder": "In project folder",
-      "exports": "Exported files",
-      "group": {
-        "scripts": "Scripts",
-        "sources": "Materials & sources",
-        "footage": "Final cut",
-        "research": "Research and notes",
-        "swipes": "Swipes",
-        "publish": "Publish package"
-      },
-      "title": "In this project",
+      "title": "Materials",
       "more": "More actions for “{{name}}”",
       "addSources": "Add sources…",
-      "textAdded": "Saved as a source in the project's Materials folder and linked from the research note.",
+      "textAdded": "Saved to the project's Materials folder.",
       "notesLinked_one": "Linked {{count}} note into the project (listed under Materials in the research note; the note stays where it is).",
       "notesLinked": "Linked {{count}} notes into the project (listed under Materials in the research note; the notes stay where they are).",
       "removeFromProject": "Remove from project",
       "removedNotice": "Removed “{{name}}” from the project. The note itself wasn't changed.",
-      "linkedFromResearch": "Linked from research",
       "kind": {
         "media": "Audio/video",
         "document": "Document",
         "web": "Web page",
         "text": "Text",
         "note": "Note"
-      },
-      "status": {
-        "running": "Processing",
-        "queued": "Queued",
-        "failed": "Failed"
       },
       "videoQueued_one": "Queued {{count}} video. Once downloaded and transcribed it goes into the project’s Materials folder and is linked from the research note.",
       "videoQueued": "Queued {{count}} videos. Once downloaded and transcribed they go into the project’s Materials folder and are linked from the research note.",
@@ -1964,11 +1766,16 @@
       "fromBrief": "From the brief…",
       "topicSaved": "Saved the topic to the home note’s Topic section.",
       "scriptDrafted": "Wrote a first-pass script from the research brief into the project script.",
-      "scriptDraftAside": "The project script already has text, so the first pass was saved as a separate “Script first pass” note. The original script is unchanged."
+      "scriptDraftAside": "The project script already has text, so the first pass was saved as a separate “Script first pass” note. The original script is unchanged.",
+      "scriptLibrary": "{{drafted}} Notes used: {{titles}}",
+      "actions": "Research brief",
+      "notStarted": "Not started",
+      "publishKit": "Publish kit",
+      "exported": "Exported"
     },
     "addSources": {
       "title": "Add sources",
-      "description": "Bring in what this video needs: files go into the project's Materials folder; notes already in your vault are linked, not copied.",
+      "description": "Files go into the project's Materials folder; notes already in your vault are linked, not copied.",
       "tab": {
         "file": "Files",
         "web": "Web page",
@@ -1979,11 +1786,11 @@
       "dropHint": "Drop files here (or onto the project overview), or—",
       "pickFiles": "Choose files…",
       "importing": "Adding…",
-      "fileTypes": "Audio and video are transcribed; Word, PDF, spreadsheets, web files, Markdown and plain text are converted to notes, and the original file is kept.",
+      "fileTypes": "Audio and video are transcribed; Word, PowerPoint, PDF, spreadsheets, web files, Markdown and plain text become notes. The original file is kept.",
       "webLabel": "Web page link",
       "webPlaceholder": "https://…",
-      "webHint": "Only this one page is requested, without sign-in or running scripts. The article is saved under Materials and the original page is recorded under Sources in the research note. For pages that need sign-in, save the page from your browser and import it under Files.",
-      "clip": "Clip",
+      "webHint": "Only this page is requested, without sign-in. For pages that need sign-in, save the page from your browser and import it under Files.",
+      "clip": "Import",
       "clipping": "Submitting…",
       "textTitle": "Title",
       "textTitlePlaceholder": "Optional; defaults to “Pasted text”",
@@ -1993,9 +1800,8 @@
       "vaultLabel": "Vault notes",
       "vaultPlaceholder": "Filter by title or path",
       "vaultEmpty": "No notes found.",
-      "vaultHint": "Only a link is recorded under Materials in the research note; the note stays where it is. Use “Remove from project” in its menu to undo.",
+      "vaultHint": "Only a link is recorded; the note stays where it is.",
       "link": "Link to project ({{count}})",
-      "openClipSetting": "Open settings",
       "videoLabel": "Paste a video URL",
       "videoPlaceholder": "https://www.youtube.com/watch?v=…",
       "videoProbe": "Check link",
@@ -2003,22 +1809,23 @@
       "videoEntries": "Videos you can import",
       "videoAdd": "Add to project ({{count}})",
       "videoNeedsComponents": "The download components aren’t installed yet.",
-      "videoOpenApp": "Open Import from link"
+      "videoOpenApp": "Open Import from link",
+      "enableClip": "Turn on and continue"
     },
     "research": {
       "guideTitle": "Source guide: {{name}}",
-      "guideHint": "AI reads this one source and writes a summary and the points you could use in the video, based only on the source.",
+      "guideHint": "AI reads this source and writes a summary and key points, based only on the original.",
       "points": "Key points",
-      "cached": "This is the guide generated for the current text; it is regenerated when the text changes.",
+      "cached": "Generated earlier. It's redone when the text changes.",
       "regenerate": "Regenerate",
       "generating": "Generating…",
       "briefTitle": "Write a research brief",
-      "briefHint": "Pick the sources to read (up to {{max}}). AI combines them into a brief — an overview, findings with their sources, and open questions — saved as a new note in the project; existing notes are never overwritten.",
+      "briefHint": "Pick sources (up to {{max}}). AI writes a new research brief: an overview, findings with sources, and open questions.",
       "sources": "Sources",
       "write": "Write research brief ({{count}})",
       "writing": "Writing…",
       "nextTitle": "Start from the research brief",
-      "nextHint": "Uses this project’s latest research brief: suggest a few topics, or write a first-pass spoken script from the topic and the brief. Only what the brief says is used.",
+      "nextHint": "Suggest topics or write a first-pass spoken script from the latest research brief and your vault.",
       "suggest": "Suggest three topics",
       "suggestAgain": "Suggest others",
       "suggesting": "Thinking…",
@@ -2032,6 +1839,8 @@
       "title": "Publishing package",
       "common": {
         "generating": "Generating…",
+        "regenerate": "Generate again",
+        "replaceHint": "Generating again replaces the text above.",
         "save": "Save to publish note",
         "copy": "Copy",
         "copied": "Copied the {{what}}.",
@@ -2040,21 +1849,18 @@
         "issues": "What doesn't meet the rules"
       },
       "sources": "Final cut",
-      "noSources": "This project has no transcribed final cut yet",
-      "noSourcesHint": "Import the edited video or audio. Once it is transcribed it shows up here, and the transcript note goes straight into this project’s folder.",
+      "noSources": "No final cut yet",
+      "noSourcesHint": "Import the edited video or audio. Once it is transcribed you can export subtitles.",
       "importFinalCut": "Import final cut…",
       "importing": "Choosing…",
-      "importQueued_one": "Queued {{count}} file. It shows up here once transcribed.",
-      "importQueued": "Queued {{count}} files. They show up here once transcribed.",
+      "importAnother": "Import another…",
       "hasTranslation": "Translated",
       "noTranslation": "Not translated yet",
-      "translateHint": "This one has no translation yet. Translate it to export the translated and bilingual subtitles.",
       "translateTarget": "Translate into",
       "translate": "Translate",
-      "translateQueued": "Added to the processing queue. This page updates when the translation is done.",
       "subtitles": "Subtitles",
-      "subtitlesHint": "Exports the original, the translation and a bilingual version in one go, into the project's Publish folder. Existing files are never overwritten.",
-      "subtitlesSourceOnly": "No translation yet, so only the original subtitles are exported. Export again after translating to get the other two.",
+      "subtitlesHint": "Exports the original, the translation and a bilingual version to the Publish folder. Existing files are never overwritten.",
+      "subtitlesSourceOnly": "Exports the original only. Translate first to get the translation and bilingual files.",
       "format": "Format",
       "bcc": "Also save each as Bilibili CC subtitles (BCC)",
       "export": "Export subtitles",
@@ -2062,11 +1868,9 @@
       "written": "Saved {{count}} files to “{{folder}}”:",
       "chapters": {
         "title": "Chapters",
-        "hint": "AI splits the final cut's transcript into chapters, with times aligned to sentence starts. You can also write them below, one per line as “0:00 Title”.",
-        "hintReplace": "Generating again replaces the text below.",
         "generate": "Generate chapters",
-        "placeholder": "0:00 Intro\n1:05 First point\n3:20 Outro",
-        "valid": "Meets YouTube's chapter rules. Ready to paste into the description.",
+        "placeholder": "Or write your own, one chapter per line: 0:00 Intro",
+        "valid": "Ready to paste into the YouTube description.",
         "fix": "Apply suggested fixes",
         "copied": "Copied.",
         "saved": "Saved to the Chapters section of “{{note}}”.",
@@ -2081,8 +1885,7 @@
         }
       },
       "package": {
-        "hint": "AI reads the final cut's transcript and writes three titles, a description, cover text, a category and tags within this channel's limits and style. Chapters, sources (the research note's Sources section) and links (the publish note's Links section, written once) are added to the description in order. This is text only; you publish on the channel yourself.",
-        "hintReplace": "Generating again replaces the five boxes below.",
+        "hint": "AI writes within this channel's limits and style; chapters, sources and links are added to the description. You publish it yourself.",
         "generate": "Generate package",
         "limits": "This channel's limits: {{list}}.",
         "limitSeparator": ", ",
@@ -2139,23 +1942,19 @@
     "recording": {
       "check": "Before you record",
       "microphone": "Microphone",
-      "transcriber": "Live transcription for follow-along",
-      "ready": "Ready",
+      "transcriber": "Transcription for follow-along",
       "startFollow": "Start follow-along",
       "openOnly": "Open teleprompter only",
-      "hint": "Follow-along opens the teleprompter and keeps the line you are reading in view. Flubbed a line? Tap “Mark retake” on the teleprompter (or press the recording marker key); marks are written back to the script when you stop.",
+      "hint": "Record the picture with your camera or screen recorder. When the edit is done, come back and import it.",
       "retakes": "Retake marks",
-      "noRetakes": "No retake marks in the script yet.",
       "retakeHint": "Go to this line in the script",
       "enableFollow": "Turn on follow-along and start"
     },
     "project": {
       "newTitle": "New video project",
-      "newDescription": "The name is used for the project folder and its home, research and script notes. You can rename it later from More in the project header, and change the channels and date at any time.",
+      "newDescription": "You can change the name, channels, and date later.",
       "nameLabel": "Project name",
       "create": "Create and open",
-      "stagesLabel": "Project stages",
-      "moveToStage": "Move the project to “{{stage}}”",
       "tabsLabel": "Project tabs",
       "tab": {
         "overview": "Overview",
@@ -2168,11 +1967,6 @@
       "closeDoc": "Close this note and go back to the overview",
       "missingTitle": "Can't open this project",
       "backToBoard": "Back to the board",
-      "date": {
-        "label": "Planned publish",
-        "clear": "Clear the planned publish date",
-        "set": "Set a date"
-      },
       "more": {
         "label": "More",
         "archivedStatus": "Archived"
@@ -2182,36 +1976,30 @@
       "newDate": "Planned publish date (optional)",
       "newTemplate": "Script template",
       "newTemplateNone": "None",
-      "hint": {
-        "idea": "The idea is written.",
-        "research": "You've saved quotes.",
-        "writing": "There's a first full version of the script.",
-        "recording": "Recordings are in the project.",
-        "editing": "The final cut is transcribed.",
-        "publishing": "The publishing checklist is complete.",
-        "move": "Move to “{{stage}}”",
-        "dismiss": "Not now"
+      "progress": {
+        "done": "Done",
+        "current": "In progress"
       }
     },
     "projectMenu": {
       "open": "Open project",
-      "openPublish": "Open publishing",
       "moveTo": "Move to",
       "rename": "Rename…",
       "renameTitle": "Rename “{{name}}”",
-      "renameDescription": "The project folder, the project home and the notes named after the project are renamed together, and links to them across the library are updated.",
+      "renameDescription": "The project folder, its home and the notes named after it are renamed together, and links are updated.",
       "nameLabel": "Project name",
       "renameConfirm": "Rename",
       "archive": "Archive",
       "restore": "Unarchive",
-      "archivedNotice": "Archived: it's no longer on the board or in the project list. You can still find it under Archived in the sidebar, and no files were changed.",
+      "archivedNotice": "Archived. You can still find it under Archived in the sidebar.",
       "restoredNotice": "Unarchived. The project is back on the board.",
-      "delete": "Delete project…",
-      "deleteTitle": "Delete the project “{{name}}”?",
-      "deleteFolder": "The whole project folder goes, including notes: {{notes}}, other files: {{files}} (materials, attachments, exports). {{consequence}}",
-      "deleteNotes": "Only the project home and the notes named “{{name}}-…” go ({{notes}} in all); nothing else in the folder is touched. {{consequence}}",
-      "deleteConfirm": "Delete project",
-      "deletedNotice": "Deleted the project “{{name}}”."
+      "delete": "Delete project",
+      "date": "Publish date…",
+      "dateSet": "Publish date: {{date}}…",
+      "dateClear": "Clear publish date",
+      "dateTitle": "When does “{{name}}” go out?",
+      "dateLabel": "Planned publish date",
+      "channels": "Channels…"
     },
     "card": {
       "date": "Planned {{date}}",
@@ -2226,25 +2014,24 @@
       "next": "Next month",
       "today": "This month",
       "unscheduled": "Unscheduled",
-      "unscheduledHint": "Drag a project onto a day to schedule it; drag it back here to clear the date.",
+      "unscheduledHint": "Drag one onto a day, or click a day to pick one; drag it back here to clear the date.",
       "noneUnscheduled": "Everything is scheduled.",
-      "more": "{{count}} more"
+      "more": "{{count}} more",
+      "schedule": "Schedule for {{date}}"
     },
     "setup": {
       "title": "Get started with Create",
-      "lede": "Three steps, all optional; you can change any of them later.",
+      "lede": "You can change any of this later.",
       "platforms": "Channels you publish to",
       "folder": "Where projects live",
       "folderValue": "The “{{folder}}” folder in your vault",
-      "changeFolder": "Change…",
       "start": "Where to start",
-      "example": "Open the example project",
       "blank": "Create your first project",
       "skip": "Skip setup"
     },
     "distribute": {
       "rewrite": "Rewrite into other formats",
-      "rewriteHint": "AI rewrites from the original; each one is saved as a note in the project that links back to it, and opens for you to edit.",
+      "rewriteHint": "Each one is saved as a note in the project.",
       "from": "From",
       "fromScript": "Script",
       "noSource": "There's no script or final-cut transcript to rewrite from yet.",
@@ -2255,16 +2042,15 @@
         "shorts": "Short-video scripts"
       },
       "about": {
-        "blog": "For readers who haven't watched: title, intro, sections, conclusion.",
-        "newsletter": "One issue for subscribers: subject, opening, three to five takeaways, an invitation to watch.",
-        "thread": "Four to eight posts, the first standing on its own; each fits the target channel's limit (280 characters when no channel is set). LinkedIn and Xiaohongshu notes get a single post.",
-        "shorts": "Two to five clips, each with in and out points and a script to read for the short; lengths follow the target channel's limit."
+        "blog": "Title, intro, sections, conclusion.",
+        "newsletter": "Subject, opening, three to five takeaways, an invitation to watch.",
+        "thread": "Four to eight posts within the channel's limit. LinkedIn and Xiaohongshu notes get a single post.",
+        "shorts": "Two to five clips with in and out points and a script to read, within the channel's length limit."
       },
       "generate": "Generate",
       "generating": "Generating…",
       "shorts": "Short clips",
-      "shortsHint": "Picks self-contained moments from the final-cut transcript, with in and out points aligned to sentence starts. Only scripts and timestamps; the editing is yours.",
-      "shortsFrom": "Picking from the transcript of “{{title}}”.",
+      "shortsFrom": "Self-contained moments from the transcript of “{{title}}”.",
       "needsCut": "You need a transcribed final cut first.",
       "goToPublish": "Import the final cut on Publish",
       "target": "{{channel}} · {{kind}}",
@@ -2311,10 +2097,10 @@
       "edit": "Edit…",
       "delete": "Delete",
       "deleteTitle": "Delete the channel “{{name}}”?",
-      "deleteHint": "Projects that picked it keep it in their home note unchanged; once deleted it no longer counts for them.",
+      "deleteHint": "Projects that picked it keep their record; it just no longer counts for them.",
       "newTitle": "New custom channel",
       "editTitle": "Edit custom channel",
-      "editorHint": "Leave a limit empty for no limit. The style note will be used when generating copy later.",
+      "editorHint": "Leave a limit empty for no limit.",
       "name": "Name",
       "format": "Format",
       "limit": {
@@ -2330,7 +2116,7 @@
       "save": "Save",
       "others": "Other channels",
       "managerTitle": "Manage channels",
-      "managerHint": "Checked channels make up “My channels” — the only ones listed when you pick channels; the rest stay under “Other channels”. Channels marked “Default for new projects” are preselected for new projects. Limits follow each platform’s official guidance (checked 2026-10); unverified limits are not checked.",
+      "managerHint": "Checked channels are listed under “My channels”; “Default for new projects” preselects them. Limits follow each platform’s official guidance (checked 2026-10).",
       "limitShort": {
         "title_max": "Title {{n}}",
         "body_max": "Body {{n}}",
@@ -2347,15 +2133,13 @@
     },
     "extra": {
       "label": "Extra request this time",
-      "placeholder": "Optional, e.g. aimed at beginners this time; no question titles",
-      "hint": "Sent to the AI together with “My channel voice” from Settings; only for generations on this page."
+      "placeholder": "Optional, e.g. aimed at beginners this time; no question titles"
     },
     "sidebar": {
-      "filterLabel": "Filter by stage",
-      "filterAll": "All stages",
-      "filterEmpty": "No projects at this stage.",
       "archived": "Archived",
-      "more": "More actions for “{{name}}”"
+      "more": "More actions for “{{name}}”",
+      "views": "Board, calendar and more",
+      "stageAndDate": "{{stage}} · out {{date}}"
     },
     "shots": {
       "title": "Shot list {{done}} / {{total}}",
@@ -2368,17 +2152,97 @@
     "channelNotice": {
       "youtube": "YouTube: if AI made or altered realistic people, voices or scenes, disclose it under “Altered or synthetic content” when uploading.",
       "youtube_shorts": "YouTube: if AI made or altered realistic people, voices or scenes, disclose it under “Altered or synthetic content” when uploading.",
-      "bilibili": "Bilibili: under China’s rules on labelling AI-generated content, declare AI-generated content in the creator statement when posting.",
-      "douyin": "Douyin: under China’s rules on labelling AI-generated content, declare AI-generated content under Advanced settings when posting.",
-      "kuaishou": "Kuaishou: under China’s rules on labelling AI-generated content, declare AI-generated content when posting.",
-      "weixin_channels": "WeChat Channels: under China’s rules on labelling AI-generated content, declare AI-generated content when posting.",
-      "xiaohongshu_video": "Xiaohongshu: under China’s rules on labelling AI-generated content, declare AI-generated content in the post settings.",
-      "xiaohongshu_note": "Xiaohongshu: under China’s rules on labelling AI-generated content, declare AI-generated content in the post settings.",
-      "wechat_article": "WeChat Official Account: under China’s rules on labelling AI-generated content, declare AI-generated content when publishing.",
-      "weibo": "Weibo: under China’s rules on labelling AI-generated content, declare it in the content statement when posting.",
+      "bilibili": "Bilibili: declare AI-generated content in the creator statement when posting.",
+      "douyin": "Douyin: declare AI-generated content under Advanced settings when posting.",
+      "kuaishou": "Kuaishou: declare AI-generated content when posting.",
+      "weixin_channels": "WeChat Channels: declare AI-generated content when posting.",
+      "xiaohongshu_video": "Xiaohongshu: declare AI-generated content in the post settings.",
+      "xiaohongshu_note": "Xiaohongshu: declare AI-generated content in the post settings.",
+      "wechat_article": "WeChat Official Account: declare AI-generated content when publishing.",
+      "weibo": "Weibo: declare AI-generated content in the content statement when posting.",
       "tiktok": "TikTok: turn on the “AI-generated content” label for realistic AI-generated content before posting.",
       "instagram_reels": "Instagram: add the AI label to realistic content made or altered with AI when posting.",
       "podcast": "Apple Podcasts: say so in the episode notes if the episode contains AI-generated audio, such as a synthetic voice."
+    },
+    "moveColumnLeft": "Move left",
+    "moveColumnRight": "Move right",
+    "youtube": {
+      "terms": "YouTube Terms of Service",
+      "privacy": "Lunarca privacy notes",
+      "connect": {
+        "action": "Connect YouTube…",
+        "title": "Connect a YouTube channel",
+        "reads": "Reads the channel name, subscriber count, video list, and each video's views, likes, comments and watch time",
+        "untouched": "Never uploads, changes or deletes anything on the channel",
+        "stays": "The numbers stay on this computer: not in notes, not synced, not given to AI",
+        "consent": "By continuing you agree to the YouTube Terms of Service.",
+        "googlePrivacy": "Google Privacy Policy",
+        "continue": "Continue in browser",
+        "failed": "Couldn't connect to YouTube. Try again.",
+        "waiting": "Allow access in your browser",
+        "waitingHint": "You'll come back here automatically",
+        "reopen": "Reopen browser",
+        "choose": "Which channel?",
+        "pick": "Connect",
+        "noChannel": "This account has no YouTube channel",
+        "otherAccount": "Use another account"
+      },
+      "page": {
+        "title": "My channel",
+        "updated": "Updated {{when}}",
+        "refresh": "Refresh",
+        "openChannel": "Open channel on YouTube",
+        "disconnect": "Disconnect…",
+        "subscribers": "Subscribers",
+        "totalViews": "Total views",
+        "videoCount": "Videos",
+        "open": "Open on YouTube",
+        "copyLink": "Copy link",
+        "review": "Write a review note…",
+        "reviewProject": "Which project?",
+        "videoMore": "More actions for “{{title}}”",
+        "source": "Numbers come from YouTube, which rounds the subscriber count.",
+        "sourceLate": "Numbers come from YouTube, which rounds the subscriber count. The last two columns lag by two or three days."
+      },
+      "column": {
+        "video": "Video",
+        "visibility": "Visibility",
+        "published": "Published",
+        "views": "Views",
+        "likes": "Likes",
+        "comments": "Comments",
+        "avgDuration": "Avg. view duration",
+        "avgPercent": "Avg. viewed"
+      },
+      "visibility": {
+        "public": "Public",
+        "unlisted": "Unlisted",
+        "private": "Private"
+      },
+      "problem": {
+        "failed": "Couldn't refresh. These numbers are from {{when}}.",
+        "failedEmpty": "Couldn't refresh.",
+        "quota": "YouTube's lookups for today are used up. Next reset: {{when}}.",
+        "strictLocal": "Strict local is on, so these are the last numbers fetched.",
+        "revoked": "YouTube access has expired. The numbers on this computer were deleted too.",
+        "choose": "This account has several channels.",
+        "reconnect": "Reconnect",
+        "pick": "Choose channel…"
+      },
+      "leave": {
+        "title": "Disconnect “{{name}}”?",
+        "description": "This revokes access and deletes the channel numbers on this computer. Your videos on YouTube and the notes you wrote stay.",
+        "confirm": "Disconnect",
+        "first": "Your YouTube channel is disconnected first, and its numbers are deleted from this computer.",
+        "failed": "Couldn't delete the YouTube access stored on this computer. Try again."
+      },
+      "unreachable": {
+        "title": "Google wasn't notified, so access isn't revoked yet",
+        "description": "Disconnect later when you're online, or delete the access and numbers on this computer now and revoke it yourself on your Google Account security page.",
+        "page": "Google Account security page",
+        "later": "Disconnect later",
+        "now": "Delete now"
+      }
     }
   },
   "teleprompter": {
@@ -2398,7 +2262,7 @@
       "empty": "Choose “Open in teleprompter” from any note and the text to read appears here.",
       "follow": "Follow voice",
       "followStop": "Stop following",
-      "followFailed": "Couldn't start following. Try again in a moment.",
+      "followFailed": "Couldn't start following.",
       "mark": "Mark retake",
       "markPending_one": "{{count}} retake mark so far. It’s written into the script when you stop following or hide the teleprompter.",
       "markPending": "{{count}} retake marks so far. They’re written into the script when you stop following or hide the teleprompter.",
@@ -2417,32 +2281,37 @@
         "remote": "Remote mode (clickers / foot pedals)"
       },
       "remoteOn": "Remote on",
-      "remoteHint": "Remote mode is on: while the teleprompter is shown, Space, the arrow keys, Page Up / Page Down, Home, B, C, = / - and Esc control it, so clickers and foot pedals work as-is. Turn it off from “···”.",
+      "remoteHint": "Remote mode is on: Space, the arrow keys, Page Up / Page Down, Home, B, C, = / - and Esc control the teleprompter. Turn it off from “···”.",
       "followLocal": "On-device",
-      "followLocalHint": "Follow-along recognizes your voice only on this computer: nothing is recorded, no transcript is kept, and nothing is sent out even if live transcription is set to a server.",
-      "pauseMark": "Pause"
+      "followLocalHint": "Recognized on this computer only. Nothing is recorded, kept or sent.",
+      "pauseMark": "Pause",
+      "followNeedsMic": "Following needs microphone access.",
+      "followNeedsModel": "Following needs a transcription model."
     },
     "home": {
       "title": "Teleprompter",
-      "lede": "Open a script and it appears in a floating window beside the camera.",
-      "sendHint": "Press ⌘V on this page or drop a .txt / .md / .docx / .pdf file here to start prompting. In other apps, select text (in Google Docs, copy it first with ⌘C) and press the “Send to teleprompter” shortcut (⌃⌥P by default).",
+      "sendHint": "Press {{paste}} to paste text, or drop a TXT, MD, DOCX or PDF file here.",
       "start": "Start prompting",
       "startCurrent": "Continue “{{title}}”",
-      "startHint": "Opens the current or most recent script. From any note you can also run “Teleprompter: Open this note in the teleprompter”.",
       "recent": "Recent",
-      "recentEmpty": "Nothing prompted yet.",
+      "recentEmpty": "Nothing prompted yet",
       "open": "Prompt",
       "newDraft": "New script",
       "fromClipboard": "New from clipboard",
-      "draftHint": "Scripts are ordinary notes in the “{{dir}}” folder.",
-      "settings": "Follow-along",
       "follow": "Follow-along",
-      "followDesc": "When on, following uses the microphone to recognize, on this device, where you are. Nothing is recorded and no transcript is kept. Off by default.",
-      "loading": "Loading…"
+      "followDesc": "Uses the microphone to recognize, on this computer, where you are. Nothing is recorded or kept.",
+      "shortcuts": "Shortcuts",
+      "shortcutsOpen": "Open",
+      "keys": {
+        "send": "Select text and press {{key}} to send it here",
+        "play": "{{key}} to start or pause",
+        "top": "{{key}} to go back to the start",
+        "close": "{{key}} to hide"
+      }
     }
   },
   "apps": {
-    "lede": "Add features when you need them. Uninstalling or turning one off only removes its entries; nothing in your vault changes.",
+    "lede": "Uninstalling or turning one off only removes its entries; nothing in your vault changes.",
     "byline": "By {{developer}} · Open source ({{license}})",
     "bylineClosedSource": "By {{developer}} · Closed source",
     "highlights": {
@@ -2454,7 +2323,7 @@
     },
     "privacy": {
       "title": "Permissions and privacy",
-      "noCollection": "No data collected: Lunarca doesn't collect usage data from this app. It goes online or uses AI only as described below."
+      "noCollection": "No usage data is collected. It goes online or uses AI only as described below."
     },
     "info": {
       "label": "Information",
@@ -2465,7 +2334,7 @@
       "licenseProprietary": "Proprietary",
       "platforms": "Platforms",
       "platformsValue": "macOS · Windows",
-      "price": "Price",
+      "access": "Access",
       "sizeIncluded": "Included with Lunarca",
       "sizeNothingExtra": "No extra space (uses programs already on this computer)"
     },
@@ -2494,7 +2363,7 @@
       "update_available": "Update available"
     },
     "meta": {
-      "subscription": "Subscription required",
+      "invite_only": "Invite only",
       "version": "Version {{version}}",
       "size": "About {{size}}"
     },
@@ -2505,15 +2374,18 @@
       "repair": "Repair",
       "leave_strict_local": "Turn off strict local",
       "open": "Open",
-      "update": "Update"
+      "update": "Update",
+      "pasteLink": "Paste a link",
+      "frameArea": "Select an area"
     },
     "more": "More",
     "can": {
       "vault_folder": "Create and edit notes in your vault",
       "microphone": "Use the microphone when you ask it to",
-      "network": "Go online when you take an action (never in strict local mode)",
-      "ai": "Use AI, following your compute settings (on this computer first)",
-      "external_programs": "Run open-source download tools on this computer"
+      "network": "Go online when you act (never in Strict local)",
+      "ai": "Use AI (where you chose in Settings › AI)",
+      "external_programs": "Run open-source download tools on this computer",
+      "screen_capture": "See what’s inside the frame when you press the key"
     },
     "progress": {
       "installing": "Installing…",
@@ -2524,7 +2396,6 @@
     "disable": {
       "action": "Turn off for now",
       "title": "Turn off “{{name}}”?",
-      "description": "Its entries leave the rail, the command palette, the editor and Settings. Everything in your vault stays exactly as it is and remains visible in Notes, Search and Knowledge. Turning it back on restores everything.",
       "confirm": "Turn off",
       "note": "Uninstalling or turning an app off only removes its entries. No file in your vault is deleted, moved or rewritten."
     },
@@ -2535,61 +2406,67 @@
     },
     "creator": {
       "name": "Create",
-      "summary": "One project per video: topic, research, script, teleprompter and a bilingual publishing kit, all saved as Markdown in your vault.",
-      "description": "For video creators: footage is transcribed on this Mac, quotes keep their timestamps and jump back to the audio, scripts are timed at your own speaking rate, the teleprompter follows your voice, and one export gives you bilingual subtitles, a Bilibili subtitle file, chapters, and titles and descriptions for every channel you publish to.",
+      "summary": "Write scripts, record with a teleprompter, then turn your edited video into subtitles, chapters, titles and descriptions. It doesn't edit or render video.",
+      "description": "One project per video, all saved as Markdown in your vault. Once footage is transcribed, quotes jump back to the audio.",
       "contribution": {
-        "space": "“Create” in the rail: the project board, project overview, swipe file and publishing kit, plus “Go to: Create” in the command palette",
-        "editor_actions": "“Save as quote” in the selection bubble (saved to the project's research note); script timing, dictation, insert quote and AI rewrites (tighten, rewrite the hook, make it spoken, tidy dictation)",
+        "space": "“Create” in the rail and the command palette",
+        "editor_actions": "“Save as quote” in the right-click menu; script timing, dictation, insert quote and AI rewrites",
         "templates": "The “Video project”, “Video script” and “Swipe” templates",
         "windows": "The teleprompter window",
-        "settings": "Board columns and view, your channel voice, the creator folder and the web clip switch in Settings",
-        "prompts": "AI prompts: the prompts for publishing packages and distribution ship with the app and work offline; updating the app updates them"
+        "settings": "Settings on this page: my channel voice",
+        "prompts": "AI prompts for publishing and distribution"
       },
       "permission": {
-        "vault_folder": "Files: projects live in the creator folder of your vault; material and exports stay in each project's folder",
-        "microphone": "Microphone: only when you use “Dictate” or follow-along in the teleprompter; follow-along records nothing and keeps no transcript",
-        "network": "Network: only when you clip a web page, and only that one address; nothing goes out in strict local mode, and you can turn clipping off in Privacy",
-        "ai": "AI: rewrites, chapters, descriptions and pattern grouping run according to your compute settings, on this device first"
+        "vault_folder": "Files: written to the creator folder of your vault, one folder per project",
+        "microphone": "Microphone: only for “Dictate” or follow-along; follow-along records nothing and keeps no text",
+        "network": "Network: only the one address when you import a web page, which you can turn off; Google only once you connect a YouTube channel; nothing in Strict local",
+        "ai": "AI: follows your AI settings, on-device first"
       },
       "highlight": {
-        "pipeline": {
-          "title": "From idea to publish",
-          "body": "Topic, research, script, recording, publishing and distribution, all in one project per video."
-        },
         "teleprompter": {
-          "title": "A teleprompter that follows you",
-          "body": "It scrolls as you read aloud, and scripts are timed at your own speaking pace."
+          "title": "Scripts and teleprompter",
+          "body": "Timed at your own speaking pace; it scrolls as you read aloud."
+        },
+        "subtitles": {
+          "title": "Subtitles from your video",
+          "body": "Import the edited video; export subtitles once it's transcribed."
         },
         "publish": {
-          "title": "Export a publishing kit",
-          "body": "Bilingual subtitles, chapters, and a title and description for every channel."
+          "title": "Translation, chapters, titles",
+          "body": "Written by AI. Sign in or download an on-device model."
         }
       }
     },
+    "starter": {
+      "title": "Make videos",
+      "hint": "Write scripts, record with a teleprompter, get subtitles and descriptions",
+      "example": "Start with an example",
+      "confirm": "Install and open example"
+    },
     "teleprompter": {
       "name": "Teleprompter",
-      "summary": "A teleprompter for talking to camera: it sits next to the lens, scrolls as you speak, and reads any note in your vault.",
-      "description": "Keeps your script in a floating window beside the camera without taking focus from your screen or video recorder. Edits apply as soon as you save, with nothing to re-import. Turn on follow-along and it recognizes, on this device, where you are and brings that line to the reading line; flubbed lines pick up where you restart.",
+      "summary": "Shows your script next to the lens and scrolls as you speak. Any note in your vault works.",
+      "description": "Your script floats beside the camera without taking focus from your recorder, and edits apply as soon as you save. With follow-along on, it recognizes on this computer where you are and scrolls with you.",
       "contribution": {
-        "space": "“Teleprompter” in the activity bar: start prompting, recent scripts, new scripts and the follow-along switch; a “Teleprompter:” group in the command palette",
+        "space": "“Teleprompter” in the activity bar, and a “Teleprompter:” group in the command palette",
         "windows": "The teleprompter window (shared with Create)",
-        "settings": "The teleprompter scripts folder under Settings › Note vault",
-        "editor_actions": "A “Teleprompter” group in the editor AI panel: turn into a spoken script, fit to 30 / 60 / 90 seconds, mark pauses and emphasis; results show as a diff and replace nothing until you accept",
-        "prompts": "AI prompts: the prompts for the spoken-script actions ship with the app and work offline; updating the app updates them"
+        "settings": "Settings on this page: all teleprompter shortcuts",
+        "editor_actions": "“Teleprompter” in the AI panel: turn into a spoken script, fit a target length, mark pauses; nothing is replaced until you accept",
+        "prompts": "AI prompts for the spoken-script actions; updated with the app, available offline"
       },
       "permission": {
-        "microphone": "Microphone: only after you turn on follow-along and start following; recognition runs on this device, nothing is recorded and no transcript is kept",
+        "microphone": "Microphone: only while following along; recognized on this computer, nothing is recorded or kept",
         "vault_folder": "Files: new scripts are ordinary notes in your teleprompter scripts folder",
-        "ai": "AI: the spoken-script actions run according to your compute settings, on this device first; only the selected passage is sent"
+        "ai": "AI: the spoken-script actions run according to your AI settings, on this computer first; only the selected passage is sent"
       },
       "highlight": {
         "any_note": {
           "title": "Read any note",
-          "body": "Scripts are Markdown in your vault. Save an edit and it shows up, no re-import."
+          "body": "Save an edit and it shows up, no re-import."
         },
         "follow": {
           "title": "Scrolls as you speak",
-          "body": "Follow-along recognizes speech on this device and recovers from restarts. Off by default."
+          "body": "Follow-along recognizes speech on this computer and recovers from restarts. Off by default."
         },
         "camera": {
           "title": "Never steals focus",
@@ -2599,18 +2476,17 @@
     },
     "link_import": {
       "name": "Import from link",
-      "summary": "Download public videos from video sites and transcribe them on this Mac.",
-      "description": "Paste a video link to download the audio or video and transcribe it; in Create, you can also add a video link to a project as a source. Installing it also downloads the open-source download tools it needs.",
+      "summary": "Download public videos from video sites and transcribe them on this computer.",
+      "description": "Paste a video link to download and transcribe it. Installing also downloads the open-source download tools.",
       "contribution": {
-        "link_import": "“Import from link” in Transcribe, and “Video link” in Create’s Add sources",
-        "settings": "Download format and download proxy under Settings › Recording & transcription"
+        "link_import": "“Import from link” in Transcribe, and “Video link” in Create’s Add sources"
       },
       "permission": {
-        "network": "Network: only when you paste a link and start a download, or click install / check for updates; never in strict local mode",
-        "external_programs": "Open-source tools: installing downloads the open-source download tools it needs from their official releases and verifies them on this computer; anything already on this computer is used as is",
-        "vault_folder": "Files: transcripts go to your transcripts folder, or to the project’s Materials folder when added from Create"
+        "network": "Network: only when you start a download, install or check for updates; never in strict local mode",
+        "external_programs": "Open-source tools: downloaded from their official releases and verified on this computer; anything already here is used as is",
+        "vault_folder": "Files: transcripts go to your transcripts folder, or to a Create project's Materials folder"
       },
-      "legal": "Only import content you own or are authorized to use, and follow the source platform’s terms of service. Lunarca does not read your browser sign-ins and does not bypass sign-in, paywalls or DRM; you are responsible for what you download and how you use it.",
+      "legal": "Only import content you own or are authorized to use, and follow the source platform's terms; you are responsible for how you use it. Lunarca doesn't read your browser sign-ins and doesn't bypass sign-in, paywalls or DRM.",
       "highlight": {
         "paste": {
           "title": "Paste a link to import",
@@ -2618,7 +2494,7 @@
         },
         "local": {
           "title": "Transcribed on this computer",
-          "body": "Downloads become timestamped transcripts right here."
+          "body": "Downloads become timestamped transcripts."
         },
         "sources": {
           "title": "Straight into your projects",
@@ -2647,7 +2523,7 @@
     "components": {
       "title": "Open-source components and licenses",
       "item": "{{name}} ({{need}})",
-      "hint": "Components are third-party programs this app needs. Downloads, updates and removal only happen when you click.",
+      "hint": "Third-party programs this app needs. Downloads, updates and removal happen only when you click.",
       "name": {
         "yt_dlp": "yt-dlp",
         "js_runtime": "JavaScript runtime (Deno / Node / Bun)",
@@ -2696,15 +2572,15 @@
       "failed": "Couldn't check for updates. Try again later.",
       "strictLocal": "Strict local mode keeps Lunarca offline, so it can't check for updates.",
       "calendarHostUpdate": "Update Lunarca to install the new Calendar package.",
-      "trustChanged": "The server's identity has changed since last time, so its content wasn't used. Check the connected server in Settings › Account."
+      "trustChanged": "The server's identity changed, so nothing it sent was used. Check it in Settings › Account & sync."
     },
     "themes": {
-      "lede": "Themes change colors only, not layout. Light and dark still follow Appearance mode in Settings.",
+      "lede": "Themes only change colors, not layout. Light and dark still follow Appearance in Settings › General.",
       "installFromFile": "Install from file…",
       "installing": "Installing…",
       "builtin": "Built in · ships with Lunarca",
-      "localMeta": "Installed locally · {{author}} · {{license}} · Version {{version}}",
-      "localMetaUpdate": "Installed locally · {{author}} · {{license}} · Version {{version}}, update to {{to}} available",
+      "localMeta": "Installed from a file · {{author}} · {{license}} · Version {{version}}",
+      "localMetaUpdate": "Installed from a file · {{author}} · {{license}} · Version {{version}}, update to {{to}} available",
       "inUse": "In use",
       "tryOn": "Preview",
       "use": "Use",
@@ -2712,25 +2588,25 @@
       "stopPreview": "Stop previewing",
       "installed": "Installed and switched to “{{name}}”.",
       "rejected": "The theme package failed the format or contrast check. Your current theme is unchanged.",
-      "alreadyInstalled": "The same or a newer version of this theme is already installed, so nothing was replaced.",
+      "alreadyInstalled": "The same or a newer version is already installed.",
       "failed": "Couldn't install the theme package. Your current theme is unchanged.",
       "saveFailed": "Couldn't save that change. Try again.",
       "uninstall": {
         "action": "Uninstall",
         "title": "Uninstall the theme “{{name}}”?",
         "description": "Only this theme package is removed from Lunarca. Nothing in your vault changes.",
-        "descriptionInUse": "You're using it, so Lunarca switches back to the Lunarca theme first. Only this theme package is removed; nothing in your vault changes.",
+        "descriptionInUse": "You're using it, so Lunarca switches back to the Lunarca theme. Nothing in your vault changes.",
         "confirm": "Uninstall"
       },
-      "formatHint": "Accepts Lunarca theme packages (TOML with two color palettes). No CSS, scripts or remote resources are run.",
+      "formatHint": "Lunarca theme packages (TOML) contain colors only.",
       "disabled": {
         "title": "Disabled",
-        "lede": "The server banned these themes for safety reasons, so Lunarca turned them off on this device and switched back to the Lunarca theme where they were in use. Nothing was deleted; they come back automatically if the ban is lifted.",
+        "lede": "The server banned these themes for safety reasons, so they're off on this computer and the Lunarca theme is used instead. They come back if the ban is lifted.",
         "reason": "Why: {{reason}}"
       },
       "market": {
         "title": "Get more themes",
-        "lede": "Reviewed, signed themes from the server you're signed in to. Once installed they work like the themes above — preview, use, uninstall — and keep working offline.",
+        "lede": "Reviewed and signed themes from the server you're signed in to. Once installed they work offline.",
         "meta": "{{author}} · {{license}} · version {{version}}",
         "updateMeta": "{{author}} · {{license}} · update from {{from}} to {{to}}",
         "get": "Get",
@@ -2739,7 +2615,7 @@
         "installed": "Installed",
         "needsNewerApp": "Requires a newer Lunarca",
         "updated": "Updated “{{name}}” to {{version}}.",
-        "unavailable": "Online themes aren't available right now — you may have signed out, turned on strict local mode, or the server removed this theme. Installed themes aren't affected."
+        "unavailable": "Online themes aren't available: you may be signed out, in strict local mode, or the theme was removed. Installed themes aren't affected."
       }
     },
     "templates": {
@@ -2756,13 +2632,13 @@
       "mine": {
         "title": "Your templates · Markdown in your vault",
         "openFolder": "Open templates folder",
-        "empty": "No templates of your own yet. Put any .md file in the templates folder and it shows up here and in New note."
+        "empty": "No templates of your own yet. Put a .md file in the templates folder."
       },
       "distill": {
         "title": "AI distill templates",
         "manage": "Manage distill templates",
         "sections": "Sections: {{count}}",
-        "empty": "No distill templates of your own yet. Distilling uses the built-in structure, or you can create one here."
+        "empty": "No distill templates of your own yet; the built-in structure is used."
       },
       "getMore": "Get more templates",
       "market": {
@@ -2778,18 +2654,17 @@
         "size": "Size {{size}}",
         "isInstalled": "Installed",
         "needsNewerApp": "Needs a newer Lunarca",
-        "installed": "Got “{{name}}” (version {{version}}). Its templates now appear in their lists.",
+        "installed": "Got “{{name}}” (version {{version}}).",
         "updated": "Updated “{{name}}” to {{version}}.",
         "mismatch": "The downloaded pack doesn't match the catalog, so it wasn't installed.",
         "downloadFailed": "Couldn't download this template pack. Try again later.",
         "needsUpdate": "This template pack needs a newer version of Lunarca.",
-        "strictLocal": "Strict local mode keeps Lunarca offline, so online templates can't be fetched or checked.",
+        "strictLocal": "Online templates aren't available in strict local mode.",
         "failed": "The template pack wasn't installed. Try again."
       },
       "packs": {
         "title": "Template packs",
         "importFromFile": "Import from file…",
-        "importing": "Reading…",
         "empty": "No template packs installed.",
         "meta": "{{publisher}} · {{license}} · Version {{version}}",
         "copy": {
@@ -2806,7 +2681,7 @@
             "distill_template": "Distill template"
           }
         },
-        "disabled": "Disabled: {{reason}}. Its templates, presets and recipes are hidden everywhere. Nothing was deleted, and it comes back on its own if the ban is lifted; copies you made in your vault are not affected.",
+        "disabled": "Disabled: {{reason}}. Its templates and workflows are hidden until the ban is lifted. Copies in your vault aren't affected.",
         "unreviewed": "This template pack has not been reviewed by Lunarca. Only import packs from sources you trust.",
         "confirmTitle": "Import the template pack “{{name}}”?",
         "confirm": "Import",
@@ -2814,7 +2689,7 @@
         "canLead": "It can:",
         "canNothing": "It doesn’t use AI and doesn’t create or export anything.",
         "can": {
-          "usesAi": "Use AI (with the compute you chose in AI Services)",
+          "usesAi": "Uses AI (where you chose in Settings › AI)",
           "transcribes": "Transcribe audio and video",
           "translates": "Translate text",
           "createsNotesIn": "Create notes under {{dir}}/ in your vault",
@@ -2827,18 +2702,18 @@
           "recipes": "Workflows: {{count}}",
           "separator": " · "
         },
-        "recipesLater": "Workflows in a pack imported from a file are only listed and never run. Only packs installed from \"Get more templates\" can run workflows.",
+        "recipesLater": "Workflows in a pack imported from a file never run. Only packs from “Get more templates” can run them.",
         "recipes": "Workflows (listed only, won’t run): {{titles}}",
         "installed": "Imported “{{name}}”. Its templates now appear in their lists.",
         "rejected": "This file isn’t a usable template pack, or something in it didn’t pass the checks. Nothing was installed.",
         "incompatible": "This template pack needs a newer version of Lunarca. Nothing was installed.",
-        "alreadyInstalled": "The same or a newer version of this template pack is already installed. Nothing was overwritten.",
+        "alreadyInstalled": "The same or a newer version is already installed.",
         "changed": "The file changed while you were confirming, so it wasn’t imported. Please choose it again.",
         "failed": "The template pack couldn’t be installed. Please try again.",
         "uninstall": {
           "action": "Uninstall",
           "title": "Uninstall the template pack “{{name}}”?",
-          "description": "Its templates, presets and distill templates disappear from their lists. Notes you created with it and the rest of your vault are not affected.",
+          "description": "Its templates and presets are removed. Notes you created with it aren't affected.",
           "confirm": "Uninstall"
         },
         "recipesRunnable": "Workflows: {{titles}} — run them from “Run workflow” in a note’s or recording’s right-click menu"
@@ -2847,10 +2722,37 @@
     "uninstall": {
       "action": "Uninstall",
       "title": "Uninstall “{{name}}”?",
-      "description": "All of its entries are removed. Everything in your vault stays exactly as it is and remains visible in Notes, Search and Knowledge.",
-      "descriptionWithComponents": "All of its entries are removed, and the components Lunarca downloaded (about {{size}}) are deleted. Programs you installed yourself aren't touched. Everything in your vault stays as it is.",
+      "description": "Its entries are removed. Everything in your vault stays as it is.",
+      "descriptionWithComponents": "Its entries are removed and the components Lunarca downloaded (about {{size}}) are deleted. Programs you installed yourself and everything in your vault stay as they are.",
       "confirm": "Uninstall"
-    }
+    },
+    "settings": "Settings",
+    "screen_translate": {
+      "name": "Screen Translate (experimental)",
+      "summary": "Frame part of the screen and translate it with one press.",
+      "description": "Frame subtitles, slides or anything whose text can’t be selected, press the shortcut to recognize and translate it, and save it as a note.",
+      "platforms": "macOS",
+      "contribution": {
+        "windows": "The on-screen frame and its controls",
+        "settings": "Settings on this page: two shortcuts"
+      },
+      "permission": {
+        "screen_capture": "Screen recording: one picture of the frame when you press it, discarded after reading the text",
+        "ai": "AI: translates the recognized text where you chose in Settings › AI",
+        "vault_folder": "Files: writes to your vault only when you save a note"
+      },
+      "highlight": {
+        "frame": {
+          "title": "Frame it, translate it",
+          "body": "Works on images, videos, and slides, with nothing to select first."
+        },
+        "quiet": {
+          "title": "Stays out of the way",
+          "body": "Never takes focus, and clicks pass through the frame to the window below."
+        }
+      }
+    },
+    "inviteOnlyLead": "Invite only for now: invited accounts can use it."
   },
   "recipes": {
     "run": "Run workflow",
@@ -2858,7 +2760,7 @@
     "confirm": "Run",
     "from": "From the template pack \"{{pack}}\" {{version}}, reviewed and signed by the server.",
     "stepsLead": "It will, in order:",
-    "note": "It does only these steps: it downloads nothing else, runs no commands and changes no other notes. Any note it creates is an ordinary note you can simply delete.",
+    "note": "It does only these steps: nothing else is downloaded, no commands run, and no other notes change.",
     "running": "Running \"{{title}}\"…",
     "done": "\"{{title}}\" finished.",
     "step": {
@@ -2870,12 +2772,13 @@
     },
     "error": {
       "noTranscript": "This recording has no transcript yet. Run it again once transcription is done.",
+      "noSpeech": "No speech was heard in this recording, so there's no transcript to use.",
       "wrongInput": "This workflow starts from a recording, and this note has none.",
       "empty": "This note is empty, so there is nothing to process.",
-      "tooLong": "The content is longer than this step can handle at once. Nothing was cut and nothing was created.",
+      "tooLong": "The content is too long for this step. Nothing was created.",
       "confirmAgain": "This template pack was just updated and what it does has changed. Run it again and confirm once more.",
       "gone": "This workflow can no longer run (its template pack was uninstalled or disabled).",
-      "export": "This step's export format can't be used: subtitle formats need a transcript that hasn't been translated or rewritten.",
+      "export": "Subtitle formats need a transcript that hasn't been translated or rewritten.",
       "failed": "The workflow did not finish. Any note it already created is kept; you can delete it."
     }
   },
@@ -2923,6 +2826,33 @@
           "next": "The cloud no longer has this voice, so it's no longer used."
         }
       }
+    }
+  },
+  "continueRecent": "Continue",
+  "spaces": {
+    "heading": "Save new content to",
+    "hint": "New content is saved here, and new chats only search here",
+    "none": "No space",
+    "make": "Make this a space",
+    "unmake": "Stop using as a space",
+    "whole": "Whole library",
+    "here": "Current space",
+    "rest": "Show whole library ({{count}} more)",
+    "add": "Add a space…",
+    "addTitle": "Add a space",
+    "addHint": "Makes a folder with this name in the library, or uses the one already there.",
+    "addConfirm": "Add",
+    "name": "Space name",
+    "purpose": "What is this library for?",
+    "purposeHint": "Each gets its own folder; content and questions stay separate.",
+    "create": "Create {{count}} spaces",
+    "create_one": "Create 1 space",
+    "own": "Name your own",
+    "dismiss": "No thanks",
+    "preset": {
+      "work": "Work",
+      "personal": "Personal",
+      "study": "Study"
     }
   }
 }

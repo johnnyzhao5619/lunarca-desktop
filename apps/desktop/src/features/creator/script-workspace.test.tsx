@@ -2,7 +2,7 @@
 /**
  * 脚本工作区（ADR-165 ⑦ / PRD-19-038）：工具栏（提词器、口述、AI 改稿、时长与语速）与检查器
  * （段落与时长、调段序、本项目引文、灵感）。分段、时长、校准、引文与套路都由 Rust 给，这里验
- * 呈现与发出去的命令 / 事件。这些行为此前在上下文面板「大纲」里，迁过来时逐条保住。
+ * 呈现与发出去的命令 / 事件。这些行为此前在信息面板「大纲」里，迁过来时逐条保住。
  */
 
 import { createElement } from "react";
@@ -75,7 +75,7 @@ function inspector(outline: ScriptOutlineDto | null = SCRIPT, onOpenNote = vi.fn
 beforeEach(() => {
   resetBindingsDouble();
   setCommandReply("creatorProjectQuotes", { status: "ok", data: [] });
-  setCommandReply("creatorSwipeLibrary", { status: "ok", data: { groups: [], total: 0 } });
+  setCommandReply("creatorSwipeLibrary", { status: "ok", data: { groups: [], total: 0, missing_to_group: 3 } });
 });
 afterEach(cleanup);
 

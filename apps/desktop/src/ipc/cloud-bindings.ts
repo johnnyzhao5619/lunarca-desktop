@@ -130,13 +130,6 @@ export const commands = {
 	 *  界面据此重取权益。
 	 */
 	billingVerifyCard: () => typedError<null, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|billing_verify_card")),
-	/**  目录状态快照（版本 / 上次刷新 / 失败原因 / 严格本地标记，PRD-13-031）。零网络。 */
-	catalogStatus: () => typedError<CatalogStatusDto, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|catalog_status")),
-	/**
-	 *  能力提示词目录状态（设置页「能力提示词」行，ADR-050 修订 2026-09-04）。**零网络**：
-	 *  只读目录客户端的本地状态机与进程级注册表。
-	 */
-	promptCatalogStatus: () => typedError<PromptCatalogStatusDto, CloudError>(__TAURI_INVOKE("plugin:luna-cloud|prompt_catalog_status")),
 	/**
 	 *  信任锚状态（**零网络**：只读本地钉住状态）。
 	 *
@@ -286,43 +279,6 @@ export type BillingStandingDto = { state: "good" } |
 { state: "past_due"; grace_ends_at: string } |
 /**  付款争议（拒付）：账户只读——不消耗、不删除，直到运营人工处理。 */
 { state: "frozen" };
-
-/**  客户端目录状态（DTO 枚举；`refreshing` 只在刷新进行中可观察到）。 */
-export type CatalogClientState =
-/**  无有效远端目录：使用随应用发布的内置目录。 */
-"bundled" |
-/**  刷新进行中。 */
-"refreshing" |
-/**  持有验签通过、未过期的目录副本。 */
-"verified" |
-/**  上次刷新被拒（原因见 `last_error`）；本地仍沿用最近有效副本或内置目录。 */
-"rejected";
-
-/**
- *  目录状态 DTO（PRD-13-031 桌面展示面：版本 / 上次刷新 / 来源 / 失败原因）。
- *
- *  u32 时间戳/版本：specta 禁 64 位整数入 TS（与 lease_expires_at 同口径）；
- *  版本为服务端小步单调计数、时间戳 2106 年前值域足够。
- */
-export type CatalogStatusDto = {
-	state: CatalogClientState,
-	/**  当前生效（已验签且未过期）目录版本；`None` = 内置目录。 */
-	verified_version: number | null,
-	/**  当前生效目录通过验证的时刻（Unix 秒）。 */
-	verified_at: number | null,
-	/**  上次刷新尝试时刻（Unix 秒；成败都记）。 */
-	last_refresh_at: number | null,
-	/**
-	 *  上次刷新的失败原因码（`bad_keys` / `keys_expired` / `keys_revoked` / `bad_signature` /
-	 *  `expired` / `rollback` / `malformed` / `no_pubkey` / `no_active_catalog` /
-	 *  `invalid_endpoint` / `network` / `server_error`）。
-	 */
-	last_error: string | null,
-	/**  当前是否处于严格本地模式（刷新入口须禁用并说明，PRD-13-031）。 */
-	strict_local: boolean,
-	/**  当前生效目录里这台设备选中的灰度变体 id（ADR-050 修订 ④）；`None` = 对照组。 */
-	variant: string | null,
-};
 
 /**  云端为什么还没做（TDD-18 §4.2）。 */
 export type CloudBlockedDto = {
@@ -837,6 +793,8 @@ export type LoginRejection =
 "account_disabled" |
 /**  账户所在组织已归档。 */
 "organization_archived" |
+/**  账户只能用组织的单点登录，不认密码和一次性码（ADR-069 ①）。 */
+"enterprise_sign_in_only" |
 /**  新密码不合规（长度 8–128，或与当前密码相同）。 */
 "password_invalid";
 
@@ -915,20 +873,6 @@ export type PriceDto = {
 export type ProfileDto = {
 	account_id: string,
 	email: string,
-};
-
-/**  能力提示词目录状态：目录客户端的状态机 + 注册表此刻的事实（零网络）。 */
-export type PromptCatalogStatusDto = {
-	/**  目录客户端状态（验签 / 过期 / 防回滚 / 上次刷新）。 */
-	catalog: CatalogStatusDto,
-	/**  当前生效的提示词版本；`0` = 随包默认。 */
-	prompt_version: number,
-	/**  已验签覆盖齐备到的 manifest 版本；`None` = 没有覆盖在场。 */
-	manifest_version: number | null,
-	/**  本客户端要求的 manifest 版本。 */
-	client_manifest_version: number,
-	/**  覆盖里缺、正从随包取的必备键（`scope.name`）。 */
-	missing: string[],
 };
 
 export type ServerKind = "official" | "organization";

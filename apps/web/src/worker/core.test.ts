@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { retryAfterMs, WorkerCore, type WorkerDeps } from "./core";
 import type { CommandMap, CommandName, WorkerEvent, WorkerResponse } from "./protocol";
-import type { WasmApi, WasmPreparedCommit, WasmVaultSession } from "./wasm-api";
+import type { WasmApi, WasmPreparedCommit, WasmRelocation, WasmTextIndex, WasmVaultSession } from "./wasm-api";
 
 type Route = (request: { url: string; init: RequestInit }) => Response | Promise<Response>;
 
@@ -49,6 +49,9 @@ function fakeSession(overrides: Partial<WasmVaultSession> = {}): WasmVaultSessio
     ),
     prepare_rename: vi.fn((fileId: string, path: string) => fakePrepared(fileId, 3, path, null)),
     prepare_delete: vi.fn((fileId: string, baseRev: number) => fakePrepared(fileId, baseRev, null, null)),
+    prepare_copy: vi.fn((_source: string, fileId: string, path: string) => fakePrepared(fileId, null, path, null)),
+    duplicate_path: (path: string, suffix: string) => path.replace(/(\.[^.]+)$/u, ` ${suffix}$1`),
+    folder_moves: (from: string, to: string) => JSON.stringify([{ file_id: "f", path: `${to}/甲.md`, from }]),
     record_commit: vi.fn(),
     // 假服务端的历史条目直接给「解开后」的样子（`text` 是假字段：拼装时原样当正文）。
     open_entry_response: vi.fn((bytes: Uint8Array) => new TextDecoder().decode(bytes)),
@@ -110,6 +113,7 @@ function harness(routes: Record<string, Route>, wasm: Partial<WasmApi> = {}) {
       merge3: () => JSON.stringify({ kind: "conflict", regions: [] }),
       renamedPath: (path, name) => path.replace(/[^/]+(?=\.md$)/u, name),
       childPath: (dir, name) => (dir ? `${dir}/${name}` : name),
+      duplicatedNote: (text) => text.replace("[钉住]", ""),
       movedPath: (path, dir) => {
         if (dir.startsWith(".")) throw new Error("invalid_name_hidden");
         return `${dir}/${path.split("/").pop() ?? path}`;
@@ -120,8 +124,14 @@ function harness(routes: Record<string, Route>, wasm: Partial<WasmApi> = {}) {
       })(),
       civil: () => ({ date: () => "2026-11-06", stamp: () => "20261106_090507", free: vi.fn() }),
       noteProperties: () => "[]",
+      noteTags: (text) => JSON.stringify((text.match(/#\S+/gu) ?? []).map((tag) => ({ tag: tag.slice(1), source: "user" }))),
+      missingNotePath: (target) => `${target}.md`,
+      fragmentLine: () => undefined,
       notePropertyEdit: () => JSON.stringify({ from: 0, to: 0, insert: "" }),
       diffLines: () => JSON.stringify({ lines: [], added: 0, removed: 0, degraded: false }),
+      noteAiRequest: (input) =>
+        JSON.stringify({ body: `body:${input}`, landing: "replace", truncated: null, sent_chars: 5, context_chars: 2 }),
+      noteLocalOnly: (text) => text.includes("compute: local"),
       ...wasm,
     },
     post: (event) => events.push(event),
@@ -352,6 +362,47 @@ describe("库与正文", () => {
     expect(JSON.parse(finish.init.body as string)).toMatchObject({ registration_upload: "upload", terms_version: "t", keep_signed_in: true });
   });
 
+  it("忘记口令：重设码换凭据后设口令进入；凭据过期回 login_expired，要重新发码", async () => {
+    let grantAlive = false;
+    const { call, calls } = harness({
+      "/api/v1/web/password/forgot": () => new Response(null, { status: 202 }),
+      "/api/v1/web/signup/code/start": () => json({ login_id: "l", deployment_id: "d", credential_response: "ke2" }),
+      "/api/v1/web/signup/code/finish": () => json({ registration_grant: "lrg_1", expires_in: 300 }),
+      "/api/v1/web/signup/register/start": () =>
+        grantAlive ? json({ registration_id: "r", registration_response: "resp" }) : json({ error: "invalid_token" }, 401),
+      "/api/v1/web/password/reset": () => json(TOKEN),
+    });
+    expect(await call("password_forgot", { email: "a@b.c", locale: "zh-CN" })).toMatchObject({ ok: true });
+    await call("signup_verify", { email: "a@b.c", code: "123" });
+    expect(await call("password_reset", { password: "p", keep: false })).toMatchObject({ ok: false, code: "login_expired" });
+    grantAlive = true;
+    expect(await call("password_reset", { password: "p", keep: false })).toMatchObject({ ok: false, code: "login_expired" });
+    await call("signup_verify", { email: "a@b.c", code: "123" });
+    expect(await call("password_reset", { password: "p", keep: true })).toMatchObject({ ok: true });
+    expect(JSON.parse(calls.at(-1)!.init.body as string)).toEqual({ registration_id: "r", registration_upload: "upload", keep_signed_in: true });
+  });
+
+  it("改口令与注销：现口令的核验连同会话一起交；口令不对时会话还在", async () => {
+    let status = 401;
+    const { call, calls, core } = harness({
+      "/api/v1/web/session/refresh": () => json(TOKEN),
+      "/api/v1/web/login/start": () => json({ login_id: "l", deployment_id: "d", credential_response: "ke2" }),
+      "/api/v1/web/signup/register/start": () => json({ registration_id: "r", registration_response: "resp" }),
+      "/api/v1/web/password/change": () => (status === 204 ? new Response(null, { status }) : json({ error: "invalid_credentials" }, status)),
+      "/api/v1/web/account/delete": () => json({}),
+    });
+    expect(await call("password_change", { email: "a@b.c", current: "x", next: "y" })).toMatchObject({ ok: false, code: "invalid_credentials" });
+    expect(core.holdsSecrets()).toBe(true);
+    status = 204;
+    expect(await call("password_change", { email: "a@b.c", current: "x", next: "y" })).toMatchObject({ ok: true });
+    const change = calls.at(-1)!;
+    expect(headersOf(change.init).get("authorization")).toBe(`Bearer ${TOKEN.access_token}`);
+    expect(headersOf(change.init).get("x-lunarca-web")).toBe("1");
+    expect(JSON.parse(change.init.body as string)).toMatchObject({ login_id: "l", registration_id: "r", registration_upload: "upload" });
+    expect(await call("delete_account", { email: "a@b.c", password: "y" })).toMatchObject({ ok: true });
+    expect(calls.at(-1)!.url).toContain("/account/delete");
+  });
+
   it("create_default_vault：用邮箱派生的 id 建库，请求体发完即清零；409 = 别的标签页建过，回 null", async () => {
     const body = new Uint8Array([7, 7, 7]);
     let status = 201;
@@ -494,8 +545,10 @@ describe("写回：保存、冲突、写入闸、新建 / 改名 / 删除", () =
     maxFileBytes?: number;
     wasm?: Partial<WasmApi>;
     session?: Partial<WasmVaultSession>;
+    index?: WasmTextIndex;
   }) {
     const session = fakeSession(options.session);
+    if (options.index) session.new_text_index = () => options.index as WasmTextIndex;
     const commits = [...options.commits];
     const routes: Record<string, Route> = {
       ...signedIn,
@@ -542,8 +595,8 @@ describe("写回：保存、冲突、写入闸、新建 / 改名 / 删除", () =
   const committed = (rev: number, file_id = "f") => ({
     body: { head_seq: rev, results: [{ outcome: "committed", file_id, rev, seq: rev }] },
   });
-  const stale = (current_rev: number | null) => ({
-    body: { head_seq: 9, results: [{ outcome: "stale_base", file_id: "f", current_rev }] },
+  const stale = (current_rev: number | null, file_id = "f") => ({
+    body: { head_seq: 9, results: [{ outcome: "stale_base", file_id, current_rev }] },
   });
   const save = (text: string, base_rev = 3) => ({ file_id: "f", base_rev, text, conflict_label: "冲突 网页" });
   const bodyOf = (call: { init: RequestInit }) => JSON.parse(String(call.init.body)) as unknown;
@@ -662,7 +715,7 @@ describe("写回：保存、冲突、写入闸、新建 / 改名 / 删除", () =
     const before = h.commitCalls().length;
     expect(await h.call("save", save("y"))).toMatchObject({ ok: false, code: "sync_quota_exceeded" });
     expect(await h.call("create", { path: "乙.md", text: "z" })).toMatchObject({ ok: false, code: "sync_quota_exceeded" });
-    expect(await h.call("rename", { file_id: "f", path: "丙.md" })).toMatchObject({ ok: false, code: "sync_quota_exceeded" });
+    expect(await h.call("relocate", { moves: [{ file_id: "f", path: "丙.md" }] })).toMatchObject({ ok: false, code: "sync_quota_exceeded" });
     expect(h.commitCalls()).toHaveLength(before);
     expect(await h.call("delete", { file_id: "f", rev: 3 })).toMatchObject({ ok: true, value: { kind: "deleted", rev: 4 } });
   });
@@ -708,16 +761,172 @@ describe("写回：保存、冲突、写入闸、新建 / 改名 / 删除", () =
     expect(await h.call("create", { path: "工作/乙.md", text: "又一个" })).toMatchObject({ ok: false, code: "path_taken" });
   });
 
-  it("rename：同一 file_id 换路径、不重传块；基线过期就以此刻的版本再改一次名", async () => {
-    const h = writeHarness({ commits: [stale(5), committed(6)], history: { 5: { text: "别处改过" } } });
+  it("create：同一路径同一内容并发（双击）只发一次提交，两边拿到同一个结果", async () => {
+    const h = writeHarness({ commits: [committed(1, "id-1")] });
     await h.open();
-    expect(await h.call("rename", { file_id: "f", path: "归档/甲.md" })).toMatchObject({
+    const [a, b] = await Promise.all([
+      h.call("create", { path: "未命名.md", text: "" }),
+      h.call("create", { path: "未命名.md", text: "" }),
+    ]);
+    expect(a).toMatchObject({ ok: true, value: { file_id: "id-1", rev: 1 } });
+    expect(b).toEqual({ ...a, id: expect.any(Number) });
+    expect(h.commitCalls()).toHaveLength(1);
+  });
+
+  /** 一次移动的假规划：搬 `moves`，搬完后要改写 `notes`；`rewrite` 给撞上别处改动时重算的结果。 */
+  function fakeRelocation(notes: Array<{ file_id: string; rev: number; path: string; text: string }> = []) {
+    const plan = {
+      wanted: "",
+      moves: () => JSON.stringify((JSON.parse(plan.wanted) as object[]).map((item) => ({ from: "甲.md", ...item }))),
+      drop_move: vi.fn(),
+      rewrites: vi.fn(() => JSON.stringify(notes)),
+      rewrite: vi.fn((_id: string, text: string): string | undefined => `${text}（链接已改）`),
+      free: vi.fn(),
+    };
+    const index = {
+      ...fakeTextIndex(() => []),
+      begin_relocation: (_session: unknown, moves: string): WasmRelocation => {
+        plan.wanted = moves;
+        return plan;
+      },
+    };
+    return { plan, index };
+  }
+
+  const link = (file_id: string, rev = 2) => ({ file_id, rev, path: `${file_id}.md`, text: `[[新名]] ${file_id}` });
+
+  it("relocate：同一 file_id 换路径、不重传块；基线过期就以此刻的版本再改一次名", async () => {
+    const { plan, index } = fakeRelocation();
+    const h = writeHarness({ commits: [stale(5), committed(6)], history: { 5: { text: "别处改过" } }, index });
+    await h.open();
+    expect(await h.call("relocate", { moves: [{ file_id: "f", path: "归档/甲.md" }] })).toMatchObject({
       ok: true,
-      value: { file_id: "f", path: "归档/甲.md", rev: 6 },
+      value: { moved: 1, relinked: 0, failed: [] },
     });
     expect(h.session.prepare_rename).toHaveBeenCalledTimes(2);
     expect(h.session.open_entry_response).toHaveBeenCalledWith(expect.any(Uint8Array), true);
     expect(h.calls.some((c) => c.url.includes("/blobs/") && c.init.method === "PUT")).toBe(false);
+    expect(plan.free).toHaveBeenCalledTimes(1);
+  });
+
+  it("relocate：改写撞上别处的改动 → 取最新正文重算再交；树的变化做完才通知一次", async () => {
+    const { plan, index } = fakeRelocation([link("n")]);
+    const h = writeHarness({
+      commits: [committed(4), stale(7, "n"), committed(8, "n")],
+      history: { 7: { text: "别处刚写的" } },
+      index,
+    });
+    await h.open();
+    h.events.length = 0;
+    expect(await h.call("relocate", { moves: [{ file_id: "f", path: "新名.md" }] })).toMatchObject({
+      ok: true,
+      value: { moved: 1, relinked: 1, failed: [] },
+    });
+    expect(plan.rewrite).toHaveBeenCalledWith("n", "别处刚写的");
+    expect(h.session.prepare_put).toHaveBeenLastCalledWith("n", 7, expect.any(String), "别处刚写的（链接已改）", expect.any(Number));
+    expect(h.events.filter((event) => event.event === "vault_changed")).toHaveLength(1);
+    expect(h.events).toContainEqual({ event: "batch_progress", stage: "relink", done: 1, total: 1 });
+  });
+
+  it("relocate：改写时断网 → 名已改、列出没改成的；relocate_retry 接着改，同一个幂等键", async () => {
+    const { plan, index } = fakeRelocation([link("n")]);
+    const h = writeHarness({ commits: [committed(4), "offline", committed(3, "n")], index });
+    await h.open();
+    expect(await h.call("relocate", { moves: [{ file_id: "f", path: "新名.md" }] })).toMatchObject({
+      ok: true,
+      value: { moved: 1, relinked: 0, failed: [{ file_id: "n", path: "n.md", code: "network_unavailable" }] },
+    });
+    expect(plan.free).not.toHaveBeenCalled();
+    expect(await h.call("relocate_retry", {})).toMatchObject({ ok: true, value: { moved: 0, relinked: 1, failed: [] } });
+    const [, lost, again] = h.commitCalls();
+    expect(headersOf(again.init).get("idempotency-key")).toBe(headersOf(lost.init).get("idempotency-key"));
+    expect(plan.free).toHaveBeenCalledTimes(1);
+  });
+
+  it("move_folder：有的没搬成 → 搬成的照用，没搬成的不改它的链接、可重试；断网一个都没得到结论 → 全部留着，连着失败两次也不当成做完", async () => {
+    const { plan, index } = fakeRelocation();
+    const folder = () => JSON.stringify([{ file_id: "f", path: "新/甲.md" }, { file_id: "g", path: "新/乙.md" }]);
+    const h = writeHarness({ commits: [committed(4), "offline"], index });
+    h.session.folder_moves = folder;
+    await h.open();
+    const result = await h.call("move_folder", { from: "旧", to: "新" });
+    expect(result).toMatchObject({ ok: true, value: { moved: 1, relinked: 0, failed: [{ code: "network_unavailable" }] } });
+    expect(plan.drop_move).toHaveBeenCalledTimes(1);
+
+    const retried = fakeRelocation();
+    const none = writeHarness({ commits: ["offline", "offline", "offline", "offline", committed(4), committed(4, "g")], index: retried.index });
+    none.session.folder_moves = folder;
+    await none.open();
+    const left = { ok: true, value: { moved: 0, failed: [{ code: "network_unavailable" }, { code: "network_unavailable" }] } };
+    expect(await none.call("move_folder", { from: "旧", to: "新" })).toMatchObject(left);
+    expect(await none.call("relocate_retry", {})).toMatchObject(left);
+    // 带着原来的路径重来：其实已经搬了的，也能按旧路径找到指向它的链接。
+    expect(JSON.parse(retried.plan.wanted)).toEqual([
+      { file_id: "f", path: "新/甲.md", from: "甲.md" },
+      { file_id: "g", path: "新/乙.md", from: "甲.md" },
+    ]);
+    expect(await none.call("relocate_retry", {})).toMatchObject({ ok: true, value: { moved: 2, failed: [] } });
+    expect(await none.call("relocate_retry", {})).toMatchObject({ ok: false, code: "not_found" });
+  });
+
+  it("locate_wikilink：名字找不到就按别名找，都没有才给新建的路径", async () => {
+    const { index } = fakeRelocation();
+    index.resolve_wikilink = (_session, _src, target) => (target === "周会" ? "丁.md" : undefined);
+    const h = writeHarness({ commits: [], index });
+    h.session.resolve_wikilinks = (_src, [target]) => JSON.stringify([target === "甲" ? "甲.md" : null]);
+    await h.open();
+    const locate = (target: string) => h.call("locate_wikilink", { note_path: "乙.md", target });
+    expect(await locate("甲")).toMatchObject({ value: { path: "甲.md", missing: false } });
+    expect(await locate("周会")).toMatchObject({ value: { path: "丁.md", missing: false } });
+    expect(await locate("没有")).toMatchObject({ value: { missing: true } });
+  });
+
+  it("move_many：文件与文件夹一起搬进同一个文件夹，规划一次；不合法的落点整批不做", async () => {
+    const { plan, index } = fakeRelocation();
+    const h = writeHarness({ commits: [committed(4), committed(2, "g")], index });
+    h.session.folder_moves = (from: string, to: string) => JSON.stringify([{ file_id: "g", path: `${to}/乙.md`, from }]);
+    await h.open();
+    const targets = [
+      { file_id: "f", path: "甲.md", name: "甲.md" },
+      { file_id: null, path: "资料", name: "资料" },
+    ];
+    expect(await h.call("move_many", { targets, dir: "归档" })).toMatchObject({ ok: true, value: { moved: 2, failed: [] } });
+    expect(JSON.parse(plan.wanted)).toMatchObject([{ file_id: "f", path: "归档/甲.md" }, { file_id: "g", path: "归档/资料/乙.md" }]);
+    expect(await h.call("move_many", { targets, dir: ".私密" })).toMatchObject({ ok: false, code: "invalid_name_hidden" });
+    expect(h.commitCalls()).toHaveLength(2);
+  });
+
+  it("duplicate：笔记的副本是新文件、去掉「钉在桌面上」；附件直接引用原来的块，不重传", async () => {
+    const h = writeHarness({ commits: [committed(1, "id-1"), committed(1, "id-3")] });
+    h.session.assemble = () => new TextEncoder().encode("正文[钉住]");
+    await h.open();
+    expect(await h.call("duplicate", { file_id: "f", suffix: "副本" })).toMatchObject({ ok: true, value: { path: "甲 副本.md", rev: 1 } });
+    expect(h.session.prepare_put).toHaveBeenLastCalledWith(expect.any(String), undefined, "甲 副本.md", "正文", expect.any(Number));
+    h.session.file = (id: string) => JSON.stringify({ file_id: id, rev: 3, path: "图.png", size: 6, chunks: ["c1"] });
+    expect(await h.call("duplicate", { file_id: "f", suffix: "副本" })).toMatchObject({ ok: true, value: { path: "图 副本.png" } });
+    expect(h.session.prepare_copy).toHaveBeenCalledWith("f", expect.any(String), "图 副本.png", expect.any(Number));
+  });
+
+  it("delete_many：逐个以用户看到的那一版提交墓碑；别处刚改过的留着并列出", async () => {
+    const h = writeHarness({ commits: [committed(4, "a"), stale(5, "b")], history: { 5: { text: "别处改过" } } });
+    await h.open();
+    expect(await h.call("delete_many", { files: [{ file_id: "a", rev: 3 }, { file_id: "b", rev: 3 }] })).toMatchObject({
+      ok: true,
+      value: {
+        deleted: ["a"],
+        undoable: [{ file_id: "a", path: "甲.md", rev: 4, last_rev: 3 }],
+        failed: [{ file_id: "b", code: "changed_elsewhere" }],
+      },
+    });
+  });
+
+  it("delete_many：别处先删掉的也算删了，但这里撤不回来", async () => {
+    const h = writeHarness({ commits: [stale(5, "a"), stale(null, "b")], history: { 5: { deleted: true } } });
+    await h.open();
+    expect(await h.call("delete_many", { files: [{ file_id: "a", rev: 3 }, { file_id: "b", rev: 3 }] })).toMatchObject({
+      ok: true,
+      value: { deleted: expect.arrayContaining(["a", "b"]), undoable: [], failed: [] },
+    });
   });
 
   it("delete：带当前 rev 提交墓碑；别处在这之后改过 → 不删（修改优先于删除）", async () => {
@@ -755,12 +964,10 @@ describe("写回：保存、冲突、写入闸、新建 / 改名 / 删除", () =
     expect(h.session.wikilink_candidates).toHaveBeenCalledWith("甲.md", "乙", 50);
   });
 
-  it("renamed_path / moved_path：规则在 WASM，不合法回它的稳定码", async () => {
+  it("renamed_path / child_path：规则在 WASM，不合法回它的稳定码", async () => {
     const h = writeHarness({ commits: [] });
     await h.open();
     expect(await h.call("renamed_path", { path: "项目/甲.md", name: "乙" })).toMatchObject({ ok: true, value: "项目/乙.md" });
-    expect(await h.call("moved_path", { path: "项目/甲.md", dir: "归档" })).toMatchObject({ ok: true, value: "归档/甲.md" });
-    expect(await h.call("moved_path", { path: "甲.md", dir: ".私密" })).toMatchObject({ ok: false, code: "invalid_name_hidden" });
     expect(await h.call("child_path", { dir: "项目", name: "2026" })).toMatchObject({ ok: true, value: "项目/2026" });
   });
 
@@ -872,6 +1079,13 @@ function fakeTextIndex(heads: () => Array<{ file_id: string; rev: number }>) {
       }),
     tags: () => JSON.stringify([...new Set([...notes.values()].flatMap((note) => note.text.match(/#\S+/gu) ?? []))].map((tag) => ({ tag }))),
     tag_notes: (tag: string) => JSON.stringify([...notes.keys()].filter((id) => notes.get(id)?.text.includes(`#${tag}`))),
+    links_of: (_session: unknown, fileId: string) =>
+      JSON.stringify({ backlinks: [...notes.keys()].filter((id) => id !== fileId && notes.get(id)?.text.includes(`[[${fileId}]]`)), outgoing: [] }),
+    resolve_wikilink: (_session: unknown, _src: string, target: string): string | undefined =>
+      [...notes.keys()].find((id) => notes.get(id)?.text.includes(`别名 ${target}`)),
+    begin_relocation: (): WasmRelocation => {
+      throw new Error("unexpected_relocation");
+    },
     free: vi.fn(),
   };
 }
@@ -1074,6 +1288,27 @@ describe("数据功能", () => {
     expect(await h.call("undelete", { file_id: "f", rev: 5, last_rev: 4 })).toMatchObject({ ok: false, code: "changed_elsewhere" });
   });
 
+  it("undelete_many：整批撤回只报一次树变化；别处动过的留着并列出它原来的路径", async () => {
+    const h = dataHarness({
+      commits: [committed(6, "a"), { head_seq: 9, results: [{ outcome: "stale_base", file_id: "b", current_rev: 7 }] }],
+      routes: { "/api/sync/v1/vaults/v1/history/": () => json({ file_id: "a", rev: 4, entry_ct: "x", size_padded: 4096 }) },
+    });
+    await h.open();
+    const files = [
+      { file_id: "a", path: "资料/甲.md", rev: 5, last_rev: 4 },
+      { file_id: "b", path: "资料/乙.md", rev: 5, last_rev: 4 },
+    ];
+    expect(await h.call("undelete_many", { files })).toMatchObject({
+      ok: true,
+      value: {
+        restored: [{ file_id: "a", path: "旧/甲.md", rev: 6 }],
+        failed: [{ file_id: "b", path: "资料/乙.md", code: "changed_elsewhere" }],
+      },
+    });
+    expect(h.events.filter((event) => event.event === "batch_progress").at(-1)).toMatchObject({ stage: "restore", done: 2, total: 2 });
+    expect(h.events.filter((event) => event.event === "vault_changed")).toHaveLength(1);
+  });
+
   it("seal_drafts / open_drafts：明文换成密文；解开后基线放回，别的库解不开", async () => {
     const sealedText: string[] = [];
     const h = dataHarness({
@@ -1187,5 +1422,255 @@ describe("数据功能", () => {
     expect(await building).toMatchObject({ ok: false, code: "fulltext_cancelled" });
     expect(index.free).toHaveBeenCalled();
     expect(await h.call("fulltext_state", {})).toMatchObject({ ok: true, value: { state: "none" } });
+  });
+});
+
+// ── 笔记 AI（PRD-21-060 / 061 / 062，TDD-17 §5.8） ───────────────────────────────────────────
+
+/** 一条 SSE 响应：分成几块送达（块界故意落在帧中间）。 */
+function sse(chunks: string[], status = 200): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(body, { status, headers: { "content-type": "text/event-stream" } });
+}
+
+const AI_INPUT: CommandMap["ai_run"]["args"] = {
+  input: {
+    action: "optimize",
+    scope: "selection",
+    text: "原文",
+    prefs: { native_lang: "zh", default_foreign: "en", summary_style: "bullets", summary_lang: "native", context_enabled: true },
+  },
+  note: "---\ntitle: 甲\n---\n原文\n",
+};
+
+const ACCEPTED = 'event: accepted\ndata: {"job_id":"job-1","executed_by":{"upstream_id":"u","upstream_name":"上游","kind":"third_party","model":"qwen-max"}}\n\n';
+
+async function aiHarness(jobs: Route, extra: Record<string, Route> = {}) {
+  const h = harness({ ...signedIn, "/api/inference/v1/jobs": jobs, ...extra });
+  await h.call("restore", {});
+  const aiEvents = () => h.events.filter((event): event is Extract<WorkerEvent, { event: "ai" }> => event.event === "ai");
+  /** 起一轮并跑完它的流（流在应答之后的那个计时器里开始）。 */
+  const run = async (args = AI_INPUT) => {
+    const before = h.timers.length;
+    const response = await h.call("ai_run", args);
+    expect(aiEvents()).toEqual([]);
+    h.timers.slice(before).find((timer) => timer.ms === 0)?.run();
+    return response;
+  };
+  const settled = () =>
+    vi.waitFor(() => expect(aiEvents().some((e) => ["done", "failed", "cancelled"].includes(e.data.kind))).toBe(true));
+  return { ...h, aiEvents, run, settled };
+}
+
+describe("笔记 AI", () => {
+  it("请求体取自 WASM、带幂等键；流译成桌面同一套事件：首帧带模型，delta 逐字，thinking 不归约，done 带全文", async () => {
+    const h = await aiHarness(() =>
+      sse([
+        ACCEPTED.slice(0, 30),
+        ACCEPTED.slice(30),
+        'event: thinking\ndata: {"text":"想"}\n\nevent: delta\ndata: {"text":"改"}\n\n',
+        ': keep-alive\n\nevent: delta\r\ndata: {"text":"好了"}\r\n\r\n',
+        'event: done\ndata: {"terminal":"finished","usage":{"tokens_in":1,"tokens_out":2,"source":"upstream"}}\n\n',
+      ]),
+    );
+    expect(await h.run()).toEqual({ id: 2, ok: true, value: { run: 1 } });
+    await h.settled();
+    const post = h.calls.find((c) => c.url === "/api/inference/v1/jobs");
+    expect(post?.init.method).toBe("POST");
+    expect(post?.init.body).toBe(`body:${JSON.stringify(AI_INPUT.input)}`);
+    expect(headersOf(post!.init).get("idempotency-key")).toMatch(/^id-/);
+    expect(headersOf(post!.init).get("authorization")).toBe("Bearer acc_1");
+    expect(h.aiEvents()).toEqual([
+      {
+        event: "ai",
+        run: 1,
+        data: { kind: "floating_menu", data: { suggested_landing: "replace", on_server: true, sent_chars: 5, context_chars: 2, chunks: 0 } },
+      },
+      { event: "ai", run: 1, data: { kind: "started" }, model: "qwen-max" },
+      { event: "ai", run: 1, data: { kind: "token", data: "改" } },
+      { event: "ai", run: 1, data: { kind: "token", data: "好了" } },
+      { event: "ai", run: 1, data: { kind: "done", data: "改好了" } },
+    ]);
+  });
+
+  it("只有推理过程、没有正文：与桌面同一个码 EMPTY_AFTER_THINKING；没见过推理的空结果照桌面原样算完成", async () => {
+    const empty = await aiHarness(() => sse([ACCEPTED, 'event: thinking\ndata: {"text":"想"}\n\nevent: done\ndata: {}\n\n']));
+    await empty.run();
+    await empty.settled();
+    expect(empty.aiEvents().at(-1)?.data).toEqual({ kind: "failed", data: { code: "EMPTY_AFTER_THINKING" } });
+
+    const silent = await aiHarness(() => sse([ACCEPTED, "event: done\ndata: {}\n\n"]));
+    await silent.run();
+    await silent.settled();
+    expect(silent.aiEvents().at(-1)?.data).toEqual({ kind: "done", data: "" });
+  });
+
+  it("行尾 \\r\\n 被拆在两块之间不多出空行，帧照样完整", async () => {
+    const h = await aiHarness(() =>
+      sse([ACCEPTED, "event: delta\r", '\ndata: {"text":"整"}\r', "\n\r", "\nevent: done\r\ndata: {}\r\n\r\n"]),
+    );
+    await h.run();
+    await h.settled();
+    expect(h.aiEvents().slice(-2).map((event) => event.data)).toEqual([
+      { kind: "token", data: "整" },
+      { kind: "done", data: "整" },
+    ]);
+  });
+
+  it("任务表取自最近一次读到的权益 compute.policy，随请求交给 WASM；退出即忘", async () => {
+    const policy = { quick_max_chars: 500, tasks: {} };
+    const h = await aiHarness(() => sse([ACCEPTED, "event: done\ndata: {}\n\n"]), {
+      "/api/v1/entitlements": () => json({ tier: "pro", entitlements: [{ key: "compute.policy", value: policy }] }),
+      "/api/v1/web/session/logout": () => json({}),
+    });
+    await h.call("ai_entitled", {});
+    await h.run();
+    await h.settled();
+    const post = h.calls.find((c) => c.url === "/api/inference/v1/jobs");
+    expect(post?.init.body).toBe(`body:${JSON.stringify({ ...AI_INPUT.input, compute_policy: policy })}`);
+
+    await h.call("logout", {});
+    await h.call("restore", {});
+    const noteAiRequest = vi.fn(() => "{}");
+    h.deps.wasm.noteAiRequest = noteAiRequest;
+    await h.call("ai_run", AI_INPUT);
+    expect(noteAiRequest).toHaveBeenCalledWith(JSON.stringify(AI_INPUT.input));
+  });
+
+  it("输入被截断：先报保留的字数", async () => {
+    const h = await aiHarness(() => sse([ACCEPTED, "event: done\ndata: {}\n\n"]), {});
+    h.deps.wasm.noteAiRequest = () =>
+      JSON.stringify({ body: "{}", landing: "insert_below", truncated: 12000, sent_chars: 12000, context_chars: 0 });
+    await h.run();
+    await h.settled();
+    expect(h.aiEvents()[1]).toEqual({ event: "ai", run: 1, data: { kind: "truncated", data: 12000 } });
+  });
+
+  it("error 帧 → failed 带它的稳定码；流断了却没有终帧 → TRUNCATED", async () => {
+    const failed = await aiHarness(() =>
+      sse([ACCEPTED, 'event: delta\ndata: {"text":"半"}\n\nevent: error\ndata: {"error":"upstream_unavailable","terminal":"failed"}\n\n']),
+    );
+    await failed.run();
+    await failed.settled();
+    expect(failed.aiEvents().at(-1)?.data).toEqual({ kind: "failed", data: { code: "upstream_unavailable" } });
+
+    const cut = await aiHarness(() => sse([ACCEPTED, 'event: delta\ndata: {"text":"半"}\n\n']));
+    await cut.run();
+    await cut.settled();
+    expect(cut.aiEvents().at(-1)?.data).toEqual({ kind: "failed", data: { code: "TRUNCATED" } });
+  });
+
+  it("非 2xx：响应体的 error 码原样成为失败码（没订阅的网页会话 403 web_subscription_required），不读用量", async () => {
+    const h = await aiHarness(() => json({ error: "web_subscription_required" }, 403));
+    await h.run();
+    await h.settled();
+    expect(h.aiEvents().at(-1)).toEqual({ event: "ai", run: 1, data: { kind: "failed", data: { code: "web_subscription_required" } } });
+    expect(h.calls.some((c) => c.url === "/api/v1/usage")).toBe(false);
+
+    const opaque = await aiHarness(() => new Response("bad gateway", { status: 502 }));
+    await opaque.run();
+    await opaque.settled();
+    expect(opaque.aiEvents().at(-1)?.data).toEqual({ kind: "failed", data: { code: "http_502" } });
+  });
+
+  it("额度用完：读用量，把文本 AI 额度的恢复时间随失败一起交给主线程；读不到为 null", async () => {
+    const h = await aiHarness(() => json({ error: "quota_exhausted", dimension: "tokens_out" }, 402), {
+      "/api/v1/usage": () =>
+        json({
+          ledgers: [],
+          spend_cap: { state: "unset" },
+          inference: [
+            { group: "transcription", state: "available" },
+            { group: "text", state: "exhausted", reason: "quota", resets_at: "2027-01-01T00:00:00Z" },
+          ],
+        }),
+    });
+    await h.run();
+    await h.settled();
+    expect(h.aiEvents().at(-1)).toEqual({
+      event: "ai",
+      run: 1,
+      data: { kind: "failed", data: { code: "quota_exhausted" } },
+      resets_at: "2027-01-01T00:00:00Z",
+    });
+
+    const unknown = await aiHarness(() => json({ error: "spend_cap_reached" }, 402), { "/api/v1/usage": () => json({ error: "internal" }, 500) });
+    await unknown.run();
+    await unknown.settled();
+    expect(unknown.aiEvents().at(-1)?.resets_at).toBeNull();
+  });
+
+  it("令牌过期（401）：刷新一次再发，同一个幂等键", async () => {
+    let first = true;
+    const h = await aiHarness(() => {
+      if (first) {
+        first = false;
+        return json({ error: "unauthorized" }, 401);
+      }
+      return sse([ACCEPTED, "event: done\ndata: {}\n\n"]);
+    });
+    await h.run();
+    await h.settled();
+    const posts = h.calls.filter((c) => c.url === "/api/inference/v1/jobs");
+    expect(posts).toHaveLength(2);
+    expect(headersOf(posts[1].init).get("idempotency-key")).toBe(headersOf(posts[0].init).get("idempotency-key"));
+    expect(h.aiEvents().at(-1)?.data.kind).toBe("done");
+  });
+
+  it("停止：已受理的取消服务端任务，发 cancelled，之后不再有事件", async () => {
+    const encoder = new TextEncoder();
+    let push: (text: string) => void = () => {};
+    const h = await aiHarness(
+      ({ init }) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              push = (text) => controller.enqueue(encoder.encode(text));
+              init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+            },
+          }),
+        ),
+      { "/api/inference/v1/jobs/job-1": () => new Response(null, { status: 204 }) },
+    );
+    await h.run();
+    await vi.waitFor(() => expect(h.calls.some((c) => c.url === "/api/inference/v1/jobs")).toBe(true));
+    push(ACCEPTED);
+    await vi.waitFor(() => expect(h.aiEvents().some((e) => e.data.kind === "started")).toBe(true));
+    expect(await h.call("ai_cancel", { run: 1 })).toMatchObject({ ok: true });
+    const cancel = h.calls.find((c) => c.url === "/api/inference/v1/jobs/job-1");
+    expect(cancel?.init.method).toBe("DELETE");
+    expect(h.aiEvents().at(-1)?.data).toEqual({ kind: "cancelled" });
+    const count = h.aiEvents().length;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.aiEvents()).toHaveLength(count);
+  });
+
+  it("标了只在本机处理的笔记：不组装、不发请求，回 note_local_only", async () => {
+    const noteAiRequest = vi.fn(() => "{}");
+    const h = await aiHarness(() => sse([ACCEPTED]));
+    h.deps.wasm.noteAiRequest = noteAiRequest;
+    const response = await h.call("ai_run", { ...AI_INPUT, note: "---\nluna:\n  compute: local\n---\n原文\n" });
+    expect(response).toMatchObject({ ok: false, code: "note_local_only" });
+    expect(noteAiRequest).not.toHaveBeenCalled();
+    expect(h.calls.some((c) => c.url.startsWith("/api/inference"))).toBe(false);
+    expect(await h.call("note_local_only", { text: "---\nluna:\n  compute: local\n---\n" })).toMatchObject({ ok: true, value: true });
+  });
+
+  it("能不能用 AI 读权益 compute.cloud_modes", async () => {
+    for (const [value, expected] of [[true, true], [false, false], [undefined, false]] as const) {
+      const h = harness({
+        ...signedIn,
+        "/api/v1/entitlements": () =>
+          json({ tier: "free", entitlements: value === undefined ? [] : [{ key: "compute.cloud_modes", value }] }),
+      });
+      await h.call("restore", {});
+      expect(await h.call("ai_entitled", {})).toMatchObject({ ok: true, value: expected });
+    }
   });
 });

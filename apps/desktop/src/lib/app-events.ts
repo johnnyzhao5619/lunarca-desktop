@@ -1,16 +1,6 @@
 // 跨 feature 的 window 事件名常量（纯常量放 lib/，避免 feature 间互相 import 形成循环）。
 
-import type { CitationOpenOutcome, RelocationReceiptDto } from "../ipc/bindings";
-
-/** 引导相关状态可能变了（切库、外部授权回流等）→ 引导 / 横幅重读 Rust `setup_status`。 */
-export const ONBOARDING_CHANGED_EVENT = "luna:onboarding-changed";
-
-/**
- * 请求以覆盖层打开首启引导（PRD-14-060 重入）：CustomEvent<string | undefined>，detail =
- * 落到哪一步（缺省 = 第一步）。设置页「重新运行引导」与「完成设置」横幅都发它，由 App 层
- * 唯一宿主接住——引导不再卸载工作区。
- */
-export const OPEN_ONBOARDING_EVENT = "luna:onboarding-open";
+import type { CitationOpenOutcome, MovedPathDto } from "../ipc/bindings";
 
 /** 打开应用级「导出选项」对话框（PRD-11-004/007）：三个导出入口共用同一张。 */
 export const EXPORT_OPTIONS_EVENT = "luna:export-options";
@@ -133,10 +123,6 @@ export function requestPlaybackAt(detail: PlaybackAtDetail): void {
   }
 }
 
-export function requestOnboarding(step?: string): void {
-  window.dispatchEvent(new CustomEvent<string | undefined>(OPEN_ONBOARDING_EVENT, { detail: step }));
-}
-
 /**
  * 通知已读态变更（历史面板标已读/清空触发）→ 状态栏未读徽标重取计数。
  * 后端标已读命令不发 `notification://event`（那是新通知专用，会误触 toast），
@@ -198,13 +184,6 @@ export const GRAPH_RESCAN_EVENT = "luna:graph-rescan";
 export interface GraphRescanRequestDetail {
   /** 重扫范围：Vault 相对文件夹路径；`null` = 整个库。 */
   scope: string | null;
-  /**
-   * 确认卡里哪一档是主动作；缺省 = 「只补缺口」。
-   *
-   * 「标签语言分裂」那条建议必须给 `"force"`：不一致的笔记指纹是最新的，「只补缺口」
-   * 按指纹跳过、一篇都扫不到（PRD-06-035d ②）。派发方知道自己为什么要重扫，宿主不该猜。
-   */
-  emphasis?: "gaps" | "force";
 }
 
 /**
@@ -295,7 +274,7 @@ export interface TagMergeDetail {
 /**
  * 打开知识体检报告（PRD-16-030/032）：无 detail 的通知事件。
  *
- * 与归入确认卡同一模式——入口散在动机产生地（图谱控制面的维护区、启动概览的体检行、
+ * 与归入确认卡同一模式——入口散在动机产生地（图谱控制面的维护区、
  * 体检通知的深链），报告面板由唯一常驻宿主承载。派发方不必知道面板在哪儿，也不必自己
  * 管「取数 / 深度体检进行中 / 忽略后重取」这三件事。
  */
@@ -473,16 +452,10 @@ export function reportCitationOutcome(detail: CitationOutcomeDetail): void {
 }
 
 /**
- * 改名 / 移动的回执（PRD-06-030 ③）：CustomEvent<RelocationReceiptDto>。
- *
- * 入口散在文件树、对象菜单、文件夹清单与编辑器标题；回执条只有主窗工作区一个宿主
- * （它同时管把标签页映射回去）。派发方不必知道条子在哪儿。
+ * 撤销改名 / 移动把东西搬回了原处：CustomEvent<readonly MovedPathDto[]>。打开着的标签页据此跟回去。
  */
-export const RELOCATION_RECEIPT_EVENT = "luna:relocation-receipt";
+export const RELOCATED_EVENT = "luna:relocated";
 
-/** 报一次改名 / 移动的回执；没有可撤销的凭据（名字没变、一项都没搬成）时不报。 */
-export function announceRelocation(receipt: RelocationReceiptDto): void {
-  if (typeof window !== "undefined" && receipt.undo.length > 0) {
-    window.dispatchEvent(new CustomEvent<RelocationReceiptDto>(RELOCATION_RECEIPT_EVENT, { detail: receipt }));
-  }
+export function announceRelocated(moved: readonly MovedPathDto[]): void {
+  window.dispatchEvent(new CustomEvent<readonly MovedPathDto[]>(RELOCATED_EVENT, { detail: moved }));
 }

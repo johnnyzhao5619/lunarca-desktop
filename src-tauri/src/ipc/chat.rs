@@ -19,6 +19,7 @@
 //! 会话本体在 `Arc<tokio::Mutex<ChatSession>>`，生成期间不持锁（`drain_with` 全程无锁，
 //! 其它视图仍可 attach 读历史），仅提交与落账两个瞬时点加锁。
 
+use super::evidence::Evidence;
 use super::*;
 use luna_sync_core::naming::sanitized_file_stem;
 use tokio::sync::Mutex as TokioMutex;
@@ -35,7 +36,7 @@ pub(crate) enum ChatScope {
 
 /// 读取"新对话默认是否保存到历史"（PRD-03-013：设置 `chat.save_history`，默认开）。
 /// = 新建/挂载会话时 `persist` 的默认取向；单次由「临时对话」开关覆盖。
-fn save_history_default(state: &tauri::State<'_, AppState>) -> bool {
+fn save_history_default(state: &AppState) -> bool {
     state
         .settings_snapshot()
         .get_bool("chat.save_history")
@@ -43,7 +44,7 @@ fn save_history_default(state: &tauri::State<'_, AppState>) -> bool {
 }
 
 /// 新建会话槽的默认取向快照（两项都只在**首次创建**时生效）。
-fn slot_defaults(state: &tauri::State<'_, AppState>) -> SlotDefaults {
+fn slot_defaults(state: &AppState) -> SlotDefaults {
     SlotDefaults {
         persist: save_history_default(state),
         grounding: grounding_default(state),
@@ -82,6 +83,8 @@ pub(crate) struct ChatSnapshotDto {
     pub note_path: Option<String>,
     /// 本会话是否检索知识库（PRD-16-005 输入区芯片的真值）。
     pub grounding: bool,
+    /// 在哪个空间里找（PRD-06-066）；`null` = 整个库。没指定过空间的库恒为 `null`。
+    pub space: Option<String>,
 }
 
 /// 历史会话列表条目（PRD-03-013：Vault `type: chat` 笔记即会话，笔记即文件铁律）。
@@ -96,16 +99,8 @@ pub(crate) struct ChatHistoryEntryDto {
 }
 
 /// 历史会话的一页（PRD-03-013）。
-///
-/// 游标挂在**信封**上而不是逐行：这条命令的返回本来就要带一个权威总数，套信封没有额外
-/// 代价（与 `DraftInboxDto` 同一形态；裸数组那几个消费者才把游标挂末行）。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub(crate) struct ChatHistoryDto {
-    /// 全库会话总数（侧栏计数徽标用）。
-    ///
-    /// **不受列表上限截断**：徽标承诺的是「一共有几场」，拿已加载条数去充数，
-    /// 在满页时就是谎报一个上限值。
-    pub total: u32,
     /// **这一页**的条目（修改时间倒序）。
     pub entries: Vec<ChatHistoryEntryDto>,
     /// 下一页的键集游标；`null` = 已遍历到底（TDD-07 §4.1a）。游标不透明，前端只回传。
@@ -241,6 +236,40 @@ pub(crate) struct SlotDefaults {
     token_budget: luna_provider::TokenBudget,
 }
 
+/// 一段对话在哪里找（ADR-195 ⑦）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum ChatSpace {
+    /// 还没问过：跟着当前空间。
+    #[default]
+    Current,
+    /// 问第一句时定下，或用户单独选的；`None` = 整个库。
+    Fixed(Option<String>),
+}
+
+impl ChatSpace {
+    /// 重新打开的对话：引用过的笔记所在的空间只有一个就用那个。不在任何空间的（主题页、「关于我」）
+    /// 说明不了什么。
+    fn of_history<'a>(
+        spaces: &[String],
+        cited: impl Iterator<Item = &'a RetrievalSourceDto>,
+    ) -> Self {
+        let mut homes = cited.filter_map(|source| luna_vault::space_of(spaces, &source.path));
+        match homes.next() {
+            Some(home) if homes.all(|other| other == home) => Self::Fixed(Some(home.to_owned())),
+            _ => Self::Current,
+        }
+    }
+
+    /// 此刻在哪里找；定下的那个已不是空间，就改跟当前空间。
+    fn now(&self, (spaces, current): &SpacesNow) -> Option<String> {
+        match self {
+            Self::Fixed(None) => None,
+            Self::Fixed(Some(space)) if spaces.contains(space) => Some(space.clone()),
+            _ => current.clone(),
+        }
+    }
+}
+
 /// 一个作用域的会话槽。
 struct ChatSlot {
     session: Arc<TokioMutex<ChatSession>>,
@@ -259,6 +288,8 @@ struct ChatSlot {
     /// 本会话是否检索知识库（PRD-16-005）。默认取设置 `chat.grounding`，
     /// 由输入区芯片按会话覆盖——**设置只是默认档，不是主控件**（PRD-16 D1）。
     grounding: bool,
+    /// 在哪里找（PRD-06-066）。
+    space: ChatSpace,
     /// 本轮检索的一次性覆盖（PRD-16-006/008）：透明行里「剔除某篇」「临时纳入对话笔记」。
     /// **发新消息即复位**——它们是对"这一次检索"的纠正，不是会话级偏好。
     retrieval_overrides: RetrievalOverrides,
@@ -269,6 +300,8 @@ struct ChatSlot {
     sources: HashMap<usize, Vec<RetrievalSourceDto>>,
     /// 与 assistant 消息下标同键的终局依据判定；Markdown 归档仍是唯一可迁移事实源。
     answer_meta: HashMap<usize, AnswerMetaDto>,
+    /// 这段对话里已经给过模型的检索材料，追问只补新的（ADR-026 ⑤）。
+    evidence: Evidence,
     /// 会话里带上过只在本机处理的内容（ADR-042 ①）：历史每轮都重发，之后整段都限在本机，
     /// 归档的那篇笔记也盖上标记。
     local_only: bool,
@@ -291,9 +324,65 @@ pub(crate) struct RetrievalOverrides {
     scope: Vec<luna_vault::RetrieveScope>,
     /// 本次「这次不用」的记忆条目 id（PRD-16-071）：同为一次性覆盖，不改记忆页。
     excluded_memory: Vec<String>,
+    /// 标了「只在本机处理」的笔记不取，不论这次在哪儿跑。
+    withhold_local_only: bool,
+    /// 这一问不限空间，在整个库里找（ADR-195 ⑦）；对话的空间不变。
+    entire_library: bool,
+    /// 只在这个空间里找（ADR-195 ⑦）；由对话或所写的笔记决定，不是用户这一次的覆盖。
+    space: Option<String>,
+    /// 对话里点过名、不在 `space` 里的笔记。
+    carried: Vec<String>,
 }
 
 impl RetrievalOverrides {
+    /// 限定在 `space` 里找。`given` = 对话里已有材料出自的笔记：不在这个空间的那几篇是用户 `@` 过的，
+    /// 追问照样用得上。
+    pub(crate) fn within<'a>(
+        mut self,
+        space: Option<String>,
+        given: impl Iterator<Item = &'a String>,
+    ) -> Self {
+        let space = space.filter(|_| !self.entire_library);
+        self.carried = space.as_deref().map_or_else(Vec::new, |space| {
+            given
+                .filter(|note| !luna_vault::scope_covers(space, note))
+                .cloned()
+                .collect()
+        });
+        self.space = space;
+        self
+    }
+
+    /// 这一问查不查库：会话开着知识库，或这条消息用 `@` 点了名。
+    fn looks_up(&self, grounding: bool) -> bool {
+        grounding || !self.scope.is_empty()
+    }
+
+    /// 这次检索的口径；问什么、预算与语义命中由调用方填。用 `@` 另定了范围就不限空间：点名即意图。
+    pub(crate) fn options(&self) -> luna_vault::RetrieveOptions {
+        luna_vault::RetrieveOptions {
+            include_chat: self.include_chat,
+            exclude_drafts: self.exclude_drafts,
+            excluded: self.excluded.clone(),
+            scope: self.scope.clone(),
+            space: self.space.clone().filter(|_| self.scope.is_empty()),
+            carried: self.carried.clone(),
+            ..luna_vault::RetrieveOptions::default()
+        }
+    }
+
+    /// 找参考：内容取自、要写进的 `notes` 与 `skip` 里的不取；它们没有全标「只在本机处理」（`marked`）时，标了的
+    /// 笔记也不取——写进没标的那一篇，之后就跟着它出去了。
+    pub(crate) fn reference_for(notes: &[&str], skip: Vec<String>, marked: bool) -> Self {
+        let mut excluded = skip;
+        excluded.extend(notes.iter().map(|note| (*note).to_owned()));
+        Self {
+            excluded,
+            withhold_local_only: !marked,
+            ..Self::default()
+        }
+    }
+
     /// 只在选定范围里检索（空 = 全库），其余按默认口径。
     #[cfg(feature = "voice-clone")]
     pub(crate) fn scoped(scope: Vec<luna_vault::RetrieveScope>) -> Self {
@@ -307,20 +396,25 @@ impl RetrievalOverrides {
         self.include_chat
     }
 
-    pub(crate) fn exclude_drafts(&self) -> bool {
-        self.exclude_drafts
-    }
-
-    pub(crate) fn excluded(&self) -> &[String] {
-        &self.excluded
-    }
-
-    pub(crate) fn scope(&self) -> &[luna_vault::RetrieveScope] {
-        &self.scope
+    pub(crate) fn entire_library(&self) -> bool {
+        self.entire_library
     }
 
     pub(crate) fn excluded_memory(&self) -> &[String] {
         &self.excluded_memory
+    }
+
+    pub(crate) fn withhold_local_only(&self) -> bool {
+        self.withhold_local_only
+    }
+
+    /// 用户给这一轮另定了范围：对话里已有的材料不再作数，按新范围重新找。
+    fn changed(&self) -> bool {
+        self.include_chat
+            || self.exclude_drafts
+            || !(self.excluded.is_empty()
+                && self.scope.is_empty()
+                && self.excluded_memory.is_empty())
     }
 }
 
@@ -341,17 +435,36 @@ impl ChatSlot {
             note_path: None,
             turns: 0,
             grounding,
+            space: ChatSpace::default(),
             retrieval_overrides: RetrievalOverrides::default(),
             sources: HashMap::new(),
             answer_meta: HashMap::new(),
+            evidence: Evidence::default(),
             local_only: false,
         }
     }
 
-    /// 这段对话用到过的笔记：归档的那一篇与各条回答的出处。
+    /// 这一问在哪里找，并就此定下。换了地方，原来的材料不再作数。
+    fn ask_in(&mut self, now: &SpacesNow) -> Option<String> {
+        let space = self.space.now(now);
+        let fixed = ChatSpace::Fixed(space.clone());
+        if self.space != ChatSpace::Current && self.space != fixed {
+            self.evidence.clear();
+        }
+        self.space = fixed;
+        space
+    }
+
+    /// 这段对话用到过的笔记：归档的那一篇、各条回答的出处、还留在对话里的检索材料。
     fn notes(&self) -> Vec<String> {
         let cited = self.sources.values().flatten().map(|s| s.path.clone());
-        self.note_path.iter().cloned().chain(cited).collect()
+        let given = self.evidence.notes().cloned();
+        self.note_path
+            .iter()
+            .cloned()
+            .chain(cited)
+            .chain(given)
+            .collect()
     }
 }
 
@@ -370,13 +483,24 @@ fn cites_local_only(state: &AppState, notes: &[String]) -> bool {
 
 /// 值得整理成知识笔记的最少问答轮次（PRD-03-014）。
 const DISTILL_MIN_TURNS: u32 = 2;
+/// 追问往回看几条用户消息，去找这段对话在聊哪个项目或哪篇笔记。
+const EARLIER_QUESTIONS: usize = 8;
 
 /// 内存态会话存储（退出即丢弃，不持久化，PRD-03-012）。
 #[derive(Default)]
 pub(crate) struct ChatSessionStore {
     slots: HashMap<ChatScope, ChatSlot>,
-    /// 待带入面板的选区文本（PRD-03-008）：单槽，`chat_prefill_take` 单次消费。
-    prefill: Option<String>,
+    /// 待带入面板的内容（PRD-03-008）：单槽，`chat_prefill_take` 单次消费。
+    prefill: Option<ChatPrefillDto>,
+}
+
+/// 带入快捷对话的内容：`context` 作引用块附在问题前面；`question` 填进输入框，由用户自己发出；
+/// `mention` 是这一问限定的范围（与 `@` 同一枚芯片）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+pub(crate) struct ChatPrefillDto {
+    pub context: Option<String>,
+    pub question: Option<String>,
+    pub mention: Option<MentionScopeDto>,
 }
 
 impl ChatSessionStore {
@@ -395,14 +519,49 @@ impl ChatSessionStore {
 }
 
 impl AppState {
-    /// 供原生编排（全局快捷键选区捕获，`lib.rs`）投递选区文本：写入单槽并广播就绪事件。
+    /// 把一段对话改成在另一个空间或整个库里找；已有的材料不再作数。生成中不改。
+    fn set_chat_space(&self, scope: ChatScope, space: Option<String>) -> Result<(), String> {
+        if let Some(space) = &space {
+            if !self.spaces_now().0.contains(space) {
+                return Err(vault_err(luna_vault::VaultError::NotFound(space.into())));
+            }
+        }
+        let defaults = slot_defaults(self);
+        let mut store = self.chat.lock().map_err(|_| chat_lock_err())?;
+        let slot = store.slot_mut(scope, defaults);
+        if slot.busy {
+            return Err(coded_error_with(self.copy(), "BUSY", "chat-busy"));
+        }
+        slot.space = ChatSpace::Fixed(space);
+        slot.evidence.clear();
+        Ok(())
+    }
+
+    /// 改名、移动之后，开着的对话跟到新名字。
+    pub(super) fn follow_chat_spaces(&self, moved: &[MovedPathDto]) {
+        if let Ok(mut store) = self.chat.lock() {
+            for slot in store.slots.values_mut() {
+                if let ChatSpace::Fixed(Some(space)) = &mut slot.space {
+                    *space = moved_path(space, moved);
+                }
+            }
+        }
+    }
+
+    /// 供原生编排（全局快捷键选区捕获，`lib.rs`）与日历的会前准备投递：写入单槽并广播就绪事件。
     /// 空白文本静默忽略。
-    pub fn offer_chat_prefill(&self, app: &tauri::AppHandle, text: String) {
-        if text.trim().is_empty() {
+    pub(crate) fn offer_chat_prefill(&self, app: &tauri::AppHandle, prefill: ChatPrefillDto) {
+        let filled = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+        let prefill = ChatPrefillDto {
+            context: filled(prefill.context),
+            question: filled(prefill.question),
+            mention: prefill.mention,
+        };
+        if prefill == ChatPrefillDto::default() {
             return;
         }
         if let Ok(mut store) = self.chat.lock() {
-            store.prefill = Some(text);
+            store.prefill = Some(prefill);
         } else {
             return;
         }
@@ -563,7 +722,8 @@ pub(crate) async fn chat_attach(
     scope: ChatScope,
 ) -> Result<ChatSnapshotDto, String> {
     let defaults = slot_defaults(&state);
-    let (session, busy, persist, preset_id, note_path, grounding, sources, answer_meta) = {
+    let spaces = state.spaces_now();
+    let (session, busy, persist, preset_id, note_path, grounding, space, sources, answer_meta) = {
         let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
         let slot = store.slot_mut(scope, defaults);
         (
@@ -573,6 +733,7 @@ pub(crate) async fn chat_attach(
             slot.preset_id.clone(),
             slot.note_path.clone(),
             slot.grounding,
+            slot.space.now(&spaces),
             slot.sources.clone(),
             slot.answer_meta.clone(),
         )
@@ -589,6 +750,7 @@ pub(crate) async fn chat_attach(
         preset_id,
         note_path,
         grounding,
+        space,
     })
 }
 
@@ -630,12 +792,15 @@ pub(crate) fn chat_reset(
         None => None,
     };
     let defaults = (save_history_default(&state), grounding_default(&state));
+    let spaces = state.spaces_now();
     let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
     let unstarted = store
         .slots
         .get(&scope)
-        .filter(|slot| slot.turns == 0 && slot.note_path.is_none())
-        .map(|slot| (slot.persist, slot.grounding));
+        .filter(|slot| slot.turns == 0 && slot.note_path.is_none());
+    // 还没开口就单独选好的空间同样沿用。
+    let chosen_space = unstarted.map_or_else(ChatSpace::default, |slot| slot.space.clone());
+    let unstarted = unstarted.map(|slot| (slot.persist, slot.grounding));
     let (persist, grounding) = reset_choices(unstarted, temporary, defaults);
     // 会话终局 = 开新会话顶替旧的（PRD-03-014）：这是对话唯一有意义的蒸馏触发点——
     // 持久会话**每轮**都归档写盘，逐轮蒸馏既烧算力又整理了一段还没有结论的对话。
@@ -658,6 +823,8 @@ pub(crate) fn chat_reset(
         grounding,
     );
     slot.generation = generation;
+    let space = chosen_space.now(&spaces);
+    slot.space = chosen_space;
     store.slots.insert(scope, slot);
     drop(store); // 触发前先释放会话锁：蒸馏要读 Vault，绝不在持锁时跨模块调用。
     if let Some(note_rel) = ended_note {
@@ -674,6 +841,7 @@ pub(crate) fn chat_reset(
         busy: false,
         temporary: !persist,
         grounding,
+        space,
         preset_id,
         note_path: None,
     })
@@ -692,22 +860,40 @@ pub(crate) fn list_chat_presets() -> Vec<ChatPresetDto> {
         .collect()
 }
 
-/// 取走待带入的选区文本（单次消费，PRD-03-008）。
+/// 取走待带入的内容（单次消费，PRD-03-008）。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn chat_prefill_take(
     state: tauri::State<'_, AppState>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<ChatPrefillDto>, String> {
     let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
     Ok(store.prefill.take())
 }
 
+/// 「就这篇提问」（PRD-06-014）：打开快捷对话，这一问限定在这一篇，问题由用户自己写。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn chat_ask_about_note(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+) {
+    state.offer_chat_prefill(
+        &app,
+        ChatPrefillDto {
+            mention: Some(MentionScopeDto {
+                kind: "note".into(),
+                value: path,
+            }),
+            ..ChatPrefillDto::default()
+        },
+    );
+    crate::show_quick_chat_panel(&app);
+}
+
 /// 历史会话列表（PRD-03-013）：Vault `type: chat` 笔记按修改时间倒序，键集游标分页。
 /// Vault 未打开（首启引导前）→ 空列表，不报错。
-///
-/// 此前是写死 100 条的 top-N，而侧栏徽标显示的是**已加载条数**——第 101 场对话之后，
-/// 那个数字就永远停在 100，且第 101 场在界面上根本不存在（2026-09-09 复盘）。列表语义
-/// 是「全部会话」，故与速记流同一形态：总数走 `COUNT(*)`，条目沿游标穷尽。
+/// 列表语义是「全部会话」：条目沿游标穷尽，没有条数上限。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn chat_history_list(
@@ -717,7 +903,6 @@ pub(crate) fn chat_history_list(
     let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
     let Some(vault) = guard.as_ref() else {
         return Ok(ChatHistoryDto {
-            total: 0,
             entries: Vec::new(),
             next_cursor: None,
             distillable: chat_distillable(),
@@ -726,17 +911,11 @@ pub(crate) fn chat_history_list(
             merge_max: super::distill::MERGE_NOTE_LIMIT as u32,
         });
     };
-    // 总数与列表**同一次取齐**：两次查询之间被写盘插队，就会出现「徽标说 7 场、点进去
-    // 只有 6 行」。
-    let total = vault
-        .count_notes_of_type(NoteType::Chat)
-        .map_err(vault_err)?;
     let (entries, next_cursor) = vault
         // `0` = 按 Rust 的单一页大小常量取一页；前端连读都不读它。
         .list_notes_of_type(NoteType::Chat, 0, cursor.as_deref())
         .map_err(vault_err)?;
     Ok(ChatHistoryDto {
-        total,
         entries: entries
             .into_iter()
             .map(|entry| ChatHistoryEntryDto {
@@ -817,6 +996,9 @@ pub(crate) fn chat_open_note(
         session.push_history(message);
     }
     let messages = project_messages(session.messages(), &parsed.sources, &parsed.answer_meta);
+    let spaces = state.spaces_now();
+    let history = ChatSpace::of_history(&spaces.0, parsed.sources.values().flatten());
+    let space = history.now(&spaces);
 
     let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
     // 会话终局的另一半（PRD-03-014）：载入历史会话同样**顶替**当前会话——与 `chat_reset`
@@ -839,6 +1021,9 @@ pub(crate) fn chat_open_note(
     let mut slot = ChatSlot::new(preset_id.clone(), session, true, grounding);
     slot.generation = generation;
     slot.note_path = Some(doc.path.clone());
+    slot.space = history;
+    let last_index = parsed.sources.values().flatten().map(|s| s.index).max();
+    slot.evidence = Evidence::after(last_index.unwrap_or_default());
     slot.sources = parsed.sources;
     slot.answer_meta = parsed.answer_meta;
     store.slots.insert(scope, slot);
@@ -859,6 +1044,7 @@ pub(crate) fn chat_open_note(
         preset_id,
         note_path: Some(doc.path),
         grounding,
+        space,
     })
 }
 
@@ -935,34 +1121,23 @@ fn parse_assistant_archive(raw: &str, note_rel: &str) -> ParsedAssistantArchive 
     // 没有来源块。把补充块的解析嵌在「来源块解析成功」分支里，这类归档重载后会把
     // `<!-- luna:model-supplement:v1:start -->` 连同本地化标题一起原样显示给用户
     //（真机第七轮实测）——机器边界 marker 永远不该出现在正文里。
-    let sources_block = parse_v1_sources(raw, note_rel);
-    if let Some((without_sources, sources)) = sources_block {
-        let (segments, content, valid_supplement) = parse_v1_supplement(without_sources);
-        let outcome = if valid_supplement {
-            if segments
-                .iter()
-                .any(|s| s.kind == AnswerSegmentKind::KnowledgeEvidence)
-            {
-                GroundingOutcome::Mixed
-            } else {
-                GroundingOutcome::ModelOnly
-            }
-        } else if !sources.is_empty() {
-            GroundingOutcome::GroundedOnly
-        } else {
-            GroundingOutcome::ModelOnly
-        };
-        let segments = if segments.is_empty() {
-            vec![AnswerSegmentDto {
-                kind: if sources.is_empty() {
-                    AnswerSegmentKind::ModelSupplement
-                } else {
-                    AnswerSegmentKind::KnowledgeEvidence
-                },
-                markdown: content.clone(),
-            }]
-        } else {
-            segments
+    if let Some((body, sources)) = parse_v1_sources(raw, note_rel) {
+        // 补充块的边界对不上时整条原样当一段，和没有补充块一样。
+        let (segments, content) = parse_v1_supplement(body).unwrap_or_else(|| {
+            let segment = AnswerSegmentDto {
+                kind: AnswerSegmentKind::KnowledgeEvidence,
+                markdown: body.to_owned(),
+            };
+            (vec![segment], body.to_owned())
+        });
+        let has = |kind| segments.iter().any(|segment| segment.kind == kind);
+        let grounding_outcome = match (
+            has(AnswerSegmentKind::KnowledgeEvidence),
+            has(AnswerSegmentKind::ModelSupplement),
+        ) {
+            (true, true) => GroundingOutcome::Mixed,
+            (false, true) => GroundingOutcome::ModelOnly,
+            _ => GroundingOutcome::GroundedOnly,
         };
         return ParsedAssistantArchive {
             content,
@@ -970,13 +1145,16 @@ fn parse_assistant_archive(raw: &str, note_rel: &str) -> ParsedAssistantArchive 
             meta: Some(AnswerMetaDto {
                 segments,
                 sources,
-                grounding_outcome: outcome,
+                grounding_outcome,
             }),
         };
     }
-    // 没有来源块，但有一个完整的补充块 = 纯模型回答（`ModelOnly`）的正常归档形态。
-    let (segments, content, valid_supplement) = parse_v1_supplement(raw);
-    if valid_supplement {
+    // 没有来源块，但以完整的补充块收尾 = 纯模型回答（`ModelOnly`）的正常归档形态。
+    if let Some((segments, content)) = parse_v1_supplement(raw).filter(|(segments, _)| {
+        segments
+            .last()
+            .is_some_and(|segment| segment.kind == AnswerSegmentKind::ModelSupplement)
+    }) {
         return ParsedAssistantArchive {
             content,
             sources: Vec::new(),
@@ -1067,6 +1245,7 @@ fn parse_source_links(block: &str, note_rel: &str) -> Vec<RetrievalSourceDto> {
                 source_material: false,
                 draft: false,
                 snippet: anchor.quote.clone(),
+                page: meta.page,
                 anchor,
             });
             cursor = close + 1;
@@ -1075,11 +1254,13 @@ fn parse_source_links(block: &str, note_rel: &str) -> Vec<RetrievalSourceDto> {
     out
 }
 
-/// 归档在锚点注释里携带的、**链接表达不了**的字段：本轮引用编号 + 复合锚。
+/// 归档在锚点注释里携带的、**链接表达不了**的字段：本轮引用编号、页码与复合锚。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ArchivedSourceMeta {
     #[serde(default)]
     index: Option<u32>,
+    #[serde(default)]
+    page: Option<u32>,
     #[serde(flatten)]
     anchor: CitationAnchorDto,
 }
@@ -1091,41 +1272,51 @@ fn parse_anchor_comment(tail: &str) -> Option<ArchivedSourceMeta> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn parse_v1_supplement(raw: &str) -> (Vec<AnswerSegmentDto>, String, bool) {
-    let starts = raw.match_indices(SUPPLEMENT_V1_START).collect::<Vec<_>>();
-    let ends = raw.match_indices(SUPPLEMENT_V1_END).collect::<Vec<_>>();
-    if starts.len() != 1 || ends.len() != 1 || starts[0].0 >= ends[0].0 {
-        return (Vec::new(), raw.trim().to_owned(), false);
-    }
-    let evidence = raw[..starts[0].0].trim();
-    let mut supplement = raw[starts[0].0 + SUPPLEMENT_V1_START.len()..ends[0].0].trim();
-    supplement = supplement
-        .strip_prefix("**模型补充 · 未由知识库支持**")
-        .or_else(|| {
-            supplement.strip_prefix("**Model supplement · not supported by the knowledge base**")
-        })
-        .unwrap_or(supplement)
-        .trim();
-    if !raw[ends[0].0 + SUPPLEMENT_V1_END.len()..].trim().is_empty() || supplement.is_empty() {
-        return (Vec::new(), raw.trim().to_owned(), false);
-    }
+/// 补充块可以有几个，与有依据的段落交错。有一个没关上、套着、是空的，就整条不剥离。
+fn parse_v1_supplement(raw: &str) -> Option<(Vec<AnswerSegmentDto>, String)> {
     let mut segments = Vec::new();
-    if !evidence.is_empty() {
+    let mut add = |kind, markdown: &str| {
         segments.push(AnswerSegmentDto {
-            kind: AnswerSegmentKind::KnowledgeEvidence,
-            markdown: evidence.to_owned(),
+            kind,
+            markdown: markdown.to_owned(),
         });
+    };
+    let mut rest = raw;
+    while let Some((evidence, tail)) = rest.split_once(SUPPLEMENT_V1_START) {
+        let (supplement, after) = tail.split_once(SUPPLEMENT_V1_END)?;
+        if evidence.contains(SUPPLEMENT_V1_END) || supplement.contains(SUPPLEMENT_V1_START) {
+            return None;
+        }
+        if !evidence.trim().is_empty() {
+            add(AnswerSegmentKind::KnowledgeEvidence, evidence.trim());
+        }
+        let supplement = supplement.trim();
+        let supplement = supplement
+            .strip_prefix("**模型补充 · 未由知识库支持**")
+            .or_else(|| {
+                supplement
+                    .strip_prefix("**Model supplement · not supported by the knowledge base**")
+            })
+            .unwrap_or(supplement)
+            .trim();
+        if supplement.is_empty() {
+            return None;
+        }
+        add(AnswerSegmentKind::ModelSupplement, supplement);
+        rest = after;
     }
-    segments.push(AnswerSegmentDto {
-        kind: AnswerSegmentKind::ModelSupplement,
-        markdown: supplement.to_owned(),
-    });
+    if rest.contains(SUPPLEMENT_V1_END) {
+        return None;
+    }
+    if !rest.trim().is_empty() {
+        add(AnswerSegmentKind::KnowledgeEvidence, rest.trim());
+    }
     let content = segments
         .iter()
         .map(|s| s.markdown.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    (segments, content, true)
+    Some((segments, content))
 }
 
 fn hex_decode(value: &str) -> Option<Vec<u8>> {
@@ -1305,7 +1496,11 @@ pub(crate) async fn chat_send(
     // 记忆指令在这里识别（前端不判断）；临时对话里一律拦下（`memory_route`）。
     match super::memory_write::memory_route(&message, session_persists(&state, scope)?) {
         Some(Ok(command)) => {
-            return super::memory_write::run_memory_command(&app, &state, command, &on_event).await;
+            let space = session_space(&state, scope)?;
+            return super::memory_write::run_memory_command(
+                &app, &state, command, space, &on_event,
+            )
+            .await;
         }
         Some(Err(refusal)) => {
             let _ = on_event.send(ChatEvent::MemoryRefused(refusal));
@@ -1322,6 +1517,16 @@ fn session_persists(state: &tauri::State<'_, AppState>, scope: ChatScope) -> Res
         .slots
         .get(&scope)
         .map_or_else(|| slot_defaults(state).persist, |slot| slot.persist))
+}
+
+/// 这段对话此刻在哪个空间里找；记忆指令不算一问，不就此定下。
+fn session_space(state: &AppState, scope: ChatScope) -> Result<Option<String>, String> {
+    let now = state.spaces_now();
+    let store = state.chat.lock().map_err(|_| chat_lock_err())?;
+    Ok(match store.slots.get(&scope) {
+        Some(slot) => slot.space.now(&now),
+        None => now.1,
+    })
 }
 
 /// 「记住这条」的原话：已归档会话里**用户**的一条消息（ADR-185 ③）。返回 (对话笔记路径, 原话)。
@@ -1393,7 +1598,18 @@ async fn run_chat_turn(
 ) -> Result<(), String> {
     // 1) 占用槽位（短临界区）：并发提交直接拒绝，避免同一会话交叉写。
     let defaults = slot_defaults(state);
-    let (session, generation, grounding, overrides, memory_purpose, pinned, notes) = {
+    let spaces = state.spaces_now();
+    let (
+        session,
+        generation,
+        grounding,
+        space,
+        overrides,
+        memory_purpose,
+        pinned,
+        notes,
+        mut evidence,
+    ) = {
         let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
         let slot = store.slot_mut(scope, defaults);
         if slot.busy {
@@ -1403,40 +1619,55 @@ async fn run_chat_turn(
         (
             Arc::clone(&slot.session),
             slot.generation,
-            slot.grounding,
+            slot.retrieval_overrides.looks_up(slot.grounding),
+            slot.ask_in(&spaces),
             slot.retrieval_overrides.clone(),
             super::memory::MemoryPurpose::of_chat(slot.persist),
             slot.local_only,
             slot.notes(),
+            slot.evidence.clone(),
         )
     };
     let mut kept = pinned || cites_local_only(state, &notes);
 
     // 2) 库内检索（PRD-16-005/006）：**在提交生成之前**完成并下发，故引用角标不依赖
-    //    生成结束即可点击。关闭知识库时一步都不做——「零检索开销」是可验收的承诺。
-    // 检索问题 = 本轮 + 上一条用户消息（追问检索，所有者裁决 2026-12-08 ⑥）。重新生成
-    // 沿用最近一条用户消息作为本轮（PRD-16-006「剔除某篇再答一次」正是走这条路：覆盖项
-    // 已经变了，检索必须重跑而不是复用上一轮的摘录）。
-    let (question, previous, input_limit) = {
+    //    生成结束即可点击。关闭知识库又没点名时一步都不做——「零检索开销」是可验收的承诺。
+    // 重新生成沿用最近一条用户消息作为本轮（PRD-16-006「剔除某篇再答一次」正是走这条路：
+    // 覆盖项已经变了，检索必须重跑而不是复用上一轮的摘录）。`at` = 本轮那条用户消息的下标。
+    let (question, earlier, input_limit, at) = {
         let session = session.lock().await;
-        let recent: Vec<String> = session
-            .recent_user_messages(2)
+        let mut recent: Vec<String> = session
+            .recent_user_messages(EARLIER_QUESTIONS)
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let (question, previous) = match &kind {
-            ChatTurnKind::Send(message) => (Some(message.clone()), recent.first().cloned()),
-            ChatTurnKind::Regenerate => (recent.first().cloned(), recent.get(1).cloned()),
+        let (question, at) = match &kind {
+            ChatTurnKind::Send(message) => (Some(message.clone()), session.messages().len()),
+            ChatTurnKind::Regenerate => (
+                (!recent.is_empty()).then(|| recent.remove(0)),
+                session.last_user_index().unwrap_or_default(),
+            ),
         };
-        (question, previous, session.input_limit())
+        (question, recent, session.input_limit(), at)
     };
+    evidence.rewind(at);
+    let overrides = overrides.within(space, evidence.notes());
+    if !grounding || overrides.changed() {
+        evidence.clear();
+    } else {
+        let memory = memory_purpose.injects(&state.settings_snapshot());
+        let _ = state.with_vault("main", |vault| {
+            evidence.refresh(vault, overrides.include_chat(), memory);
+            Ok(())
+        });
+    }
     let retrieval = match (grounding, question.as_deref()) {
         (true, Some(question)) => {
-            retrieve_for_question(
+            retrieve_passages(
                 app,
                 state,
                 question,
-                previous.as_deref(),
+                &earlier,
                 input_limit,
                 &overrides,
                 memory_purpose,
@@ -1446,7 +1677,13 @@ async fn run_chat_turn(
         }
         _ => None,
     };
-    kept |= retrieval.as_ref().is_some_and(|found| found.3);
+    kept |= retrieval.as_ref().is_some_and(|found| found.local_only);
+    let hits = retrieval.as_ref().map_or_else(Vec::new, |found| {
+        // 材料总量封在半个输入上限内，历史和问题才有地方。
+        let cap = (found.budget * 2).min(input_limit as usize / 2);
+        let question = question.as_deref().unwrap_or_default();
+        evidence.take(question, at, &found.passages, found.budget, cap)
+    });
     if kept && !pinned {
         if let Ok(mut store) = state.chat.lock() {
             if let Some(slot) = store.slots.get_mut(&scope) {
@@ -1474,18 +1711,13 @@ async fn run_chat_turn(
         .as_ref()
         .map(|m| (m.used_ids(), m.truncated_ids.clone()))
         .unwrap_or_default();
-    if let Some((_, _, people, _)) = &retrieval {
-        memory_used.extend(people.iter().cloned());
+    if let Some(found) = &retrieval {
+        memory_used.extend(found.memory_ids.iter().cloned());
     }
     let memory_text = memory.and_then(|m| m.system_text);
-    let grounding_prompt = retrieval.as_ref().map(|found| found.1.clone());
-    let retrieved_sources = retrieval
-        .as_ref()
-        .map(|found| found.0.sources.clone())
-        .unwrap_or_default();
-    if let Some((info, ..)) = &retrieval {
-        let _ = on_event.send(ChatEvent::Retrieval(info.clone()));
-    }
+    let zh = is_zh(app);
+    let materials = evidence.materials(zh);
+    let instructions = (!materials.is_empty()).then(|| grounding_instructions(zh));
 
     // 3) 短暂锁会话：刷新路由策略 + 组装上下文并提交 Job（同步、快），随后全程不持锁。
     let turn = {
@@ -1493,7 +1725,8 @@ async fn run_chat_turn(
         session.set_local_only(local_only);
         let transient = luna_jobqueue::TransientContext {
             memory: memory_text.as_deref(),
-            grounding: grounding_prompt.as_deref().filter(|p| !p.is_empty()),
+            instructions: instructions.as_deref(),
+            materials: &materials,
         };
         let result = match kind {
             ChatTurnKind::Send(message) => session.send(message, transient, state.queue.as_ref()),
@@ -1507,12 +1740,22 @@ async fn run_chat_turn(
             }
         }
     };
+    // 透明行列的是这次真正发出去的材料：本轮命中的在前，前几轮留下的在后（PRD-16-006）。
+    let sent_sources = evidence.sources(&hits, turn.context().history_start);
     if let Ok(mut store) = state.chat.lock() {
         if let Some(slot) = store.slots.get_mut(&scope) {
             if slot.generation == generation {
                 slot.cancel = Some(turn.cancel_token());
+                slot.evidence = evidence.clone();
             }
         }
+    }
+    let grounded = retrieval.is_some();
+    if let Some(found) = retrieval {
+        let _ = on_event.send(ChatEvent::Retrieval(RetrievalInfoDto {
+            sources: sent_sources.clone(),
+            ..found.info
+        }));
     }
 
     super::memory::record_usage(app, memory_used, memory_truncated);
@@ -1536,12 +1779,13 @@ async fn run_chat_turn(
     // 5) 落账 + 记出处 + 释放槽位。
     let answer_meta = (outcome.failed.is_none() && !outcome.assistant.is_empty())
         .then(|| {
-            retrieval.as_ref().map(|_| {
+            grounded.then(|| {
                 let answer = super::knowledge::strip_claim_notices(
                     &outcome.assistant,
                     &super::knowledge::claim_notices(app),
                 );
-                classify_grounded_answer(&answer, &retrieved_sources)
+                let answer = evidence.settle_pages(&answer, &sent_sources);
+                classify_grounded_answer(&answer, &sent_sources)
             })
         })
         .flatten();
@@ -1598,12 +1842,6 @@ async fn run_chat_turn(
             }
         }
     }
-    let turn_ordinal = state
-        .chat
-        .lock()
-        .ok()
-        .and_then(|store| store.slots.get(&scope).map(|slot| slot.turns))
-        .unwrap_or_default();
     release_slot(state, scope, generation);
 
     // 6) 归档（PRD-03-012/013）：持久会话已链接则恒写回、未链接则新建；**临时对话不落盘**。
@@ -1614,29 +1852,8 @@ async fn run_chat_turn(
         .ok()
         .and_then(|store| store.slots.get(&scope).map(|slot| slot.persist))
         .unwrap_or(false);
-    let persisted = if persist {
-        write_session_note(app, state, scope, generation, true)
-            .await
-            .ok()
-            .flatten()
-            .is_some()
-    } else {
-        false
-    };
-    // Phase 11 只统计**已经完成且成功归档**的结构化库内问答。临时对话、写盘失败、普通
-    // 对话与 legacy 归档都不进分母；answer id 由会话代际/轮次构成，SQLite 只存其 HMAC。
-    if let Some(has_supplement) = answer_metric_value(
-        persisted,
-        outcome.failed.is_some(),
-        outcome.cancelled,
-        answer_meta.as_ref(),
-    ) {
-        record_answer_metric(
-            app,
-            state,
-            has_supplement,
-            &format!("{scope:?}:{generation}:{turn_ordinal}:{assistant_index}"),
-        );
+    if persist {
+        let _ = write_session_note(app, state, scope, generation, true).await;
     }
 
     // 7) 终局事件 + 跨视图广播（携归档链接，视图据此同步"当前会话=哪条历史"）。
@@ -1660,50 +1877,6 @@ async fn run_chat_turn(
         .unwrap_or(None);
     let _ = ChatTurnEnded { scope, note_path }.emit(app);
     Ok(())
-}
-
-fn record_answer_metric(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    has_supplement: bool,
-    answer_id: &str,
-) {
-    let root = state.vault_root().map(|path| path.display().to_string());
-    let Some(root) = root else {
-        return;
-    };
-    let _ = app
-        .try_state::<crate::metrics::LocalKnowledgeMetrics>()
-        .and_then(|metrics| {
-            let grant = metrics.begin()?;
-            metrics.with_store(grant, |store| {
-                store.answer(
-                    &root,
-                    answer_id,
-                    has_supplement,
-                    chrono::Utc::now().timestamp_millis(),
-                )
-            })
-        });
-}
-
-fn answer_metric_value(
-    persisted: bool,
-    failed: bool,
-    cancelled: bool,
-    meta: Option<&AnswerMetaDto>,
-) -> Option<bool> {
-    use crate::ipc::knowledge::{AnswerSegmentKind, GroundingOutcome};
-    if !persisted || failed || cancelled {
-        return None;
-    }
-    let meta = meta?;
-    if matches!(meta.grounding_outcome, GroundingOutcome::LegacyUnclassified) {
-        return None;
-    }
-    Some(meta.segments.iter().any(|segment| {
-        segment.kind == AnswerSegmentKind::ModelSupplement && !segment.markdown.trim().is_empty()
-    }))
 }
 
 /// 释放槽位：清 busy/cancel。仅当代际号未变（未被 `chat_reset`/`chat_open_note` 顶替）才写回。
@@ -1772,10 +1945,14 @@ pub(crate) fn render_chat_markdown(
         out.push_str("## ");
         out.push_str(heading);
         out.push_str("\n\n");
-        let rendered_body = answer_meta.get(&idx).map_or_else(
-            || message.content.clone(),
-            |meta| render_answer_segments(meta, zh),
-        );
+        // 旧归档没有分段（边界未知），照写正文。
+        let rendered_body = answer_meta
+            .get(&idx)
+            .filter(|meta| !meta.segments.is_empty())
+            .map_or_else(
+                || message.content.clone(),
+                |meta| render_answer_segments(meta, zh),
+            );
         out.push_str(&rendered_body);
         if !rendered_body.ends_with('\n') {
             out.push('\n');
@@ -1792,7 +1969,7 @@ pub(crate) fn render_chat_markdown(
         } else if let Some(cited) = sources.get(&idx).filter(|c| !c.is_empty()) {
             // v0 历史只读兼容：重写会话时维持原有的人类可读行，不伪造从未保存过的锚点。
             out.push('\n');
-            out.push_str(&render_sources_line(note_rel, cited, zh));
+            out.push_str(&render_sources_line(note_rel, cited, false, zh));
             out.push('\n');
         }
         out.push('\n');
@@ -1839,6 +2016,7 @@ fn render_sources_block(note_rel: &str, sources: &[RetrievalSourceDto], zh: bool
                 // 只写被引用的子集（PRD-16-005 的两个编号空间）。按位置重排 1..n 会让
                 // 重载后的芯片编号与正文角标对不上——角标当场变成点不动的普通文本。
                 index: Some(source.index),
+                page: source.page,
                 anchor: source.anchor.clone(),
             })
             .map(|bytes| {
@@ -1848,7 +2026,8 @@ fn render_sources_block(note_rel: &str, sources: &[RetrievalSourceDto], zh: bool
                     .collect::<String>()
             })
             .unwrap_or_default();
-            format!("{link}{ANCHOR_V1_PREFIX}{encoded} -->")
+            let page = super::knowledge::cited_pages([source], zh);
+            format!("{link}{page}{ANCHOR_V1_PREFIX}{encoded} -->")
         })
         .collect::<Vec<_>>();
     if entries.len() <= 3 {
@@ -1867,8 +2046,8 @@ fn render_sources_block(note_rel: &str, sources: &[RetrievalSourceDto], zh: bool
 
 /// 切换本会话是否检索知识库（PRD-16-005 输入区芯片）。
 ///
-/// 会话级覆盖设置默认档——设置 `chat.grounding` 只回答「新会话默认怎样」，
-/// 此刻要不要查库是用户当下的决定（PRD-16 D1：全局布尔不是主控件）。
+/// 此刻要不要查库是用户当下的决定（PRD-16 D1：全局布尔不是主控件）；这次的选择记进设置
+/// `chat.grounding`，下一个新对话沿用。
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn chat_set_grounding(
@@ -1877,18 +2056,40 @@ pub(crate) fn chat_set_grounding(
     enabled: bool,
 ) -> Result<(), String> {
     let defaults = slot_defaults(&state);
-    let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
-    store.slot_mut(scope, defaults).grounding = enabled;
-    Ok(())
+    {
+        let mut store = state.chat.lock().map_err(|_| chat_lock_err())?;
+        store.slot_mut(scope, defaults).grounding = enabled;
+    }
+    // 新对话沿用上次的选择。
+    settings::set_setting_value(
+        state.copy(),
+        &state.settings,
+        &state.settings_persistence,
+        "chat.grounding",
+        SettingValueDto::Bool(enabled),
+    )
+}
+
+/// 把这段对话改成在另一个空间里找；`null` = 整个库（PRD-06-066）。只影响这一段，不动当前空间；
+/// 之后重新生成即按新范围重答。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn chat_set_space(
+    state: tauri::State<'_, AppState>,
+    scope: ChatScope,
+    space: Option<String>,
+) -> Result<(), String> {
+    state.set_chat_space(scope, space)
 }
 
 /// 设置**下一轮**检索的一次性覆盖（PRD-16-006/008/041：透明行里剔除某篇 / 临时纳入对话
-/// 笔记 / 整组排除记录态）。
+/// 笔记 / 整组排除记录态 / 这一问在整个库里找）。
 ///
 /// 设完由前端触发一次重新生成即可换一批依据重答。覆盖项在该轮收尾时自动复位——
 /// 它们是对"这一次检索"的纠正，不是会话级偏好（下一个问题重新按默认口径检索）。
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)] // 一次性覆盖的几项齐平传参，不为它另立结构。
 pub(crate) fn chat_set_retrieval_overrides(
     state: tauri::State<'_, AppState>,
     scope: ChatScope,
@@ -1896,6 +2097,7 @@ pub(crate) fn chat_set_retrieval_overrides(
     exclude_drafts: bool,
     excluded: Vec<String>,
     excluded_memory: Vec<String>,
+    entire_library: bool,
     mentions: Vec<MentionScopeDto>,
 ) -> Result<(), String> {
     let defaults = slot_defaults(&state);
@@ -1908,6 +2110,8 @@ pub(crate) fn chat_set_retrieval_overrides(
         // 认不出的一律丢弃——绝不因为一个拼错的形态就静默把范围放大成全库。
         scope: mentions.iter().filter_map(MentionScopeDto::parse).collect(),
         excluded_memory,
+        entire_library,
+        ..RetrievalOverrides::default()
     };
     Ok(())
 }
@@ -1936,7 +2140,50 @@ impl MentionScopeDto {
     }
 }
 
-/// 洞见回流（PRD-16-010）：把某条回答存成**知识笔记**，并自动拼「来源」区。
+/// 「存为笔记」的正文（PRD-16-010）：**整条**回答，看到什么就存什么；引用过笔记就在末尾写出处。
+/// 混合回答里模型自己补充的段标明没有依据——存进库之后，不会被当成用户自己的资料。
+fn answer_note_body(
+    content: &str,
+    meta: Option<&AnswerMetaDto>,
+    note_rel: &str,
+    zh: bool,
+) -> String {
+    let mut body = match meta {
+        Some(meta) if meta.grounding_outcome == GroundingOutcome::Mixed => meta
+            .segments
+            .iter()
+            .map(|segment| match segment.kind {
+                AnswerSegmentKind::KnowledgeEvidence => segment.markdown.trim().to_owned(),
+                AnswerSegmentKind::ModelSupplement => {
+                    let label = if zh {
+                        "以下是模型补充，笔记里没有依据："
+                    } else {
+                        "Added by the model, with no basis in your notes:"
+                    };
+                    // 放进引用块：补充到哪里为止，在任何 Markdown 编辑器里都看得出来。
+                    let quoted: Vec<String> = segment
+                        .markdown
+                        .trim()
+                        .lines()
+                        .map(|line| format!("> {line}").trim_end().to_owned())
+                        .collect();
+                    format!("{label}\n\n{}", quoted.join("\n"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => content.trim().to_owned(),
+    };
+    let cited = meta.map_or(&[][..], |meta| meta.sources.as_slice());
+    if !cited.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&render_sources_line(note_rel, cited, true, zh));
+        body.push('\n');
+    }
+    body
+}
+
+/// 「存为笔记」（PRD-16-010）：把某条回答整条存成笔记，引用过笔记就自动写出处。
 ///
 /// 与 `save_ai_result_to_note`（悬浮菜单单次结果）分开是因为这条要带出处——
 /// 而出处只有 Rust 知道（前端只拿到渲染用的投影）。参数是**投影后的下标**
@@ -1957,7 +2204,7 @@ pub(crate) async fn chat_save_message_to_note(
             .ok_or_else(|| coded_error(&app, "EMPTY_SESSION", "chat-empty-session"))?;
         (Arc::clone(&slot.session), slot.answer_meta.clone())
     };
-    let (body, cited) = {
+    let (answer, meta) = {
         let session = session.lock().await;
         let idx = session_index_of_projected(session.messages(), message_index as usize)
             .ok_or_else(|| coded_error(&app, "MESSAGE_NOT_FOUND", "chat-message-not-found"))?;
@@ -1965,46 +2212,19 @@ pub(crate) async fn chat_save_message_to_note(
         if message.role != ChatRole::Assistant || message.content.trim().is_empty() {
             return Err(coded_error(&app, "EMPTY_RESULT", "chat-empty-result"));
         }
-        let meta = answer_meta.get(&idx).ok_or_else(|| {
-            coded_error(
-                &app,
-                "KNOWLEDGE_WRITEBACK_UNAVAILABLE",
-                "chat-writeback-no-evidence",
-            )
-        })?;
-        if !matches!(
-            meta.grounding_outcome,
-            GroundingOutcome::GroundedOnly | GroundingOutcome::Mixed
-        ) {
-            return Err(coded_error(
-                &app,
-                "KNOWLEDGE_WRITEBACK_UNAVAILABLE",
-                "chat-writeback-unverifiable",
-            ));
-        }
-        let evidence = meta
-            .segments
-            .iter()
-            .filter(|segment| segment.kind == AnswerSegmentKind::KnowledgeEvidence)
-            .map(|segment| segment.markdown.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        (evidence, meta.sources.clone())
+        (message.content.clone(), answer_meta.get(&idx).cloned())
     };
 
     let zh = is_zh(&app);
-    let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
-    let stem = knowledge_note_stem(&body, zh, chrono::Local::now());
+    let dir = note_type_dir(&state.landing_settings("main"), NoteType::Note);
+    let stem = knowledge_note_stem(&answer, zh, chrono::Local::now());
     let rel = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         super::distill::unique_note_path_in(vault, &dir, &stem)
     };
-    // 来源区按最终落点渲染（同归档路径的理由：相对链接依赖落点）。
-    let content = match cited.is_empty() {
-        true => body.clone(),
-        false => format!("{body}\n\n{}\n", render_sources_line(&rel, &cited, zh)),
-    };
+    // 出处按最终落点渲染（同归档路径的理由：相对链接依赖落点）。
+    let content = answer_note_body(&answer, meta.as_ref(), &rel, zh);
     let intent =
         super::knowledge::prepare_knowledge_write(&app, &rel, &content, "chat_writeback", false)?;
     let write_result = (|| -> Result<NoteDoc, String> {
@@ -2096,6 +2316,58 @@ pub(crate) fn quick_chat_close(app: tauri::AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// PRD-16-010：存整条回答；模型补充的段标明没有依据，引用过笔记就写出处，没引用过就只存回答。
+    #[test]
+    fn saving_an_answer_keeps_all_of_it_marks_what_has_no_basis_and_lists_the_notes_it_cited() {
+        let segment = |kind, markdown: &str| AnswerSegmentDto {
+            kind,
+            markdown: markdown.into(),
+        };
+        let mut source = cited("会议/供应商.md");
+        source.title = "供应商会议".into();
+        let mut meta = AnswerMetaDto {
+            segments: vec![
+                segment(AnswerSegmentKind::KnowledgeEvidence, "3 月交付 [1]。"),
+                segment(
+                    AnswerSegmentKind::ModelSupplement,
+                    "一般还要：\n\n- 两周验收",
+                ),
+                segment(AnswerSegmentKind::KnowledgeEvidence, "合同已签 [1]。"),
+            ],
+            sources: vec![source],
+            grounding_outcome: GroundingOutcome::Mixed,
+        };
+        let whole = "3 月交付 [1]。\n\n一般还要：\n\n- 两周验收\n\n合同已签 [1]。";
+        assert_eq!(
+            answer_note_body(whole, Some(&meta), "Notes/x.md", true),
+            "3 月交付 [1]。\n\n以下是模型补充，笔记里没有依据：\n\n> 一般还要：\n>\n> - 两周验收\n\n合同已签 [1]。\n\n\
+             **出处：**[1] [供应商会议](../会议/供应商.md)\n"
+        );
+        // 整条都有依据：不加标注，只写出处。旧会话分不清段落，原样存，出处照写。
+        for outcome in [
+            GroundingOutcome::GroundedOnly,
+            GroundingOutcome::LegacyUnclassified,
+        ] {
+            meta.grounding_outcome = outcome;
+            let saved = answer_note_body("合同已签 [1]。", Some(&meta), "Notes/x.md", false);
+            assert!(
+                saved.starts_with("合同已签 [1]。\n\n**Sources: **[1] [供应商会议]("),
+                "{saved}"
+            );
+        }
+        // 没引用过笔记：只存回答。
+        meta.grounding_outcome = GroundingOutcome::ModelOnly;
+        meta.sources.clear();
+        assert_eq!(
+            answer_note_body("你好。\n", Some(&meta), "Notes/x.md", true),
+            "你好。"
+        );
+        assert_eq!(
+            answer_note_body("你好。\n", None, "Notes/x.md", true),
+            "你好。"
+        );
+    }
+
     #[test]
     fn picking_a_preset_on_an_unstarted_chat_keeps_its_knowledge_and_temporary_choices() {
         let defaults = (true, true);
@@ -2119,6 +2391,18 @@ mod tests {
         assert_eq!(reset_choices(None, Some(true), defaults), (false, true));
     }
 
+    /// 点名即意图（PRD-16-009）：会话里关着知识库，`@` 了某一篇的那一问照样去读它；没点名的一步都不查。
+    #[test]
+    fn naming_a_note_looks_it_up_even_with_the_library_switched_off() {
+        let named = RetrievalOverrides {
+            scope: vec![luna_vault::RetrieveScope::Note("项目/周报.md".into())],
+            ..RetrievalOverrides::default()
+        };
+        assert!(named.looks_up(false));
+        assert!(!RetrievalOverrides::default().looks_up(false));
+        assert!(RetrievalOverrides::default().looks_up(true));
+    }
+
     #[test]
     fn retrieval_overrides_default_to_the_product_default_and_reset_wholesale() {
         // PRD-16-041：「排除记录并重答」是**一次查询有效**的口径翻转，与「临时纳入对话
@@ -2126,7 +2410,7 @@ mod tests {
         // ① 缺省即产品默认口径——记录态**参与**检索（只是降权），对话默认排除；
         let default = RetrievalOverrides::default();
         assert!(
-            !default.exclude_drafts(),
+            !default.exclude_drafts,
             "记录态默认参与检索，不进默认排除集"
         );
         assert!(!default.include_chat());
@@ -2139,13 +2423,262 @@ mod tests {
             excluded: vec!["Notes/x.md".into()],
             scope: Vec::new(),
             excluded_memory: vec!["m1".into()],
+            ..RetrievalOverrides::default()
         };
-        assert!(used.exclude_drafts() && used.include_chat() && !used.excluded().is_empty());
+        assert!(used.exclude_drafts && used.include_chat() && !used.excluded.is_empty());
         assert!(!used.excluded_memory().is_empty());
         let after_turn = RetrievalOverrides::default();
-        assert!(!after_turn.exclude_drafts());
-        assert!(after_turn.excluded().is_empty());
+        assert!(!after_turn.exclude_drafts);
+        assert!(after_turn.excluded.is_empty());
         assert!(after_turn.excluded_memory().is_empty());
+    }
+
+    fn cited(path: &str) -> RetrievalSourceDto {
+        RetrievalSourceDto {
+            index: 1,
+            path: path.to_owned(),
+            title: String::new(),
+            note_type: "note".to_owned(),
+            source_material: false,
+            draft: false,
+            snippet: String::new(),
+            page: None,
+            anchor: CitationAnchorDto {
+                heading_path: vec![],
+                quote: String::new(),
+                prefix: String::new(),
+                suffix: String::new(),
+                line_hint: 1,
+                source_hash: String::new(),
+            },
+        }
+    }
+
+    fn empty_slot() -> ChatSlot {
+        ChatSlot::new(None, new_chat_session(Default::default(), None), true, true)
+    }
+
+    /// 这段对话里已经给过一条出自 `path` 的材料。
+    fn give(state: &AppState, slot: &mut ChatSlot, path: &str) {
+        let found = state
+            .with_vault("main", |vault| {
+                let options = RetrievalOverrides {
+                    scope: vec![luna_vault::RetrieveScope::Note(path.to_owned())],
+                    ..RetrievalOverrides::default()
+                }
+                .options();
+                vault.retrieve("正文", &options).map_err(vault_err)
+            })
+            .unwrap();
+        slot.evidence.take("正文", 0, &found.passages, 4000, 8000);
+        assert!(slot.evidence.notes().any(|note| note == path));
+    }
+
+    /// 没指定过空间的库：一个字都不变，不带空间也不多带笔记。
+    #[tokio::test]
+    async fn a_library_without_spaces_searches_everything() {
+        let (_dir, state) = super::super::spaces::tests::state_with_spaces();
+        for space in ["工作", "个人"] {
+            state
+                .with_vault("main", |vault| {
+                    vault.set_space(space, false).map_err(vault_err)
+                })
+                .unwrap();
+        }
+        let mut slot = empty_slot();
+        give(&state, &mut slot, "工作/甲.md");
+        let space = slot.ask_in(&state.spaces_now());
+        assert_eq!(space, None);
+        assert!(slot.evidence.notes().next().is_some(), "已有的材料照旧");
+        let options = RetrievalOverrides::default()
+            .within(space, slot.evidence.notes())
+            .options();
+        assert_eq!((options.space, options.carried), (None, Vec::new()));
+    }
+
+    /// 对话在问第一句时定下在哪里找，之后切换当前空间不影响它；定下的不再是空间，就改跟当前的，
+    /// 原来那边的材料不再作数。
+    #[tokio::test]
+    async fn a_chat_keeps_the_space_it_started_in() {
+        let (_dir, state) = super::super::spaces::tests::state_with_spaces();
+        let switch = |space: &str| state.switch_space(Some(space.to_owned())).unwrap();
+        let mut slot = empty_slot();
+        switch("工作");
+        assert_eq!(slot.space.now(&state.spaces_now()).as_deref(), Some("工作"));
+        switch("个人");
+        assert_eq!(slot.space.now(&state.spaces_now()).as_deref(), Some("个人"));
+
+        assert_eq!(slot.ask_in(&state.spaces_now()).as_deref(), Some("个人"));
+        give(&state, &mut slot, "个人/乙.md");
+        switch("工作");
+        assert_eq!(slot.ask_in(&state.spaces_now()).as_deref(), Some("个人"));
+        assert!(slot.evidence.notes().next().is_some());
+
+        state
+            .with_vault("main", |vault| {
+                vault.set_space("个人", false).map_err(vault_err)
+            })
+            .unwrap();
+        assert_eq!(slot.ask_in(&state.spaces_now()).as_deref(), Some("工作"));
+        assert_eq!(slot.evidence.notes().next(), None);
+    }
+
+    /// 单独改成另一个空间或整个库；生成中不改；不是空间的不收。
+    #[tokio::test]
+    async fn a_chat_can_be_moved_to_another_space_or_the_whole_library() {
+        let (_dir, state) = super::super::spaces::tests::state_with_spaces();
+        let scope = ChatScope::Workspace;
+        let set = |space: Option<&str>| state.set_chat_space(scope, space.map(str::to_owned));
+        state.switch_space(Some("工作".into())).unwrap();
+        let asked_in = || session_space(&state, scope).unwrap();
+        assert_eq!(
+            asked_in().as_deref(),
+            Some("工作"),
+            "还没开过的对话跟着当前空间"
+        );
+        set(Some("个人")).unwrap();
+        assert_eq!(asked_in().as_deref(), Some("个人"));
+        let with_slot = |act: &dyn Fn(&mut ChatSlot)| {
+            act(state.chat.lock().unwrap().slots.get_mut(&scope).unwrap());
+        };
+        with_slot(&|slot| {
+            assert_eq!(slot.ask_in(&state.spaces_now()).as_deref(), Some("个人"));
+            give(&state, slot, "个人/乙.md");
+        });
+        set(None).unwrap();
+        assert_eq!(asked_in(), None);
+        with_slot(&|slot| {
+            assert_eq!(slot.evidence.notes().next(), None, "换了地方，重新找");
+            assert_eq!(slot.ask_in(&state.spaces_now()), None);
+            slot.busy = true;
+        });
+        assert!(set(Some("工作")).unwrap_err().starts_with("BUSY"));
+        with_slot(&|slot| slot.busy = false);
+        assert!(set(Some("其他")).is_err());
+        with_slot(&|slot| assert_eq!(slot.ask_in(&state.spaces_now()), None, "没改动"));
+    }
+
+    /// `@` 点名优先于空间；点过的那篇在后面的追问里照样参与，它的邻居不跟着来。
+    #[tokio::test]
+    async fn pointing_at_a_note_outranks_the_space() {
+        let (_dir, state) = super::super::spaces::tests::state_with_spaces();
+        let found = |overrides: RetrievalOverrides| {
+            let retrieval = state
+                .with_vault("main", |vault| {
+                    vault
+                        .retrieve("正文", &overrides.options())
+                        .map_err(vault_err)
+                })
+                .unwrap();
+            let mut paths: Vec<String> = retrieval.passages.into_iter().map(|p| p.path).collect();
+            paths.sort();
+            paths
+        };
+        let work = || Some("工作".to_owned());
+        let default = RetrievalOverrides::default;
+        assert_eq!(found(default().within(work(), [].iter())), ["工作/甲.md"]);
+
+        for (place, expected) in [
+            (
+                luna_vault::RetrieveScope::Note("个人/乙.md".into()),
+                vec!["个人/乙.md"],
+            ),
+            (
+                luna_vault::RetrieveScope::Folder("个人".into()),
+                vec!["个人/乙.md", "个人/子/丙.md"],
+            ),
+        ] {
+            let pointed = RetrievalOverrides {
+                scope: vec![place],
+                ..default()
+            };
+            assert_eq!(found(pointed.within(work(), [].iter())), expected);
+        }
+
+        let given = ["个人/乙.md".to_owned(), "工作/甲.md".to_owned()];
+        let follow_up = default().within(work(), given.iter());
+        assert_eq!(follow_up.options().carried, ["个人/乙.md"]);
+        assert_eq!(found(follow_up), ["个人/乙.md", "工作/甲.md"]);
+    }
+
+    /// 「在整个库里找」只管一问：这一问不限空间，下一问回到这段对话的空间，已经找到的照样参与追问。
+    #[tokio::test]
+    async fn searching_the_whole_library_is_for_one_question() {
+        let (_dir, state) = super::super::spaces::tests::state_with_spaces();
+        state.switch_space(Some("工作".into())).unwrap();
+        let mut slot = empty_slot();
+        slot.ask_in(&state.spaces_now());
+        slot.retrieval_overrides = RetrievalOverrides {
+            entire_library: true,
+            ..RetrievalOverrides::default()
+        };
+        let ask = |slot: &mut ChatSlot| {
+            let space = slot.ask_in(&state.spaces_now());
+            std::mem::take(&mut slot.retrieval_overrides).within(space, slot.evidence.notes())
+        };
+        let once = ask(&mut slot);
+        assert!(!once.changed(), "范围只放宽，已有的材料照样作数");
+        let options = once.options();
+        assert_eq!((options.space, options.carried), (None, Vec::new()));
+        give(&state, &mut slot, "个人/乙.md");
+
+        let next = ask(&mut slot).options();
+        assert_eq!(next.space.as_deref(), Some("工作"));
+        assert_eq!(next.carried, ["个人/乙.md"]);
+    }
+
+    /// 重新打开的对话：引用过的笔记都在一个空间就用那个；不在任何空间的（主题页、「关于我」）不影响判断。
+    #[test]
+    fn a_reopened_chat_goes_by_what_it_cited() {
+        let now = (
+            vec!["工作".to_owned(), "个人".to_owned()],
+            Some("个人".to_owned()),
+        );
+        for (paths, space) in [
+            (vec!["工作/a.md", "关于我.md", "工作/子/b.md"], "工作"),
+            (vec!["工作/a.md", "个人/b.md"], "个人"),
+            (vec!["关于我.md"], "个人"),
+            (vec![], "个人"),
+        ] {
+            let sources: Vec<_> = paths.iter().map(|path| cited(path)).collect();
+            let reopened = ChatSpace::of_history(&now.0, sources.iter());
+            assert_eq!(reopened.now(&now).as_deref(), Some(space), "{paths:?}");
+        }
+    }
+
+    /// 空间改了名，正开着的对话跟到新名字。
+    #[tokio::test]
+    async fn an_open_chat_follows_a_renamed_space() {
+        let (_dir, state) = super::super::spaces::tests::state_with_spaces();
+        let scope = ChatScope::Panel;
+        state.set_chat_space(scope, Some("工作".into())).unwrap();
+        state
+            .with_vault("main", |vault| {
+                vault.move_("工作", "公司").map_err(vault_err)
+            })
+            .unwrap();
+        follow_current_space(
+            &state,
+            &[MovedPathDto {
+                from: "工作".into(),
+                to: "公司".into(),
+            }],
+        );
+        let store = state.chat.lock().unwrap();
+        let space = store.slots[&scope].space.now(&state.spaces_now());
+        assert_eq!(space.as_deref(), Some("公司"));
+    }
+
+    #[test]
+    fn a_reference_never_carries_a_local_only_note_into_one_that_is_not() {
+        // PRD-16-078：写进没标的笔记，之后就跟着它同步、上云；标了的那篇只有同样标了的才能带。
+        let plain = RetrievalOverrides::reference_for(&["Notes/周报.md"], Vec::new(), false);
+        assert!(plain.withhold_local_only());
+        assert_eq!(plain.excluded, ["Notes/周报.md"], "自己不当自己的参考");
+        assert!(
+            !RetrievalOverrides::reference_for(&["Notes/周报.md"], Vec::new(), true)
+                .withhold_local_only()
+        );
     }
 
     #[test]
@@ -2243,6 +2776,7 @@ mod tests {
                 source_material: false,
                 draft: false,
                 snippet: "摘录".to_string(),
+                page: None,
                 anchor: CitationAnchorDto {
                     heading_path: vec![],
                     quote: String::new(),
@@ -2276,6 +2810,7 @@ mod tests {
             source_material: false,
             draft: false,
             snippet: "摘录".into(),
+            page: None,
             anchor: CitationAnchorDto {
                 heading_path: vec!["结论".into()],
                 quote: "这是能够重新定位的原句".into(),
@@ -2318,6 +2853,121 @@ mod tests {
         assert!(!parsed.messages[1].content.contains("luna:model-supplement"));
     }
 
+    /// 归档里看得见页码，重开之后页码还在、标题里没有混进页码。
+    #[test]
+    fn the_page_of_a_citation_survives_the_archive() {
+        let source = RetrievalSourceDto {
+            title: "报告".into(),
+            page: Some(3),
+            ..cited("Documents/报告.md")
+        };
+        let messages = vec![
+            ChatMessage::new(ChatRole::User, "问题"),
+            ChatMessage::new(ChatRole::Assistant, "一半 [1]"),
+        ];
+        let meta = AnswerMetaDto {
+            segments: vec![AnswerSegmentDto {
+                kind: AnswerSegmentKind::KnowledgeEvidence,
+                markdown: "一半 [1]".into(),
+            }],
+            sources: vec![
+                source.clone(),
+                RetrievalSourceDto {
+                    page: None,
+                    ..source
+                },
+            ],
+            grounding_outcome: GroundingOutcome::GroundedOnly,
+        };
+        let meta = HashMap::from([(1, meta)]);
+        for (zh, shown) in [(true, "（第 3 页）"), (false, " (p. 3)")] {
+            let rendered =
+                render_chat_markdown(&messages, &HashMap::new(), &meta, "Chats/x.md", zh);
+            assert!(
+                rendered.contains(&format!("[报告](../Documents/报告.md){shown}")),
+                "{rendered}"
+            );
+            let parsed = parse_chat_markdown(&rendered, "Chats/x.md");
+            let pages: Vec<_> = parsed.sources[&1]
+                .iter()
+                .map(|s| (s.title.as_str(), s.path.as_str(), s.page))
+                .collect();
+            assert_eq!(
+                pages,
+                [
+                    ("报告", "Documents/报告.md", Some(3)),
+                    ("报告", "Documents/报告.md", None)
+                ]
+            );
+        }
+    }
+
+    /// 有依据和没依据的段落会交错，归档重开后每一段还得是原来那一类。
+    #[test]
+    fn alternating_segments_survive_the_archive() {
+        let segments = [
+            (AnswerSegmentKind::ModelSupplement, "先说结论。"),
+            (AnswerSegmentKind::KnowledgeEvidence, "依据一 [1]"),
+            (AnswerSegmentKind::ModelSupplement, "插一句。\n\n再插一句。"),
+            (AnswerSegmentKind::KnowledgeEvidence, "依据二 [1]"),
+        ];
+        let source = RetrievalSourceDto {
+            index: 1,
+            path: "Notes/甲.md".into(),
+            title: "甲".into(),
+            note_type: "note".into(),
+            source_material: false,
+            draft: false,
+            snippet: String::new(),
+            page: None,
+            anchor: CitationAnchorDto::default(),
+        };
+        let meta = AnswerMetaDto {
+            segments: segments
+                .iter()
+                .map(|(kind, markdown)| AnswerSegmentDto {
+                    kind: *kind,
+                    markdown: (*markdown).into(),
+                })
+                .collect(),
+            sources: vec![source],
+            grounding_outcome: GroundingOutcome::Mixed,
+        };
+        let body = segments.map(|(_, markdown)| markdown).join("\n\n");
+        let messages = [ChatMessage::new(ChatRole::Assistant, body.as_str())];
+        let rendered = render_chat_markdown(
+            &messages,
+            &HashMap::new(),
+            &HashMap::from([(0, meta)]),
+            "Chats/x.md",
+            true,
+        );
+        let parsed = parse_chat_markdown(&rendered, "Chats/x.md");
+        let meta = &parsed.answer_meta[&0];
+        assert_eq!(meta.grounding_outcome, GroundingOutcome::Mixed);
+        assert_eq!(
+            meta.segments
+                .iter()
+                .map(|s| (s.kind, s.markdown.as_str()))
+                .collect::<Vec<_>>(),
+            segments
+        );
+        assert_eq!(parsed.messages[0].content, body);
+        assert_eq!(parsed.sources[&0].len(), 1);
+
+        // 边界对不上就不剥离：少一个结尾、两个套在一起、只有结尾。
+        let block = |inner: &str| format!("{SUPPLEMENT_V1_START}\n{inner}\n{SUPPLEMENT_V1_END}");
+        for broken in [
+            format!("{}\n\n{SUPPLEMENT_V1_START}\n没关上", block("甲")),
+            block(&block("甲")),
+            format!("{}\n\n{SUPPLEMENT_V1_END}", block("甲")),
+        ] {
+            let parsed = parse_chat_markdown(&format!("## Assistant\n\n{broken}"), "Chats/x.md");
+            assert_eq!(parsed.messages[0].content, broken);
+            assert!(parsed.answer_meta.is_empty(), "{broken}");
+        }
+    }
+
     #[test]
     fn archived_sources_keep_their_original_citation_numbers() {
         // 正文 `[n]` 用的是**检索全集**编号，来源块只写被引用的子集：按位置重排成
@@ -2332,6 +2982,7 @@ mod tests {
                 source_material: false,
                 draft: false,
                 snippet: String::new(),
+                page: None,
                 anchor: CitationAnchorDto {
                     quote: format!("{title} 的一句足够长的原文"),
                     line_hint: index * 3,
@@ -2386,6 +3037,15 @@ mod tests {
             !doc.messages[0].content.contains("**出处：**"),
             "来源行必须从正文里剥掉"
         );
+        // 旧会话接着聊会整篇重写归档：正文和出处行都得原样写回去。
+        let rendered = render_chat_markdown(
+            &doc.messages,
+            &doc.sources,
+            &doc.answer_meta,
+            "Chats/x.md",
+            true,
+        );
+        assert!(rendered.contains(&raw), "{rendered}");
     }
 
     #[test]
@@ -2459,6 +3119,7 @@ mod tests {
                 source_material: false,
                 draft: false,
                 snippet: String::new(),
+                page: None,
                 anchor: CitationAnchorDto {
                     heading_path: vec![],
                     quote: String::new(),
@@ -2485,41 +3146,6 @@ mod tests {
         record_cited_sources(&mut map, 5, &[src(9)]);
         record_cited_sources(&mut map, 1, &[]);
         assert!(map.contains_key(&5));
-    }
-
-    #[test]
-    fn answer_metric_uses_only_saved_structured_grounding_outcomes() {
-        fn meta(outcome: GroundingOutcome, supplement: &str) -> AnswerMetaDto {
-            AnswerMetaDto {
-                segments: vec![AnswerSegmentDto {
-                    kind: AnswerSegmentKind::ModelSupplement,
-                    markdown: supplement.to_owned(),
-                }],
-                sources: Vec::new(),
-                grounding_outcome: outcome,
-            }
-        }
-        let grounded = meta(GroundingOutcome::GroundedOnly, "");
-        let mixed = meta(GroundingOutcome::Mixed, "补充");
-        let model_only = meta(GroundingOutcome::ModelOnly, "补充");
-        let legacy = meta(GroundingOutcome::LegacyUnclassified, "补充");
-        assert_eq!(
-            answer_metric_value(true, false, false, Some(&grounded)),
-            Some(false)
-        );
-        assert_eq!(
-            answer_metric_value(true, false, false, Some(&mixed)),
-            Some(true)
-        );
-        assert_eq!(
-            answer_metric_value(true, false, false, Some(&model_only)),
-            Some(true)
-        );
-        assert_eq!(answer_metric_value(true, false, false, Some(&legacy)), None);
-        assert_eq!(answer_metric_value(false, false, false, Some(&mixed)), None);
-        assert_eq!(answer_metric_value(true, true, false, Some(&mixed)), None);
-        assert_eq!(answer_metric_value(true, false, true, Some(&mixed)), None);
-        assert_eq!(answer_metric_value(true, false, false, None), None);
     }
 
     #[test]

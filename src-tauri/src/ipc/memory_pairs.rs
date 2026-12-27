@@ -78,19 +78,21 @@ pub(crate) fn start_memory_pair_watch(app: tauri::AppHandle) {
 /// 一轮：至多 [`memory::MEMORY_PAIRS_PER_ROUND`] 对，余弦高的先判。
 async fn run_round(app: &tauri::AppHandle, state: &AppState) {
     let generation = state.vault_generation();
-    let (rows, judged) = {
+    let (rows, judged, spaces) = {
         let Ok(guard) = state.vault.lock() else {
             return;
         };
         let Some(vault) = guard.as_ref() else { return };
-        let (Ok(rows), Ok(pairs)) = (vault.memory_items(), vault.memory_pairs()) else {
+        let (Ok(rows), Ok(pairs), Ok(spaces)) =
+            (vault.memory_items(), vault.memory_pairs(), vault.spaces())
+        else {
             return;
         };
         let rows: Vec<MemoryRow> = rows
             .into_iter()
             .filter(|row| row.section != MemorySection::History)
             .collect();
-        (rows, pairs.into_keys().collect())
+        (rows, pairs.into_keys().collect(), spaces)
     };
     if rows.len() < 2 {
         return;
@@ -101,6 +103,7 @@ async fn run_round(app: &tauri::AppHandle, state: &AppState) {
         return;
     };
     let candidates = memory::pair_candidates(
+        &spaces,
         &rows,
         &vectors,
         &judged,

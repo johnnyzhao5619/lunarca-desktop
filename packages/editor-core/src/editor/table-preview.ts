@@ -22,7 +22,7 @@ import {
 } from "./table-range";
 import { applyTableSpec, cellCoordsAt, cellSelection, insertRowStep, rowCellInsertSpec, separateFromTableAboveSpec,
   tableCellText, tableEnterAboveSpec, tableEnterStep, tableExitSpec, tableStepSpec, tableVerticalStep, type TableStep } from "./table-edit";
-import { isImeCompositionKey, NO_COMPOSITION, type CompositionState } from "../input/ime-composition";
+import { isImeCompositionKey, NO_COMPOSITION, typesText, type CompositionState } from "../input/ime-composition";
 
 /** 表格菜单的作用对象：右键的那一格，或行 / 列把手。 */
 export interface TableMenuTarget {
@@ -733,12 +733,6 @@ function separateFromTableAbove(view: EditorView): void {
     selection: { anchor: spec.anchor },
     userEvent: "input.type",
   });
-}
-
-/** 这一下 keydown 会落下文字：可打印键（不带 ⌘ / Ctrl），或输入法的第一键。 */
-function typesText(event: KeyboardEvent): boolean {
-  if (event.isComposing) return false;
-  return event.keyCode === 229 || (event.key.length === 1 && !event.metaKey && !event.ctrlKey);
 }
 
 export function tablePreviewExtension(labels?: TableLabels): Extension {

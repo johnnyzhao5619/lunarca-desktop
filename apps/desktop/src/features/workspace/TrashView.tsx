@@ -3,13 +3,6 @@
 // DRY）：破坏性「清空回收站」收敛为页头右侧描边小按钮（不再是整宽红条），行操作「还原/
 // 永久删除」定宽不换行，文件名醒目、原目录与删除时间次级弱化。命令自持（restore/purge），
 // 与 `NotificationHistory` 自洽同构；结果经回调回流父级刷新（DRY，前端零业务）。
-//
-// **这一页有四态，不是一个清单**（PRD-06-009 明文：系统废纸篓策略下跳系统 Trash、永久
-// 删除策略下无回收站视图）。此前它无条件渲染库内 `.trash/` 的清单，而 `vault.delete_mode`
-// **默认是系统废纸篓**——开箱即用的用户删掉一篇笔记，点进「回收站」看到的是「回收站为空 ·
-// 删除笔记后会先落到这里」，而那句话在默认策略下是假的：安全网在心理层面直接失效。形态
-// 判定是纯函数 [trashViewState]，策略由 Rust 归一化后下发（ADR-003）。
-
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type TrashEntryDto } from "../../ipc/bindings";
@@ -18,7 +11,6 @@ import {
   ArrowClockwiseIcon,
   BookOpenIcon,
   CopyIcon,
-  ExternalWindowIcon,
   FolderIcon,
   SortIcon,
   TrashIcon,
@@ -34,7 +26,6 @@ import { TrashPreview } from "./TrashPreview";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { QueryBox } from "../../components/ui/QueryBox";
 import { useConfirm, type ConfirmOptions } from "../../components/ConfirmHost";
-import { trashViewState, type DeleteModeState } from "../../lib/delete-mode";
 import {
   EMPTY_SELECTION,
   orderedSelection,
@@ -45,12 +36,10 @@ import {
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { trashComparator, TRASH_SORT_MODES, type TrashSortMode } from "./trash-sort";
 import { summarizeRestoreBatch } from "./trash-batch";
-import { goTo } from "../../lib/navigate";
+import { InPlaceSetting } from "../settings/InPlaceSetting";
 
 interface TrashViewProps {
   entries: TrashEntryDto[];
-  /** 当前生效的删除策略（`null` = 尚未取回；此刻这一页什么都不说，见 [trashViewState]）。 */
-  mode: DeleteModeState;
   /** 还原成功 → 打开还原后的笔记路径。 */
   onRestored: (path: string) => void;
   /** 还原/删除后刷新库树与列表。 */
@@ -80,7 +69,7 @@ function splitPath(path: string): { name: string; folder: string } {
     : { name: path.slice(slash + 1), folder: path.slice(0, slash) };
 }
 
-export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: TrashViewProps) {
+export function TrashView({ entries, onRestored, onChanged, onStatus }: TrashViewProps) {
   const { t, i18n } = useTranslation("workspace");
   const { t: tCommon } = useTranslation("common");
   const contextMenu = useContextMenu();
@@ -166,7 +155,7 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
   /* 空态两态各答各的：有查询词 = 没匹配上（给「清空查询」这条出路），没查询词 = 回收站
      本来就是空的（说清它是干什么的）。说明文字此前是**内联在 TSX 里的中文裸串**，英文
      界面下直接显示中文。 */
-  const empty = query ? (
+  const empty = query && entries.length > 0 ? (
     <EmptyState
       icon={<TrashIcon size={24} />}
       title={t("main.emptyList")}
@@ -259,12 +248,6 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
     );
   }
 
-  /**
-   * 这一页此刻的形态（PRD-06-009）。`mode` 未解析时是 `pending`：三张说明卡各自承诺
-   * 一件相反的事，先摆一张再换掉等于让用户读到一句当时为假的话。
-   */
-  const viewState = trashViewState(mode, entries.length);
-  const showList = viewState === "list" || viewState === "listLegacy";
   /** 库内回收站此刻一共占多少——用户决定要不要清空时，唯一真正相关的数字。 */
   const occupiedBytes = entries.reduce((sum, item) => sum + Number(item.byte_size), 0);
   const comparator = useMemo(() => trashComparator(sortMode), [sortMode]);
@@ -399,54 +382,33 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
     );
   }
 
-  /** 去改删除方式（设置 › 存储与隐私 › 笔记库，深链定位到那一项）。 */
-  function openDeleteModeSetting() {
-    goTo("settings://notes/vault.delete_mode");
-  }
-
-  /** 打开系统废纸篓（`trash` 策略下这一页唯一的实质动作）。 */
-  async function openSystemTrash() {
-    const result = await commands.openSystemTrash();
-    if (result.status === "error") {
-      onStatus(t("main.trashOpenSystemFailed", { error: result.error }));
-    }
-  }
-
   return (
-    // 右键的整页动作（清空回收站）只在真有清单时才有意义；说明卡上右键落回宿主兜底。
-    <section className="luna-trash" onContextMenu={showList ? openViewMenu : undefined}>
+    <section className="luna-trash" onContextMenu={openViewMenu}>
       {/* 页头走全应用同一条主区页头原语（标题+徽标 | 动作，带下分隔线）——此前这一页
           自写了一份"标题上、副标题下、工具栏浮在右上"的布局，正是 PRD-07-071 说的
           「每页都不太一样」里的那一半。 */}
       <header className="luna-main-header">
         <div className="luna-main-header__title">
           <h1>{t("main.trashTitle")}</h1>
-          {showList && (
-            <>
-              <span className="luna-count-badge">
-                {/* 有查询词时说清「筛出几条 / 一共几条」——否则徽标写着 12、列表里只有 2 行。 */}
-                {query
-                  ? t("main.trashCountFiltered", { shown: visibleCount, total: entries.length })
-                  : entries.length}
-              </span>
-              {/* 页头只留**此刻真正相关的那个数字**（占了多少）。此前这里还有一整句
-                  「已删除的笔记暂存于此…」——有条目在场时它是模板话，而"这一页是干什么的"
-                  已由空态、删除确认卡与另两态的说明卡各自答过一遍（PRD-07-065 同一事实
-                  同屏只说一次）。 */}
-              {occupiedBytes > 0 && (
-                <span className="luna-trash__occupied">
-                  {t("main.trashOccupied", { size: formatBytes(occupiedBytes, i18n.language) })}
-                </span>
-              )}
-            </>
+          {entries.length > 0 && (
+            <span className="luna-count-badge">
+              {/* 有查询词时说清「筛出几条 / 一共几条」——否则徽标写着 12、列表里只有 2 行。 */}
+              {query
+                ? t("main.trashCountFiltered", { shown: visibleCount, total: entries.length })
+                : entries.length}
+            </span>
+          )}
+          {occupiedBytes > 0 && (
+            <span className="luna-trash__occupied">
+              {t("main.trashOccupied", { size: formatBytes(occupiedBytes, i18n.language) })}
+            </span>
           )}
         </div>
-        {showList && (
-          <div className="luna-main-header__actions">
+        <div className="luna-main-header__actions">
+          {entries.length > 0 && (
             <button
               type="button"
               className="luna-btn luna-btn--danger-subtle luna-btn--sm luna-trash__purge-all"
-              disabled={entries.length === 0}
               title={t("main.purgeAll")}
               onClick={() =>
                 void purge(null, {
@@ -459,9 +421,13 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
               <TrashIcon size={14} />
               <span>{t("main.purgeAll")}</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </header>
+
+      <div className="luna-trash__policy">
+        <InPlaceSetting settingKey="vault.trash_retention_days" />
+      </div>
 
       {/* 勾选之后的批量条：**它说清动作作用在谁身上**，并给一条退出多选的路。放在清单
           正上方而不是页头里——它是随勾选出现/消失的临时物，混进页头会让那一行时高时矮。 */}
@@ -500,7 +466,7 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
           搜索框不能待在 `__actions` 里：那一区是 `flex-wrap: wrap`，而标题是可增长项，
           于是动作区被压到"只有搜索框那么宽"、排序与清空被挤到第二行（1400px 窗口依然
           如此，静态复现于 `__preview`）。 */}
-      {showList && (
+      {entries.length > 0 && (
         <div className="luna-trash__viewbar">
           <QueryBox
             value={query}
@@ -518,62 +484,6 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
         </div>
       )}
 
-      {/* 策略已切走、库内却还留着条目：照列不误，另说一句为什么它们还在。
-          少了这一支就会把用户还能还原的数据连同这一页一起藏起来。 */}
-      {viewState === "listLegacy" && mode !== null && (
-        <p className="luna-trash__notice">
-          {t("main.trashLegacyNotice", {
-            mode: t(`settings:option.vault.delete_mode.${mode}`),
-            count: entries.length,
-          })}
-        </p>
-      )}
-
-      {viewState === "system" && (
-        <EmptyState
-          icon={<ExternalWindowIcon size={24} />}
-          title={t("main.trashSystemTitle")}
-          description={t("main.trashSystemDesc")}
-          action={
-            <div className="luna-trash__state-actions">
-              <button
-                type="button"
-                className="luna-btn luna-btn--primary"
-                onClick={() => void openSystemTrash()}
-              >
-                <ExternalWindowIcon size={14} />
-                <span>{t("main.trashOpenSystem")}</span>
-              </button>
-              <button
-                type="button"
-                className="luna-btn luna-btn--secondary"
-                onClick={openDeleteModeSetting}
-              >
-                {t("main.trashSwitchToVault")}
-              </button>
-            </div>
-          }
-        />
-      )}
-
-      {viewState === "permanent" && (
-        <EmptyState
-          icon={<TrashIcon size={24} />}
-          title={t("main.trashPermanentTitle")}
-          description={t("main.trashPermanentDesc")}
-          action={
-            <button
-              type="button"
-              className="luna-btn luna-btn--primary"
-              onClick={openDeleteModeSetting}
-            >
-              {t("main.trashChangeDeleteMode")}
-            </button>
-          }
-        />
-      )}
-
-      {showList && (
       <FilteredList<TrashEntryDto>
         className="luna-command-list luna-command-list--content luna-trash__list"
         items={entries}
@@ -676,7 +586,6 @@ export function TrashView({ entries, mode, onRestored, onChanged, onStatus }: Tr
           </div>
         )}
       />
-      )}
 
       {previewing && (
         <TrashPreview

@@ -10,46 +10,29 @@
 
 use super::*;
 
-/// 该槽位是不是指向了服务端转写（**不含**隐私档判断——那是另一个问题）。
-fn slot_points_to_service(settings: &Settings, slot: &str) -> bool {
-    crate::ipc::effective_assignment_target(settings, slot)
-        .as_deref()
-        .is_some_and(crate::ipc::is_remote_asr_target)
-}
-
 /// 批量档转写的服务端那条腿处在哪一步（[`AppState::remote_batch_asr`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RemoteBatchAsr {
-    /// 槽位没指向服务端：在本机跑。
+    /// 没有交给服务端：在本机跑。
     NotChosen,
-    /// 选了服务端，但严格本地挡着。
-    StrictLocal,
-    /// 选了服务端，但账户所在组织没开放转写（R4b）：退回本机兜底腿。
+    /// 允许交给服务端，但账户所在组织没开放转写（R4b）：退回本机兜底腿。
     NotServed,
-    /// 选了服务端，但服务端转写的同意没给（Provider 没注册）。
+    /// 允许交给服务端，但 Provider 还没注册。
     NotRegistered,
     /// 交给服务端：定向路由用的 Provider id。
     Ready(ProviderId),
 }
 
-/// 「槽位指向服务端 × 严格本地」这对矛盾的唯一措辞。
-///
-/// 两条通道（实时 / 离线）撞的是同一条判据，故说同一句话——各写一份的话，改了一处
-/// 另一处就成了旧说法，而用户看到的是哪一条取决于他先用了哪个功能。
-fn strict_local_conflict_message(i18n: BackendCopy<'_>, key: &str) -> String {
-    coded_error_with(i18n, "STRICT_LOCAL_BLOCKED", key)
-}
-
 impl AppState {
     /// 备好采集侧要用的流式 ASR 句柄（实时字幕 / 语音输入 / 录音实时转录共用）。
     ///
-    /// 三种形状，由「实时转写」槽位与「服务端转写」开关决定：
+    /// 三种形状，由转写此刻允不允许交给服务端（[`server_transcription_allowed`]）决定：
     ///
-    /// | 槽位 | 本机权重 | 装上的句柄 |
+    /// | 转写在哪 | 本机权重 | 装上的句柄 |
     /// | --- | --- | --- |
-    /// | 本地模型 | 有 | `WhisperProvider` |
-    /// | `service:asr` | 有 | `FailoverAsrProvider{ 服务端实时, whisper }` |
-    /// | `service:asr` | 无 | `RealtimeAsrProvider`（单腿，没有可回落的东西） |
+    /// | 本机 | 有 | `WhisperProvider` |
+    /// | 服务端 | 有 | `FailoverAsrProvider{ 服务端实时, whisper }` |
+    /// | 服务端 | 无 | `RealtimeAsrProvider`（单腿，没有可回落的东西） |
     ///
     /// # Errors
     /// 既没有可用本地权重、也没有服务端通道时返回可读原因（缺模型 / 开关没开）。
@@ -57,7 +40,7 @@ impl AppState {
         let settings = self.settings_snapshot();
         let root = self.models_root(app);
         let shape = self.desired_stream_asr_shape(&settings, &root);
-        self.install_stream_asr(app, &settings, shape)
+        self.install_stream_asr(app, shape)
     }
 
     /// 按当前设置算出该组什么形状（不加载任何权重）。
@@ -71,9 +54,6 @@ impl AppState {
         settings: &Settings,
         root: &Path,
     ) -> StreamAsrShape {
-        // 先看槽位指向哪儿——**在碰本地模型库之前**（与 `batch_asr_route`
-        // 同一条纪律）：顺序反过来的话，选了服务端却本地没装权重时会先报「模型缺失，
-        // 请去安装」，而用户根本没打算用本地模型。
         // 严格本地硬拦（ADR-038 ④）：这条腿**根本不构造**。
         //
         // 只靠 `Router` 按 `location` 过滤是不够的——过滤只在派发那一刻生效，而组合
@@ -82,21 +62,16 @@ impl AppState {
         //
         // 组织没开放转写（R4b）时这条腿同样不构造：先连一次服务端吃 403 再回落，是每次
         // 开录都白付一个往返——而离线那条是定向路由，连回落都没有，直接报错。
-        let wants_service =
-            !settings.strict_local() && slot_points_to_service(settings, "realtime_asr");
-        let to_service = wants_service && self.server_serves("transcribe");
-        let local = if wants_service {
-            // ADR-038 ⑤「本地 whisper **恒为**兜底」：槽位此刻指向服务端，那里解析不出
-            // 本地权重，故兜底腿自己去目录里找一个——随包最小档优先，否则退到已安装的
-            // 最小 ASR 模型（`fallback_asr_weight` 里写了为什么是"最小"）。
-            //
-            // 此前这里只认随包 tiny，于是装了 Whisper Small 却没装 tiny 的机器**根本
-            // 没有兜底**：卡片说「还没有本机转写模型」，仪表盘同时说「Whisper Small 就绪」。
-            // 一个都没装才是真的没有兜底，那时如实说没有。
-            crate::model_store::fallback_asr_weight(root)
-        } else {
-            whisper_model_path_from_settings_and_root(settings, root)
-        };
+        let allowed = server_transcription_allowed(settings);
+        let to_service = allowed && self.server_serves("transcribe");
+        // ADR-038 ⑤「本地 whisper **恒为**兜底」：用用户选的那个；交给服务端时他多半没选过、随包档
+        // 也可能不在，就退到已装的最小一档（`fallback_asr_weight` 里写了为什么是"最小"）。只在本机
+        // 跑时不退：选的模型没装就如实报缺，不暗换。
+        let local = whisper_model_path_from_settings_and_root(settings, root).or_else(|| {
+            allowed
+                .then(|| crate::model_store::fallback_asr_weight(root))
+                .flatten()
+        });
         StreamAsrShape { to_service, local }
     }
 
@@ -104,17 +79,8 @@ impl AppState {
     fn install_stream_asr(
         &self,
         app: &tauri::AppHandle,
-        settings: &Settings,
         shape: StreamAsrShape,
     ) -> Result<(), String> {
-        // 显式分配可在撤回授权后保持不变，复用已有连接前仍要检查授权。
-        if shape.to_service && !server_transcription_allowed(settings) {
-            return Err(coded_error(
-                app,
-                "REMOTE_ASR_DISABLED",
-                "remote-asr-disabled-realtime",
-            ));
-        }
         // StreamId 属于原实例，形状相同时保留正在录音的会话。
         if self
             .asr_provider
@@ -131,19 +97,7 @@ impl AppState {
             .transpose()?;
         if !shape.to_service {
             let Some(whisper) = whisper else {
-                // 「没有本地腿」有两个完全不同的原因，给的话必须不同：
-                // 真的没装模型 → 去装；而**槽位指向服务端却开着严格本地** → 那是两个
-                // 设置在打架，去装模型对他毫无帮助。指向错误动作的报错比不报错更伤。
-                return Err(
-                    if settings.strict_local() && slot_points_to_service(settings, "realtime_asr") {
-                        strict_local_conflict_message(
-                            self.copy(),
-                            "strict-local-blocked-realtime-asr",
-                        )
-                    } else {
-                        asr_model_missing_message(self.copy())
-                    },
-                );
+                return Err(asr_model_missing_message(self.copy()));
             };
             return self.set_stream_asr(shape, whisper);
         }
@@ -247,7 +201,7 @@ impl AppState {
     /// **ASR 装配的唯一刷新入口**：两条通道（实时流式 / 批式）在这里一起对齐到当前设置。
     ///
     /// 分成两个入口是上一版的真实缺陷：批式那条只在启动时注册过一次，流式那条只挂在
-    /// 「模型分配变更」上——于是改「服务端转写」开关要重启才生效，而**打开严格本地后
+    /// 「模型分配变更」上——于是改「录音也用云端转写」开关要重启才生效，而**打开严格本地后
     /// 已装的云腿根本不会消失**。后者是隐私承诺的直接违反：开关显示「仅本地」，下一次
     /// 录音照样往外发。
     ///
@@ -284,7 +238,7 @@ impl AppState {
             self.unregister_asr_provider();
             return Ok(());
         }
-        self.install_stream_asr(app, &settings, shape)
+        self.install_stream_asr(app, shape)
     }
 
     /// 批量档转写此刻会不会交给服务端（不碰本地模型库、不加载权重、不联网）。
@@ -293,17 +247,14 @@ impl AppState {
     /// 问题——前者据它选 Provider，后者据它决定要不要先问一句「约消耗多少」。各判一遍必然有一天
     /// 预估说「从预付扣」而转写其实在本机跑。
     pub(crate) fn remote_batch_asr(&self, settings: &Settings) -> RemoteBatchAsr {
-        if !slot_points_to_service(settings, "batch_asr") {
+        if !server_transcription_allowed(settings) {
             return RemoteBatchAsr::NotChosen;
-        }
-        if settings.strict_local() {
-            return RemoteBatchAsr::StrictLocal;
         }
         if !self.server_serves("transcribe") {
             return RemoteBatchAsr::NotServed;
         }
         let id = ProviderId::from(luna_provider::asr_remote::REMOTE_ASR_PROVIDER_ID);
-        if !server_transcription_allowed(settings) || self.provider_registry.get(&id).is_none() {
+        if self.provider_registry.get(&id).is_none() {
             return RemoteBatchAsr::NotRegistered;
         }
         RemoteBatchAsr::Ready(id)
@@ -316,22 +267,15 @@ impl AppState {
         app: &tauri::AppHandle,
         settings: &Settings,
     ) -> Result<Option<ProviderId>, String> {
-        // 先看槽位是不是指向服务端——**在碰本地模型库之前**。
-        //
-        // 顺序反过来的话，选了服务端却本地没装 whisper 权重时会先报「模型缺失，请去
-        // 安装」，而用户根本没打算用本地模型。错误信息指向一个与他的选择无关的动作，
-        // 是最容易把人带偏的一类。
+        // **在碰本地模型库之前**先看是不是交给服务端：反过来的话，本地没装 whisper 权重时会先报
+        // 「模型缺失，请去安装」，而用户根本没打算用本地模型。
         match self.remote_batch_asr(settings) {
             RemoteBatchAsr::NotChosen => Ok(None),
-            RemoteBatchAsr::StrictLocal => Err(strict_local_conflict_message(
-                self.copy(),
-                "strict-local-blocked-batch-asr",
-            )),
             // 组织没开放转写（R4b）：回到实时档那条本机兜底腿（ADR-038 ⑤ 同一份权重），
             // 与对话「没开放的能力在本机运行」同一说法。没有本机权重时它如实报缺模型。
             // 这里只定路由、不加载：加载归 worker（`batch_asr_target`）。
             RemoteBatchAsr::NotServed => Ok(Some(ProviderId::from(WHISPER_PROVIDER_ID))),
-            // 开关被关掉、Provider 没注册时如实报错而不是悄悄回落本地：
+            // Provider 没注册时如实报错而不是悄悄回落本地：
             // 用户以为音频没出设备 / 出了设备，取决于我们悄悄选了谁——那不能靠猜。
             RemoteBatchAsr::NotRegistered => Err(coded_error(
                 app,
@@ -389,7 +333,7 @@ impl AppState {
             .or_else(|| whisper_model_path_for_assignment(settings, root, "batch_asr"))
             // 平时交给服务端转写、这一次必须在本机：用装着的那份兜底权重。
             .or_else(|| {
-                slot_points_to_service(settings, "batch_asr")
+                server_transcription_allowed(settings)
                     .then(|| crate::model_store::fallback_asr_weight(root))
                     .flatten()
             })
@@ -559,10 +503,8 @@ impl AppState {
     }
 
     /// 展示当前分配允许的音频去向，不装载模型或建立连接。
-    pub(crate) fn service_asr_assigned(&self, settings: &Settings, slot: &str) -> bool {
-        server_transcription_allowed(settings)
-            && slot_points_to_service(settings, slot)
-            && self.server_serves("transcribe")
+    pub(crate) fn service_asr_assigned(&self, settings: &Settings) -> bool {
+        server_transcription_allowed(settings) && self.server_serves("transcribe")
     }
 
     /// 提词器跟读专用的流式识别器（ADR-176 ④）：只在本机、只用**已装的最小一档**（随包 tiny
@@ -671,15 +613,7 @@ impl AppState {
     /// 本函数从同一份设置快照解析端点与有效分配，调用方不能另传一份可能分叉的目标。
     /// 原生推理面始终省略 `model`，具体模型由服务端路由，实际执行者由 `executed_by` 回传。
     ///
-    /// | 端点与分配来源 | 实际执行 |
-    /// | --- | --- |
-    /// | 无远端端点 | 本机条目 id 在随包引擎执行；`service:<m>` 就绪判不兼容 |
-    /// | 原生服务端 + **未显式分配** | 服务端执行且不发 model，让服务端选默认 |
-    /// | 原生服务端 + 显式本机条目 | **仍在本机执行**，连接不能改写用户选择 |
-    /// | 原生服务端 + 旧 `service:<m>` | 不兼容；不解释、不迁移 |
-    ///
-    /// 本机条目 id / `service:` 是执行位置契约，不是展示标签。只有**未显式选择**时才沿用
-    /// ADR-037 的默认「连接后使用服务端」；否则连接状态覆盖分配目标，会让设置与字节去向相反。
+    /// 本机腿（用户选的或应用自己挑的本机模型）与服务端腿都装上；一件任务走哪条由路由按运行方式判。
     pub(crate) fn register_llm_provider(
         &self,
         availability: crate::cloud::CloudAvailability,
@@ -692,24 +626,11 @@ impl AppState {
             &self.engine_models_snapshot(),
             "default_llm",
         );
-        let explicit_local = endpoint.is_server()
-            && !crate::ipc::models::assignment_uses_native_service(
-                &settings,
-                "default_llm",
-                &endpoint,
-            );
-
         // 组织把对话类能力全关了（R4b），或这台服务端一个对话上游都没配（ADR-041 ①）：服务端
         // 这条腿一项都不能声明，与本机档同一装法。
         let served = self.served_capabilities();
         let nothing_served = luna_provider::cloud_llm::served_under(served.as_deref()).is_empty();
-        if matches!(endpoint, crate::cloud::ComputeEndpoint::OnDevice)
-            || explicit_local
-            || nothing_served
-        {
-            // 本机档只认本机模型。`service:` 目标在这里不该出现（就绪判 `incompatible`）；
-            // 真出现了也宁可装一个空名字——引擎会如实说模型不存在，好过把一个服务端模型名
-            // 静默喂给本机运行时，那种失败指向的排查方向是错的。
+        if matches!(endpoint, crate::cloud::ComputeEndpoint::OnDevice) || nothing_served {
             let providers = local
                 .map(|llm| vec![llm.provider(self, false)])
                 .unwrap_or_default();
@@ -774,9 +695,8 @@ impl AppState {
             crate::ipc::realtime_local_llm(&settings, &installed, availability, &server);
         // 整个槽位没有本机定向时，仍为先去本机的短翻译装配专用翻译模型（ADR-187 ⑥）。
         let local_first_only = whole_slot.is_none();
-        let realtime = whole_slot.or_else(|| {
-            crate::ipc::short_task_translator(&settings, &installed, availability, &server)
-        });
+        let realtime = whole_slot
+            .or_else(|| crate::ipc::short_task_translator(&installed, availability, &server));
         // 先下线旧的：槽位清空后注册表里不能留一个没有槽位指向、却仍按能力可被选中的
         // 实时档 Provider。
         self.provider_registry.remove(&luna_core::ProviderId::from(
@@ -911,10 +831,17 @@ pub fn build_state_with_settings_persistence(
     let queue_state_path = explicit_root
         .as_deref()
         .map(crate::processing_queue::queue_state_path);
-    let settings = explicit_root
+    let mut settings = explicit_root
         .as_ref()
         .map(|root| settings_with_vault_scope_from_root(settings.clone(), root))
         .unwrap_or(settings);
+    if explicit_root.as_ref().is_some_and(|root| {
+        luna_config::keep_semantic_local(&mut settings, &super::vault_settings_path(root))
+    }) {
+        if let Err(e) = super::settings::persist_device_settings(&settings, &settings_persistence) {
+            eprintln!("[config] 向量只在本机算的限定没写进配置（仅内存生效）：{e}");
+        }
+    }
     let registry = Arc::new(ProviderRegistry::new());
     // **两档 LLM 都不在这里注册**（见本函数文档）。
     //
@@ -944,7 +871,6 @@ pub fn build_state_with_settings_persistence(
     let voice_options = voice_start_options_from_settings(&settings);
     voice_input.set_mode(
         voice_options.landing_mode,
-        voice_options.input_mode,
         voice_options.auto_refine,
         voice_options.translate_enabled,
         voice_options.translate_target_lang.to_string(),
@@ -1063,7 +989,7 @@ pub fn build_state_with_settings_persistence(
         distill_inflight: Mutex::new(std::collections::HashSet::new()),
         distill_preview: Mutex::new(None),
         embed_matrix: Mutex::new(None),
-        embed_index_identity: Mutex::new(None),
+        embed_server_answers_only: std::sync::atomic::AtomicBool::new(false),
         embed_inflight: Mutex::new(std::collections::HashSet::new()),
         embed_rebuild: Mutex::new(crate::ipc::EmbedRebuild::default()),
         checkup_run: Mutex::new(crate::ipc::CheckupRun::default()),
@@ -1090,15 +1016,22 @@ pub fn build_state_with_settings_persistence(
     }
 }
 
+/// 细分聚类阈值的有效范围（百分数）：再往外会把聚类拉爆（全并成一人 / 全裂散）。
+pub(crate) const DIARIZE_THRESHOLD_PERCENT: (i64, i64) = (30, 95);
+
 /// 细分聚类阈值（`diarize.cluster_threshold`，×100 整数存储，S12 结论 #5）。
-/// clamp 到 [0.30, 0.95]：阈值离谱会把聚类拉爆（全并 1 人/全裂散）。
 #[must_use]
-fn diarize_cluster_threshold(settings: &Settings) -> f32 {
-    (settings
+pub(crate) fn diarize_threshold_percent(settings: &Settings) -> i64 {
+    let (low, high) = DIARIZE_THRESHOLD_PERCENT;
+    settings
         .get_int("diarize.cluster_threshold")
         .unwrap_or(70)
-        .clamp(30, 95) as f32)
-        / 100.0
+        .clamp(low, high)
+}
+
+#[must_use]
+fn diarize_cluster_threshold(settings: &Settings) -> f32 {
+    diarize_threshold_percent(settings) as f32 / 100.0
 }
 
 #[must_use]
@@ -1193,9 +1126,8 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("models");
         let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_asr", "not-installed");
         settings.set(
-            "ai.assignment.batch_asr",
+            "ai.local_model.transcription",
             crate::model_store::BUNDLED_WHISPER_ID,
         );
         let weight = crate::model_store::luna_managed_weight_path(
@@ -1229,7 +1161,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("models");
         let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_asr", "not-installed");
+        settings.set("ai.local_model.transcription", "not-installed");
         let state = build_state_with_settings_persistence(
             settings,
             SettingsPersistence::MemoryOnly,
@@ -1261,7 +1193,7 @@ pub(crate) mod tests {
         let root = dir.path().join("models");
         let mut settings = Settings::with_defaults();
         settings.set(
-            "ai.assignment.realtime_asr",
+            "ai.local_model.transcription",
             crate::model_store::BUNDLED_WHISPER_ID,
         );
         let state = build_state_with_settings_persistence(
@@ -1367,7 +1299,7 @@ pub(crate) mod tests {
         assert!(services.allows_outbound() && !audio.allows_outbound());
         consent(true);
         assert!(services.allows_outbound() && audio.allows_outbound());
-        assert!(state.service_asr_assigned(&state.settings_snapshot(), "realtime_asr"));
+        assert!(state.service_asr_assigned(&state.settings_snapshot()));
         consent(false);
         assert!(services.allows_outbound() && !audio.allows_outbound());
         state
@@ -1432,50 +1364,6 @@ pub(crate) mod tests {
         default_llm_provider(state).descriptor().location
     }
 
-    /// 离线转写选了「服务端转写」→ 必须真的路由到远程 Provider。
-    ///
-    /// 这是整条链路的关键一环：候选里给得出这个选项、就绪判定说 ready，但解析时
-    /// 仍去找本地 whisper 权重的话，用户选了服务端却收到「模型缺失，请去安装」
-    /// ——错误信息指向一个与他的选择毫无关系的动作。
-    ///
-    /// 不连真网络：只断言解析出来的 Provider id。
-    #[test]
-    fn batch_asr_slot_pointing_at_service_resolves_to_remote_provider() {
-        let mut settings = Settings::with_defaults();
-        settings.set("provider.remote_asr_enabled", SettingValue::Bool(true));
-        settings.set("ai.assignment.batch_asr", crate::ipc::REMOTE_ASR_TARGET);
-        assert_eq!(
-            crate::ipc::effective_assignment_target(&settings, "batch_asr").as_deref(),
-            Some(crate::ipc::REMOTE_ASR_TARGET),
-            "槽位没解析成服务端目标——后面的路由无从谈起"
-        );
-        assert!(crate::ipc::is_remote_asr_target(
-            crate::ipc::effective_assignment_target(&settings, "batch_asr")
-                .as_deref()
-                .unwrap()
-        ));
-    }
-
-    /// 槽位继承是**单向**的：`batch_asr` 空值时跟随 `realtime_asr`，反过来不成立。
-    ///
-    /// 这条原本还断言「实时槽位不得是服务端目标」——那个理由（ADR-038 的双向流式通道
-    /// 尚未实现）**已经作废**，实时通道 2026-08-08 真机验过。但方向这一半仍然承重：
-    /// 只想让**离线**转写上云的人，麦克风不该跟着上去——那是一次没有经过同意的隐私
-    /// 变更，而它不会有任何提示。
-    #[test]
-    fn slot_inheritance_only_flows_from_realtime_to_batch() {
-        let mut settings = Settings::with_defaults();
-        // 刻意**不开**转写同意：此时实时档的默认是随包的本机兜底模型。
-        settings.set("ai.assignment.batch_asr", crate::ipc::REMOTE_ASR_TARGET);
-        let realtime = crate::ipc::effective_assignment_target(&settings, "realtime_asr");
-        assert!(
-            realtime
-                .as_deref()
-                .is_none_or(|t| !crate::ipc::is_remote_asr_target(t)),
-            "离线槽位指向服务端把实时槽位也带过去了——麦克风在用户没同意的情况下上了云：{realtime:?}"
-        );
-    }
-
     /// 「兜底模型会是哪一个」必须在**装配之前**就答得出来。
     ///
     /// ASR 是懒加载的（首个任务才装配），而设置页在冷启动时就要回答这个问题。此前
@@ -1497,7 +1385,7 @@ pub(crate) mod tests {
         std::fs::write(&weight, b"stub").unwrap();
 
         let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_asr", id);
+        settings.set("ai.local_model.transcription", id);
         let state = state_for_endpoint(dir.path(), "");
         assert!(
             state.asr_provider.lock().unwrap().is_none(),
@@ -1529,7 +1417,7 @@ pub(crate) mod tests {
         std::fs::write(&bundled, b"stub").unwrap();
 
         let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_asr", crate::ipc::REMOTE_ASR_TARGET);
+        settings.set("provider.remote_asr_enabled", SettingValue::Bool(true));
         let state = state_for_endpoint(dir.path(), "");
 
         state.set_cloud_capabilities(Some(vec!["chat".to_owned(), "transcribe".to_owned()]));
@@ -1624,8 +1512,7 @@ pub(crate) mod tests {
     async fn construction_registers_no_llm_at_all() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings::with_defaults();
-        // 刻意配一个**与默认档不同**的实时档：这是实时档会被注册的唯一条件。
-        settings.set("ai.assignment.realtime_llm", "qwen3.5-0.8b-q8_0-gguf");
+        settings.set("ai.compute_mode", "local");
         let state = build_state_with_settings_persistence(
             settings,
             SettingsPersistence::Writable(dir.path().join("config.toml")),
@@ -1647,15 +1534,14 @@ pub(crate) mod tests {
     /// 槽位指向随包引擎里的对话条目（裸 id）→ 装随包引擎 Provider；引擎清单里没有它就
     /// **什么都不装**（如实以「没有可执行 Provider」失败，不臆造一个目标）。
     ///
-    /// 同时钉住：① 引擎清单里没有、或登记为嵌入模型的裸 id 不算对话目标；② 实时档换形态时
-    /// 旧形态的实时 Provider 下线，注册表里不留没有槽位指向的实时档。
+    /// 同时钉住：① 引擎清单里没有、或登记为嵌入模型的裸 id 不算对话目标；② 专用翻译模型删掉后
+    /// 实时 Provider 下线，注册表里不留没有槽位指向的实时档。
     #[tokio::test]
     async fn a_bare_id_of_an_engine_chat_entry_assembles_the_bundled_engine() {
         use crate::local_engine::{EngineModelKind, EngineModelRef};
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.default_llm", "qwen3.5-2b-q8_0-gguf");
-        settings.set("ai.assignment.realtime_llm", "hy-mt2-1.8b-q8_0-gguf");
+        settings.set("ai.local_model.chat", "qwen3.5-2b-q8_0-gguf");
         let state = build_state_with_settings_persistence(
             settings,
             SettingsPersistence::Writable(dir.path().join("config.toml")),
@@ -1686,7 +1572,7 @@ pub(crate) mod tests {
                 id: "hy-mt2-1.8b-q8_0-gguf".into(),
                 kind: EngineModelKind::Chat,
                 digest: None,
-                translation_only: false,
+                translation_only: true,
                 size_bytes: 0,
             },
             EngineModelRef {
@@ -1726,17 +1612,18 @@ pub(crate) mod tests {
             .settings
             .lock()
             .unwrap()
-            .set("ai.assignment.default_llm", "bge-m3-q8_0-gguf");
+            .set("ai.local_model.chat", "bge-m3-q8_0-gguf");
         assemble(&state);
         assert!(!registered(&state, luna_provider::LOCAL_LLM_PROVIDER_ID));
 
-        // 实时档指向一个引擎里没有的裸 id（例如迁移不掉的遗留值）：实时档下线，不留一个
-        // 没有槽位指向的定向 Provider。
-        state
-            .settings
-            .lock()
-            .unwrap()
-            .set("ai.assignment.realtime_llm", "not-in-engine-gguf");
+        // 专用翻译模型删掉了：实时档下线，不留一个没有槽位指向的定向 Provider。
+        assert!(state.record_engine_models(
+            state
+                .engine_models_snapshot()
+                .into_iter()
+                .filter(|model| !model.translation_only)
+                .collect()
+        ));
         assemble(&state);
         assert!(!registered(
             &state,
@@ -1956,28 +1843,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// 连接服务端不等于覆盖用户的显式本机选择。
-    #[tokio::test]
-    async fn explicit_device_assignment_stays_on_device_when_server_is_connected() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.default_llm", "qwen3.5-0.8b-q8_0-gguf");
-        let state = build_state_with_settings_persistence(
-            settings,
-            SettingsPersistence::Writable(dir.path().join("config.toml")),
-            luna_vault::UsageStore::open(dir.path().join("usage-device.sqlite")).unwrap(),
-            None,
-        );
-        state.set_cloud_server(crate::cloud::ServerRef::of("http://10.0.0.62:8090"));
-        with_installed_chat(&state);
-        state.register_llm_provider(CloudAvailability::Allowed, stub_bearer());
-        assert_eq!(
-            default_llm_location(&state),
-            luna_core::ProviderLocation::LocalService,
-            "用户明确选了本机模型，连接服务端不能把执行位置改写成云端"
-        );
-    }
-
     /// 启动装载必须把当前库登记进设备级清单（PRD-06-049）。
     ///
     /// 打开库有两条路径——启动装载（本函数）与 `bind_vault`（引导/切库）——语义必须一致：
@@ -2005,6 +1870,59 @@ pub(crate) mod tests {
                 .any(|e| e.path == std::fs::canonicalize(vault_dir.path()).unwrap()),
             "启动装载的库必须出现在设备级清单里（切换器的数据源）"
         );
+    }
+
+    /// 语义检索以前的开关写在库里：在库里关过的人，升级后正文不能开始发到服务端。两条开库路径都要
+    /// 认，还要当场落盘——库的设置一改写，旧开关就没有了。
+    #[tokio::test]
+    async fn a_vault_that_had_semantic_search_off_keeps_vectors_on_this_computer() {
+        use luna_config::{SettingScope, Settings};
+        let key = Settings::SEMANTIC_LOCAL_ONLY_KEY;
+        let vault = |switch: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join(".luna")).unwrap();
+            std::fs::write(
+                dir.path().join(".luna/settings.toml"),
+                format!("schema_version = 1\n[values]\n\"knowledge.semantic\" = {switch}\n"),
+            )
+            .unwrap();
+            dir
+        };
+        let (off, on) = (vault("false"), vault("true"));
+        // 从 1.9.0 升上来的设备配置里没有这一项。
+        let started_with = |root: &std::path::Path, answered: Option<bool>| {
+            let config_dir = tempfile::tempdir().unwrap();
+            let path = config_dir.path().join("config.toml");
+            let mut settings = Settings::new();
+            settings.set("storage.vault_root", root.to_string_lossy().as_ref());
+            if let Some(answered) = answered {
+                settings.set(key, answered);
+            }
+            settings.save_path(&path).unwrap();
+            let state = build_state_with_settings_persistence(
+                settings,
+                SettingsPersistence::Writable(path.clone()),
+                luna_vault::UsageStore::open(config_dir.path().join("usage-device.sqlite"))
+                    .unwrap(),
+                None,
+            );
+            (state, path, config_dir)
+        };
+        let local_only = |state: &AppState| state.settings_snapshot().get_bool(key);
+
+        let (state, path, _dir) = started_with(off.path(), None);
+        assert_eq!(local_only(&state), Some(true), "启动装载");
+        let (saved, _) = Settings::load_path_for_scope(&path, SettingScope::Device);
+        assert_eq!(saved.get_bool(key), Some(true), "当场落盘");
+
+        let (state, _, _dir) = started_with(on.path(), None);
+        assert_eq!(local_only(&state), Some(false), "没关过的不受影响");
+        super::super::merge_vault_settings_from_root(&state, off.path()).unwrap();
+        assert_eq!(local_only(&state), Some(true), "切库");
+
+        // 后来自己重选过运行方式：那次选择算数，重开库不再替他改回去。
+        let (state, _, _dir) = started_with(off.path(), Some(false));
+        assert_eq!(local_only(&state), Some(false), "重选过的不动");
     }
 
     /// 命令按窗口身份路由落点库（PRD-06-050）：副库窗口读写它自己的库，

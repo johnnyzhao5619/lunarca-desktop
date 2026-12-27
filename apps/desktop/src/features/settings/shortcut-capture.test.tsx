@@ -20,16 +20,15 @@ import { createSettingSpecFixture } from "./settings-test-fixture";
 const SPEC = {
   ...createSettingSpecFixture(),
   key: "shortcuts.voice_input",
-  control: { kind: "shortcut" as const, scope: "global", trigger_mode_visibility: "advanced" },
+  control: { kind: "shortcut" as const, scope: "global" },
   current_value: { kind: "str" as const, value: "double_tap:cmd_or_ctrl+shift+v" },
 };
 
-function mount(spec = SPEC, advancedMode = false) {
+function mount(spec = SPEC) {
   return render(
     withI18n(
       <SettingControl
         spec={spec}
-        advancedMode={advancedMode}
         setValue={async (_key, value) => value}
         onVaultChanged={() => {}}
       />,
@@ -46,15 +45,6 @@ beforeEach(resetBindingsDouble);
 afterEach(cleanup);
 
 describe("绑定与未绑定是同一种长相", () => {
-  it("简易层不露出触发方式编辑器，完整设置才可编辑", () => {
-    const simple = mount();
-    expect(simple.queryByRole("radiogroup")).toBeNull();
-    expect(simple.getByRole("button")).toBeTruthy();
-    cleanup();
-    const full = mount(SPEC, true);
-    expect(full.getByRole("radiogroup")).toBeTruthy();
-    expect(full.getAllByRole("radio")).toHaveLength(2);
-  });
   it("两种状态都渲染成键帽——未绑定不是一句斜体灰字", () => {
     // 同一列里两种长相时，用户读到的不是"这一格是空的"，而是"这一行和别的行不是一个
     // 东西"（真机症状 ⑤：「录音打点」是输入框里的「未绑定」，其余是键帽）。

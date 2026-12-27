@@ -12,7 +12,7 @@
  * 这里只比对字符串。
  */
 
-import { fuzzyMatch, type FuzzyMatch } from "./fuzzy";
+import { fuzzyMatch, type FuzzyMatch } from "@lunarca/editor-core/fuzzy";
 
 /** 切换器的一条（`SwitcherEntryDto` 加上前端拼好的检索串与正文片段）。 */
 export interface QuickSwitcherItem {

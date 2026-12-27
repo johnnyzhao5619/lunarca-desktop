@@ -187,7 +187,7 @@ describe("OAuthApprovalDialog", () => {
       () => new Promise((r) => { resolve = r; }),
     );
     act(() => emitEvent("oauthApprovalReceived", {}));
-    expect(screen.getByRole("status").textContent).toBe(t("cloud:oauth_approval.loading"));
+    expect(screen.getByRole("status").textContent).toBe(t("common:status.loading"));
     await act(async () => resolve(ready()));
     expect(button("approve")).toBeTruthy();
 

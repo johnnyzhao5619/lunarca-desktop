@@ -15,10 +15,8 @@ export interface BootAppearance {
   language: string;
   reduce_motion: boolean;
   high_contrast: boolean;
-  /** 百分比整数（100 = 1×）。 */
-  font_scale: number;
-  /** `compact` / `comfortable`（Rust 已回落）。 */
-  density: string;
+  /** `small` / `standard` / `large` / `xlarge`。 */
+  ui_size: string;
 }
 
 declare global {

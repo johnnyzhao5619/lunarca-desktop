@@ -11,7 +11,8 @@ use std::time::Duration;
 pub struct VttExporter;
 
 /// VTT 时间戳（`HH:MM:SS.mmm`；点毫秒为 WebVTT 规范，区别于 SRT 的逗号毫秒）。
-fn vtt_timestamp(d: Duration) -> String {
+#[must_use]
+pub fn vtt_timestamp(d: Duration) -> String {
     let total_ms = d.as_millis() as u64;
     let ms = total_ms % 1000;
     let total_s = total_ms / 1000;

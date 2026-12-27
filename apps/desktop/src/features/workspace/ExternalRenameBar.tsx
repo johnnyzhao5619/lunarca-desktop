@@ -13,7 +13,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, events, type ExternalRenameDto } from "../../ipc/bindings";
 import { vaultErrorText } from "../../lib/vault-error";
-import { afterEditorsSaved } from "../editor/editor-save-guard";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
 
 type Prompt = NonNullable<Awaited<ReturnType<typeof commands.externalRenamePrompt>>>;
 
@@ -78,7 +78,7 @@ export function ExternalRenameBar({
       return;
     }
     onRepaired(renames);
-    onStatus(t("relocation.updated", { count: result.data.links, notes: result.data.notes }));
+    onStatus(t("undo.relocated", { count: result.data.links, notes: result.data.notes }));
   }
 
   return (

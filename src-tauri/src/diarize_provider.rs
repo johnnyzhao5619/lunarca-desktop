@@ -24,6 +24,11 @@ use luna_core::{
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::model_store::{
+    remote_model_spec, spec_weight_path, ModelEntry, DIARIZE_EMBEDDING_ZH_REMOTE_ID,
+    DIARIZE_SEGMENTATION_REMOTE_ID,
+};
+
 /// `sherpa-diarize` 稳定 Provider id。
 pub const PROVIDER_ID: &str = "sherpa-diarize";
 
@@ -72,6 +77,19 @@ impl SherpaDiarizeProvider {
     pub fn models_present(models_root: &std::path::Path) -> bool {
         let (seg, emb) = Self::model_paths(models_root);
         seg.is_file() && emb.is_file()
+    }
+
+    /// 还没装的必需模型（分割 + zh 基础嵌入；英文嵌入档可选，不算缺）。
+    #[must_use]
+    pub fn missing_models(models_root: &std::path::Path) -> Vec<&'static ModelEntry> {
+        [
+            DIARIZE_SEGMENTATION_REMOTE_ID,
+            DIARIZE_EMBEDDING_ZH_REMOTE_ID,
+        ]
+        .into_iter()
+        .filter_map(remote_model_spec)
+        .filter(|spec| !spec_weight_path(models_root, spec).is_file())
+        .collect()
     }
 
     /// 以约定路径构造（调用方先经 [`Self::models_present`] 探测）。
@@ -150,6 +168,7 @@ impl AIProvider for SherpaDiarizeProvider {
         };
         let emb_model = self.select_embedding(job_lang.as_deref());
         let threshold = self.cluster_threshold;
+        let holds = [&seg_model, &emb_model].map(|model| luna_engine::ModelHold::new(model));
         Box::pin(async_stream::stream! {
             yield JobEvent::Started;
 
@@ -177,6 +196,7 @@ impl AIProvider for SherpaDiarizeProvider {
             let spawn = std::thread::Builder::new()
                 .name("luna-sherpa-diarize".into())
                 .spawn(move || {
+                    let _holds = holds; // 取消只在边界生效，线程没退出前模型仍在用
                     let _ = tx.send(run_diarize(&seg_model, &emb_model, threshold, &pcm.samples));
                 });
             if spawn.is_err() {
@@ -291,6 +311,31 @@ mod tests {
         assert!((1..=4).contains(&n), "线程数须在 [1,4]（实得 {n}）");
     }
 
+    /// 缺哪个下哪个：装着的不重下，英文嵌入档是可选的、不算缺。
+    #[test]
+    fn missing_models_names_only_what_is_not_on_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let ids = || -> Vec<_> {
+            SherpaDiarizeProvider::missing_models(temp.path())
+                .iter()
+                .map(|spec| spec.id.as_str())
+                .collect()
+        };
+        assert_eq!(
+            ids(),
+            [
+                DIARIZE_SEGMENTATION_REMOTE_ID,
+                DIARIZE_EMBEDDING_ZH_REMOTE_ID
+            ]
+        );
+        let (seg, emb) = SherpaDiarizeProvider::model_paths(temp.path());
+        std::fs::create_dir_all(seg.parent().unwrap()).unwrap();
+        std::fs::write(seg, b"seg").unwrap();
+        assert_eq!(ids(), [DIARIZE_EMBEDDING_ZH_REMOTE_ID]);
+        std::fs::write(emb, b"emb").unwrap();
+        assert!(ids().is_empty());
+    }
+
     #[test]
     fn model_paths_follow_convention() {
         let (seg, emb) = SherpaDiarizeProvider::model_paths(std::path::Path::new("/m"));
@@ -306,6 +351,31 @@ mod tests {
         assert!(!SherpaDiarizeProvider::models_present(
             std::path::Path::new("/nonexistent")
         ));
+    }
+
+    /// 任务期间，用到的两个模型都算在用、没用到的英文档不算（删除模型据此拒绝，PRD-10-013）。
+    #[tokio::test]
+    async fn a_job_keeps_the_models_it_reads_in_use() {
+        let temp = tempfile::tempdir().unwrap();
+        let p = SherpaDiarizeProvider::new(temp.path(), DEFAULT_CLUSTER_THRESHOLD);
+        let job = Job::new(
+            JobKind::Diarize {
+                audio: AudioRef::Pcm(luna_core::PcmBuffer {
+                    sample_rate: EXPECTED_SAMPLE_RATE,
+                    channels: 1,
+                    samples: Vec::new(),
+                }),
+                lang: None,
+            },
+            luna_core::JobOrigin::Recording,
+        );
+        let stream = p.execute(job, CancelToken::new()).await;
+        assert!(luna_engine::model_in_use(&p.segmentation_model));
+        assert!(luna_engine::model_in_use(&p.embedding_model));
+        assert!(!luna_engine::model_in_use(&p.embedding_model_en));
+        drop(stream);
+        assert!(!luna_engine::model_in_use(&p.segmentation_model));
+        assert!(!luna_engine::model_in_use(&p.embedding_model));
     }
 
     /// 嵌入按语言选档（TDD-03 §10.2）：en 且英文件在场 → EN；en 缺档/其余语种/None → zh。

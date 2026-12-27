@@ -18,8 +18,7 @@ fn upcoming(book: &Book, now: i64) -> Option<Countdown> {
         .plans
         .values()
         .filter(|p| {
-            p.purpose != Purpose::Twin
-                && p.status == BookingState::Armed
+            p.status == BookingState::Armed
                 && p.window.start > now
                 && p.window.start <= now + 10_000
         })
@@ -67,9 +66,7 @@ fn skip_countdown(book: &mut Book, session: &str) -> Result<(), String> {
     let plan = book
         .plans
         .values_mut()
-        .find(|p| {
-            p.session == session && p.purpose != Purpose::Twin && p.status == BookingState::Armed
-        })
+        .find(|p| p.session == session && p.status == BookingState::Armed)
         .ok_or(CONFLICT)?;
     plan.status = BookingState::Skipped;
     Ok(())

@@ -33,7 +33,7 @@ describe("ContextMenuPanel 初始焦点", () => {
     const { container } = render(
       <ContextMenuPanel
         items={items(() => {})}
-        placement={{ kind: "anchor", point: { x: 10, y: 10 } }}
+        placement={{ kind: "anchor", anchor: { left: 10, right: 10, top: 10, bottom: 10 } }}
         onDismiss={() => {}}
         onCloseSelf={() => {}}
         label="菜单"
@@ -58,7 +58,7 @@ describe("ContextMenuPanel 初始焦点", () => {
     const { container } = render(
       <ContextMenuPanel
         items={items(() => {})}
-        placement={{ kind: "anchor", point: { x: 10, y: 10 } }}
+        placement={{ kind: "anchor", anchor: { left: 10, right: 10, top: 10, bottom: 10 } }}
         onDismiss={() => {}}
         onCloseSelf={onCloseSelf}
         label="菜单"

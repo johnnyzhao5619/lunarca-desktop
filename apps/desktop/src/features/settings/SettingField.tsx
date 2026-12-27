@@ -1,40 +1,20 @@
-import { useContext, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useContext, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type SettingSpecDto } from "../../ipc/bindings";
 import { ArrowClockwiseIcon, CheckIcon, ClockIcon, CopyIcon } from "@lunarca/editor-core/Icon";
-import { HelpDetails } from "../../components/ui/HelpDetails";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { useContextMenu } from "../../components/ContextMenuHost";
 import { buildMenu, separator } from "../../lib/context-menu";
 import { SettingControl, type BlockedOptions, type SetValue } from "./SettingControls";
-import { isModified } from "./settings-filter";
-import { settingErrorText, shortcutDiagnosticKey, shortcutDiagnosticNeedsAccessibility } from "./settings-errors";
+import { settingErrorText, settingRange, shortcutDiagnosticKey, shortcutDiagnosticNeedsAccessibility } from "./settings-errors";
 import { SettingsFieldContext } from "./settings-field-context";
 import type { SettingsController } from "./use-settings-controller";
 import { goTo } from "../../lib/navigate";
 
 /**
- * 说明在这一行此刻的呈现（D1，2026-10-08）：由 Rust 逐键声明的 `desc_presentation` 决定默认，
- * 两种场合例外——**搜索结果**里一律常显（用户正是凭说明里的词找到这一行的，结果得让他看到
- * 为什么命中），以及调用方**显式传入**的说明（面板按运行时状态给的那一句，不是注册表文案）。
- * 穷尽 `switch`：注册表多一档，这里编译不过。
+ * 一行设置：名称、控件，以及确有必要时常显的一句说明（注册表里没有说明文案的就没有这一句）。
+ * `desc` 由面板按运行时状态给，替换注册表那一句。
  */
-function descriptionMode(
-  presentation: SettingSpecDto["desc_presentation"],
-  { searching, explicit }: { searching: boolean; explicit: boolean },
-): "inline" | "disclosure" | "hidden" {
-  if (searching || explicit) {
-    return "inline";
-  }
-  switch (presentation) {
-    case "inline":
-      return "inline";
-    case "disclosure":
-      return "disclosure";
-    case "label_only":
-      return "hidden";
-  }
-}
-
 export function SettingField({
   spec,
   controller,
@@ -62,23 +42,10 @@ export function SettingField({
   const error = feedback?.errors[spec.key];
   const pending = feedback?.pendingKeys[spec.key] ?? false;
   const diagnostic = feedback?.diagnostics[spec.key];
-  const modified = isModified(spec);
+  const { modified } = spec;
   const description = desc ?? t(spec.desc_i18n_key, { defaultValue: "" });
-  const mode = descriptionMode(spec.desc_presentation, {
-    searching: Boolean(showPage),
-    explicit: desc !== undefined,
-  });
-  /** 按需展开的说明此刻是否展开（纯视图态，不写任何设置）。 */
-  const [helpOpen, setHelpOpen] = useState(false);
 
-  // 控件范围随契约下发，用于给出可操作的错误提示。
-  const range =
-    (spec.control.kind === "number" || spec.control.kind === "decimal") &&
-    spec.control.min !== null &&
-    spec.control.max !== null
-      ? { min: spec.control.min, max: spec.control.max }
-      : undefined;
-  const errorText = error ? settingErrorText(error, t, range) : null;
+  const errorText = error ? settingErrorText(error, t, settingRange(spec)) : null;
 
   /**
    * 设置行右键（PRD-07-059）：恢复默认 + 把 key/值抄走。
@@ -121,8 +88,7 @@ export function SettingField({
   }
 
   // 有序列表需要整行宽度，行尾动作仍保留在首行。
-  const wide =
-    spec.control.kind === "ordered_multi_select" || spec.control.kind === "ordered_toggle_list";
+  const conflictRoute = spec.shortcut_conflict?.route ?? null;
   const Root = panel ? "fieldset" : "li";
   return (
     <Root
@@ -130,50 +96,24 @@ export function SettingField({
       disabled={panel ? disabled : undefined}
       data-disabled={disabled}
       data-setting-key={spec.key}
-      data-wide={wide || undefined}
       tabIndex={-1}
       onContextMenu={openFieldMenu}
-      // 深链定位（`settings://<页>/<key>`）是对这一行本身的程序化聚焦：落到一项按需说明的
-      // 设置上时把说明一并展开——用户是被带来看这一项的。键盘 Tab 不会聚焦行根（tabIndex -1）。
-      onFocus={(event) => {
-        if (mode === "disclosure" && event.target === event.currentTarget) {
-          setHelpOpen(true);
-        }
-      }}
     >
       <div className="luna-settings-field__label">
         <span className="luna-settings-field__title">
           {t(spec.i18n_key)}
-          {showPage ? (
-            <span className="luna-settings-field__chip">{t(`group.${spec.group}`)}</span>
-          ) : null}
-          {spec.scope === "vault" ? (
-            <span className="luna-settings-field__chip" title={t("scope.vault_hint")}>
-              {t("scope.vault")}
-            </span>
+          {showPage && spec.page ? (
+            <span className="luna-settings-field__chip">{t(`group.${spec.page}`)}</span>
           ) : null}
           {spec.requires_restart ? (
             <span className="luna-settings-field__restart">{t("action.restart_required")}</span>
           ) : null}
-          {spec.control.kind === "shortcut" ? (
-            <span className="luna-settings-field__chip">
-              {t(spec.control.scope === "global" ? "shortcuts.scope_global" : "shortcuts.scope_in_app")}
-            </span>
-          ) : null}
-          {mode === "disclosure" && description ? (
-            <HelpDetails summary={t("action.about_setting", { name: t(spec.i18n_key) })}
-              open={helpOpen} onOpenChange={setHelpOpen}><p>{description}</p></HelpDetails>
-          ) : null}
         </span>
-        {description && mode === "inline" ? (
-          <p className="luna-settings-field__desc">
-            {description}
-          </p>
-        ) : null}
+        {description ? <p className="luna-settings-field__desc">{description}</p> : null}
         {diagnostic ? (
           <p className="luna-settings-field__warning">
-            {t(shortcutDiagnosticKey(diagnostic))}
-            {shortcutDiagnosticNeedsAccessibility(diagnostic) ? (
+            {t(shortcutDiagnosticKey(diagnostic.code))}
+            {shortcutDiagnosticNeedsAccessibility(diagnostic.code) ? (
               <button
                 type="button"
                 className="luna-btn luna-btn--secondary luna-settings-field__warning-action"
@@ -184,6 +124,9 @@ export function SettingField({
                 {t("shortcuts.grant_accessibility")}
               </button>
             ) : null}
+            {diagnostic.fallback ? (
+              <span>{t("shortcuts.fallback", { shortcut: formatShortcut(diagnostic.fallback) })}</span>
+            ) : null}
           </p>
         ) : null}
         {/* 早已存在的撞键（W3b）：改键时的冲突当场被拒，这里说的是升级加了新默认键、或配置
@@ -191,12 +134,14 @@ export function SettingField({
         {spec.shortcut_conflict ? (
           <p className="luna-settings-field__warning">
             {t("shortcuts.existing_conflict", {
-              other: t(spec.shortcut_conflict, { defaultValue: spec.shortcut_conflict }),
+              other: t(spec.shortcut_conflict.key, { defaultValue: spec.shortcut_conflict.key }),
             })}
-            <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
-              onClick={() => goTo(`settings://shortcuts/${spec.shortcut_conflict}`)}>
-              {t("shortcuts.view_conflict")}
-            </button>
+            {conflictRoute ? (
+              <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
+                onClick={() => goTo(conflictRoute)}>
+                {t("shortcuts.view_conflict")}
+              </button>
+            ) : null}
           </p>
         ) : null}
         {errorText ? (
@@ -209,7 +154,6 @@ export function SettingField({
         <SettingControl
           key={feedback?.resetEpochs[spec.key] ?? 0}
           spec={spec}
-          advancedMode={feedback?.advancedMode}
           setValue={setValue ?? feedback!.setValue}
           invalid={Boolean(error)}
           blockedOptions={blockedOptions}

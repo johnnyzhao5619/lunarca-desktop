@@ -10,11 +10,11 @@
 
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { useConfirm, type ConfirmFn, type ConfirmOptions } from "../../components/ConfirmHost";
-import { useDeleteConsequence } from "../../hooks/use-delete-mode";
+import { useConfirm, type ConfirmFn } from "../../components/ConfirmHost";
 import { usePrompt, type PromptFn } from "../../components/PromptHost";
-import { TRANSCRIPT_EXPORT_FORMATS, currentExportOptions } from "../transcribe/export-options";
-import { requestExportOptions } from "../../lib/app-events";
+import { startDiarize } from "../playback/start-diarize";
+import { exportFormatItems } from "../transcribe/export-menu";
+import { currentExportOptions } from "../transcribe/export-options";
 import { commands, type RecipeDto } from "../../ipc/bindings";
 import { useRunnableRecipes } from "../../hooks/use-runnable-recipes";
 import { runRecipe } from "./recipe-run";
@@ -41,20 +41,19 @@ import {
   SplitIcon,
   StethoscopeIcon,
   StickyNoteIcon,
-  TrashIcon,
 } from "@lunarca/editor-core/Icon";
 import {
   langLabelKey,
   TRANSLATE_TARGET_SETTING,
   useSettingOptions,
 } from "../settings/language-options";
-import { allInDir } from "./note-folder-tree";
 import { noteStem } from "../../lib/note-path";
-import { exportNoteAsHtml } from "../editor/note-export-html";
+import { exportNoteMenu } from "../editor/note-export-menu";
+import { deleteEntry, moveToEntry, type NoteMoveTo } from "../editor/note-file-entries";
 import { requestDistillNotes, requestMergeNotes } from "../distill/distill-actions";
-import { afterEditorsSaved } from "../editor/editor-save-guard";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
 import { clearToStart } from "../../hooks/use-task-start-gate";
-import { announceRelocation } from "../../lib/app-events";
+import { announceRelocation } from "../undo/undo-receipt";
 import { vaultErrorText } from "../../lib/vault-error";
 
 
@@ -119,12 +118,7 @@ export interface NoteMenuOptions {
    * 先滚动、先展开的文件夹里，鼠标要一直按着穿过半屏——那是能做到但没人愿意做的操作。
    * 同一件事两条路不是"两套说法"：拖拽是近距离的直接操作，菜单是远距离与键盘的那条。
    */
-  moveTo?: {
-    choices: readonly { path: string; depth: number; name: string }[];
-    rootLabel: string;
-    /** 把**这些**对象移进该目录（多选即整批，落点路径由 Rust 拼）。 */
-    onMove: (targetDir: string, paths: readonly string[]) => void;
-  };
+  moveTo?: NoteMoveTo;
   /** 是否提供「导出为文本」（文件夹节点没有正文可导，传 false）。 */
   exportText?: boolean;
   /** 录音 / 转写笔记的队列动作；`busy` = 该笔记已有转写类任务在跑（与回放视图互斥口径一致）。 */
@@ -164,11 +158,6 @@ export interface NoteMenuOptions {
     reviewDiscard?: () => void;
   };
   /**
-   * 提供「升级为笔记」（PRD-02-055）：只有语音速记才给——它是收件箱条目，
-   * 「毕业」这个动作对其它类型没有意义（录音升级成笔记是要把音频扔了？）。
-   */
-  promotable?: boolean;
-  /**
    * 提供「钉到桌面 / 取消钉住」（ADR-119）：只有速记才给。
    *
    * 传布尔而不是「能不能钉」——它回答的是「这一篇此刻钉着没有」，据此在同一个位置给出
@@ -179,9 +168,7 @@ export interface NoteMenuOptions {
    * 提供「沉淀为知识」（PRD-06-053）：**记录态**笔记才给。判据是 Rust 下发的已判定布尔
    * （`NoteTreeDto.draft` / `NoteMetaDto.draft`），前端不认识 `luna.stage` 的任何取值。
    *
-   * 与 `promotable` 刻意分家：那是速记清单里「收件箱 → 毕业」的既有说法（PRD-02-055），
-   * 这是文件树/页头上「这篇草稿定稿了」的说法。两个入口最终落到**同一个实现**——命令层
-   * 对缺省记录态的速记直接委派给升级路径，故不会出现"从这儿沉淀会搬文件、从那儿升级不会"。
+   * 速记也走它：命令层对速记会连带搬进 `notes_dir`，故各处只有「转为笔记」这一个叫法。
    */
   settleable?: boolean;
   /**
@@ -199,61 +186,13 @@ export interface NoteMenuOptions {
   /** 沉淀成功后的新路径（速记沉淀会搬进 `notes_dir`，路径因此变）。 */
   onSettled?: (to: string) => void;
   /**
-   * 删除。单选时的确认文案由调用方给（各视图对象名不同：这篇录音 / 这篇笔记 / 这个文件夹）；
-   * **多选时用共享文案**（「删除选中的 N 项？」）——一批里混着录音与笔记时，任何一种
-   * 对象名都在说谎。
+   * 删除（不先问，做完给撤销；通道见 `deleteNotes`）。`onDeleted` 收到的是真正不在了的那些。
    */
-  remove?: { confirm: ConfirmOptions; onDeleted?: (deleted: readonly string[]) => void };
+  remove?: { onDeleted?: (deleted: readonly string[]) => void };
   /** 状态/错误回流（状态栏或列表内提示）。 */
   onStatus: (message: string) => void;
   /** 会改变列表的动作完成后刷新。 */
   onChanged?: () => void;
-}
-
-/**
- * 删除这些笔记（确认 → `vault_delete` → 收尾）——**右键菜单与各视图工具栏共用**。
- *
- * 删除按注册表策略走系统回收站 / 库内 `.trash/` / 永久（`vault.delete_mode`），
- * 故此处不写死"移到回收站"这类会说谎的文案。返回是否真的删了（取消确认 = false）。
- *
- * **一次确认、一条命令**：多选删除若在前端 `for` 一遍单删命令，用户会被连问 N 次，
- * 而中途失败的那一次没有任何东西说得清"删到第几项"。剪枝、幂等与逐项交代归 Rust。
- */
-export async function deleteNotesWithConfirm(options: {
-  paths: readonly string[];
-  /** 确认卡的标题与说明（各视图给自己的措辞；多选走共享文案）。 */
-  confirm: ConfirmOptions;
-  /** 共享确认宿主的 `confirm`（`useConfirm()`）——此处此前是原生 `window.confirm`。 */
-  ask: ConfirmFn;
-  /**
-   * 收尾：参数是**真正不在了的那些**，不是当初提交的那一批。
-   *
-   * 用提交的那一批收尾会关掉一篇其实还在的笔记——批量里某一项失败是可能的
-   * （权限、系统回收站不可用），而 Rust 逐项交代了谁成谁败。
-   */
-  onDeleted?: (deleted: readonly string[]) => void;
-  onError: (error: string) => void;
-}): Promise<boolean> {
-  if (options.paths.length === 0) {
-    return false;
-  }
-  if (!(await options.ask(options.confirm))) {
-    return false;
-  }
-  const result = await commands.vaultDelete([...options.paths], null);
-  if (result.status === "error") {
-    options.onError(vaultErrorText(result.error));
-    return false;
-  }
-  const { deleted, failed } = result.data;
-  options.onDeleted?.(deleted);
-  if (failed.length > 0) {
-    // 失败逐项有理由，界面只报第一条 + 条数：状态栏堆 N 行没人读得完，而"是哪一批
-    // 没删掉"用户在列表上看得见（它们还在）。
-    options.onError(vaultErrorText(failed[0].error));
-    return deleted.length > 0;
-  }
-  return true;
 }
 
 /**
@@ -304,13 +243,6 @@ export function noteMenuItems(
   ask: ConfirmFn,
   /** 共享输入卡的 `prompt`：同上，重命名的默认呈现面。 */
   prompt: PromptFn,
-  /**
-   * 「删了之后会怎样」——已按当前删除策略取好的一句话（`useDeleteConsequence` 注入）。
-   *
-   * **不在这里自己查设置**：本函数是纯函数（可无头测），而且这句话在全应用十二处确认卡
-   * 上必须**逐字相同**；措辞由 `delete-mode.ts` 单点决定，这里只是把它摆上去。
-   */
-  deleteConsequence: string,
   /** 此刻能运行的工作流配方（`useRunnableRecipes` 注入；接在录音上的只给录音 / 转写笔记，其余给有正文的笔记）。 */
   recipes: readonly RecipeDto[] = [],
 ): ContextMenuItem[] {
@@ -325,10 +257,11 @@ export function noteMenuItems(
   const isNote = options.exportText !== false && path.toLowerCase().endsWith(".md");
   const runnable = recipes.filter((recipe) => (recipe.input === "recording" ? options.transcript !== undefined : isNote));
 
-  async function enqueue(run: Promise<{ status: "ok" } | { status: "error"; error: string }>) {
+  async function enqueue(run: Promise<{ status: "ok" } | { status: "error"; error: string } | null>) {
     const result = await run;
+    if (result === null) return;
     if (result.status === "error") {
-      report();
+      options.onStatus(vaultErrorText(result.error));
       return;
     }
     options.onStatus(t("common:menu.queued"));
@@ -405,31 +338,10 @@ export function noteMenuItems(
       label: t("playback:diarize.run"),
       icon: <MicIcon size={13} />,
       disabled: busy,
-      onSelect: () => void enqueue(commands.enqueueDiarize(path)),
+      onSelect: () => void enqueue(startDiarize(path, null, ask)),
     },
-    // 速记「升级为笔记」（PRD-02-055 收件箱闭环）：从缓冲区毕业成知识库主体的一员。
-    // 这是**显式动作**——碎片默认留在收件箱里，由用户判断哪一条值得单独留下。
-    !batch && options.promotable && {
-      kind: "action",
-      id: "promote",
-      label: t("workspace:distill.promote"),
-      icon: <NotebookIcon size={13} />,
-      onSelect: () => {
-        void afterEditorsSaved(
-          () => commands.promoteQuickNote(path),
-          () => ({ status: "error" as const, error: t("common:saveBlocksMove") }),
-        ).then((result) => {
-          if (result.status === "error") {
-            report();
-          } else {
-            options.onStatus(t("workspace:distill.promoted"));
-            options.onChanged?.();
-          }
-        });
-      },
-    },
-    // 「钉到桌面」（ADR-119 / PRD-06-058 F）：把这一篇贴到桌面上。入口在对象所在处，
-    // 不给页头常驻按钮——它是低频动作，而页头那一行留给三条整理出路。
+    // 「钉到桌面」（ADR-119 / PRD-06-058 F）：把这一篇贴到桌面上；选中那一条时，「整理」栏里也有
+    // 一枚图钉。
     !batch && options.pinnedToDesktop !== undefined && {
       kind: "action",
       id: "desktop-note",
@@ -458,9 +370,12 @@ export function noteMenuItems(
       label: t("workspace:draft.settle"),
       icon: <BookOpenIcon size={13} />,
       onSelect: () => {
-        void commands.settleNoteAsKnowledge(path).then((result) => {
+        void afterEditorsSaved(
+          () => commands.settleNoteAsKnowledge(path),
+          () => ({ status: "error" as const, error: t("common:saveBlocksMove") }),
+        ).then((result) => {
           if (result.status === "error") {
-            report();
+            options.onStatus(vaultErrorText(result.error));
             return;
           }
           options.onStatus(t("workspace:draft.settled"));
@@ -558,43 +473,31 @@ export function noteMenuItems(
         ? t("common:menu.exportTranscriptSelected", { count })
         : t("common:menu.exportTranscript"),
       icon: <DownloadIcon size={13} />,
-      items: [...TRANSCRIPT_EXPORT_FORMATS.map((format) => ({
-        kind: "action" as const,
-        id: `export-${format}`,
-        label: t(`transcribe:format.${format}`),
-        // 单篇进保存对话框（自己起名字），多篇进目录选择（每篇写 `<笔记名>.<扩展名>`）
-        // ——落点形态本就不同，故是两条命令；两者都在 Rust 里，前端不循环发单篇。
-        onSelect: () => {
-          if (batch) {
-            void commands
-              .exportTranscripts(targets, format, "source", currentExportOptions())
-              .then((result) => {
-              if (result.status === "error") {
-                report();
-              } else if (result.data > 0) {
-                options.onStatus(t("transcribe:exportDone", { count: result.data }));
-              }
-            });
-            return;
-          }
+      // 单篇进保存对话框（自己起名字），多篇进目录选择（每篇写 `<笔记名>.<扩展名>`）——落点形态
+      // 不同，故是两条命令；两者都在 Rust 里，前端不循环发单篇。
+      items: exportFormatItems(t, (format) => {
+        if (batch) {
           void commands
-            .exportTranscript(path, format, "source", currentExportOptions())
+            .exportTranscripts(targets, format, "source", currentExportOptions())
             .then((result) => {
             if (result.status === "error") {
               report();
-            } else if (result.data !== null) {
-              options.onStatus(t("common:menu.exported", { path: result.data }));
+            } else if (result.data > 0) {
+              options.onStatus(t("transcribe:exportDone", { count: result.data }));
             }
           });
-        },
-      })),
-      // 时移 / 折行 / BOM / 说话人前缀（PRD-11-004/007）：应用级同一张对话框。
-      {
-        kind: "action" as const,
-        id: "export-options",
-        label: t("transcribe:exportOptions.menu"),
-        onSelect: () => requestExportOptions(),
-      }],
+          return;
+        }
+        void commands
+          .exportTranscript(path, format, "source", currentExportOptions())
+          .then((result) => {
+          if (result.status === "error") {
+            report();
+          } else if (result.data !== null) {
+            options.onStatus(t("common:menu.exported", { path: result.data }));
+          }
+        });
+      }),
     },
     options.transcript ? separator("transcript") : null,
     !batch && options.duplicate && {
@@ -635,21 +538,7 @@ export function noteMenuItems(
           });
         }),
     },
-    options.moveTo && {
-      kind: "submenu",
-      id: "moveTo",
-      label: t("common:menu.moveTo"),
-      icon: <FolderIcon size={13} />,
-      items: options.moveTo.choices.map((choice) => ({
-        kind: "action" as const,
-        id: `moveTo:${choice.path}`,
-        // 缩进用全角空格：子菜单里没有层级线，靠缩进才看得出 A/子 是 A 的下一层。
-        label: `${"　".repeat(choice.depth)}${choice.depth === 0 ? (options.moveTo?.rootLabel ?? "") : choice.name}`,
-        // 整批已经在这个目录里 → 置灰而不是发一条什么都不改的命令。
-        disabled: allInDir(targets, choice.path),
-        onSelect: () => options.moveTo?.onMove(choice.path, targets),
-      })),
-    },
+    options.moveTo && moveToEntry(options.moveTo, targets, t),
     {
       kind: "action",
       id: "copyPath",
@@ -732,106 +621,13 @@ export function noteMenuItems(
         });
       },
     },
-    options.exportText !== false && !batch && {
-      kind: "submenu" as const,
-      id: "exportNote",
-      label: t("common:menu.exportNote"),
-      icon: <DownloadIcon size={13} />,
-      items: [
-        {
-          kind: "action" as const,
-          id: "exportText",
-          label: t("common:menu.exportNoteText"),
-          onSelect: () => {
-            void commands.exportNoteText(path).then((result) => {
-              if (result.status === "error") {
-                report();
-                return;
-              }
-              // null = 用户取消了保存对话框，不该报成功。
-              if (result.data !== null) {
-                options.onStatus(t("common:menu.exported", { path: result.data }));
-              }
-            });
-          },
-        },
-        {
-          kind: "action" as const,
-          id: "exportHtml",
-          label: t("common:menu.exportNoteHtml"),
-          onSelect: () => {
-            void exportNoteAsHtml(path)
-              .then((dest) => {
-                if (dest !== null) {
-                  options.onStatus(t("common:menu.exported", { path: dest }));
-                }
-              })
-              .catch(() => report());
-          },
-        },
-        {
-          kind: "action" as const,
-          id: "exportPdf",
-          label: t("common:menu.exportNotePdf"),
-          onSelect: () => {
-            void commands.openNotePrintWindow(path).then((result) => {
-              if (result.status === "error") {
-                report();
-              }
-            });
-          },
-        },
-        {
-          kind: "action" as const,
-          id: "exportBundle",
-          label: t("common:menu.exportNoteBundle"),
-          onSelect: () => {
-            void commands.exportNoteBundle(path).then((result) => {
-              if (result.status === "error") {
-                report();
-                return;
-              }
-              if (result.data !== null) {
-                options.onStatus(t("common:menu.exportedBundle", { count: result.data }));
-              }
-            });
-          },
-        },
-      ],
-    },
+    options.exportText !== false && !batch && exportNoteMenu(path, t, options.onStatus),
     options.remove ? separator("danger") : null,
-    options.remove && {
-      kind: "action",
-      id: "delete",
-      label: batch ? t("common:menu.deleteSelected", { count }) : t("common:menu.delete"),
-      icon: <TrashIcon size={13} />,
-      danger: true,
-      onSelect: () => {
-        const remove = options.remove;
-        if (!remove) {
-          return;
-        }
-        void deleteNotesWithConfirm({
-          paths: targets,
-          // 一批里可能混着录音、笔记与文件夹，此时任何一种对象名都在说谎——多选走
-          // 数得清的那句共享文案，单选仍用各视图自己的措辞。
-          confirm: batch
-            ? {
-                title: t("common:menu.deleteSelectedTitle", { count }),
-                description: deleteConsequence,
-                confirmLabel: t("common:action.delete"),
-              }
-            : remove.confirm,
-          ask,
-          onDeleted: remove.onDeleted,
-          onError: report,
-        }).then((deleted) => {
-          if (deleted) {
-            options.onChanged?.();
-          }
-        });
-      },
-    },
+    options.remove &&
+      deleteEntry(targets, t, options.onStatus, (deleted) => {
+        options.remove?.onDeleted?.(deleted);
+        options.onChanged?.();
+      }),
   ]);
 }
 
@@ -846,11 +642,10 @@ export function useNoteMenu(): (options: NoteMenuOptions) => ContextMenuItem[] {
   const translateLangs = useSettingOptions(TRANSLATE_TARGET_SETTING);
   const ask = useConfirm();
   const prompt = usePrompt();
-  const deleteConsequence = useDeleteConsequence();
   const recipes = useRunnableRecipes();
   return useCallback(
     (options: NoteMenuOptions) =>
-      noteMenuItems(options, t, translateLangs, ask, prompt, deleteConsequence, recipes),
-    [ask, deleteConsequence, prompt, recipes, t, translateLangs],
+      noteMenuItems(options, t, translateLangs, ask, prompt, recipes),
+    [ask, prompt, recipes, t, translateLangs],
   );
 }

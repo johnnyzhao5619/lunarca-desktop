@@ -921,6 +921,7 @@ mod tests {
                     samples: vec![0.0; 4],
                     abs_start: i * 100,
                     speech_len: 4,
+                    peek: false,
                 }))
                 .expect("投窗");
         }

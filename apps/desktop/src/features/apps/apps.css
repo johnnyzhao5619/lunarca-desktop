@@ -58,6 +58,20 @@
   grid-column: 1 / -1;
 }
 
+/* 空库用途卡里的「做视频」一行：卡片自己有边框，这里只用一条线隔开。 */
+.luna-apps__starter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-apps__starter > .luna-apps__error {
+  flex-basis: 100%;
+}
+
 /* 行首不可点的那一组（主题卡：色块 + 名字与出处），占网格的第一列。 */
 .luna-apps__row-lead {
   display: flex;
@@ -323,6 +337,14 @@
   margin: var(--space-0);
   color: var(--color-status-error);
   font-size: var(--font-size-sm);
+}
+
+/* 主按钮没做成：说明旁边跟着去开权限的按钮。 */
+.luna-apps__launch-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* 安装 / 修复确认框的正文（ADR-168 ③）：「它可以：」一组，下面是下载与已有的说明。 */

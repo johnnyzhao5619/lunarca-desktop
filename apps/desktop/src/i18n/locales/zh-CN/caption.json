@@ -16,10 +16,10 @@
   },
   "option": {
     "target": "目标语言",
-    "source": "转写语言"
+    "source": "说的语言"
   },
   "source": {
-    "dualAuto": "双路各自自动检测",
+    "dualAuto": "各自识别语言",
     "nextSession": "字幕进行中，停止后才能换声音来源"
   },
   "action": {
@@ -34,18 +34,15 @@
   },
   "save": {
     "ok": "已保存为笔记",
-    "error": "没有保存成功",
     "errorDetail": "没有保存成功：{{detail}}",
     "open": "打开笔记"
   },
   "aria": {
-    "subtitle": "实时字幕",
-    "options": "字幕选项"
+    "subtitle": "实时字幕"
   },
   "appearance": {
     "background": "背景浓淡（0 为沉浸）",
-    "label": "外观与显示",
-    "moreSettings": "更多字幕设置…"
+    "label": "外观与显示"
   },
   "display": {
     "label": "显示方式",

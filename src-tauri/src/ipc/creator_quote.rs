@@ -33,7 +33,7 @@ pub struct SavedQuoteDto {
 /// 是选区起点在编辑器里的行（1 起，含 frontmatter）。
 ///
 /// # Errors
-/// 选区去掉时间码后为空、这篇不属于任何视频项目、写盘失败时返回错误。
+/// 选区去掉时间码后为空、这篇不属于任何视频项目、已有的研究笔记读不出来或写盘失败时返回错误。
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)]
@@ -104,10 +104,8 @@ pub(crate) fn creator_save_quote(
             ))
         );
         for _ in 0..2 {
-            let (base, created) = match vault.read(&research_rel) {
-                Ok(doc) => (Some(doc.content), false),
-                Err(_) => (None, true),
-            };
+            let base = super::creator_publish::existing_note(vault, &research_rel)?;
+            let created = base.is_none();
             let existing = base
                 .clone()
                 .unwrap_or_else(|| format!("## {sources_heading}\n\n## {quotes_heading}\n"));
@@ -399,7 +397,7 @@ fn rewrite_research(
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_owned())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         for _ in 0..2 {
-            let existing = vault.read(research_rel).ok().map(|doc| doc.content);
+            let existing = super::creator_publish::existing_note(vault, research_rel)?;
             let Some(next) = edit(existing.as_deref(), (&sources, &quotes, &materials)) else {
                 return Ok(None);
             };

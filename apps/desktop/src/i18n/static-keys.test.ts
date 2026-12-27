@@ -10,14 +10,20 @@ import { describe, expect, it } from "vitest";
  *
  * 判据只能是「**组件里写的 key** ↔ **语言文件里有的 key**」，故这条守护同时读源码与
  * 真实语言文件：
- * - namespace 由同文件的 `useTranslation("<ns>")` 决定；带 `ns:` 前缀的 key 以前缀为准；
+ * - namespace 由同文件的 `useTranslation("<ns>")` 决定，改了名的（`{ t: tWorkspace }`）各认各的；带 `ns:`
+ *   前缀的 key 以前缀为准；
  * - 只查**字面量** `t("…")`——模板串 `t(\`a.${x}\`)` 与变量 `t(key)` 是动态查表，
  *   它们各自有专属守护（图谱类型过滤器、体检卡、队列阶段…），静态扫描看不到也不该假装看得到。
  */
 
 // 共享包里不是组件的模块也要查：编辑器的组装（`markdown-editor.ts`）以带前缀的字面量取包自带的文案。
 const SOURCES = import.meta.glob(
-  ["../features/**/*.tsx", "../../../../packages/*/src/**/*.{ts,tsx}", "!../../../../packages/*/src/**/*.test.{ts,tsx}"],
+  [
+    "../{app,components,features,lib}/**/*.{ts,tsx}",
+    "../../../../packages/*/src/**/*.{ts,tsx}",
+    "!../**/*.test.{ts,tsx}",
+    "!../../../../packages/*/src/**/*.test.{ts,tsx}",
+  ],
   {
     eager: true,
     query: "?raw",
@@ -59,7 +65,8 @@ function bundles(): Map<string, Map<string, Set<string>>> {
 /** 一处静态用法：哪个文件、哪个 namespace、哪个 key。 */
 interface Usage {
   file: string;
-  ns: string;
+  /** 可能的 namespace：同一个文件里两个组件各用一个 `t` 时不止一个，有一个查得到就算。 */
+  ns: string[];
   key: string;
 }
 
@@ -67,15 +74,20 @@ function collectUsages(): Usage[] {
   const out: Usage[] = [];
   for (const [file, source] of Object.entries(SOURCES)) {
     // 一个组件可能 `useTranslation("workspace")`，也可能不用（纯展示组件）。
-    const nsMatch = /useTranslation\(\s*"([a-zA-Z0-9_-]+)"/.exec(source);
-    const defaultNs = nsMatch?.[1];
-    for (const [, raw] of source.matchAll(/\bt\(\s*"([^"`$]+)"/g)) {
+    const names = new Map<string, string[]>();
+    for (const [, alias = "t", ns] of source.matchAll(
+      /\{\s*t\b(?:\s*:\s*(\w+))?[^}]*\}\s*=\s*useTranslation\(\s*\[?\s*"([\w-]+)"/g,
+    )) {
+      names.set(alias, [...(names.get(alias) ?? []), ns!]);
+    }
+    for (const [, name, raw] of source.matchAll(/\b(t|t[A-Z]\w*)\(\s*"([^"`$]+)"/g)) {
       const key = raw!;
       const [maybeNs, ...rest] = key.split(":");
+      const ns = names.get(name!);
       if (rest.length > 0) {
-        out.push({ file, ns: maybeNs!, key: rest.join(":") });
-      } else if (defaultNs) {
-        out.push({ file, ns: defaultNs, key });
+        out.push({ file, ns: [maybeNs!], key: rest.join(":") });
+      } else if (ns) {
+        out.push({ file, ns, key });
       }
       // 没有 namespace 又没前缀 → 无从判定，跳过（不猜）。
     }
@@ -91,22 +103,21 @@ describe("组件里写死的 i18n key 必须在两个语言文件里都存在", 
     // 静态用法在本仓是几百条量级；扫不到说明 glob 或正则坏了，而那会让这条守护
     // 变成一个永远绿的摆设。
     expect(usages.length).toBeGreaterThan(200);
+    // 改了名的 `t`、应用外壳里的组件都要扫到。
+    expect(usages.some((usage) => usage.file.endsWith("/chat/ChatHistoryList.tsx") && usage.ns.includes("workspace"))).toBe(true);
+    expect(usages.some((usage) => usage.file.endsWith("/app/WorkspaceApp.tsx"))).toBe(true);
     // 共享渲染包里的组件同样要查（它的文案在包自带的 `editor-core` 命名空间里）。
-    expect(usages.some((usage) => usage.ns === "editor-core"), "共享渲染包不在扫描面里").toBe(true);
-    expect(usages.some((usage) => usage.key.startsWith("editor.") && usage.ns === "editor-core"), "编辑器组装的文案不在扫描面里").toBe(true);
+    expect(usages.some((usage) => usage.ns.includes("editor-core")), "共享渲染包不在扫描面里").toBe(true);
+    expect(usages.some((usage) => usage.key.startsWith("editor.") && usage.ns.includes("editor-core")), "编辑器组装的文案不在扫描面里").toBe(true);
   });
 
   it("每一处静态 key 都能查到文案", () => {
     const missing: string[] = [];
     for (const [locale, byNs] of locales) {
       for (const usage of usages) {
-        const keys = byNs.get(usage.ns);
-        if (!keys) {
-          missing.push(`${locale}: 找不到 namespace ${usage.ns}（${usage.file}）`);
-          continue;
-        }
-        if (!keys.has(usage.key)) {
-          missing.push(`${locale}/${usage.ns}.json 缺 ${usage.key}（${usage.file}）`);
+        // 带数量的条目在英文里分 `_one` / `_other` 两条。
+        if (!usage.ns.some((ns) => byNs.get(ns)?.has(usage.key) || byNs.get(ns)?.has(`${usage.key}_other`))) {
+          missing.push(`${locale}/${usage.ns.join("|")}.json 缺 ${usage.key}（${usage.file}）`);
         }
       }
     }

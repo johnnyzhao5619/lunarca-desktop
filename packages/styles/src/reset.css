@@ -7,6 +7,11 @@ body,
   overflow: hidden;
 }
 
+/* 原生勾选框、单选钮一律用品牌强调色（可继承，写一次即全应用生效）。 */
+html {
+  accent-color: var(--color-accent);
+}
+
 /* ─── 全局滚动条统一样式（TDD-15：尺寸走 Token，禁 inline） ────────── */
 ::-webkit-scrollbar {
   width: var(--scrollbar-size);

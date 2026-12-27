@@ -14,7 +14,7 @@ use crate::endpointer::{EndpointConfig, EndpointEvent, Endpointer, FinalizeReaso
 use crate::level::{encode_levels, WaveformMeter};
 use crate::normalizer::{AudioNormalizer, MuteEdge, NormalizeError};
 use crate::segmenter::{SegmenterConfig, StreamSegmenter};
-use crate::speech_edge::{SpeechEdge, SpeechEdges};
+use crate::speech_edge::{self, SpeechEdge, SpeechEdges, SPEECH_LULL};
 use crate::types::{CaptureDiagnostic, RawFrame, SpeechEvent};
 use crate::vad::{dbfs, EnergyVad, Vad, VadDecision, VadLabel, VadSensitivity, VAD_FRAME_SAMPLES};
 use crate::TARGET_SAMPLE_RATE;
@@ -60,6 +60,8 @@ pub enum CaptureEvent {
     },
     /// 流式分段窗（实时转录路径）：含 abs_start + speech_len 供 LocalAgreement-2 + RTF。
     Window(SpeechEvent),
+    /// 说着停顿了（[`SPEECH_LULL`]，实时转录路径）：到此为止的整段，会上据此提前听写；其余消费者不用管。
+    Lull(SpeechEvent),
     /// 这一轨上有人开口或说完（实时转录路径）。
     SpeechEdge(SpeechEdge),
     /// 二进制波形电平字节（每帧 `[peak, rms]`），供 `ipc::Channel`（ADR-011）。
@@ -235,6 +237,11 @@ impl ConsumerPipeline {
             vad_saturated_emitted: false,
             level_window: Vec::with_capacity(LEVEL_WINDOW_FRAMES),
         })
+    }
+
+    /// 与另一轨共用「对方像在说」（Both 双轨）。
+    pub fn attach_far_voice(&mut self, far: speech_edge::FarVoice) {
+        self.edges.far = Some(far);
     }
 
     /// 同步软静音状态（PRD-04-003）。由采集层在**每批喂帧之前**调用。
@@ -579,8 +586,12 @@ impl ConsumerPipeline {
                     }
                     // 混进了克隆声的帧说明不了本人在不在说：跳过，保持原来的判断。
                     if !frame_mixed {
+                        let lull = self
+                            .segmenter
+                            .lull(speech_edge::samples(SPEECH_LULL) as usize, frame.len());
+                        events.extend(lull.map(|win| CaptureEvent::Lull(speech_window_event(win))));
                         let end = self.segmenter.abs_samples();
-                        let edge = self.edges.push(frame.len(), end, label);
+                        let edge = self.edges.push(&frame, end, label);
                         events.extend(edge.map(CaptureEvent::SpeechEdge));
                     }
                 }
@@ -1158,6 +1169,42 @@ mod tests {
         for syllables in [19, 20, 21] {
             assert_eq!(talk(syllables, 10), [true, false], "{syllables}");
         }
+    }
+
+    /// 外放开会：对方说话时系统回声消除把麦克风一起压低，说完一松开，房间底噪跳高近 20 dB。那不是我开口；
+    /// 底噪还没重新算准时我真的开口，照样听得出。
+    #[test]
+    fn room_noise_coming_back_is_not_me_speaking() {
+        let run = |then: f32| {
+            let mut rng = Rng::new(11);
+            let mut p = pipeline(PipelineMode::RealtimeStream, 16_000);
+            let mut out = Vec::new();
+            // (底噪, 人声, 100 ms 的份数)
+            let parts = [
+                (-20.0, -120.0, 20),
+                (-38.0, -120.0, 45),
+                (-20.0, -120.0, 8),
+                (-20.0, then, 20),
+            ];
+            for (k, (hiss, voice)) in parts
+                .iter()
+                .flat_map(|&(hiss, voice, n)| std::iter::repeat_n((hiss, voice), n))
+                .enumerate()
+            {
+                let mut chunk = noise(&mut rng, hiss, CHUNK);
+                for (s, v) in chunk.iter_mut().zip(tone(voice, CHUNK, k * CHUNK)) {
+                    *s += v;
+                }
+                for event in p.process(&raw_16k(chunk)).unwrap() {
+                    if let CaptureEvent::SpeechEdge(edge) = event {
+                        out.push(edge.started);
+                    }
+                }
+            }
+            out
+        };
+        assert!(run(-120.0).is_empty(), "只有底噪");
+        assert_eq!(run(-8.0), [true], "真的开口");
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { LUNA_MARKDOWN_EXTENSIONS } from "../markdown/markdown-dialect";
 import { setI18n } from "react-i18next";
-import { fullyParsed } from "./syntax-tree-test-fixture";
+import { fullyParsed, starvedState } from "./syntax-tree-test-fixture";
 import { fakeEditorHost, recordingHost, t, testI18n } from "../test-fixture";
 
 vi.mock("../render/math-render", () => ({
@@ -97,9 +97,9 @@ describe("脚注（对标方案 D3）", () => {
     const doc = "正文[^1]与[^x]。\n\n[^1]: 第一条 **说明**";
     const parent = document.createElement("div");
     document.body.appendChild(parent);
-    const view = new EditorView({ parent, state: EditorState.create({ doc, selection: { anchor: 0 }, extensions: [
+    const view = new EditorView({ parent, state: fullyParsed(starvedState({ doc, selection: { anchor: 0 }, extensions: [
       markdown({ base: markdownLanguage, extensions: LUNA_MARKDOWN_EXTENSIONS }), richPreviewExtension(host, {}),
-    ] }) });
+    ] })) });
     views.push(view);
     const refs = view.dom.querySelectorAll<HTMLElement>("sup.luna-footnote-ref");
     expect(refs).toHaveLength(1);

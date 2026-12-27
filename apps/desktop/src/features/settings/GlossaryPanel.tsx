@@ -9,6 +9,8 @@ import { commands, events } from "../../ipc/bindings";
 import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { QueryBox } from "../../components/ui/QueryBox";
 import { HelpDetails } from "../../components/ui/HelpDetails";
+import { Loading } from "../../components/ui/Loading";
+import { EmptyState } from "../../components/ui/EmptyState";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -201,13 +203,12 @@ export function GlossaryPanel() {
   }
 
   if (loading) {
-    return <p className="luna-empty">{t("glossary.loading")}</p>;
+    return <Loading />;
   }
 
   return (
     <section className="luna-settings-panel" aria-label={t("glossary.title")}>
-      {/* 面板不自带标题与说明：分组页头已渲染 `group.glossary` + `group_description.glossary`，
-          面板再写一遍就是同屏逐字重复（真机反馈）。此处只留动作区。 */}
+      {/* 面板不自带标题：对话框的标题就是它的名字。此处只留动作区。 */}
       {/* 空表时动作全部交给空态（首条新增为主、批量导入为次）；页头不再并排第二组同样的按钮。 */}
       {entries.length > 0 && (
       <header className="luna-glossary__header">
@@ -254,34 +255,37 @@ export function GlossaryPanel() {
       )}
 
       {entries.length === 0 ? (
-        <div className="luna-glossary__empty">
+        <EmptyState
+          title={t("glossary.empty")}
+          action={
+            <>
+              <button type="button" className="luna-btn luna-btn--primary" onClick={addEntry}>
+                {t("glossary.addFirst")}
+              </button>
+              <button
+                type="button"
+                className="luna-btn luna-btn--secondary"
+                disabled={importing}
+                title={t("glossary.importHint")}
+                onClick={() => void handleImport()}
+              >
+                {t("glossary.import")}
+              </button>
+            </>
+          }
+        >
           {/* 用一条示例说清用途（C36）：它只是一行展示，**不写进词典**；也不承诺识别一定变准。 */}
           <p className="luna-glossary__example" aria-label={t("glossary.exampleLabel")}>
             <span className="luna-glossary__example-tag">{t("glossary.exampleLabel")}</span>
             <span>{t("glossary.example")}</span>
           </p>
-          <p>{t("glossary.empty")}</p>
-          <div className="luna-glossary__empty-actions">
-            <button type="button" className="luna-btn luna-btn--primary" onClick={addEntry}>
-              {t("glossary.addFirst")}
-            </button>
-            <button
-              type="button"
-              className="luna-btn luna-btn--secondary"
-              disabled={importing}
-              title={t("glossary.importHint")}
-              onClick={() => void handleImport()}
-            >
-              {t("glossary.import")}
-            </button>
-          </div>
           <HelpDetails summary={t("glossary.scope_summary")}>
             <p>{t("glossary.scope")}</p>
             <p>{t("glossary.importHint")}</p>
           </HelpDetails>
-        </div>
+        </EmptyState>
       ) : visibleEntries.length === 0 ? (
-        <p className="luna-glossary__search-empty">{t("glossary.searchEmpty", { query })}</p>
+        <p className="luna-empty">{t("glossary.searchEmpty", { query })}</p>
       ) : (
         <div className="luna-glossary__table" role="table">
           <div className="luna-glossary__thead" role="row">

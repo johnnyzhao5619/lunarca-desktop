@@ -389,7 +389,8 @@ pub struct MemorySource<'a> {
     /// 对话笔记的库内路径。
     pub path: &'a str,
     pub title: &'a str,
-    pub quote: &'a str,
+    /// 用户那一轮的原话；合并留下的出处没有（[`merge`]）。
+    pub quote: Option<&'a str>,
 }
 
 /// 新记忆页：frontmatter 身份 + 四节空标题。
@@ -419,10 +420,13 @@ pub fn remember(
 ) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cite = source.map_or_else(String::new, |source| {
-        let payload = serde_json::json!({ "quote": source.quote }).to_string();
-        let hex: String = payload.bytes().map(|b| format!("{b:02x}")).collect();
+        let quote = source.quote.map_or_else(String::new, |quote| {
+            let payload = serde_json::json!({ "quote": quote }).to_string();
+            let hex: String = payload.bytes().map(|b| format!("{b:02x}")).collect();
+            format!("{QUOTE_PREFIX}{hex} -->")
+        });
         format!(
-            "（{}{QUOTE_PREFIX}{hex} -->）",
+            "（{}{quote}）",
             crate::pathutil::markdown_link(
                 page_rel,
                 source.path,
@@ -692,11 +696,14 @@ pub fn text_matches(text: &str, query: &str) -> bool {
 }
 
 /// 把同一节里意思相同的几条合成一条（ADR-185 ⑩ D4）：`text` 作为新条目写在那一节末尾（不带出处，
-/// 显示为「对话中记下」；有一条带「只在本机处理」标记就一并带上），被合并的条目原样移进历史、
-/// 可恢复。条目不足两条、有一条不是生效条目或不在同一节时返回 `None`，一个字节不改。返回新页面与
-/// 被合并条目在历史里的 id。
+/// 显示为「对话中记下」；有一条带「只在本机处理」标记就一并带上；有一条属于某个空间就留着它的出处
+/// 链接，否则归属随合并丢掉，ADR-195 ⑧），被合并的条目原样移进历史、可恢复。条目不足两条、有一条
+/// 不是生效条目、不在同一节或分属两个空间时返回 `None`，一个字节不改。返回新页面与被合并条目在
+/// 历史里的 id。
 #[must_use]
+#[allow(clippy::too_many_arguments)] // 纯函数，每一项都是调用方现成的一份
 pub fn merge(
+    spaces: &[String],
     page_rel: &str,
     content: &str,
     ids: &[String],
@@ -705,8 +712,9 @@ pub fn merge(
     at: chrono::DateTime<chrono::FixedOffset>,
     zh: bool,
 ) -> Option<(String, Vec<String>)> {
-    let page = parse_memory_page("", content);
+    let page = parse_memory_page(page_rel, content);
     let mut section = None;
+    let mut home: Option<&str> = None;
     let mut distinct = 0;
     let mut local_only = false;
     for (i, id) in ids.iter().enumerate() {
@@ -722,13 +730,26 @@ pub fn merge(
         if *section.get_or_insert(item.section) != item.section {
             return None;
         }
+        let source = item.source_path.as_deref();
+        if crate::spaces::in_different_spaces(spaces, source, home) {
+            return None;
+        }
+        home = home.or(source.filter(|path| crate::space_of(spaces, path).is_some()));
     }
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if distinct < 2 || text.is_empty() {
         return None;
     }
     let (forgotten, history_ids) = forget(content, ids, at, zh)?;
-    let merged = remember(page_rel, &forgotten, section?, &text, None, new_id, zh);
+    let source = home.map(|path| MemorySource {
+        path,
+        title: std::path::Path::new(path)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(path),
+        quote: None,
+    });
+    let merged = remember(page_rel, &forgotten, section?, &text, source, new_id, zh);
     let merged = local_only
         .then(|| mark_local_only(page_rel, &merged, |item| item.id == new_id))
         .flatten()
@@ -792,10 +813,11 @@ pub fn pair_key(a: &str, b: &str) -> (String, String) {
     }
 }
 
-/// 这一轮要交给模型判的候选对（`rows` 的下标）：同一节（不含历史）、指纹不同、还没判过、
-/// 余弦（向量已归一化，点积即余弦）不低于 `threshold`；余弦高的在前，至多 `limit` 对。
+/// 这一轮要交给模型判的候选对（`rows` 的下标）：同一节（不含历史）、不分属两个空间、指纹不同、
+/// 还没判过、余弦（向量已归一化，点积即余弦）不低于 `threshold`；余弦高的在前，至多 `limit` 对。
 #[must_use]
 pub fn pair_candidates(
+    spaces: &[String],
     rows: &[MemoryRow],
     vectors: &[Vec<f32>],
     judged: &std::collections::HashSet<(String, String)>,
@@ -812,6 +834,11 @@ pub fn pair_candidates(
             if rows[i].section != rows[j].section
                 || rows[i].section == MemorySection::History
                 || prints[i] == prints[j]
+                || crate::spaces::in_different_spaces(
+                    spaces,
+                    rows[i].source_path.as_deref(),
+                    rows[j].source_path.as_deref(),
+                )
                 || judged.contains(&pair_key(&prints[i], &prints[j]))
             {
                 continue;
@@ -908,6 +935,7 @@ mod tests {
 
     const ID_A: &str = "019d1a08-7cf3-72d7-90fa-382ef03524ad";
     const ID_B: &str = "019d1a08-7cf3-72d7-90fa-382ef03524ae";
+    const ID_C: &str = "019d1a08-7cf3-72d7-90fa-382ef03524af";
 
     fn page(body: &str) -> String {
         format!("---\nluna:\n  memory: true\n---\n{body}")
@@ -1168,7 +1196,7 @@ mod tests {
         let source = MemorySource {
             path: "Chats/会话 [1].md",
             title: "会话 [1]",
-            quote: "以后回复都用中文 -->，谢谢",
+            quote: Some("以后回复都用中文 -->，谢谢"),
         };
         let next = remember(
             "Knowledge/关于我.md",
@@ -1281,7 +1309,7 @@ mod tests {
         let other = plain[2].id.clone();
         for (page, expected) in [(&marked, true), (&content, false)] {
             let ids = [ID_A.to_owned(), other.clone()];
-            let (merged, _) = merge(rel, page, &ids, "预算和别的", ID_B, at, true).unwrap();
+            let (merged, _) = merge(&[], rel, page, &ids, "预算和别的", ID_B, at, true).unwrap();
             assert_eq!(local(&merged, "预算和别的"), expected);
         }
     }
@@ -1388,6 +1416,7 @@ mod tests {
         let ids = [ID_A.to_owned(), handwritten.clone()];
         let new_id = "019d1a08-7cf3-72d7-90fa-382ef03524af";
         let (next, moved) = merge(
+            &[],
             "Knowledge/关于我.md",
             &content,
             &ids,
@@ -1418,9 +1447,20 @@ mod tests {
             "历史里的原条目可恢复"
         );
 
-        assert!(merge("", &content, &[ID_A.to_owned()], "x", new_id, at(), true).is_none());
+        assert!(merge(
+            &[],
+            "",
+            &content,
+            &[ID_A.to_owned()],
+            "x",
+            new_id,
+            at(),
+            true
+        )
+        .is_none());
         assert!(
             merge(
+                &[],
                 "",
                 &content,
                 &[ID_A.to_owned(), ID_A.to_owned()],
@@ -1432,12 +1472,13 @@ mod tests {
             .is_none(),
             "同一条算一条"
         );
-        assert!(merge("", &content, &ids, "  ", new_id, at(), true).is_none());
+        assert!(merge(&[], "", &content, &ids, "  ", new_id, at(), true).is_none());
         let cross = page(&format!(
             "## 偏好\n<!-- luna:claim:{ID_A} -->\n- 一条\n<!-- /luna:claim -->\n## 人与项目\n<!-- luna:claim:{ID_B} -->\n- 另一条\n<!-- /luna:claim -->\n"
         ));
         assert!(
             merge(
+                &[],
                 "",
                 &cross,
                 &[ID_A.to_owned(), ID_B.to_owned()],
@@ -1482,20 +1523,76 @@ mod tests {
         ];
         let none = std::collections::HashSet::new();
         assert_eq!(
-            pair_candidates(&rows, &vectors, &none, 0.8, 10),
+            pair_candidates(&[], &rows, &vectors, &none, 0.8, 10),
             [(0, 1), (1, 2), (0, 2)]
         );
-        assert_eq!(pair_candidates(&rows, &vectors, &none, 0.8, 1), [(0, 1)]);
+        assert_eq!(
+            pair_candidates(&[], &rows, &vectors, &none, 0.8, 1),
+            [(0, 1)]
+        );
         let fp = |r: &MemoryRow| pair_fingerprint(r.section, &r.text);
         let judged: std::collections::HashSet<_> = [pair_key(&fp(&rows[1]), &fp(&rows[0]))]
             .into_iter()
             .collect();
         assert_eq!(
-            pair_candidates(&rows, &vectors, &judged, 0.8, 10),
+            pair_candidates(&[], &rows, &vectors, &judged, 0.8, 10),
             [(1, 2), (0, 2)],
             "判过的对不再判（键与顺序无关）"
         );
-        assert_eq!(pair_candidates(&rows, &vectors, &none, 0.95, 10), [(0, 1)]);
+        assert_eq!(
+            pair_candidates(&[], &rows, &vectors, &none, 0.95, 10),
+            [(0, 1)]
+        );
+
+        // 甲、乙分属两个空间就不拿来比；丙的出处不在任何空间，和谁都比（ADR-195 ⑧）。
+        let spaces = ["工作".to_owned(), "个人".to_owned()];
+        let mut rows = rows;
+        for (row, source) in rows
+            .iter_mut()
+            .zip(["工作/a.md", "个人/b.md", "Chats/c.md"])
+        {
+            row.source_path = Some(source.into());
+        }
+        assert_eq!(
+            pair_candidates(&spaces, &rows, &vectors, &none, 0.8, 10),
+            [(1, 2), (0, 2)]
+        );
+    }
+
+    /// 合并留着空间的归属：出处链接跟着走、不带原话；分属两个空间的不合（ADR-195 ⑧）。
+    #[test]
+    fn merging_keeps_the_space_the_items_came_from() {
+        const REL: &str = "Knowledge/关于我.md";
+        let mut content = new_memory_page(true);
+        for (path, id) in [
+            ("Chats/c.md", ID_A),
+            ("工作/[一] 组/周会.md", ID_B),
+            ("个人/日记.md", ID_C),
+        ] {
+            let source = MemorySource {
+                path,
+                title: "题",
+                quote: Some("原话"),
+            };
+            let section = MemorySection::People;
+            content = remember(REL, &content, section, "预算", Some(source), id, true);
+        }
+        let spaces = ["工作".to_owned(), "个人".to_owned()];
+        let new_id = "019d1a08-7cf3-72d7-90fa-382ef03524ff";
+        let merged = |spaces: &[String], ids: [&str; 2]| {
+            let ids = ids.map(str::to_owned);
+            let (next, _) = merge(spaces, REL, &content, &ids, "预算", new_id, at(), true)?;
+            let page = parse_memory_page(REL, &next);
+            page.items.into_iter().find(|item| item.id == new_id)
+        };
+        let item = merged(&spaces, [ID_A, ID_B]).unwrap();
+        assert_eq!(item.source_path.as_deref(), Some("工作/[一] 组/周会.md"));
+        assert_eq!((item.text.as_str(), item.source_quote), ("预算", None));
+        assert!(merged(&spaces, [ID_B, ID_C]).is_none());
+        for ids in [[ID_A, ID_B], [ID_B, ID_C]] {
+            let item = merged(&[], ids).unwrap();
+            assert_eq!(item.source_path, None, "没分空间照旧不带出处");
+        }
     }
 
     /// 候选阈值只在标定过的 profile 上有（ADR-185 ⑩ D4）：其他嵌入模型整项跳过，不拿别人的阈值凑合。

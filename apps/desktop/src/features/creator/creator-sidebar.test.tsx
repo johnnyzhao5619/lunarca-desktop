@@ -1,25 +1,26 @@
 // @vitest-environment happy-dom
 /**
- * 创作侧栏（ADR-165 S6）：项目清单按阶段筛选只是这一处的显示；已归档的项目收在「已归档」一节，
- * 默认收起，点开才列出、点一个照常进项目。归档与否来自 Rust（`board.archived`）。每一行右键或
- * 「···」打开它的菜单（ADR-167 ①）：项目是项目菜单，灵感交给宿主的笔记菜单。
+ * 创作侧栏：标题行只有「新建项目」与「⋯」（看板、日历、已归档）；已归档的默认不列，勾上才接在后面，
+ * 归档与否来自 Rust（`board.archived`）。每行写停在哪一步、排在哪天发，右键或「···」打开项目菜单
+ * （ADR-167 ①）；末尾是「灵感」，连接了 YouTube 时多一项「我的频道」。
  */
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
-import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
+import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import type { CreatorBoardDto, ProjectCardDto, ProjectStageDto } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { formatMonthDay } from "../../lib/format-datetime";
 import { ConfirmHost } from "../../components/ConfirmHost";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
 import { PromptHost } from "../../components/PromptHost";
 import { CreatorSidebar } from "./CreatorSidebar";
 import type { CreatorBoardState } from "./use-creator-board";
 
-function card(title: string, stage: ProjectStageDto): ProjectCardDto {
+function card(title: string, stage: ProjectStageDto, publishDate: string | null = null): ProjectCardDto {
   return {
     path: `Creator/${title}/${title}.md`,
     title,
@@ -28,7 +29,7 @@ function card(title: string, stage: ProjectStageDto): ProjectCardDto {
     folder: `Creator/${title}`,
     modified_ms: 1,
     channels: ["youtube"],
-    publish_date: null,
+    publish_date: publishDate,
     signals: { duration_secs: null, quotes: 0, publish_done: 0, publish_total: 0, next_action: null },
   } as unknown as ProjectCardDto;
 }
@@ -37,14 +38,20 @@ const BOARD: CreatorBoardDto = {
   view: "board",
   stages: ["idea", "writing"],
   hidden_stages: ["published"],
-  projects: [card("甲", "idea"), card("乙", "writing")],
+  projects: [card("甲", "idea"), card("乙", "writing", "2026-12-29")],
   archived: [card("旧", "published")],
 };
 
 const projectNav = { onOpen: vi.fn(), onRenamed: vi.fn(), onDeleted: vi.fn(), onChanged: vi.fn() };
 
-function show(onOpenProject = vi.fn(), onSwipeMenu = vi.fn()) {
-  const board = { board: BOARD } as unknown as CreatorBoardState;
+function show(board: CreatorBoardDto = BOARD) {
+  const props = {
+    onOpenProject: vi.fn(),
+    onOpenBoard: vi.fn(),
+    onOpenSwipes: vi.fn(),
+    onOpenChannel: vi.fn(),
+    onConnectYouTube: vi.fn(),
+  };
   render(
     withI18n(
       createElement(
@@ -57,82 +64,137 @@ function show(onOpenProject = vi.fn(), onSwipeMenu = vi.fn()) {
             ContextMenuHost,
             null,
             createElement(CreatorSidebar, {
-              board,
-              revision: 0,
-              enabled: true,
+              board: { board } as unknown as CreatorBoardState,
               activePath: null,
-              onOpen: () => {},
-              onOpenProject,
+              swipesActive: false,
+              channelActive: false,
               onCreateProject: () => {},
-              onCreateSwipe: () => {},
-              onOpenLibrary: () => {},
               projectNav,
-              onSwipeMenu,
+              ...props,
             }),
           ),
         ),
       ),
     ),
   );
-  return onOpenProject;
+  return props;
 }
+
+const openViews = () => fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.sidebar.views") }));
 
 beforeEach(() => {
   resetBindingsDouble();
-  setCommandReply("search", { status: "ok", data: [] });
-  setCommandReply("vaultDeleteMode", "trash");
+  setCommandReply("youtubeStatus", null);
 });
 afterEach(cleanup);
 
 describe("创作侧栏", () => {
-  it("按阶段筛选只留那个阶段的项目；没有时说一句", async () => {
-    show();
-    const list = within(screen.getByRole("listbox", { name: t("workspace:creator.projects") }));
-    expect(list.getByText("甲")).toBeTruthy();
-    expect(list.getByText("乙")).toBeTruthy();
-    const filter = screen.getByRole("combobox", { name: t("workspace:creator.sidebar.filterLabel") });
-    fireEvent.change(filter, { target: { value: "writing" } });
-    const filtered = within(screen.getByRole("listbox", { name: t("workspace:creator.projects") }));
-    expect(filtered.queryByText("甲")).toBeNull();
-    expect(filtered.getByText("乙")).toBeTruthy();
-    fireEvent.change(filter, { target: { value: "published" } });
-    expect(await screen.findByText(t("workspace:creator.sidebar.filterEmpty"))).toBeTruthy();
+  it("每行写停在哪一步，排了期的写哪天发布", () => {
+    const { onOpenProject } = show();
+    const idea = screen.getByText("甲").closest("button") as HTMLElement;
+    expect(within(idea).getByText(t("workspace:creator.stage.idea"))).toBeTruthy();
+    const writing = screen.getByText("乙").closest("button") as HTMLElement;
+    const scheduled = t("workspace:creator.sidebar.stageAndDate", {
+      stage: t("workspace:creator.stage.writing"),
+      date: formatMonthDay("2026-12-29", "zh-CN"),
+    });
+    expect(within(writing).getByText(scheduled)).toBeTruthy();
+    fireEvent.click(writing);
+    expect(onOpenProject).toHaveBeenCalledWith("Creator/乙/乙.md");
   });
 
-  it("已归档的项目不在清单里，收在默认收起的「已归档」里，点开可进项目", () => {
-    const onOpenProject = show();
+  it("「⋯」去看板或日历；勾上「已归档」才列出归档的项目，它的菜单给「取消归档」", async () => {
+    const { onOpenBoard, onOpenProject } = show();
+    openViews();
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.view.calendar") }));
+    expect(onOpenBoard).toHaveBeenCalledWith("calendar");
+
     expect(screen.queryByText("旧")).toBeNull();
-    const toggle = screen.getByRole("button", { name: new RegExp(t("workspace:creator.sidebar.archived")) });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(toggle);
+    openViews();
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: t("workspace:creator.sidebar.archived") }));
     fireEvent.click(screen.getByText("旧"));
-    expect(onOpenProject).toHaveBeenCalledWith("Creator/旧/旧.md", "旧");
-  });
-
-  it("项目行右键与「···」打开同一份项目菜单；已归档的给「取消归档」；选「打开发布」交给宿主", async () => {
-    show();
-    const row = screen.getByText("甲").closest("li") as HTMLElement;
-    fireEvent.contextMenu(row);
-    const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-    expect(items).toContain(t("workspace:creator.projectMenu.delete"));
-    expect(items).toContain(t("workspace:creator.projectMenu.archive"));
-    fireEvent.click(screen.getByRole("menuitem", { name: t("workspace:creator.projectMenu.openPublish") }));
-    expect(projectNav.onOpen).toHaveBeenCalledWith("Creator/甲/甲.md", "publish");
-
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(t("workspace:creator.sidebar.archived")) }));
+    expect(onOpenProject).toHaveBeenCalledWith("Creator/旧/旧.md");
     fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.sidebar.more", { name: "旧" }) }));
     expect(await screen.findByRole("menuitem", { name: t("workspace:creator.projectMenu.restore") })).toBeTruthy();
   });
 
-  it("灵感行右键交给宿主的笔记菜单", async () => {
-    setCommandReply("search", {
-      status: "ok",
-      data: [{ path: "Swipes/开头.md", title: "开头", modified_ms: 1 }],
+  it("没有归档的项目时「⋯」里不列「已归档」", async () => {
+    show({ ...BOARD, archived: [] });
+    openViews();
+    await screen.findByRole("menuitem", { name: t("workspace:creator.view.board") });
+    expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
+  });
+
+  it("项目菜单：「渠道…」去发布页签；「发布日期…」选一天写回，排了期的能清掉", async () => {
+    setCommandReply("creatorSetPublishDate", { status: "ok", data: BOARD });
+    show();
+    fireEvent.contextMenu(screen.getByText("甲").closest("li") as HTMLElement);
+    expect(screen.queryByRole("menuitem", { name: t("workspace:creator.projectMenu.dateClear") })).toBeNull();
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.projectMenu.channels") }));
+    expect(projectNav.onOpen).toHaveBeenCalledWith("Creator/甲/甲.md", "publish");
+
+    fireEvent.contextMenu(screen.getByText("甲").closest("li") as HTMLElement);
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.projectMenu.date") }));
+    const input = (await screen.findByLabelText(t("workspace:creator.projectMenu.dateLabel"))) as HTMLInputElement;
+    expect(input.type).toBe("date");
+    fireEvent.change(input, { target: { value: "2026-10-24" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(commandMock("creatorSetPublishDate")).toHaveBeenCalledWith("Creator/甲/甲.md", "2026-10-24"));
+    await vi.waitFor(() => expect(projectNav.onChanged).toHaveBeenCalledWith("Creator/甲/甲.md"));
+
+    fireEvent.contextMenu(screen.getByText("乙").closest("li") as HTMLElement);
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.projectMenu.dateClear") }));
+    await vi.waitFor(() => expect(commandMock("creatorSetPublishDate")).toHaveBeenLastCalledWith("Creator/乙/乙.md", null));
+  });
+
+  it("末尾的「灵感」打开灵感库", () => {
+    const { onOpenSwipes } = show();
+    fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.swipes") }));
+    expect(onOpenSwipes).toHaveBeenCalled();
+  });
+
+  describe("YouTube（PRD-19-048）", () => {
+    const channelButton = () => screen.queryByRole("button", { name: t("workspace:creator.youtube.page.title") });
+    const connectItem = () => screen.queryByRole("menuitem", { name: t("workspace:creator.youtube.connect.action") });
+    const status = (extra: object) => ({ strict_local: false, connected: false, channel: null, due: false, ...extra });
+
+    it("没有这项功能的构建里什么都不出现", async () => {
+      setCommandReply("youtubeStatus", null);
+      show();
+      await act(async () => {});
+      openViews();
+      await screen.findByRole("menuitem", { name: t("workspace:creator.view.board") });
+      expect(connectItem()).toBeNull();
+      expect(channelButton()).toBeNull();
     });
-    const onSwipeMenu = vi.fn();
-    show(vi.fn(), onSwipeMenu);
-    const row = (await screen.findByText("开头")).closest("li") as HTMLElement;
-    fireEvent.contextMenu(row);
-    expect(onSwipeMenu).toHaveBeenCalledWith(expect.anything(), "Swipes/开头.md");
+
+    it("没连接：「⋯」里能连，底部没有「我的频道」", async () => {
+      setCommandReply("youtubeStatus", status({}));
+      const { onConnectYouTube } = show();
+      await act(async () => {});
+      openViews();
+      fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.youtube.connect.action") }));
+      expect(onConnectYouTube).toHaveBeenCalled();
+      expect(channelButton()).toBeNull();
+    });
+
+    it("严格本地时「连接 YouTube…」置灰", async () => {
+      setCommandReply("youtubeStatus", status({ strict_local: true }));
+      const { onConnectYouTube } = show();
+      await act(async () => {});
+      openViews();
+      fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.youtube.connect.action") }));
+      expect(onConnectYouTube).not.toHaveBeenCalled();
+    });
+
+    it("连接了：底部有「我的频道」，「⋯」里不再列连接", async () => {
+      setCommandReply("youtubeStatus", status({ connected: true }));
+      const { onOpenChannel } = show();
+      fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.youtube.page.title") }));
+      expect(onOpenChannel).toHaveBeenCalled();
+      openViews();
+      await screen.findByRole("menuitem", { name: t("workspace:creator.view.board") });
+      expect(connectItem()).toBeNull();
+    });
   });
 });

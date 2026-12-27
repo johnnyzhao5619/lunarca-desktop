@@ -16,7 +16,7 @@ import { useContextMenu } from "../../components/ContextMenuHost";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { buildMenu } from "../../lib/context-menu";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 import { CHANNEL_FORMATS } from "./ChannelEditor";
 import { channelName, favoriteChannels, otherChannelsByFormat, useChannelFavorites, useChannels } from "./use-channels";
 

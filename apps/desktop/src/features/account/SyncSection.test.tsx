@@ -10,7 +10,8 @@
  *    同步的云端库不再列出；
  * 5. 失败按稳定码出文案，「上次同步」按毫秒格式化；
  * 6. 连在另一个账户下的库（ADR-151 修订 2026-10-15）：开关为关、写明连在谁那儿、不给暂停与恢复；
- *    「改为同步到当前账户」先确认后果，确认了才开向导，开启时带上改连。
+ *    「改为同步到当前账户」先确认后果，确认了才开向导，开启时带上改连；
+ * 7. 库在别的同步盘里（ADR-148 ⑨）：打开向导前先看风险说明，勾选才能继续；两边都开着时那一行一直写明。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,6 +50,7 @@ function vault(overrides: Partial<VaultSyncDto> = {}): VaultSyncDto {
     local_bytes: 2048,
     cloud_bytes: null,
     bound_account: null,
+    sync_drive: null,
     ...overrides,
   };
 }
@@ -114,6 +116,7 @@ beforeEach(() => {
   resetBindingsDouble();
   setCommandReply("syncOverview", { status: "ok", data: overview([vault(), SYNCED]) });
   setCommandReply("syncRemoteVaults", { status: "ok", data: [] });
+  setCommandReply("syncDriveOf", null);
   // 「这台设备」那几项偏好由 SyncPreferences 自取（它自己的用例覆盖），这里给空表。
   setCommandReply("listSettings", { status: "ok", data: [] });
   for (const name of [
@@ -129,6 +132,52 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("库在别的同步盘里（ADR-148 ⑨）", () => {
+  const risk = (key: string, extra = {}) => t(`cloud:sync.drive_risk.${key}`, { drive: "iCloud", name: "工作", ...extra });
+
+  it("开启之前先说明风险，勾选了才能继续；开启时带上「已确认」", async () => {
+    setCommandReply("syncDriveOf", "iCloud");
+    const view = mount();
+    fireEvent.click(await view.findByRole("switch", { name: t("cloud:sync.vault_toggle", { name: "工作" }) }));
+    const card = await view.findByRole("alertdialog", { name: risk("title") });
+    expect(commandMock("syncDriveOf")).toHaveBeenCalledWith("/v/work");
+    expect(card.textContent).toContain(risk("advice"));
+    expect(confirmButton()?.disabled).toBe(true);
+    expect(view.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(view.getByLabelText(risk("accept")));
+    expect(confirmButton()?.disabled).toBe(false);
+    fireEvent.click(confirmButton()!);
+    fireEvent.click(await view.findByLabelText(t("cloud:sync.wizard.choice_new")));
+    fireEvent.click(view.getByRole("button", { name: t("cloud:sync.wizard.create") }));
+    await waitFor(() => expect(commandMock("syncEnable")).toHaveBeenCalledWith("/v/work", false, true));
+  });
+
+  it("取消就不打开向导；再点一次要重新勾选", async () => {
+    setCommandReply("syncDriveOf", "iCloud");
+    const view = mount();
+    const toggle = await view.findByRole("switch", { name: t("cloud:sync.vault_toggle", { name: "工作" }) });
+    fireEvent.click(toggle);
+    fireEvent.click(await view.findByLabelText(risk("accept")));
+    fireEvent.click(view.getByRole("button", { name: t("common:action.cancel") }));
+    await waitFor(() => expect(view.queryByRole("alertdialog")).toBeNull());
+    expect(view.queryByRole("dialog")).toBeNull();
+    fireEvent.click(toggle);
+    await view.findByRole("alertdialog");
+    expect(confirmButton()?.disabled).toBe(true);
+  });
+
+  it("两边都在同步：那一行一直写明；没开同步的库不写", async () => {
+    setCommandReply("syncOverview", {
+      status: "ok",
+      data: overview([vault({ sync_drive: "Dropbox" }), { ...SYNCED, sync_drive: "iCloud" }]),
+    });
+    const view = mount();
+    await view.findByText(risk("notice"));
+    expect(view.queryByText(risk("notice", { drive: "Dropbox" }))).toBeNull();
+  });
+});
+
 describe("云同步一节", () => {
   it.each(["unknown", "not_included", "unlimited"] as const)("容量 %s 由明确状态呈现，不虚构上限", async (kind) => {
     setCommandReply("syncOverview", { status: "ok", data: overview([vault()], {
@@ -138,6 +187,14 @@ describe("云同步一节", () => {
     const key = kind === "unlimited" ? "amount_unlimited" : kind === "unknown" ? "amount_unknown" : "amount_not_included";
     await view.findByText(plain(t(`cloud:sync.storage.${key}`, { used: formatBytes(100, "zh-CN") })));
     expect(view.container.querySelector("progress.luna-progress")).toBeNull();
+  });
+
+  it("大文件因计费网络暂停时能就地继续", async () => {
+    setCommandReply("syncOverview", { status: "ok", data: overview([SYNCED], { large_paused: "metered" }) });
+    setCommandReply("syncLargeFilesAnyway", { status: "ok", data: null });
+    const view = mount();
+    fireEvent.click(await view.findByRole("button", { name: t("cloud:sync.large_paused.continue") }));
+    await waitFor(() => expect(commandMock("syncLargeFilesAnyway")).toHaveBeenCalledTimes(1));
   });
 
   it("远端列表失败不伪装为空列表；重试成功后才允许新建", async () => {
@@ -153,12 +210,23 @@ describe("云同步一节", () => {
     expect(commandMock("syncEnable")).not.toHaveBeenCalled();
   });
 
+  it("云端一个能加入的库都没有：默认就是新建，直接能继续", async () => {
+    // 唯一的那个云端库已经在这台设备上同步着，同样没有可选的。
+    setCommandReply("syncRemoteVaults", { status: "ok", data: [REMOTE("remote-read", "读书")] });
+    const view = mount();
+    fireEvent.click(await view.findByRole("switch", { name: t("cloud:sync.vault_toggle", { name: "工作" }) }));
+    const choice = (await view.findByLabelText(t("cloud:sync.wizard.choice_new"))) as HTMLInputElement;
+    await waitFor(() => expect(choice.checked).toBe(true));
+    fireEvent.click(view.getByRole("button", { name: t("cloud:sync.wizard.create") }));
+    await waitFor(() => expect(commandMock("syncEnable")).toHaveBeenCalledWith("/v/work", false, false));
+  });
+
   it("列表迟到不覆盖已选的新建方案", async () => {
     let resolve!: (value: unknown) => void;
     setCommandReply("syncRemoteVaults", () => new Promise((done) => { resolve = done; }));
     const view = mount();
     fireEvent.click(await view.findByRole("switch", { name: t("cloud:sync.vault_toggle", { name: "工作" }) }));
-    const choice = view.getByLabelText(t("cloud:sync.wizard.choice_new")) as HTMLInputElement;
+    const choice = (await view.findByLabelText(t("cloud:sync.wizard.choice_new"))) as HTMLInputElement;
     fireEvent.click(choice);
     await act(async () => resolve({ status: "ok", data: [REMOTE("new", "工作")] }));
     expect(choice.checked).toBe(true);
@@ -189,7 +257,7 @@ describe("云同步一节", () => {
       expect(document.body.querySelector("button[type=submit]:disabled")).toBeNull(),
     );
     fireEvent.click(document.body.querySelector<HTMLButtonElement>("button[type=submit]")!);
-    await waitFor(() => expect(commandMock("syncEnable")).toHaveBeenCalledWith("/v/work", false));
+    await waitFor(() => expect(commandMock("syncEnable")).toHaveBeenCalledWith("/v/work", false, false));
   });
 
   it("云端列表不替用户选择；明确选择后加入，已绑定库不再列出", async () => {
@@ -207,7 +275,7 @@ describe("云同步一节", () => {
     expect(view.queryByLabelText(/读书（创建于/)).toBeNull();
     fireEvent.click(view.getByText(t("cloud:sync.wizard.join"), { selector: "button" }));
     await waitFor(() =>
-      expect(commandMock("syncJoin")).toHaveBeenCalledWith("/v/work", "remote-work", false),
+      expect(commandMock("syncJoin")).toHaveBeenCalledWith("/v/work", "remote-work", false, false),
     );
   });
 
@@ -267,7 +335,7 @@ describe("云同步一节", () => {
         expect(document.body.querySelector("button[type=submit]:disabled")).toBeNull(),
       );
       fireEvent.click(document.body.querySelector<HTMLButtonElement>("button[type=submit]")!);
-      await waitFor(() => expect(commandMock("syncEnable")).toHaveBeenCalledWith("/v/home", true));
+      await waitFor(() => expect(commandMock("syncEnable")).toHaveBeenCalledWith("/v/home", true, false));
       expect(commandMock("syncDisable")).not.toHaveBeenCalled();
     });
 
@@ -276,7 +344,7 @@ describe("云同步一节", () => {
     });
   });
 
-  it("关掉一个选中库的开关：确认后停止同步（只停这台设备，云端与本地都保留）", async () => {
+  it("关掉一个选中库的开关：确认后停止同步（只停这台电脑，云端与本机都保留）", async () => {
     const view = mount();
     await waitFor(() => expect(switchOf(view, "读书")).toBeTruthy());
     fireEvent.click(switchOf(view, "读书"));
@@ -284,7 +352,7 @@ describe("云同步一节", () => {
       await view.findByText(t("cloud:sync.disable.title", { name: "读书" })),
     ).toBeTruthy();
     expect(view.getByText(t("cloud:sync.disable.body"))).toBeTruthy();
-    expect(t("cloud:sync.disable.body")).toContain("停止在这台设备上同步；本地文件和云端库都保留");
+    expect(t("cloud:sync.disable.body")).toContain("这台电脑停止同步；本机文件和云端库都保留");
     fireEvent.click(confirmButton());
     await waitFor(() => expect(commandMock("syncDisable")).toHaveBeenCalledWith("/v/read"));
   });

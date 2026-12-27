@@ -62,10 +62,9 @@
   line-height: 1.5;
 }
 
-/* 满幅面板变体：自带 header / body、卡片本身零内距、内容各自滚（回收站预览、URL 导入、
-   启动概览）。
+/* 满幅面板变体：自带 header / body、卡片本身零内距、内容各自滚（回收站预览、URL 导入）。
 
-   §3.3a 当初把这三处列为"刻意不迁"的另一个物种，理由是「自带 header/body、零卡片
+   §3.3a 当初把它们列为"刻意不迁"的另一个物种，理由是「自带 header/body、零卡片
    内距、`overflow: hidden`」——那三条**是真的**，但它们只需要一个修饰符，而不是三份
    各自重写底色/描边/圆角/阴影的副本。逐条比对后，那三份副本之间的差异其实全是**意外**：
    一份用了 `--color-bg-surface`（另两份是 panel）、一份用 `--radius-md`（另两份 lg）、
@@ -82,6 +81,25 @@
    撑到默认宽度会让那句话横跨整张卡，读起来像一段正文而不是一个问题。 */
 .luna-confirm {
   inline-size: min(24rem, calc(100vw - var(--space-7)));
+}
+
+.luna-confirm__acknowledge {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+/* 承载一整块面板（词典、语义索引、没用到的附件、设置备份）：比确认卡宽，标题与关闭钮同一行。 */
+.luna-panel-dialog {
+  inline-size: min(40rem, calc(100vw - var(--space-7)));
+}
+
+.luna-panel-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
 }
 
 /* 「起个名字」输入卡（`PromptHost`）：与确认卡同宽——两者是同一层决定（一句话 + 一个

@@ -20,6 +20,7 @@ import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { IconButton } from "../../components/ui/IconButton";
 import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { noteStem } from "../../lib/note-path";
+import { Loading } from "../../components/ui/Loading";
 
 type ReadyPreview = Extract<TagRenamePreviewDto, { status: "ready" }>;
 
@@ -123,9 +124,7 @@ export function TagRenameDialog({ tag, onClose, onRenamed }: TagRenameDialogProp
           </form>
         )}
         {stage.kind === "loading" && (
-          <p className="luna-empty" role="status">
-            {t("common:status.loading")}
-          </p>
+          <Loading />
         )}
         {stage.kind === "failed" && (
           <p className="luna-topic-upgrade__hint" role="alert">

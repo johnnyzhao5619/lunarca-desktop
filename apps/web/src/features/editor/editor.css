@@ -1,5 +1,5 @@
 /*
- * 网页编辑区的外壳：一篇笔记的页头（名字、三种模式、保存状态、改名 / 移动 / 删除）、横幅与提示、编辑面容器，
+ * 网页编辑区的外壳：一篇笔记的页头（位置、保存状态、模式段控、文件操作菜单）、贴顶的格式工具条、大标题与正文列、横幅与提示、编辑面容器，
  * 「查看对比」的逐行差异，以及主区里并排的两份（冲突副本与主文件）。编辑面本身（CM 渲染件）的样式在共享包 `@lunarca/styles/editor.css`
  * 与 `codemirror.css`，作用域是容器上的 `.luna-md-surface`。
  */
@@ -32,57 +32,151 @@
   min-inline-size: 0;
 }
 
+/* 页头一行：左边是所在位置（面包屑，淡一档、放不下就截断），右边是保存状态、模式段控与「文件操作」菜单（不换行、不被挤）。 */
 .luna-web-note__head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
+  min-inline-size: 0;
+  min-block-size: var(--control-height-md);
 }
 
-.luna-web-note__title {
+.luna-web-note__crumbs {
   flex: 1 1 auto;
   min-inline-size: 0;
-  margin: 0;
   overflow: hidden;
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.luna-web-note__modes {
-  display: inline-flex;
-  gap: var(--space-0-5);
-  padding: var(--space-0-5);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.luna-web-note__mode {
-  padding-block: var(--space-0-5);
-  padding-inline: var(--space-2);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-
-.luna-web-note__mode[aria-pressed="true"] {
-  background: var(--color-bg-selected);
-  color: var(--color-text-primary);
-}
-
-.luna-web-note__status {
+.luna-web-note__crumb-list {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
   white-space: nowrap;
 }
 
+.luna-web-note__crumb {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.luna-web-note__crumb-link {
+  max-inline-size: var(--size-full);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.luna-web-note__crumb-link:hover {
+  color: var(--color-text-primary);
+  text-decoration: underline;
+}
+
+.luna-web-note__crumb + .luna-web-note__crumb::before {
+  content: "/";
+  margin-inline-end: var(--space-1);
+  color: var(--color-border-strong);
+}
+
+.luna-web-note__crumb[aria-current="page"] {
+  flex-shrink: 0;
+  max-inline-size: var(--size-full);
+  color: var(--color-text-secondary);
+}
+
+.luna-web-note__head-end {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+/* 模式段控：与侧栏页签同形（凹槽 + 选中的那一格浮起），三格是图标，名字在可访问名与提示里（与桌面页头同）。 */
+.luna-web-note__modes {
+  display: inline-flex;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+}
+
+.luna-web-note__mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.luna-web-note__mode:hover {
+  color: var(--color-text-primary);
+}
+
+.luna-web-note__mode[aria-pressed="true"] {
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.luna-web-note__read-toggle {
+  min-block-size: var(--control-height-sm);
+  padding-inline: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+/* 保存状态：一个小圆点（颜色即状态）+ 一个短词；离线与失败时才是一句话。 */
+.luna-web-note__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.luna-web-note__status:empty {
+  display: none;
+}
+
+.luna-web-note__status::before {
+  content: "";
+  flex-shrink: 0;
+  inline-size: var(--space-1-5);
+  block-size: var(--space-1-5);
+  border-radius: var(--radius-full);
+  background: var(--color-status-success);
+}
+
+.luna-web-note__status[data-status="saving"]::before {
+  background: var(--color-status-muted);
+}
+
 .luna-web-note__status[data-status="offline"] {
   color: var(--color-status-warning);
+}
+
+.luna-web-note__status[data-status="offline"]::before {
+  background: var(--color-status-warning);
 }
 
 .luna-web-note__status[data-status="failed"] {
@@ -90,17 +184,216 @@
   white-space: normal;
 }
 
-.luna-web-note__actions {
-  display: inline-flex;
-  gap: var(--space-1);
+.luna-web-note__status[data-status="failed"]::before {
+  background: var(--color-status-error);
 }
 
 .luna-web-note__body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: flex-start;
   min-inline-size: 0;
+}
+
+/* 正文列：标题与正文同一条版心（`--editor-content-max-inline`，与桌面同一档）。 */
+.luna-web-note__doc {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+/* 大标题：左缘对着正文第一个字（版心内距 + 编辑行的起始内距）。阅读面版心的内距少一格行内距，对着阅读面。 */
+.luna-web-note__title {
+  max-inline-size: var(--editor-content-max-inline);
+  margin: 0 auto;
+  padding-block: var(--space-6) var(--space-0);
+  padding-inline: calc(var(--editor-content-pad-inline) + var(--space-1-5));
+  overflow-wrap: anywhere;
+  font-size: var(--web-note-title-font-size);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--editor-heading-line-height);
+  color: var(--color-text-primary);
+}
+
+/* 大标题能就地改名：平时就是那行字，指针移上去才有底色。左右各伸出一小截，字仍对着正文第一个字。 */
+.luna-web-note__rename,
+.luna-web-note__rename-input {
+  display: block;
+  inline-size: calc(100% + 2 * var(--space-1-5));
+  margin-block: calc(-1 * var(--space-0-5));
+  margin-inline: calc(-1 * var(--space-1-5));
+  padding: var(--space-0-5) var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+.luna-web-note__rename {
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.luna-web-note__rename:hover {
+  background: var(--color-bg-hover);
+}
+
+.luna-web-note__rename-input {
+  background: var(--color-bg-surface);
+  outline: var(--outline-width-focus) solid var(--color-focus-ring);
+}
+
+.luna-web-note__rename-input[aria-invalid="true"] {
+  outline-color: var(--color-status-error);
+}
+
+.luna-web-note__rename-input[aria-busy="true"] {
+  color: var(--color-text-secondary);
+}
+
+.luna-web-note__title .luna-web-error {
+  margin-block-start: var(--space-1-5);
+  font-weight: normal;
+}
+
+.luna-web-note__doc[data-view-mode="reading"] .luna-web-note__title {
+  padding-inline: var(--editor-content-pad-inline);
 }
 
 .luna-web-note__surface {
   min-block-size: var(--web-editor-min-block);
+}
+
+/* 元数据小条：左缘对着正文第一个字；它和后面第一行之间不再叠一份块间距与标题留白（只留小条自己的下外距）。
+   第二条要压过共享的「紧挨着的标题」那条（同为五个类名，靠导入顺序在后）。 */
+.luna-web-note__surface .luna-frontmatter-toggle {
+  margin-inline-start: var(--space-1-5);
+}
+
+.luna-web-note__surface.luna-md-surface .luna-frontmatter-toggle + .cm-line.luna-md-blockline {
+  --md-block-gap: var(--space-0);
+}
+
+/* 正文旁边的面板（本篇信息、AI、「用我的声音说」）：同一种浮层外观（`.luna-web-surface`）与内距，贴在格式工具条下面；
+   宽屏在正文旁边，窄屏在正文上方。 */
+.luna-web-panel {
+  position: sticky;
+  inset-block-start: var(--web-note-tools-block);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-block-size: var(--web-info-max-block);
+  padding: var(--space-4);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.luna-web-info {
+  flex: 0 0 var(--web-info-inline);
+}
+
+/* 大纲一行：每深一级缩进一格（与文件树同一档缩进）。 */
+.luna-web-info__heading[data-level="2"] {
+  padding-inline-start: calc(var(--space-2) + var(--web-tree-indent));
+}
+
+.luna-web-info__heading[data-level="3"] {
+  padding-inline-start: calc(var(--space-2) + 2 * var(--web-tree-indent));
+}
+
+.luna-web-info__heading[data-level="4"] {
+  padding-inline-start: calc(var(--space-2) + 3 * var(--web-tree-indent));
+}
+
+.luna-web-info__heading[data-level="5"] {
+  padding-inline-start: calc(var(--space-2) + 4 * var(--web-tree-indent));
+}
+
+.luna-web-info__heading[data-level="6"] {
+  padding-inline-start: calc(var(--space-2) + 5 * var(--web-tree-indent));
+}
+
+.luna-web-info__title {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.luna-web-info__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* 格式工具条与 AI 入口同一行：工具条占满，AI 按钮靠行尾（PRD-21-061）。整行贴在滚动区顶上，底线横贯整行。 */
+.luna-web-note__tools {
+  position: sticky;
+  inset-block-start: calc(-1 * var(--space-4));
+  z-index: var(--z-stage);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-block: var(--space-1);
+  border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+}
+
+.luna-web-note__tools > :first-child {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.luna-web-note__tools .luna-format-toolbar {
+  padding-inline: var(--space-0);
+  border-block-end: none;
+}
+
+/* 共享工具条按钮是 24px：网页里放大到 `--web-tool-size`（桌面 28px，触屏不小于可点尺寸），只覆盖网页自己的这一处。 */
+.luna-web-note__tools .luna-format-toolbar__btn,
+.luna-web-note__tools .luna-format-toolbar .luna-web-icon-button {
+  inline-size: var(--web-tool-size);
+  block-size: var(--web-tool-size);
+}
+
+.luna-web-note__tools .luna-format-toolbar__heading-trigger {
+  block-size: var(--web-tool-size);
+}
+
+.luna-web-ai-open {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: var(--control-height-sm);
+  padding-inline: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.luna-web-ai-open__badge {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  background: var(--color-accent-surface);
+  font-size: var(--font-size-xs);
+}
+
+/* 笔记 AI 面板与「用我的声音说」：与「本篇信息」同一处；里面的指令框与结果区样式在共享包。 */
+.luna-web-ai {
+  flex: 0 0 var(--web-ai-inline);
+}
+
+.luna-web-ai__plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.luna-web-ai__plan-title {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
 }
 
 .luna-web-banner {
@@ -135,12 +428,28 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  inline-size: max-content;
+  max-inline-size: calc(100% - 2 * var(--space-3));
   padding: var(--space-2) var(--space-3);
   border: var(--border-width-thin) solid var(--color-border-subtle);
   border-radius: var(--radius-lg);
   background: var(--color-bg-panel);
   box-shadow: var(--shadow-md);
   transform: translateX(-50%);
+}
+
+.luna-web-toast__text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.luna-web-toast button {
+  flex: none;
+}
+
+.luna-web-toast progress {
+  inline-size: var(--web-toast-progress-inline);
+  accent-color: var(--color-accent);
 }
 
 /* 「查看对比」就地展开的逐行差异（PRD-21-030）：差异视图本身在共享包 `@lunarca/styles/editor-chrome.css`。 */
@@ -154,6 +463,16 @@
 
 /* 窄屏单栏：两份变成页签切换（PRD-21-051）。媒体查询里写不了 Token。 */
 @media (max-width: 48rem) {
+  .luna-web-note__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .luna-web-panel {
+    position: static;
+    order: -1;
+  }
+
   .luna-web-panes[data-companion] .luna-web-panes__tabs {
     display: flex;
   }
@@ -167,12 +486,55 @@
     flex-basis: 100%;
   }
 
-  .luna-web-note__head .luna-web-menu__list {
-    inset-inline-start: auto;
-    inset-inline-end: 0;
-  }
-
   .luna-web-note__status {
     white-space: normal;
+  }
+
+  /* 窄屏：格式工具条自己占一整行，放不下的部分横向滚动（不折行、不挤按钮、滚动条隐藏）；AI 与「用我的声音说」换到下一行靠右。
+     滚动容器会裁掉就地展开的下拉，所以窄屏的下拉改成 fixed：不写坐标，落在它本来的位置（触发按钮正下方），
+     滚动时由 `WebMenuButton` 收起。也不贴顶，把高度留给正文。 */
+  .luna-web-note__tools {
+    position: static;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .luna-web-note__tools > :first-child {
+    flex-basis: var(--size-full);
+  }
+
+  .luna-web-note__tools .luna-format-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .luna-web-note__tools .luna-format-toolbar > * {
+    flex-shrink: 0;
+  }
+
+  .luna-web-note__tools .luna-web-menu__list {
+    position: fixed;
+    inset: auto;
+    margin-block-start: calc(var(--web-tool-size) + var(--space-1));
+  }
+
+  .luna-web-note__tools .luna-web-menu[data-align="end"] .luna-web-menu__list {
+    translate: none;
+    inset-inline-end: var(--space-2);
+    max-inline-size: calc(var(--size-screen) - 2 * var(--space-2));
+  }
+
+  .luna-web-note__tools .luna-format-toolbar__heading-label {
+    display: none;
+  }
+
+  .luna-web-note__tools .luna-format-toolbar__divider {
+    margin-inline: var(--space-0-5);
+  }
+
+  .luna-web-note__title {
+    padding-block-start: var(--space-4);
+    font-size: var(--editor-h1-font-size);
   }
 }

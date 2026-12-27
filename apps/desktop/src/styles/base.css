@@ -67,6 +67,13 @@ button {
   font: inherit;
 }
 
+/* 焦点圈的全应用默认：没有自己样式的控件（文件树行、清单行、标题）也用 Token，不露出系统蓝框。
+   画在边框内侧：清单行常贴着会裁切的滚动容器。 */
+:focus-visible {
+  outline: var(--outline-width-focus) solid var(--color-focus-ring);
+  outline-offset: calc(-1 * var(--outline-width-focus));
+}
+
 /* 物理键盘按键（`<kbd>`）的全应用默认外观：键帽。它是元素级默认，故住在 base 层——此前
    写在 settings 的 feature 样式表里却全应用生效，速记主按钮里的快捷键就是被它撑高的
    （真机 2026-09-08）。需要别的形态的地方（主按钮里的淡字提示、空态里的小键）各自以类覆盖。 */

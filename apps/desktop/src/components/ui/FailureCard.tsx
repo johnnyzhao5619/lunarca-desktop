@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { failureMessage } from "../../i18n/failure";
+import { failureMessage, isAiMissing } from "../../i18n/failure";
+import { AI_GAP_STEPS, useAiGap, type AiCapability } from "../../hooks/use-ai-gap";
 import { useFailureGuidance } from "../../hooks/use-failure-guidance";
 import { goTo } from "../../lib/navigate";
 
@@ -17,6 +18,10 @@ export interface FailureCardProps {
   detail?: string;
   /** 重试动作（可退避禁用）；文案由表面给（重试 / 重新生成 / N 秒后重试）。 */
   retry?: { label: string; disabled?: boolean; onClick: () => void };
+  /** 这件事要用的是哪一种 AI（翻译与对话要的本机模型不同）。 */
+  capability?: AiCapability;
+  /** 这一屏别处已经摆着补 AI 的那两步：卡上只说成因，不重复。 */
+  gateElsewhere?: boolean;
 }
 
 /**
@@ -28,9 +33,20 @@ export interface FailureCardProps {
  * `.luna-popup-slot__alert`），各接一张深链表——两张表已经漂了（QUOTA_EXHAUSTED
  * 的账户页深链只有 chat 知道）。收敛后修复动作只从 `i18n/failure.ts` 一张表来。
  */
-export function FailureCard({ code, message, consequence, detail, retry }: FailureCardProps) {
+export function FailureCard({
+  code,
+  message,
+  consequence,
+  detail,
+  retry,
+  capability = "chat",
+  gateElsewhere = false,
+}: FailureCardProps) {
   const { t } = useTranslation("common");
   const guidance = useFailureGuidance(code);
+  const gap = useAiGap(capability);
+  const aiSteps = isAiMissing(code) ? (gateElsewhere ? [] : gap && AI_GAP_STEPS[gap]) : null;
+  const steps = aiSteps ?? (guidance ? [guidance] : []);
   return (
     <div className="luna-failure-card" role="alert">
       <p className="luna-failure-card__message">{message ?? failureMessage(code)}</p>
@@ -40,17 +56,18 @@ export function FailureCard({ code, message, consequence, detail, retry }: Failu
           {detail}
         </p>
       ) : null}
-      {guidance || retry ? (
+      {steps.length > 0 || retry ? (
         <div className="luna-failure-card__actions">
-          {guidance ? (
+          {steps.map((step) => (
             <button
+              key={step.route}
               type="button"
               className="luna-failure-card__action"
-              onClick={() => goTo(guidance.route)}
+              onClick={() => goTo(step.route)}
             >
-              {t(guidance.labelKey)}
+              {t(step.labelKey)}
             </button>
-          ) : null}
+          ))}
           {retry ? (
             <button
               type="button"

@@ -9,6 +9,8 @@ import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { commands, type NoteTemplateEntryDto, type NoteTypeDto, type TemplateFileDto } from "../../ipc/bindings";
 import { GetMoreTemplates } from "../../components/GetMoreTemplates";
+import { Loading } from "../../components/ui/Loading";
+import { EmptyState } from "../../components/ui/EmptyState";
 
 interface TemplatePickerProps {
   open: boolean;
@@ -112,7 +114,7 @@ export function TemplatePicker({ open, onClose, onCreated, onError }: TemplatePi
         </header>
 
         {loading && entries.length === 0 ? (
-          <p className="luna-empty">{t("common:status.loading")}</p>
+          <Loading />
         ) : (
           <div className="luna-template-picker__content">
             <section className="luna-template-picker__group">
@@ -174,10 +176,7 @@ export function TemplatePicker({ open, onClose, onCreated, onError }: TemplatePi
                 </button>
               </div>
               {mine.length === 0 ? (
-                <div className="luna-template-picker__empty">
-                  <p>{t("template.userEmpty")}</p>
-                  <code>{t("template.variables")}</code>
-                </div>
+                <EmptyState title={t("template.userEmpty")} footnote={<code>{t("template.variables")}</code>} />
               ) : (
                 <div className="luna-template-picker__grid">
                   {mine.map((entry) =>

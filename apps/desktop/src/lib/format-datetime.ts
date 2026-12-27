@@ -13,6 +13,17 @@
  * 那份口径相左），现已并入 `@lunarca/editor-core/format-bytes` 唯一一份。
  */
 
+import { startOfLocalDay } from "@lunarca/editor-core/format-relative-time";
+
+/** 精确到分：秒对任何一处都没有用，只会让一行更难读。 */
+const TO_MINUTE: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+};
+
 /** epoch 毫秒 → 本地化的「日期 + 时间」。非有限/非正 → 空串（调用方据此不渲染那一行）。 */
 export function formatDateTime(
   ms: number | string | null | undefined,
@@ -22,7 +33,16 @@ export function formatDateTime(
   if (value == null || !Number.isFinite(value) || value <= 0) {
     return "";
   }
-  return new Date(value).toLocaleString(locale);
+  return new Date(value).toLocaleString(locale, TO_MINUTE);
+}
+
+/** 今天前后一天以内的时刻 → 「今天 14:20」「明天 16:00」；隔得更远给完整的日期和时间。 */
+export function formatDayTime(ms: number | null, now: number, locale: string): string {
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return "";
+  const days = Math.round((startOfLocalDay(ms) - startOfLocalDay(now)) / 86_400_000);
+  if (Math.abs(days) > 1) return formatDateTime(ms, locale);
+  const day = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(days, "day");
+  return `${day} ${new Date(ms).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })}`;
 }
 
 /**
@@ -38,7 +58,7 @@ export function formatInstant(
 ): string {
   if (value == null) return "";
   const ms = typeof value === "number" ? value * 1000 : Date.parse(value);
-  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString(locale) : "";
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString(locale, TO_MINUTE) : "";
 }
 
 /** 毫秒时间戳 → 本地化**日期**（清单行副信息用：按修改时间排序的浏览场景里，

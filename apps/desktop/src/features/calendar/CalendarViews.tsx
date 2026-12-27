@@ -11,7 +11,7 @@ import { useTranslation } from "react-i18next";
 import type { Occurrence, Snapshot } from "../../ipc/bindings";
 import { cssVariables, type CssVariables } from "../../lib/css-variables";
 import { weekdayNames } from "../../lib/format-datetime";
-import { DRAG_GHOST_OFFSET_PX, DROP_ID_ATTR, usePointerDrag } from "../../lib/pointer-drag";
+import { DRAG_GHOST_OFFSET_PX, DROP_ID_ATTR, usePointerDrag } from "@lunarca/editor-core/pointer-drag";
 import { DAY_MINUTES, SNAP_MINUTES, layoutLanes, minuteAt, shiftWall, snap, wallMinutes } from "./calendar-time";
 
 /** 月视图每天直接列几条，其余折成「还有 N 个」。 */
@@ -170,7 +170,7 @@ export function WeekView(props: CalendarViewProps) {
     </button>
   );
   return (
-    <div className="luna-calendar-week" data-dragging={drag.payload !== null || undefined}>
+    <div className="luna-calendar-week" data-drop-scope data-dragging={drag.payload !== null || undefined}>
       <div className="luna-calendar-week__grid">
         <div className="luna-calendar-week__row luna-calendar-week__row--head">
           <span />

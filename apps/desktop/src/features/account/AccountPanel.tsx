@@ -2,8 +2,8 @@
  * 账户面板（设置中心「账户」页的整面，TDD-07 §8）。
  *
  * 账户页是登录、退出、换服务器的唯一入口（统一登录，ADR-155）。未登录：唯一一份登录组件；
- * 已登录：身份 → 订阅与用量 →（服务器卖的话）升级与购买 → 云同步 → 设备 → 危险区（ADR-121 ①；
- * 云同步一节见 ADR-148，升级与购买见 `BillingSection`）；
+ * 已登录五节（ADR-121 ①）：账户 → 套餐与额度（买什么、还剩多少在一处，见 `BillingSection`）→
+ * 同步（ADR-148）→ 登录的设备（这台 Mac、浏览器、已连接的应用）→ 导出与删除；
  * 「高级」折叠里是服务器身份与组织配置文件导入。
  *
  * 前端零业务（ADR-003）：登录、轮询、凭据、撤销的全部语义在 luna-cloud；本组件只发命令、
@@ -11,17 +11,14 @@
  * 页头由 `SettingsView` 与内建页同一枚渲染。
  *
  * 登录**非强制**：未登录视图是温和引导，不做门墙；撤销与删除都携带诚实边界文案
- * （拒新凭据 ≠ 远程擦除；删除账户不动本地数据）。身份段里有「导出我的账户数据」，删除确认先列出
- * 删除之后会怎样（纵切 3 C6，见 `AccountData`）。
+ * （拒新凭据 ≠ 远程擦除；删除账户不动本地数据）。删除确认先列出删除之后会怎样（见 `AccountData`）。
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { FactRow } from "../../components/ui/FactRow";
 import { useConfirm, type ConfirmOptions } from "../../components/ConfirmHost";
-import { ArrowClockwiseIcon } from "@lunarca/editor-core/Icon";
 import { useComputeStatus } from "../../hooks/use-compute-status";
-import { TranscriptionOffer } from "../settings/TranscriptionOffer";
 import { syncIsSelected, useSyncOverviewSelector } from "../../hooks/use-sync-overview";
 import {
   commands,
@@ -48,14 +45,10 @@ import { useAccount } from "../../hooks/use-account";
 import { AccountConnectedApps } from "./AccountConnectedApps";
 import { AccountVoices } from "./AccountVoices";
 import { WebAccessControl } from "./WebAccessControl";
-import {
-  DEVICE_LIMIT_ENTITLEMENT,
-  deviceLimitFrom,
-  entitlementI18nKey,
-  serverLabel,
-} from "./server-label";
+import { deviceLimitFrom, serverLabel } from "./server-label";
 import { SyncSection } from "./SyncSection";
 import { BillingSection, type BillingOpened, type BillingPending } from "./BillingSection";
+import { RetryButton } from "./RetryButton";
 import { SpendCapControl, USAGE_ALERT_COPY } from "./SpendCapControl";
 import { FreeQuotaNotice, type FreeQuotaVerify } from "./FreeQuotaNotice";
 import {
@@ -69,6 +62,7 @@ import {
   type DeletionPreviewState,
   type ExportOrigin,
 } from "./AccountData";
+import { Loading } from "../../components/ui/Loading";
 
 /** 区块级失败：某一块取不到数据，但账户页其余部分照常可用。 */
 /** 严格本地挡住在线数据时，唯一有意义的去处是隐私档本身。 */
@@ -119,11 +113,12 @@ function withoutSharedFailure(errors: SectionErrors): { shared: CloudError | nul
  * `role="status"` 而不是 `alert`：这一块取不到数据是降级，不是需要打断屏幕阅读器的紧急
  * 事件。整页横幅那一处才是 alert。
  */
-function SectionError({ error }: { error: CloudError }) {
+function SectionError({ error, onRetry }: { error: CloudError; onRetry?: () => void }) {
   const { t } = useTranslation("cloud");
   return (
     <p className="luna-settings-panel__hint" role="status">
       {errorMessage(error, t)}
+      {onRetry ? <RetryButton onRetry={onRetry} /> : null}
     </p>
   );
 }
@@ -173,7 +168,6 @@ export function choiceAfterSwitchingFrom(server: AccountServerDto | null): Serve
 
 export function AccountPanel() {
   const { t } = useTranslation("cloud");
-  const { t: tCommon } = useTranslation("common");
   const account = useAccount();
   const compute = useComputeStatus();
   // 自签服务器只填地址被拦时，登录面板直接把用户带到「高级 › 导入组织配置文件」（ADR-153）。
@@ -530,7 +524,7 @@ export function AccountPanel() {
   }, [t]);
 
   if (account === null) {
-    return <p className="luna-empty">{tCommon("status.loading")}</p>;
+    return <Loading />;
   }
 
   return (
@@ -570,14 +564,12 @@ export function AccountPanel() {
         </p>
       ) : null}
 
-      {/* 登录成功后就地问一次云端转写（ADR-187 ⑤）；该不该出由 Rust 判，登出后自然不出。 */}
-      <TranscriptionOffer />
-
       {account.phase.phase === "signed_in" ? (
         <SignedInView
           profile={account.phase.profile}
           server={account.server}
           sectionErrors={sectionErrors}
+          onRetry={() => void loadSignedInData()}
           devices={devices}
           usage={usage}
           entitlements={entitlements}
@@ -602,7 +594,6 @@ export function AccountPanel() {
             error: exportError,
             onExport: (origin) => void doExport(origin),
           }}
-          onRefresh={() => void loadSignedInData()}
           billing={{
             offer: billingOffer,
             pending: billingPending,
@@ -661,110 +652,7 @@ export function AccountPanel() {
   );
 }
 
-// ---- 订阅与用量（ADR-121 ②：权益与账本同处一段）----
-
-/**
- * 租约未验签的原因。六个码都是**我们自己的**（`lease_error_code`），故穷尽登记；
- * 认不出时只说「未通过校验」，不把码写出来——用户既读不懂也无从处置。
- */
-function leaseUnverifiedText(
-  t: (key: string, options?: Record<string, unknown>) => string,
-  code: string | null,
-): string {
-  const reason = code ? t(`session.lease_reason.${code}`, { defaultValue: "" }) : "";
-  return reason ? t("session.lease_unverified", { reason }) : t("session.lease_unverified_plain");
-}
-
-/**
- * 权益行。
- *
- * 值是服务端定义的任意 JSON（PRD-13 §1.2），客户端**不解释语义、只如实呈现**：布尔翻成
- * 「包含 / 不包含」，其余原样显示。标签走 `serverLabel`——登记过的用登记文案，没登记的给
- * 中性标签 + 把 key 降为副信息（ADR-121 ③）。
- */
-function EntitlementRows({ entitlements }: { entitlements: EntitlementsDto | null }) {
-  const { t } = useTranslation("cloud");
-  // 只隐藏**真的被设备段标题消费掉**的那一条：值解析不出时它没有落点，再过滤掉就成了
-  // 「宁可露出也不吞掉」的反面——那条权益会整个消失。
-  const consumedByDeviceHeading = deviceLimitFrom(entitlements) !== null;
-  // 可用的 AI 能力由 Rust 解析好（`capabilities`），这里只渲染那一行；原始那条不再重复露出。
-  const capabilities = entitlements?.capabilities ?? null;
-  const visible = entitlements?.entitlements.filter(
-    (item) =>
-      !(consumedByDeviceHeading && item.key === DEVICE_LIMIT_ENTITLEMENT) &&
-      !(capabilities !== null && item.key === AI_CAPABILITIES_ENTITLEMENT),
-  );
-  if (entitlements === null || !visible || (visible.length === 0 && capabilities === null)) return null;
-  const lookup = (key: string) => t(key, { defaultValue: "" });
-  return (
-    // 与账本行之间一条分隔线。ADR-121 ② 不许在段内贴第二个段标题——那是对的，但真机上
-    // 「模型目录刷新 / 云端推理」紧贴着六行用量数字，读起来像用量表的后三行。
-    // 区分靠分隔，不靠标题。
-    <div className="luna-settings-panel__rows cloud-account__entitlements">
-      {capabilities === null ? null : (
-        <FactRow
-          label={t("entitlements.capabilities")}
-          hint={t("entitlements.capabilities_hint")}
-          value={aiCapabilitiesValue(capabilities, t)}
-        />
-      )}
-      {visible.map((item) => {
-        const named = serverLabel(
-          lookup,
-          entitlementI18nKey(item.key),
-          item.key,
-          t("entitlements.other"),
-        );
-        return (
-          <FactRow
-            key={item.key}
-            label={named.label}
-            hint={named.hint}
-            value={entitlementValue(item.value_json, t)}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-/** 权益键：账户可用的 AI 能力（与 Rust `ENTITLEMENT_INFERENCE_CAPABILITIES` 同一个）。 */
-const AI_CAPABILITIES_ENTITLEMENT = "inference.capabilities";
-
-/** 服务端能限定的 AI 能力（wire 名），按这个顺序列；不认识的原样跟在后面。 */
-const AI_CAPABILITY_ORDER = ["chat", "translate", "summarize", "refine", "embed", "transcribe"];
-
-/** 可用能力 → 一句话：全开说「全部」，全关说「都在本机」，其余逐项列名。 */
-function aiCapabilitiesValue(
-  capabilities: string[],
-  t: (key: string, options?: Record<string, unknown>) => string,
-): string {
-  if (capabilities.length === 0) return t("entitlements.capabilities_none");
-  if (AI_CAPABILITY_ORDER.every((name) => capabilities.includes(name))) {
-    return t("entitlements.capabilities_all");
-  }
-  const ordered = [
-    ...AI_CAPABILITY_ORDER.filter((name) => capabilities.includes(name)),
-    ...capabilities.filter((name) => !AI_CAPABILITY_ORDER.includes(name)),
-  ];
-  return ordered
-    .map((name) => t(`entitlements.capability.${name}`, { defaultValue: name }))
-    .join(t("entitlements.capability_separator"));
-}
-
-/** 权益值 → 人话。解析失败时原样返回：宁可显示一串 JSON，也不显示一个空格。 */
-function entitlementValue(json: string, t: (key: string) => string): string {
-  try {
-    const parsed: unknown = JSON.parse(json);
-    if (typeof parsed === "boolean") {
-      return t(parsed ? "entitlements.bool_true" : "entitlements.bool_false");
-    }
-    if (typeof parsed === "number" || typeof parsed === "string") return String(parsed);
-    return json;
-  } catch {
-    return json;
-  }
-}
+// ---- 套餐与额度 ----
 
 /**
  * 一维的值列：进度条 + 「已用 / 上限」+ 压力徽标（ADR-121 ⑤）。
@@ -798,7 +686,7 @@ function UsageAmount({ dim, badge }: { dim: UsageDimensionDto; badge: boolean })
 }
 
 /**
- * 「订阅与用量」一段：账本行与权益行同处一段，段内**没有第二个段标题**（ADR-121 ②）。
+ * 「套餐与额度」一段：买的是哪一档、能怎么改、还剩多少。
  *
  * **每本账各一组，不合并成一个数**：订阅额度按周期重置、预付余额不过期，合并后的余额
  * 既回答不了「这个月还剩多少」，也回答不了「我买的流量包用掉多少」。
@@ -815,24 +703,28 @@ export function UsageSection({
   error,
   entitlementsError,
   tierLabel,
-  leaseValue,
+  billing = null,
   unknownValue,
   spendCap = null,
   freeQuotaVerify = null,
+  onRetry,
 }: {
   ledgers: UsageLedgerDto[] | null;
   entitlements: EntitlementsDto | null;
   error?: CloudError;
   entitlementsError?: CloudError;
-  /** 段头两行：买的是哪一档、那份权益此刻作不作数。 */
+  /** 买的是哪一档。 */
   tierLabel?: string | null;
-  leaseValue?: string;
+  /** 付款处境、管理订阅、升级与购买（`BillingSection`）。 */
+  billing?: ReactNode;
   /** 在线数据被挡（严格本地）时：用量处写「暂不可获取」，而不是断言"还没用过"。 */
   unknownValue?: string;
   /** 本月预付上限那一块的数据与动作（面板持有状态）；`null` = 不出现（没有预付也没设过上限）。 */
   spendCap?: Parameters<typeof SpendCapControl>[0] | null;
   /** 「验证付款方式」的状态与动作（面板持有）；免费额度说明本身按 `entitlements.free_quota` 渲染。 */
   freeQuotaVerify?: FreeQuotaVerify | null;
+  /** 取不到时重取整页在线数据。 */
+  onRetry?: () => void;
 }) {
   const { t, i18n } = useTranslation("cloud");
   const lookup = (key: string) => t(key, { defaultValue: "" });
@@ -846,17 +738,16 @@ export function UsageSection({
       <h2 className="luna-settings-panel__section-title">{t("usage.title")}</h2>
       {/* 免费额度被扣下时最先说（纵切 3 C5）：它解释了下面账本为什么是空的、以及下一步。 */}
       <FreeQuotaNotice freeQuota={entitlements?.free_quota ?? null} verify={freeQuotaVerify ?? NO_VERIFY} />
-      {/* 段头：买的是哪一档 + 那份权益此刻作不作数。它们回答的是本段的问题，不属身份段。 */}
-      {tierLabel !== undefined || leaseValue !== undefined ? (
+      {tierLabel !== undefined ? (
         <div className="luna-settings-panel__rows">
           <FactRow label={t("session.tier_label")} value={tierLabel ?? t("session.unknown")} />
-          <FactRow label={t("session.lease_label")} value={leaseValue ?? t("session.unknown")} />
         </div>
       ) : null}
-      {entitlementsError ? <SectionError error={entitlementsError} /> : null}
+      {billing}
+      {entitlementsError ? <SectionError error={entitlementsError} onRetry={onRetry} /> : null}
       {/* **取不到 ≠ 没有用量**：「还没用过服务端算力」是一句关于事实的断言，只有真的取到
           空列表才能说。 */}
-      {error ? <SectionError error={error} /> : null}
+      {error ? <SectionError error={error} onRetry={onRetry} /> : null}
       {error ? null : unknownValue !== undefined && (ledgers === null || ledgers.length === 0) ? (
         <FactRow label={t("usage.status_label")} value={unknownValue} />
       ) : ledgers === null || ledgers.length === 0 ? (
@@ -904,7 +795,6 @@ export function UsageSection({
         })
       )}
       {error || spendCap === null ? null : <SpendCapControl {...spendCap} />}
-      <EntitlementRows entitlements={entitlements} />
     </section>
   );
 }
@@ -922,6 +812,7 @@ export function SignedInView({
   profile,
   server,
   sectionErrors,
+  onRetry,
   devices,
   usage,
   entitlements,
@@ -933,7 +824,6 @@ export function SignedInView({
   onDeleteRequest,
   onDeleteCancel,
   onDeleteConfirm,
-  onRefresh,
   billing = null,
   syncSection = null,
   webAccess = null,
@@ -951,6 +841,8 @@ export function SignedInView({
   /** 登录的那台服务器。 */
   server: AccountServerDto | null;
   sectionErrors: SectionErrors;
+  /** 在线数据取不到时重取。 */
+  onRetry?: () => void;
   devices: DeviceDto[] | null;
   usage: UsageLedgerDto[] | null;
   entitlements: EntitlementsDto | null;
@@ -967,12 +859,11 @@ export function SignedInView({
   onDeleteRequest: () => void;
   onDeleteCancel: () => void;
   onDeleteConfirm: () => void;
-  onRefresh: () => void;
   /**
    * 「升级与购买」一节的数据与动作（面板持有状态）。区块失败去重在本视图里接上，
    * 故不像云同步那样整节注入。`null` = 不渲染这一节。
    */
-  billing?: Omit<Parameters<typeof BillingSection>[0], "error"> | null;
+  billing?: Omit<Parameters<typeof BillingSection>[0], "error" | "onRetry"> | null;
   /** 云同步一节自带订阅（`useSyncStatus`），由面板注入，本视图保持纯呈现。 */
   syncSection?: ReactNode;
   webAccess?: ReactNode;
@@ -1013,11 +904,6 @@ export function SignedInView({
   // 登记过才显示（穷尽由文案表决定，不在这里维护第二张名单）。
   const platformLabel = (platform: string | null) =>
     platform ? t(`devices.platform.${platform}`, { defaultValue: "" }) : "";
-  const leaseValue = !entitlements
-    ? unknown
-    : entitlements.lease_verified && entitlements.lease_expires_at !== null
-      ? t("session.lease_ok", { time: formatInstant(entitlements.lease_expires_at, i18n.language) })
-      : leaseUnverifiedText(t, entitlements.lease_error);
   // 档位是服务端下发的标识符，走与权益同一条兜底（ADR-121 ③）：不登记就给中性名，
   // 而不是在这一行写出 `pro` 三个字母。
   const tierLabel = entitlements
@@ -1031,9 +917,7 @@ export function SignedInView({
 
   return (
     <>
-      {/* 段 1 只放身份（ADR-121 ①）。**刻意没有段标题**：页头已经写着「账户」，再贴一遍
-          就是同屏重复（PRD-09-070 ①）。「刷新」也在这里——它重读的是整页账户数据，
-          挂在某一段的段尾会让人以为只刷那一段。 */}
+      {/* 第一节**刻意没有标题**：页头已经写着「账户」（PRD-09-070 ①）。 */}
       <section className="luna-settings-panel__section" aria-label={t("session.title")}>
         <div className="luna-settings-panel__rows">
           <FactRow label={t("session.email_label")} value={profile?.email ?? unknown} />
@@ -1068,27 +952,10 @@ export function SignedInView({
               {t("actions.switch_server")}
             </button>
           ) : null}
-          {/* 刷新是低频动作，给图标不给文字：与「退出登录」并排两颗同宽同色的文字按钮时，
-              真正要慎重的那一颗反而不突出。 */}
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary luna-btn--sm"
-            onClick={onRefresh}
-            title={t("session.refresh")}
-            aria-label={t("session.refresh")}
-          >
-            <ArrowClockwiseIcon size={14} />
-          </button>
+          {/* 密码只在应用里改（ADR-158 ⑤）：这台保持登录，其余设备退出。 */}
+          <ChangePassword />
         </div>
-        {/* 密码只在应用里改（ADR-158 ⑤）：这台保持登录，其余设备退出。 */}
-        <ChangePassword />
-        {webAccess}
-        {voices}
-        {/* 访问权 / 可携带权（PRD-13-020 / PRD-13-041）：冻结的账户照样能导出。 */}
-        <AccountExport control={accountExport} origin="account" />
       </section>
-
-      {connectedApps}
 
       {/* 严格本地挡住的在线数据：一处说清，并给回到隐私档的入口；不替用户关掉它，也不自动重试。 */}
       {onlineBlocked ? (
@@ -1107,7 +974,7 @@ export function SignedInView({
       ) : null}
       {sharedError ? (
         <div className="luna-settings-panel__section">
-          <SectionError error={sharedError} />
+          <SectionError error={sharedError} onRetry={onRetry} />
         </div>
       ) : null}
 
@@ -1117,15 +984,12 @@ export function SignedInView({
         error={errors.usage}
         entitlementsError={errors.entitlements}
         tierLabel={tierLabel ?? unknown}
-        leaseValue={leaseValue}
+        billing={billing ? <BillingSection {...billing} error={errors.billing} onRetry={onRetry} /> : null}
         unknownValue={onlineUnknown ? unknown : undefined}
         spendCap={spendCap}
         freeQuotaVerify={freeQuotaVerify}
+        onRetry={onRetry}
       />
-
-      {billing ? (
-        <BillingSection {...billing} error={errors.billing} />
-      ) : null}
 
       {syncSection}
 
@@ -1147,9 +1011,9 @@ export function SignedInView({
             {t("devices.over_limit")}
           </p>
         ) : null}
-        {errors.devices ? <SectionError error={errors.devices} /> : null}
+        {errors.devices ? <SectionError error={errors.devices} onRetry={onRetry} /> : null}
         {devices === null ? (
-          <p className="luna-empty">…</p>
+          <Loading />
         ) : devices.length === 0 ? (
           /* 「取不到」不等于「一台都没有」——有区块级错误时不说那句会误导的空态；
              被严格本地挡住时如实写「暂不可获取」，而不是让这一段空着（F28）。 */
@@ -1214,63 +1078,68 @@ export function SignedInView({
         {devices?.some((device) => !device.current && device.status === "active") ? (
           <p className="luna-settings-panel__hint">{t("devices.revoke_note")}</p>
         ) : null}
+        {webAccess}
+        {connectedApps}
       </section>
 
-      {/* 危险区：不与前三段并排成第四节（ADR-121 ④）。量级差异由**视觉降权**表达——
-          分隔线 + 次要色 + 二次确认——而不是靠那句警告去争取注意力。 */}
-      <div
-        id={`settings-section-${DELETION_SECTION}`}
-        className="cloud-account__danger-zone"
-        tabIndex={-1}
-      >
-        <h2 className="cloud-account__danger-title">{t("delete.title")}</h2>
-        <p className="luna-settings-panel__desc">{t(confirmingDelete ? "delete.warning" : "delete.warning_short")}</p>
-        {voiceCleanup !== null ? (
-          <VoiceCleanupProgress
-            cleanup={voiceCleanup.cleanup}
-            subscriptionTerminated={voiceCleanup.subscriptionTerminated}
-            retrying={deleting}
-            onRetry={voiceCleanup.onRetry}
-          />
-        ) : confirmingDelete ? (
-          <>
-            {/* 删除之后会怎样：只列适用的几条（纵切 3 C6）。 */}
-            {deletionPreview === null ? null : <DeletionConsequences preview={deletionPreview} />}
-            <p className="luna-settings-panel__desc">{t("delete.export_first")}</p>
-            <AccountExport control={accountExport} origin="delete" />
+      <section className="luna-settings-panel__section" aria-label={t("export.title")}>
+        <h2 className="luna-settings-panel__section-title">{t("export.title")}</h2>
+        {voices}
+        {/* 访问权 / 可携带权（PRD-13-020 / PRD-13-041）：冻结的账户照样能导出。 */}
+        <AccountExport control={accountExport} origin="account" />
+        <div
+          id={`settings-section-${DELETION_SECTION}`}
+          className="cloud-account__danger-zone"
+          tabIndex={-1}
+        >
+          <p className="luna-settings-panel__desc">{t(confirmingDelete ? "delete.warning" : "delete.warning_short")}</p>
+          {voiceCleanup !== null ? (
+            <VoiceCleanupProgress
+              cleanup={voiceCleanup.cleanup}
+              subscriptionTerminated={voiceCleanup.subscriptionTerminated}
+              retrying={deleting}
+              onRetry={voiceCleanup.onRetry}
+            />
+          ) : confirmingDelete ? (
+            <>
+              {/* 删除之后会怎样：只列适用的几条（纵切 3 C6）。 */}
+              {deletionPreview === null ? null : <DeletionConsequences preview={deletionPreview} />}
+              <p className="luna-settings-panel__desc">{t("delete.export_first")}</p>
+              <AccountExport control={accountExport} origin="delete" />
+              <div className="luna-settings-panel__actions">
+                {/* 预览在途时先不给确认：后果还没摆出来就让人点「确认删除」，等于没说。取不到时照常可点。
+                    预览说「不能删」（组织唯一所有者）时也不给：判定在服务端，点了也只会被 409 拦下。 */}
+                <button
+                  type="button"
+                  className="luna-btn luna-btn--danger"
+                  disabled={
+                    deleting ||
+                    deletionPreview?.state === "loading" ||
+                    deletionBlockedReason(deletionPreview) !== null
+                  }
+                  aria-busy={deleting}
+                  onClick={onDeleteConfirm}
+                >
+                  {t("delete.confirm")}
+                </button>
+                <button type="button" className="luna-btn luna-btn--secondary" disabled={deleting} onClick={onDeleteCancel}>
+                  {t("delete.cancel")}
+                </button>
+              </div>
+            </>
+          ) : (
             <div className="luna-settings-panel__actions">
-              {/* 预览在途时先不给确认：后果还没摆出来就让人点「确认删除」，等于没说。取不到时照常可点。
-                  预览说「不能删」（组织唯一所有者）时也不给：判定在服务端，点了也只会被 409 拦下。 */}
               <button
                 type="button"
-                className="luna-btn luna-btn--danger"
-                disabled={
-                  deleting ||
-                  deletionPreview?.state === "loading" ||
-                  deletionBlockedReason(deletionPreview) !== null
-                }
-                aria-busy={deleting}
-                onClick={onDeleteConfirm}
+                className="luna-btn luna-btn--danger-subtle"
+                onClick={onDeleteRequest}
               >
-                {t("delete.confirm")}
-              </button>
-              <button type="button" className="luna-btn luna-btn--secondary" disabled={deleting} onClick={onDeleteCancel}>
-                {t("delete.cancel")}
+                {t("delete.button")}
               </button>
             </div>
-          </>
-        ) : (
-          <div className="luna-settings-panel__actions">
-            <button
-              type="button"
-              className="luna-btn luna-btn--danger-subtle"
-              onClick={onDeleteRequest}
-            >
-              {t("delete.button")}
-            </button>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      </section>
     </>
   );
 }

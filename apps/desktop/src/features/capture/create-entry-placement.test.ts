@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-// 「添加内容」入口的位置与形态（ADR-095 / PRD-07-067 ②）。
+// 「新建」入口的位置与形态（ADR-095 / PRD-07-067 ②）。
 //
 // 仓库没有 jsdom（见 `rail-and-controls-a11y.test.ts` 先例），故按源码断言——这里要拦的
 // 三件事全都是**源码层面的复发**，且每一件都真实发生过或差点发生：
@@ -30,7 +30,7 @@ function code(source: string): string {
     .join("\n");
 }
 
-describe("「添加内容」只有一个落点（ADR-095 ③）", () => {
+describe("「新建」只有一个落点（ADR-095 ③）", () => {
   it("扫描面非空", () => {
     expect(SHELL?.length ?? 0).toBeGreaterThan(500);
     expect(CAPTURE_CSS?.length ?? 0).toBeGreaterThan(500);
@@ -53,9 +53,9 @@ describe("「添加内容」只有一个落点（ADR-095 ③）", () => {
     expect(body.slice(Math.max(0, at - 600), at)).not.toContain("sidebarVisible");
   });
 
-  it("唯一的那次挂载位于顶栏工具区内，而不是主侧栏里", () => {
+  it("唯一的那次挂载位于顶栏右侧，而不是主侧栏里", () => {
     const body = code(SHELL ?? "");
-    const tools = body.indexOf("luna-workspace__topbar-tools");
+    const tools = body.indexOf("luna-workspace__topbar-right");
     const mount = body.indexOf("<AddContentPopover");
     const sidebar = body.indexOf('className="luna-workspace__sidebar"');
     expect(tools).toBeGreaterThan(-1);
@@ -67,7 +67,7 @@ describe("「添加内容」只有一个落点（ADR-095 ③）", () => {
 
 describe("形态是紧凑按钮，不是实色横幅（ADR-095 ① ②）", () => {
   it("创建钮用 `--secondary` + `--sm`，绝不用 `--primary`", () => {
-    // 实色主按钮承诺「点一下就发生一件事」，而它打开的是五选一菜单；更要紧的是那一颗
+    // 实色主按钮承诺「点一下就发生一件事」，而它打开的是一张菜单；更要紧的是那一颗
     // 会与各空间的上下文主动作（开始录音 / 导入文件 / 新对话）同级同色竞争。
     const body = code(SHELL ?? "");
     expect(body).toContain("luna-btn--secondary luna-btn--sm luna-workspace__create-btn");
@@ -75,7 +75,7 @@ describe("形态是紧凑按钮，不是实色横幅（ADR-095 ① ②）", () =
   });
 
   it("保留文字标签，不做纯图标（ADR-095 ④）", () => {
-    // 五类动作异质，对新用户没有图标共识——这是本产品比同行多留一档文字的理由。
+    // 菜单里的动作异质，对新用户没有图标共识——这是本产品比同行多留一档文字的理由。
     const body = code(SHELL ?? "");
     const at = body.indexOf("luna-workspace__create-btn");
     expect(body.slice(at, at + 400)).toContain('t("create.title")');

@@ -6,14 +6,16 @@
 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
-import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
-import type { ChannelDto, ProjectCardDto, ProjectStageDto } from "../../ipc/bindings";
+import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
+import type { ChannelDto, CreatorBoardDto, ProjectCardDto, ProjectStageDto } from "../../ipc/bindings";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
-import type { PointerDragHandle } from "../../lib/pointer-drag";
+import { ContextMenuHost } from "../../components/ContextMenuHost";
+import { NAVIGATE_EVENT } from "../../lib/navigate";
+import type { PointerDragHandle } from "@lunarca/editor-core/pointer-drag";
 import { columnsOf } from "./creator-board";
 import { BoardColumnsView, ListView, TableView, type CreatorViewProps } from "./CreatorViews";
 import { CreatorCalendar } from "./CreatorCalendar";
@@ -110,7 +112,7 @@ describe("卡片信号", () => {
       ...card("丙", "writing"),
       channels: ["youtube"],
       publish_date: "2026-10-24",
-      signals: { script_seconds: 135, quotes: 3, publish_done: 2, publish_total: 5, next_action: "open_teleprompter" },
+      signals: { script_seconds: 135, quotes: 3, publish_done: 2, publish_total: 5, next_action: "write_script" },
     };
     render(
       withI18n(
@@ -122,7 +124,7 @@ describe("卡片信号", () => {
     expect(screen.getByText(t("workspace:creator.card.publish", { done: 2, total: 5 }))).toBeTruthy();
     expect(
       screen.getByText(
-        t("workspace:creator.card.next", { action: t("workspace:creator.nextAction.open_teleprompter") }),
+        t("workspace:creator.card.next", { action: t("workspace:creator.nextAction.write_script") }),
       ),
     ).toBeTruthy();
     // 渠道名按目录取（内置渠道用译名）。
@@ -142,13 +144,17 @@ describe("日历视图", () => {
     const onOpen = vi.fn();
     render(
       withI18n(
-        createElement(CreatorCalendar, {
-          projects: [scheduled, card("没排期", "idea")],
-          moving: null,
-          onOpen,
-          onCardMenu: vi.fn(),
-          onSetDate: vi.fn(),
-        }),
+        createElement(
+          ContextMenuHost,
+          null,
+          createElement(CreatorCalendar, {
+            projects: [scheduled, card("没排期", "idea")],
+            moving: null,
+            onOpen,
+            onCardMenu: vi.fn(),
+            onSetDate: vi.fn(),
+          }),
+        ),
       ),
     );
     const day = screen.getByRole("gridcell", { name: "2026-10-24" });
@@ -163,44 +169,115 @@ describe("日历视图", () => {
     expect(screen.getByRole("gridcell", { name: "2026-10-24" })).toBeTruthy();
     vi.useRealTimers();
   });
+
+  it("点一天的空白处：列出还没排期的项目，选一个就排到那天；点已有的卡片仍是打开它", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 9, 19, 12));
+    const scheduled = { ...card("排了期", "writing"), publish_date: "2026-10-24" };
+    const loose = card("没排期", "idea");
+    const onOpen = vi.fn();
+    const onSetDate = vi.fn();
+    const calendar = (projects: ProjectCardDto[]) =>
+      withI18n(
+        createElement(
+          ContextMenuHost,
+          null,
+          createElement(CreatorCalendar, { projects, moving: null, onOpen, onCardMenu: vi.fn(), onSetDate }),
+        ),
+      );
+    const view = render(calendar([scheduled, loose]));
+    fireEvent.click(screen.getByRole("button", { name: "排了期" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    // 已经有项目的那天，空白处一样能加。
+    fireEvent.click(screen.getByRole("gridcell", { name: "2026-10-24" }));
+    expect(screen.getByText(t("workspace:creator.calendar.schedule", { date: "10月24日" }))).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "没排期" }));
+    expect(onSetDate).toHaveBeenCalledWith(loose, "2026-10-24");
+    // 键盘也能点：日期数字是按钮。
+    const day = screen.getByRole("button", { name: t("workspace:creator.calendar.schedule", { date: "10月14日" }) });
+    view.rerender(calendar([scheduled]));
+    fireEvent.click(day);
+    const empty = screen.getByRole("menuitem", { name: t("workspace:creator.calendar.noneUnscheduled") });
+    expect(empty.getAttribute("aria-disabled") ?? String((empty as HTMLButtonElement).disabled)).toBe("true");
+    vi.useRealTimers();
+  });
 });
+
+/** 看板整页（带它要的几层宿主）。 */
+async function boardPage(board: CreatorBoardDto | null, reload = vi.fn(), onCreateProject = vi.fn()) {
+  const { CreatorBoard } = await import("./CreatorBoard");
+  const { ConfirmHost } = await import("../../components/ConfirmHost");
+  const { PromptHost } = await import("../../components/PromptHost");
+  const state = {
+    board,
+    loading: false,
+    error: null,
+    reload,
+    moveProject: vi.fn(),
+    setStageVisible: vi.fn(),
+    moveStage: vi.fn(),
+    setView: vi.fn(),
+    setPublishDate: vi.fn(),
+  };
+  const props = {
+    state,
+    onCreateProject,
+    onOpenProject: vi.fn(),
+    projectNav: { onOpen: vi.fn(), onRenamed: vi.fn(), onDeleted: vi.fn(), onChanged: vi.fn() },
+  };
+  return withI18n(
+    createElement(
+      ConfirmHost,
+      null,
+      createElement(PromptHost, null, createElement(ContextMenuHost, null, createElement(CreatorBoard, props))),
+    ),
+  );
+}
 
 describe("看板回到前台", () => {
   it("每次显示看板都重读一次（项目里改的渠道、日期、发布进度只写了项目主页，不触发库变动重读）", async () => {
-    const { CreatorBoard } = await import("./CreatorBoard");
-    const { ContextMenuHost } = await import("../../components/ContextMenuHost");
-    const { ConfirmHost } = await import("../../components/ConfirmHost");
-    const { PromptHost } = await import("../../components/PromptHost");
     const reload = vi.fn();
-    const state = {
-      board: null,
-      loading: false,
-      error: null,
-      reload,
-      moveProject: vi.fn(),
-      setStageVisible: vi.fn(),
-      setView: vi.fn(),
-      setPublishDate: vi.fn(),
-    };
-    const props = {
-      state,
-      onCreateProject: vi.fn(),
-      onOpenColumnSettings: vi.fn(),
-      onOpenProject: vi.fn(),
-      projectNav: { onOpen: vi.fn(), onRenamed: vi.fn(), onDeleted: vi.fn(), onChanged: vi.fn() },
-    };
-    const host = () =>
-      withI18n(
-        createElement(
-          ConfirmHost,
-          null,
-          createElement(PromptHost, null, createElement(ContextMenuHost, null, createElement(CreatorBoard, props))),
-        ),
-      );
-    const view = render(host());
+    const page = await boardPage(null, reload);
+    const view = render(page);
     expect(reload).toHaveBeenCalledTimes(1);
     view.unmount();
-    render(host());
+    render(page);
     expect(reload).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("还没有项目", () => {
+  const EMPTY: CreatorBoardDto = { stages: ["idea"], hidden_stages: [], projects: [], archived: [], view: "board" };
+  const say = (key: string) => t(`workspace:creator.${key}`);
+
+  it("主按钮是打开示例，建好就进这个项目；「新建项目」在页头", async () => {
+    setCommandReply("creatorCreateExampleProject", { status: "ok", data: { path: "Creator/示例/示例.md" } });
+    const routes: string[] = [];
+    const listen = (event: Event) => {
+      routes.push(String((event as CustomEvent).detail));
+      event.preventDefault();
+    };
+    window.addEventListener(NAVIGATE_EVENT, listen);
+    const onCreateProject = vi.fn();
+    render(await boardPage(EMPTY, vi.fn(), onCreateProject));
+
+    fireEvent.click(screen.getByRole("button", { name: say("newProject") }));
+    expect(onCreateProject).toHaveBeenCalledTimes(1);
+
+    const example = screen.getByRole("button", { name: say("page.openExample") });
+    expect(example.className).toContain("luna-btn--primary");
+    fireEvent.click(example);
+    await waitFor(() => expect(routes).toHaveLength(1));
+    expect(decodeURIComponent(routes[0]!)).toBe("creator://project/Creator/示例/示例.md#overview");
+    window.removeEventListener(NAVIGATE_EVENT, listen);
+  });
+
+  it("示例建不成就在页头下面说原因，按钮还能再点", async () => {
+    setCommandReply("creatorCreateExampleProject", { status: "error", error: "VAULT_ERROR: 盘满了" });
+    render(await boardPage(EMPTY));
+    fireEvent.click(screen.getByRole("button", { name: say("page.openExample") }));
+    expect((await screen.findByRole("alert")).textContent).toContain("盘满了");
+    expect(commandMock("creatorCreateExampleProject")).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: say("page.openExample") }).hasAttribute("disabled")).toBe(false);
   });
 });

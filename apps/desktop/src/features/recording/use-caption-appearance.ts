@@ -2,7 +2,7 @@
  * 字幕外观设置读取（PRD-04-040）：`caption.*` 设备级设置 → 字幕面板呈现参数。
  *
  * 字幕窗为**预热常驻窗**（启动即挂载、之后只 show/hide，不重挂载），故不能只在 mount 读一次；
- * 订阅 `settings://changed`（Rust 统一广播）**热更新**，用户在设置页调整即时反映到字幕面板。
+ * 订阅 `settings://changed`（Rust 统一广播）**热更新**，在任一扇字幕窗里调整，另一扇即时跟上。
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -15,8 +15,6 @@ export interface CaptionAppearance {
   fontSize: CaptionFontSize;
   /** 字幕文字颜色档（覆盖视频/沉浸场景生效；对标播放器字幕）。 */
   textColor: CaptionTextColor;
-  /** 同屏最多字幕行数（1–6，clamp）。 */
-  maxLines: number;
   /** 沉浸模式**文字衬底**不透明度（0–100；0 = 纯描边无底）。 */
   textOpacity: number;
   /** 沉浸模式**框体背景**不透明度（0–100；0 = 全透明悬浮文字）。 */
@@ -30,7 +28,6 @@ export interface CaptionAppearance {
 const DEFAULT_APPEARANCE: CaptionAppearance = {
   fontSize: "large",
   textColor: "white",
-  maxLines: 3,
   textOpacity: 55,
   frameOpacity: 60,
   showSource: true,
@@ -45,7 +42,7 @@ function clamp(value: number, min: number, max: number, fallback: number): numbe
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-/** 字幕浮层里能直接改的外观项（ADR-137 H6：显示方式在 HUD 上切，不必进设置页）。 */
+/** 字幕浮层里能直接改的外观项（ADR-137 H6）。 */
 export type CaptionAppearancePatch =
   | { key: "caption.font_size"; value: CaptionFontSize }
   | { key: "caption.text_color"; value: CaptionTextColor }
@@ -54,7 +51,7 @@ export type CaptionAppearancePatch =
 
 export interface CaptionAppearanceControls extends CaptionAppearance {
   /**
-   * 改一项外观。写的是同一个设备级设置——设置页那一项与这里是同一个值，不另存一份；
+   * 改一项外观。写的是设备级设置，两扇字幕窗共用；
    * 先就地改再落盘（拖滑杆时等一次往返才变是拖不动的），落盘后的广播会回读同一个值。
    */
   setAppearance: (patch: CaptionAppearancePatch) => void;
@@ -77,8 +74,7 @@ function patchAppearance(current: CaptionAppearance, patch: CaptionAppearancePat
   }
 }
 
-/** HUD 与离线设置示例共用同一外观投影。 */
-export function captionAppearanceFromSettings(specs: readonly SettingSpecDto[]): CaptionAppearance {
+function captionAppearanceFromSettings(specs: readonly SettingSpecDto[]): CaptionAppearance {
   const next: CaptionAppearance = { ...DEFAULT_APPEARANCE };
   for (const spec of specs) {
     const value = spec.current_value;
@@ -86,8 +82,6 @@ export function captionAppearanceFromSettings(specs: readonly SettingSpecDto[]):
       if ((FONT_SIZES as readonly string[]).includes(value.value)) next.fontSize = value.value as CaptionFontSize;
     } else if (spec.key === "caption.text_color" && value.kind === "str") {
       if ((TEXT_COLORS as readonly string[]).includes(value.value)) next.textColor = value.value as CaptionTextColor;
-    } else if (spec.key === "caption.max_lines" && value.kind === "int") {
-      next.maxLines = clamp(value.value, 1, 6, DEFAULT_APPEARANCE.maxLines);
     } else if (spec.key === "caption.text_opacity" && value.kind === "int") {
       next.textOpacity = clamp(value.value, 0, 100, DEFAULT_APPEARANCE.textOpacity);
     } else if (spec.key === "caption.frame_opacity" && value.kind === "int") {

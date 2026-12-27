@@ -9,6 +9,8 @@ rust-version.workspace = true
 
 [dependencies]
 luna-core = { path = "../luna-core" }
+# VAD / 电平 / 归一化 / 帧类型与训练样本判定的纯逻辑（与网页版 WASM 同一份）。
+luna-audio-core = { path = "../luna-audio-core" }
 thiserror.workspace = true
 serde.workspace = true
 # 采集/重采样在后续增量按模块引入：
@@ -25,4 +27,7 @@ webrtc-audio-processing.workspace = true
 
 [features]
 # 语音克隆专属模块只在私有开发仓（ADR-182）；官方构建开启。
-voice-clone = []
+voice-clone = ["luna-audio-core/voice-clone"]
+
+[dev-dependencies]
+luna-audio-core = { path = "../luna-audio-core", features = ["testsig"] }

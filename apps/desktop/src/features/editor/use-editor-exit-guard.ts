@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { commands, events } from "../../ipc/bindings";
-import { flushEditorSaves, holdEditorInputs } from "./editor-save-guard";
+import { flushEditorSaves, holdEditorInputs } from "../../lib/editor-save-guard";
 
 /** Rust 退出请求只以本窗口的保存回执应答；正文不穿过退出协议。 */
 export function useEditorExitGuard() {

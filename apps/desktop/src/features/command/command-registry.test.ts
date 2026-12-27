@@ -131,7 +131,7 @@ describe("命令面板（PRD-07-041）", () => {
   it("双击型绑定按两次才命中", () => {
     const doubleTap = { "shortcuts.quick_switcher": "double_tap:cmd_or_ctrl+o" };
     const detector = new DoubleTapDetector();
-    const at = (nowMs: number) => ({ detector, windowMs: 400, nowMs });
+    const at = (nowMs: number) => ({ detector, nowMs });
     const cmdO = key("o", { metaKey: true });
     expect(workspaceCommandForKey(cmdO, doubleTap, at(0))).toBeNull();
     expect(workspaceCommandForKey(cmdO, doubleTap, at(300))?.id).toBe("quick_switcher");
@@ -146,10 +146,6 @@ describe("命令面板（PRD-07-041）", () => {
     expect(workspaceCommandForKey(cmdO, doubleTap, at(3000))).toBeNull();
     expect(workspaceCommandForKey(key("x"), doubleTap, at(3050))).toBeNull();
     expect(workspaceCommandForKey(cmdO, doubleTap, at(3100))).toBeNull();
-    // 时间窗尚未读到（null）时不判双击。
-    expect(
-      workspaceCommandForKey(cmdO, doubleTap, { detector, windowMs: null, nowMs: 4000 }),
-    ).toBeNull();
   });
 
   it("每个一级空间都有「前往」命令；命令 id 唯一", () => {
@@ -181,7 +177,7 @@ describe("命令面板（PRD-07-041）", () => {
       "toggle_reading_view",
     );
     const detector = new DoubleTapDetector();
-    const at = (nowMs: number) => ({ detector, windowMs: 400, nowMs });
+    const at = (nowMs: number) => ({ detector, nowMs });
     const cmdJ = key("j", { metaKey: true });
     expect(editorCommandForKey(cmdJ, rebound, at(0))).toBeNull();
     expect(editorCommandForKey(cmdJ, rebound, at(200))).toBe("ai_composer");

@@ -1,14 +1,14 @@
 /**
  * 关于与更新（PRD-09-051，TDD-13 §5；客户端分发 D2）：当前版本、检查更新、发布说明、下载并安装。
  *
- * 判定全在 Rust：严格本地拦不拦、验签、下载安装与重启、提问卡显不显示都不在前端（ADR-003）。这里只发
- * 命令、按返回的结果与稳定错误码显示文字。检查更新是 opt-in 联网：缺省仅手动，提问卡问一次要不要
- * 启动时检查；之后由设置「应用更新」决定（同页「启动与通知」分节）。
+ * 判定全在 Rust：严格本地拦不拦、验签、下载安装与重启都不在前端（ADR-003）。这里只发命令、按返回的
+ * 结果与稳定错误码显示文字。检查更新是 opt-in 联网：缺省仅手动，要不要启动时检查由同页「自动检查更新」决定。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { commands, events, type AppReleaseDto } from "../../ipc/bindings";
+import { commands, type AppReleaseDto } from "../../ipc/bindings";
+import { ActionRow } from "./ActionRow";
 import { RESTART_BLOCK_CODES } from "./restart-block-codes";
 
 /** Rust 侧会回的稳定错误码（按小写比对）；不在其中的一律显示「没有完成」。 */
@@ -42,31 +42,6 @@ export function AppReleasePanel() {
   const { t } = useTranslation("settings");
   const [version, setVersion] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-  const [askStartupCheck, setAskStartupCheck] = useState(false);
-
-  const refreshPrompt = useCallback(() => {
-    void commands
-      .appReleaseStartupCheckPrompt()
-      .then(setAskStartupCheck)
-      .catch(() => {
-        // 同 appInfo：IPC 不可用时不显示提问卡。
-      });
-  }, []);
-
-  useEffect(() => {
-    refreshPrompt();
-    // 用户在下拉里自己改了策略、或打开了严格本地，提问卡要随之消失。
-    const unlisten = events.settingsChanged.listen((event) => {
-      const key = event.payload.key;
-      if (key === "update.policy" || key === "update.startup_check_prompt" || key === "privacy.strict_local") {
-        refreshPrompt();
-      }
-    });
-    return () => {
-      void unlisten.then((dispose) => dispose());
-    };
-  }, [refreshPrompt]);
-
   useEffect(() => {
     let disposed = false;
     void commands
@@ -103,56 +78,54 @@ export function AppReleasePanel() {
     }
   };
 
-  const answer = async (enable: boolean) => {
-    const result = await commands.appReleaseAnswerStartupCheck(enable);
-    if (result.status === "ok") refreshPrompt();
-  };
-
   const busy = phase.kind === "checking" || phase.kind === "installing";
   const release =
     phase.kind === "available" || phase.kind === "installing" || phase.kind === "error" ? phase.release : null;
 
   return (
-    <section className="luna-settings-panel" aria-labelledby="app-release-title">
-      <header className="luna-settings-panel__header">
-        <div>
-          <h2 id="app-release-title" className="luna-settings-panel__section-title">
-            {t("app_release.title")}
-          </h2>
-          <p className="luna-settings-panel__desc">{t("app_release.description")}</p>
-        </div>
-      </header>
-      {version === null ? null : (
-        <p className="luna-settings-panel__desc">{t("app_release.version", { version })}</p>
-      )}
-      {askStartupCheck ? (
-        <div className="luna-settings-panel__desc" role="group" aria-labelledby="app-release-ask-title">
-          <p id="app-release-ask-title">{t("app_release.ask_title")}</p>
-          <p>{t("app_release.ask_body")}</p>
-          <div className="luna-settings-panel__actions">
-            <button type="button" className="luna-btn luna-btn--primary" onClick={() => void answer(true)}>
-              {t("app_release.ask_enable")}
+    <ul className="luna-settings-group__items">
+      <ActionRow
+        title={
+          version === null ? (
+            t("app_release.name")
+          ) : (
+            // 版本号可点：反馈问题时要的是这一串。
+            <button
+              type="button"
+              className="luna-settings-about__version"
+              title={t("app_release.copy_version")}
+              onClick={() => void commands.popupCopy(version)}
+            >
+              {t("app_release.version", { version })}
             </button>
-            <button type="button" className="luna-btn luna-btn--secondary" onClick={() => void answer(false)}>
-              {t("app_release.ask_decline")}
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {release === null ? null : (
-        <div className="luna-settings-panel__desc">
-          <p>{t("app_release.available", { version: release.version })}</p>
-          {release.notes ? (
-            <>
-              <p>{t("app_release.notes")}</p>
-              {release.notes.split("\n").filter((line) => line.trim() !== "").map((line, index) => (
-                <p key={index}>{line}</p>
-              ))}
-            </>
-          ) : null}
-        </div>
-      )}
-      <div className="luna-settings-panel__actions">
+          )
+        }
+        below={
+          <>
+            {phase.kind === "latest" ? (
+              <p className="luna-settings-field__desc" role="status">
+                {t("app_release.up_to_date")}
+              </p>
+            ) : null}
+            {phase.kind === "error" ? (
+              <p className="luna-field-error" role="alert">
+                {t(`app_release.error.${phase.code}`)}
+              </p>
+            ) : null}
+            {release !== null ? (
+              <div className="luna-settings-field__desc">
+                <p>{t("app_release.available", { version: release.version })}</p>
+                {(release.notes ?? "")
+                  .split("\n")
+                  .filter((line) => line.trim() !== "")
+                  .map((line, index) => (
+                    <p key={index}>{line}</p>
+                  ))}
+              </div>
+            ) : null}
+          </>
+        }
+      >
         {release !== null ? (
           <button
             type="button"
@@ -172,17 +145,7 @@ export function AppReleasePanel() {
             {phase.kind === "checking" ? t("app_release.checking") : t("app_release.check")}
           </button>
         )}
-        {phase.kind === "latest" ? (
-          <span className="luna-settings-panel__hint" role="status">
-            {t("app_release.up_to_date")}
-          </span>
-        ) : null}
-        {phase.kind === "error" ? (
-          <span className="luna-settings-panel__hint" role="alert">
-            {t(`app_release.error.${phase.code}`)}
-          </span>
-        ) : null}
-      </div>
-    </section>
+      </ActionRow>
+    </ul>
   );
 }

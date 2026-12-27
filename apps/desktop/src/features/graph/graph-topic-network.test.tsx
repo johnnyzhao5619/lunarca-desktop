@@ -74,9 +74,9 @@ describe("useGraphController 的网络粒度", () => {
 });
 
 describe("主题节点：预览与打开分开", () => {
-  function mount(preview: string | null, setPreview = vi.fn()) {
+  function mount(preview: string | null, setPreview = vi.fn(), mode: "topics" | "notes" = "topics") {
     const controller = {
-      mode: "topics",
+      mode,
       preview,
       setPreview,
       data: NETWORK,
@@ -126,6 +126,18 @@ describe("主题节点：预览与打开分开", () => {
     fireEvent.click(node);
     expect(nav.seen).toEqual(["topics://Knowledge/甲.md"]);
     nav.dispose();
+  });
+
+  it.each([
+    ["topics", false],
+    ["notes", true],
+  ] as const)("空白处菜单在 %s 网络里只列对它有效的开关", (mode, listed) => {
+    mount(null, vi.fn(), mode);
+    fireEvent.contextMenu(document.querySelector("canvas")!, { clientX: 5, clientY: 5 });
+    const item = (key: string) => screen.queryByRole("menuitemcheckbox", { name: t(key) });
+    expect(item("workspace:graph.showOrphans")).not.toBeNull();
+    expect(item("workspace:graph.showTags") !== null).toBe(listed);
+    expect(item("workspace:graph.showGhosts") !== null).toBe(listed);
   });
 
   it("预览中的那一页仍在图上时给预览卡", async () => {

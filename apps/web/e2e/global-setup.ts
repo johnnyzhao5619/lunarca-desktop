@@ -22,6 +22,8 @@ export const ACCOUNTS = [
   { email: "reader@example.com", password: "reader passphrase 1" },
   { email: "revoker@example.com", password: "revoker passphrase 2" },
   { email: "empty@example.com", password: "empty passphrase 3", noVault: true },
+  { email: "twoway@example.com", password: "twoway passphrase 4" },
+  { email: "account@example.com", password: "account passphrase 5", noVault: true },
 ] as const;
 
 function waitForLine(child: ChildProcess, pattern: RegExp, label: string, timeoutMs = 60_000): Promise<void> {

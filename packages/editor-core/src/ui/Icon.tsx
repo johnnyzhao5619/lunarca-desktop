@@ -253,6 +253,12 @@ export const FileIcon = createIcon(
   </>,
 );
 
+/** 展开着的文件夹（Lucide folder-open, ISC）：网页文件树里打开的那一层。 */
+export const FolderOpenIcon = createIcon(
+  "FolderOpenIcon",
+  <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />,
+);
+
 export const FolderPlusIcon = createIcon(
   "FolderPlusIcon",
   <>
@@ -613,8 +619,7 @@ export const MusicIcon = createIcon(
 );
 
 /**
- * 视频/媒体（Lucide film）：树内视频附件类型图标（PRD-06-007）与
- * 「转写」目的地图标（导入媒体的产物，与录音的碟片图标形成来源区分，PRD-05-030）共用。
+ * 视频/媒体（Lucide film）：树内视频附件类型图标（PRD-06-007）。
  */
 export const FilmIcon = createIcon(
   "FilmIcon",

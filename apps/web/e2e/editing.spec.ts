@@ -13,6 +13,7 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { ACCOUNTS } from "./global-setup";
 import {
+  accountMenu,
   companionPane,
   core,
   cspViolations,
@@ -20,6 +21,9 @@ import {
   desktopPull,
   editorText,
   mainPane,
+  newNoteButton,
+  noteAction,
+  noteMenuButton,
   openVault,
   openWritingNote,
   operatorFillQuota,
@@ -188,7 +192,7 @@ test.describe("网页编辑与写回", () => {
     await openWritingNote(page, "离线");
     await editOffline(context, page, () => typeAtEnd(page, mainPane(page), "\n断网时写的"));
     const written = await editorText(mainPane(page));
-    await page.getByRole("button", { name: zh.header.account }).click();
+    await accountMenu(page, "account");
     const accountPage = page.getByTestId("account-page");
     await accountPage.getByRole("button", { name: zh.account.signOut, exact: true }).click();
     const warning = page.getByRole("alertdialog", { name: zh.note.signOutUnsaved.title });
@@ -258,7 +262,7 @@ test.describe("网页编辑与写回", () => {
 
     // 新建：落在当前文件夹（点开的「写作」），默认名与桌面同一套命名。
     await treeItem(page, "写作").click();
-    await page.getByRole("button", { name: zh.nav.newNote }).click();
+    await newNoteButton(page).click();
     await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", /^写作\/未命名_\d{8}_\d{6}\.md$/);
     await typeAtEnd(page, mainPane(page), "新建的一篇");
     await waitSaved(mainPane(page));
@@ -276,7 +280,7 @@ test.describe("网页编辑与写回", () => {
     // 改名：同一个 file_id 换路径。
     const renamedId = seededFileId(0, "写作/改名.md");
     await openWritingNote(page, "改名");
-    await mainPane(page).getByRole("button", { name: zh.note.actions.rename, exact: true }).click();
+    await noteAction(page, zh.note.actions.rename);
     const renameDialog = page.getByRole("dialog", { name: zh.note.rename.title });
     await renameDialog.getByLabel(zh.note.rename.label).fill("改过名");
     await renameDialog.getByRole("button", { name: zh.note.rename.confirm }).click();
@@ -286,20 +290,26 @@ test.describe("网页编辑与写回", () => {
     // 移动：同一个 file_id 换文件夹。
     const movedId = seededFileId(0, "写作/移动.md");
     await openWritingNote(page, "移动");
-    await mainPane(page).getByRole("button", { name: zh.note.actions.move, exact: true }).click();
+    await noteAction(page, zh.note.actions.move);
     const moveDialog = page.getByRole("dialog", { name: zh.note.move.title });
     await moveDialog.getByLabel(zh.note.move.label).selectOption("项目");
     await moveDialog.getByRole("button", { name: zh.note.move.confirm }).click();
     await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", "项目/移动.md");
     await expect.poll(() => desktopHead(0, movedId).path).toBe("项目/移动.md");
 
-    // 删除：确认卡写明进回收站；删完树里没有了，服务端的头是墓碑。
+    // 删除：不先问；点「撤销」它回来、重新打开，再删一次；删完树里没有了，服务端的头是墓碑。
     const deletedId = seededFileId(0, "写作/删除.md");
     await openWritingNote(page, "删除");
-    await mainPane(page).getByRole("button", { name: zh.note.actions.delete, exact: true }).click();
-    const confirm = page.getByRole("alertdialog");
-    await expect(confirm).toContainText(zh.note.delete.body);
-    await confirm.getByRole("button", { name: zh.note.delete.confirm }).click();
+    await noteAction(page, zh.note.actions.delete);
+    const receipt = page.getByTestId("delete-receipt");
+    await expect(receipt).toContainText(zh.note.delete.done.replace("{{name}}", "删除"));
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(treeItem(page, "删除.md")).toHaveCount(0);
+    await receipt.getByRole("button", { name: zh.note.delete.undo }).click();
+    await expect(receipt).toContainText(zh.note.delete.restored);
+    await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", "写作/删除.md");
+    await expect.poll(() => desktopHead(0, deletedId)).toMatchObject({ deleted: false, path: "写作/删除.md" });
+    await noteAction(page, zh.note.actions.delete);
     await expect(treeItem(page, "删除.md")).toHaveCount(0);
     await expect.poll(() => desktopHead(0, deletedId).deleted).toBe(true);
     expect(await cspViolations(page)).toEqual([]);
@@ -311,7 +321,7 @@ test.describe("网页编辑与写回", () => {
     await editOffline(victim.context, victim.page, () => typeAtEnd(victim.page, mainPane(victim.page), "\n还没存上"));
 
     const other = await device(browser, ACCOUNTS[1]);
-    await other.page.getByRole("button", { name: zh.header.account }).click();
+    await accountMenu(other.page, "account");
     const sessions = other.page.getByTestId("session-list").locator("li");
     await expect(sessions).toHaveCount(2);
     await sessions.filter({ hasNotText: zh.account.current }).getByRole("button", { name: zh.account.revoke }).click();
@@ -328,7 +338,7 @@ test.describe("网页编辑与写回", () => {
     expect(await cspViolations(victim.page)).toEqual([]);
     expect(await cspViolations(other.page)).toEqual([]);
     // 退出留下的那个会话：后面的用例在同一个账户上数会话。
-    await other.page.getByRole("button", { name: zh.header.signOut, exact: true }).click();
+    await accountMenu(other.page, "signOut");
     await expect(other.page.getByRole("button", { name: zh.signin.submit })).toBeVisible();
     await victim.context.close();
     await other.context.close();
@@ -349,12 +359,16 @@ test.describe("网页编辑与写回", () => {
     await mainPane(page).locator(".cm-content").click();
     await page.keyboard.type("再打");
     expect(await editorText(mainPane(page))).toBe(kept);
-    await expect(page.getByRole("button", { name: zh.nav.newNote })).toBeDisabled();
-    await expect(mainPane(page).getByRole("button", { name: zh.note.actions.rename, exact: true })).toBeDisabled();
+    await expect(newNoteButton(page)).toBeDisabled();
+    // 只读时「文件操作」菜单里没有改名与移动。
+    await noteMenuButton(page).click();
+    await expect(page.getByRole("menuitem", { name: zh.history.open, exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: zh.note.actions.rename, exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     expect(desktopPull(1, "写作/保存.md").rev).toBe(SEEDED_REV);
 
     // 当前会话的三种远端操作都要在发请求前保护草稿。
-    await page.getByRole("button", { name: zh.header.account }).click();
+    await accountMenu(page, "account");
     const accountPage = page.getByTestId("account-page");
     const current = accountPage.getByTestId("session-list").locator('[data-current="true"]');
     const cancelLoss = async () => {
@@ -378,14 +392,14 @@ test.describe("网页编辑与写回", () => {
     const deletedId = seededFileId(1, "写作/删除.md");
     await treeItem(page, "删除.md").click();
     await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", "写作/删除.md");
-    await mainPane(page).getByRole("button", { name: zh.note.actions.delete, exact: true }).click();
+    await noteAction(page, zh.note.actions.delete);
     await page.getByRole("alertdialog").getByRole("button", { name: zh.note.delete.confirm }).click();
     await expect(treeItem(page, "删除.md")).toHaveCount(0);
     await expect.poll(() => desktopHead(1, deletedId).deleted).toBe(true);
 
     expect(await cspViolations(page)).toEqual([]);
     // 退出：那一句还没存上，先确认（确认卡，不是 window.confirm）；后面的用例在同一个账户上数会话。
-    await page.getByRole("button", { name: zh.header.signOut, exact: true }).click();
+    await accountMenu(page, "signOut");
     const leave = page.getByRole("alertdialog", { name: zh.note.signOutUnsaved.title });
     await leave.getByRole("button", { name: zh.note.signOutUnsaved.confirm }).click();
     await expect(page.getByRole("button", { name: zh.signin.submit })).toBeVisible();
@@ -407,8 +421,11 @@ test.describe("网页编辑与写回", () => {
         await typeAtEnd(page, mainPane(page), ` ${code}`);
         await expect(mainPane(page).getByTestId("read-only-banner")).toHaveText(zh.note.readOnly[code]);
         await expect(mainPane(page).getByTestId("save-status")).toContainText(zh.error[code]);
-        await expect(page.getByRole("button", { name: zh.nav.newNote })).toBeDisabled();
-        await expect(mainPane(page).getByRole("button", { name: zh.note.actions.delete, exact: true })).toHaveCount(0);
+        await expect(newNoteButton(page)).toBeDisabled();
+        await noteMenuButton(page).click();
+        await expect(page.getByRole("menuitem", { name: zh.history.open, exact: true })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: zh.note.actions.delete, exact: true })).toHaveCount(0);
+        await page.keyboard.press("Escape");
         const kept = await editorText(mainPane(page));
         expect(kept).toContain(code);
         await mainPane(page).locator(".cm-content").click();

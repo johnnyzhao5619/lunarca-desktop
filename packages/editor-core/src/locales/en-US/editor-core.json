@@ -133,5 +133,124 @@
         "invalid_value": "That value doesn't fit the type: numbers like 12 or 1.5, dates like 2026-10-04"
       }
     }
+  },
+  "floating": {
+    "title": "AI actions",
+    "ask_label": "AI instruction",
+    "followup_placeholder": "Follow up to refine this result…",
+    "truncated": "Input too long; only the first {{count}} characters were processed",
+    "group": {
+      "edit": "Edit",
+      "generate": "Generate",
+      "understand": "Understand",
+      "vault": "This vault",
+      "presets": "Presets"
+    },
+    "action": {
+      "send": "Send instruction",
+      "stop": "Stop",
+      "retry": "Retry",
+      "reject": "Discard",
+      "replace": "Replace selection",
+      "insert_below": "Insert below",
+      "insert_top": "Insert at top",
+      "insert_end": "Insert at end",
+      "insert_cursor": "Insert here",
+      "summarize": "Summarize",
+      "translate": "Translate",
+      "optimize": "Refine",
+      "continue": "Continue writing",
+      "proofread": "Fix spelling & grammar",
+      "tone": "Change tone",
+      "close": "Close",
+      "stop_close": "Stop and close"
+    },
+    "context": {
+      "on": "With surrounding paragraphs",
+      "off": "Selection only",
+      "toggle_title": "Whether to send the paragraphs before and after the selection as reference (only the selection is rewritten)"
+    },
+    "library": {
+      "toggle": "Use my notes",
+      "toggle_title": "When on, your instruction looks up related notes before writing; the actions listed below are not affected"
+    },
+    "no_match": "No matching action; press Enter to run this instruction as is",
+    "back": "Back",
+    "landed": {
+      "replace": "Selection replaced",
+      "insert": "Inserted",
+      "undo": "Undo"
+    },
+    "status": {
+      "idle": "Ready",
+      "running": "Generating",
+      "done": "Done",
+      "failed": "Generation failed",
+      "cancelled": "Stopped",
+      "error": "Error"
+    },
+    "result": {
+      "show_original": "Show original",
+      "candidates": "Candidates",
+      "candidate": "{{index}} / {{count}}",
+      "prev": "Previous",
+      "next": "Next"
+    },
+    "diff": {
+      "none": "Nothing to fix",
+      "count": "{{count}} changes, {{accepted}} accepted",
+      "accept_all": "Accept all",
+      "reject_all": "Reject all",
+      "toggle_title": "Click to accept or reject this change",
+      "explain": "Why this change",
+      "explaining": "Explaining…",
+      "explain_failed": "Could not explain this one"
+    },
+    "preflight": {
+      "progress": "Digesting part {{done}} of {{total}}"
+    },
+    "table": {
+      "fill_progress": "Filling row {{done}} of {{total}}"
+    },
+    "prompter": {
+      "fit_ok": "About {{secs}} s, within {{target}} s",
+      "fit_over": "About {{secs}} s, {{over}} s over {{target}} s. Nothing was cut for you: run it again or trim a few lines yourself"
+    },
+    "rejected": {
+      "not_a_table": "The AI's answer didn't contain a complete table, so your note wasn't changed. Try rephrasing, or use Insert ▸ Convert selection to table to split by delimiters.",
+      "not_a_table_source": "This isn't a table that can be filled row by row (it needs a header and at least one row)."
+    },
+    "tone": {
+      "formal": "Formal",
+      "casual": "Casual",
+      "concise": "Concise"
+    },
+    "summary": {
+      "bullets": "Key points",
+      "paragraph": "Paragraph",
+      "one_line": "One sentence"
+    },
+    "scope": {
+      "selection": "Selection",
+      "cursor": "At cursor",
+      "doc": "Entire note"
+    },
+    "ask_placeholder": "Tell AI what to do…",
+    "hint": "{{toggle}} open or close · Esc stop or close · {{accept}} accept",
+    "hint_no_toggle": "Esc to stop or close · {{accept}} to accept"
+  },
+  "lang": {
+    "auto": "Auto detect",
+    "zh": "Chinese",
+    "en": "English",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "fr": "French",
+    "de": "German",
+    "es": "Spanish",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "it": "Italian",
+    "autoDetected": "Auto-detect ({{lang}})"
   }
 }

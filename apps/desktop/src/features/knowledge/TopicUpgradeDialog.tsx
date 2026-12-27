@@ -18,6 +18,7 @@ import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { IconButton } from "../../components/ui/IconButton";
 import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { noteStem } from "../../lib/note-path";
+import { Loading } from "../../components/ui/Loading";
 
 type ReadyPreview = Extract<TopicUpgradePreviewDto, { status: "ready" }>;
 
@@ -128,9 +129,7 @@ function StageBody({
   switch (stage.kind) {
     case "loading":
       return (
-        <p className="luna-empty" role="status">
-          {t("common:status.loading")}
-        </p>
+        <Loading />
       );
     case "failed":
       return (

@@ -21,6 +21,7 @@ vi.mock("../../hooks/use-window-drag", () => ({
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { VoiceInputHud } from "./VoiceInputHud";
 
 afterEach(cleanup);
@@ -29,7 +30,7 @@ beforeEach(() => {
   setCommandReply("listSettings", { status: "ok", data: [] });
   setCommandReply("modelManagementSnapshot", {
     status: "ok",
-    data: { models: [], assignments: [], storage: null, services: [], remote_compute: null },
+    data: { models: [], storage: null },
   });
 });
 
@@ -37,7 +38,6 @@ function voiceState(extra: Record<string, unknown> = {}) {
   return {
     status: "idle",
     landing_mode: "inject",
-    input_mode: "toggle",
     auto_refine: true,
     translate_enabled: false,
     translate_target_lang: "en",
@@ -111,6 +111,46 @@ describe("语音实时表面", () => {
     await vi.waitFor(() => expect(commandMock("voiceInputLand")).toHaveBeenCalledWith("inject", null));
     // 落地成功给一次回执（status），文案就是 Rust 给的那句。
     expect(await screen.findByText(t("voice-input:status.injected"))).toBeTruthy();
+  });
+
+  it("没有辅助功能权限、写不进光标：回执不自己消失，说怎么粘贴，旁边给去打开权限的按钮", async () => {
+    setCommandReply("checkPermission", { status: "denied" });
+    await mount();
+    const emit = await startSession();
+    await emit({ kind: "transcript", data: { raw: "你好", final_text: "你好。", refined: true, output_kind: "refined" } });
+    await emit({ kind: "state", data: voiceState({ message_key: "voice:status.ready_to_land", result_pending: true }) });
+    setCommandReply("voiceInputLand", {
+      status: "ok",
+      data: voiceState({ status: "copied_fallback", message_key: "voice:status.copied_fallback" }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(t("voice-input:landing.inject")) }));
+    const receipt = await screen.findByText(
+      t("voice-input:status.copied_fallback", { shortcut: formatShortcut("cmd_or_ctrl+v") }),
+    );
+    fireEvent.animationEnd(receipt.parentElement!);
+    expect(receipt.isConnected).toBe(true);
+    fireEvent.click(await screen.findByRole("button", { name: t("onboarding:permission_recovery.accessibility.settings") }));
+    expect(commandMock("openPermissionSettings")).toHaveBeenCalledWith("accessibility");
+    // 关掉之后不留上一次的结果：下次从菜单打开是空闲的一行。
+    setCommandReply("voiceInputClose", { status: "ok", data: null });
+    fireEvent.click(screen.getByRole("button", { name: t("voice-input:action.close") }));
+    await vi.waitFor(() => expect(screen.queryByLabelText(t("voice-input:preview.edit_label"))).toBeNull());
+    // 写不进光标与麦克风无关：不登记「继续语音输入」。
+    expect(commandMock("openTaskPermissionSettings")).not.toHaveBeenCalled();
+  });
+
+  it("⌘↵ 只在结果框有焦点时提示：没焦点按了没用", async () => {
+    await mount();
+    const emit = await startSession();
+    await emit({ kind: "transcript", data: { raw: "你好", final_text: "你好。", refined: true, output_kind: "refined" } });
+    await emit({ kind: "state", data: voiceState({ message_key: "voice:status.ready_to_land", result_pending: true }) });
+    const land = screen.getByRole("button", { name: new RegExp(t("voice-input:landing.inject")) });
+    const editor = screen.getByLabelText(t("voice-input:preview.edit_label"));
+    expect(land.hasAttribute("aria-keyshortcuts")).toBe(false);
+    fireEvent.focus(editor);
+    expect(land.getAttribute("aria-keyshortcuts")).toBe("Meta+Enter Control+Enter");
+    fireEvent.blur(editor);
+    expect(land.hasAttribute("aria-keyshortcuts")).toBe(false);
   });
 
   it("出错一定有出路：注册表没有深链的码，回执线给「重说」", async () => {

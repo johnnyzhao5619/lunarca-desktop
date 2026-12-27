@@ -15,12 +15,13 @@ import {
   placeSubmenu,
   type ContextMenuItem,
   type ItemRect,
+  type MenuAnchor,
   type MenuPoint,
 } from "../../lib/context-menu";
 
-/** 面板落位方式：主菜单锚指针坐标，子菜单锚父项矩形。 */
+/** 面板落位方式：主菜单锚指针或打开它的按钮，子菜单锚父项矩形。 */
 export type ContextMenuPlacement =
-  { kind: "anchor"; point: MenuPoint } | { kind: "submenu"; item: ItemRect };
+  { kind: "anchor"; anchor: MenuAnchor } | { kind: "submenu"; item: ItemRect };
 
 export interface ContextMenuPanelProps {
   items: ContextMenuItem[];
@@ -71,7 +72,7 @@ export function ContextMenuPanel({
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const next =
       placement.kind === "anchor"
-        ? placeMenu(placement.point, size, viewport)
+        ? placeMenu(placement.anchor, size, viewport)
         : placeSubmenu(placement.item, size, viewport);
     setPosition((current) =>
       current && current.x === next.x && current.y === next.y ? current : next,
@@ -163,6 +164,8 @@ export function ContextMenuPanel({
         onMouseDown={(event) => event.stopPropagation()}
         onContextMenu={(event) => event.preventDefault()}
         onKeyDown={(event) => {
+          // 菜单开着时按键归菜单：放出去的话，一次 Esc 会把它所在的抽屉或对话框也关掉。
+          event.stopPropagation();
           switch (event.key) {
             case "ArrowDown":
               event.preventDefault();

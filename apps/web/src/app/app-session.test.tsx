@@ -34,6 +34,12 @@ class ScriptedWorker implements WorkerLike {
   }
 }
 
+/** 页头账户菜单里的一项（账户与会话、退出都收在这个菜单里）。 */
+function accountMenuItem(key: "account" | "signOut"): HTMLElement {
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(i18n.t("web:header.menu")) }));
+  return screen.getByRole("menuitem", { name: i18n.t(`web:header.${key}`) });
+}
+
 function setup(scripts: Script[]) {
   const workers: ScriptedWorker[] = [];
   const spawn = vi.fn(() => {
@@ -109,7 +115,7 @@ describe("会话状态机", () => {
   it("登出：调登出、终止这个 Worker、换新的，回登录页", async () => {
     const workers = setup([READY, { restore: { state: "signed_out", reason: null } }]);
     expect(await screen.findByTestId("no-vaults")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: i18n.t("web:header.signOut") }));
+    fireEvent.click(accountMenuItem("signOut"));
     expect(await screen.findByRole("heading", { name: i18n.t("web:signin.title") })).toBeTruthy();
     expect(workers[0].received).toContain("logout");
     expect(workers[0].terminated).toBe(true);
@@ -140,7 +146,7 @@ describe("会话状态机", () => {
       { restore: { state: "signed_out", reason: null } },
     ]);
     expect(await screen.findByTestId("no-vaults")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: i18n.t("web:header.account") }));
+    fireEvent.click(accountMenuItem("account"));
     const revokeAll = await screen.findByRole("button", { name: i18n.t("web:account.revokeAll") });
     await screen.findByText("Chrome · macOS", { exact: false });
     fireEvent.click(revokeAll);
@@ -162,7 +168,7 @@ describe("会话状态机", () => {
       },
     ]);
     expect(await screen.findByTestId("no-vaults")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: i18n.t("web:header.account") }));
+    fireEvent.click(accountMenuItem("account"));
     fireEvent.click(await screen.findByRole("button", { name: i18n.t("web:account.revokeAll") }));
     const dialog = await screen.findByRole("alertdialog");
     const cancel = within(dialog).getByRole("button", { name: i18n.t("web:common.cancel") });

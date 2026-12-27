@@ -119,7 +119,7 @@ pub(crate) fn create_note_named(
     state: tauri::State<'_, AppState>,
     name: String,
 ) -> Result<NamedNoteDto, String> {
-    let dir = note_type_dir(&state.settings_snapshot(), NoteType::Note);
+    let dir = note_type_dir(&state.landing_settings("main"), NoteType::Note);
     let target = renamed_entry_path(state.copy(), &format!("{dir}/_.md"), name.trim(), false)?;
     let created = {
         let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;

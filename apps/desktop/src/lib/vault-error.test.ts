@@ -142,29 +142,6 @@ describe("Vault 错误码 ↔ 中英文案（ADR-105）", () => {
   });
 
   /**
-   * **按前缀分支的消费者不许走渲染口**。
-   *
-   * `WorkspaceApp` 用 `result.error.startsWith("VOICE_SESSION_BUSY")` 判「是被拒了还是
-   * 失败了」。渲染口会把那个前缀剥掉——套上去的话这条分支恒为 false，而**什么都不会红**。
-   * 这也正是不在 `commands` 边界统一拦截的理由（ADR-108 ③）：那样做的话这种分支只是
-   * 「碰巧还对」，而现在它连碰巧都不成立。
-   */
-  it("按前缀分支的地方拿的是原始串", () => {
-    const view = app["../app/WorkspaceApp.tsx"] ?? "";
-    expect(view.length, "WorkspaceApp.tsx 没被 glob 到").toBeGreaterThan(0);
-    const line = view
-      .split("\n")
-      .find((l) => l.includes('startsWith("VOICE_SESSION_BUSY")'));
-    expect(line, "那条分支不见了——它没了的话本判据也该跟着删").toBeDefined();
-    expect(
-      line?.includes("vaultErrorText"),
-      "分支读的是渲染口的输出——前缀已被剥掉，这条判断恒为 false",
-    ).toBe(false);
-    // 渲染口本身照常剥前缀：两件事各归各位，不是「放行某个码」。
-    expect(vaultErrorText("VOICE_SESSION_BUSY: 上一场还没释放")).toBe("上一场还没释放");
-  });
-
-  /**
    * **裸码必须渲染得出人话**（ADR-108）。
    *
    * 这是「三处消费面改成只发码」的前提：`embed` / `checkup` / `ingest` 的失败此前发的是

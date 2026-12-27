@@ -21,7 +21,7 @@ function mount(doc: string) {
   return view;
 }
 function context(notePath: string | null = "notes/a.md"): PasteAssetsContext {
-  return { getNotePath: () => notePath, ensureNotePath: async () => notePath, localizeRemoteImages: () => false,
+  return { getNotePath: () => notePath, ensureNotePath: async () => notePath,
     onStatus: vi.fn(), richTextEnabled: () => true, confirmConversion: vi.fn(),
     messages: { saving: "saving", saveFirst: "saveFirst", failed: () => "failed", downloading: "downloading", converting: "converting", cancelled: "cancelled", conversionFailed: "failed", readFailed: "read failed" } };
 }

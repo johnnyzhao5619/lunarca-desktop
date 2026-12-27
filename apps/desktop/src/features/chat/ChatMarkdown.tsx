@@ -8,8 +8,10 @@
  */
 
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { MarkdownContent } from "@lunarca/editor-core/MarkdownContent";
 import { desktopMarkdownHost } from "../../components/markdown/markdown-host";
+import type { AnswerSegmentDto } from "../../ipc/bindings";
 
 export interface ChatMarkdownProps {
   content: string;
@@ -21,4 +23,27 @@ export interface ChatMarkdownProps {
 
 export function ChatMarkdown({ content, streaming = false, renderText }: ChatMarkdownProps) {
   return <MarkdownContent host={desktopMarkdownHost} content={content} streaming={streaming} renderText={renderText} />;
+}
+
+/** 判定完的回答：有依据的段照常出角标；模型补充各自成块、不出角标，看得出从哪到哪（PRD-16-005）。 */
+export function AnswerSegments({
+  segments,
+  renderText,
+}: Pick<ChatMarkdownProps, "renderText"> & { segments: AnswerSegmentDto[] }) {
+  const { t } = useTranslation("chat");
+  const label = t("sources.model_supplement");
+  return (
+    <div className="luna-chat-segments">
+      {segments.map((segment, index) =>
+        segment.kind === "model_supplement" ? (
+          <div key={index} className="luna-chat-segments__supplement" role="group" aria-label={label}>
+            <span className="luna-chat-segments__label">{label}</span>
+            <ChatMarkdown content={segment.markdown} />
+          </div>
+        ) : (
+          <ChatMarkdown key={index} content={segment.markdown} renderText={renderText} />
+        ),
+      )}
+    </div>
+  );
 }

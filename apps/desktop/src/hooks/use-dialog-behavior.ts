@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { isImeKeyEvent } from "../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 
 /**
  * 模态对话框的**行为**（`.luna-overlay` + `.luna-dialog` 的另一半）——全应用唯一实现。
@@ -21,6 +21,9 @@ import { isImeKeyEvent } from "../lib/ime-key-event";
  * 焦点圈定**动态查询**卡内的可聚焦元素，不接受调用方传一份名单：名单会随内容变化过期
  * （对话框的按钮常随状态增减），而过期的名单意味着 Tab 会在某些状态下漏掉真实控件。
  */
+
+/** 此刻开着的卡片，后开的在后。叠着时只有最上面那张响应按键与点外部关闭。 */
+const openDialogs: HTMLElement[] = [];
 
 /** 可聚焦元素选择器（排除 `tabindex="-1"` 与禁用项——它们不参与 Tab 序列）。 */
 const FOCUSABLE =
@@ -81,10 +84,22 @@ export function useDialogBehavior<T extends HTMLElement = HTMLDivElement>({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  // 单独一个效果：下面那个会随 `closeOnEscape` 重跑，不能因此把下层卡片挪到最上面。
   useEffect(() => {
     if (!enabled || !dialog) {
       return;
     }
+    openDialogs.push(dialog);
+    return () => {
+      openDialogs.splice(openDialogs.indexOf(dialog), 1);
+    };
+  }, [enabled, dialog]);
+
+  useEffect(() => {
+    if (!enabled || !dialog) {
+      return;
+    }
+    const isTop = () => openDialogs[openDialogs.length - 1] === dialog;
     const opener = document.activeElement as HTMLElement | null;
 
     // 初始焦点：调用方指定优先，否则卡内第一个可聚焦元素；都没有就聚焦卡片本身
@@ -95,7 +110,7 @@ export function useDialogBehavior<T extends HTMLElement = HTMLDivElement>({
 
     const onKeyDown = (event: KeyboardEvent) => {
       // Esc 取消候选、回车上屏都是输入法的事，不是关对话框（PRD-07-040 ①）。
-      if (isImeKeyEvent(event)) {
+      if (isImeKeyEvent(event) || !isTop()) {
         return;
       }
       if (event.key === "Escape" && closeOnEscape) {
@@ -137,7 +152,7 @@ export function useDialogBehavior<T extends HTMLElement = HTMLDivElement>({
     // 关闭发生在那颗按钮的动作之后，又被重新打开）。
     const onPointerDown = (event: Event) => {
       const target = event.target as Node | null;
-      if (target && !dialog.contains(target)) {
+      if (target && isTop() && !dialog.contains(target)) {
         onCloseRef.current();
       }
     };

@@ -4,7 +4,7 @@
  * 存在的理由是**门槛**：`SettingsController` 有二十来个字段，任何一个设置组件都要一份
  * 完整实现才能渲染。没有夹具时，「补一个渲染回归测试」的成本高到会被跳过——于是像
  * 「注册表里有账户面板，但侧栏根本没渲染它」这类缺陷，靠数据层单测永远照不到。
- * 夹具把这份成本一次性付掉：用例只写自己关心的那两三个字段（`query` / `groups` / …）。
+ * 夹具把这份成本一次性付掉：用例只写自己关心的那两三个字段（`query` / `specs` / …）。
  *
  * # 两条渲染路，各管一件事（批次 E 收口——此前这里写着"不引入 DOM 测试库"）
  *
@@ -60,7 +60,7 @@ void i18n.init({
   interpolation: { escapeValue: false },
 });
 
-/** 账户大类的期望文案，取自真资源包（`settings.group.account`），避免在用例里复写译文。 */
+/** 账户页的期望文案，取自真资源包（`settings.group.account`），避免在用例里复写译文。 */
 export const ACCOUNT_ENTRY_LABEL = settings.group.account;
 
 /**
@@ -98,57 +98,45 @@ export function renderWithSettingsHosts(element: ReactElement): string {
 export function createSettingSpecFixture(overrides: Partial<SettingSpecDto> = {}): SettingSpecDto {
   return {
     key: "privacy.strict_local",
-    group: "privacy",
+    page: "privacy",
+    section: "network",
+    folded: false,
     scope: "device",
-    modified: false, available: true, default_value: { kind: "bool", value: false },
+    modified: false,
+    available: true,
+    default_value: { kind: "bool", value: false },
     resettable: true,
     current_value: { kind: "bool", value: false },
     requires_restart: false,
     surface: { kind: "row" },
-    visibility: "standard",
-    section: "privacy",
     i18n_key: "settings:privacy.strict_local",
     desc_i18n_key: "settings:privacy.strict_local_desc",
-    desc_presentation: "inline",
     control: { kind: "toggle" },
     shortcut_conflict: null,
     ...overrides,
   };
 }
 
-/**
- * 造一个 `SettingsController`。
- *
- * `pages` 默认为空：用例按自己要证明的事显式给出（如「账户页在侧栏可见」给
- * `["account"]`）——夹具不替用例决定屏幕上该有什么。
- */
+/** 造一个 `SettingsController`；`specs` 默认为空，用例按自己要证明的事显式给出。 */
 export function createSettingsControllerFixture(
   overrides: Partial<SettingsController> = {},
 ): SettingsController {
   return {
     specs: [],
-    allSpecs: [],
-    advancedMode: false,
-    setAdvancedMode: () => Promise.resolve(true),
-    pages: [],
     activePage: "",
     selectPage: () => {},
     query: "",
     setQuery: () => {},
-    modifiedByPage: {},
     errors: {},
     clearError: () => {},
     savedKeys: {},
     pendingKeys: {},
     resetEpochs: {},
-    modifiedOnly: false,
-    setModifiedOnly: () => {},
     diagnostics: {},
     loading: false,
     error: null,
     setValue: (_key, value) => Promise.resolve(value),
     reset: () => Promise.resolve(),
-    resetPage: () => Promise.resolve(null),
     refresh: () => Promise.resolve(),
     ...overrides,
   };

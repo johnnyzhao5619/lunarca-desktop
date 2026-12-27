@@ -5,14 +5,15 @@
 //! 读、`tag:` 过滤器盖住哪些标签（`luna_sync_core::tags`）。桌面的 SQLite 粗筛在这里换成内存里的折叠副本——
 //! 它只负责「可能命中」，命中与片段由 `match_note` 对着原文定。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use luna_sync_core::links::title_of;
+use luna_sync_core::links::{split_wikilink_target, title_of, LinkIndex};
+use luna_sync_core::relink::targets_by_source;
 use luna_sync_core::search::{
     fold, match_note, Filter, FilterField, LineMatch, SearchQuery, MAX_LINES_PER_NOTE,
     MAX_RESULT_NOTES,
 };
-use luna_sync_core::tags::{extract_tags, tag_covers, TagSource, TaggedTerm};
+use luna_sync_core::tags::{extract_tags, frontmatter_aliases, tag_covers, TagSource, TaggedTerm};
 use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -33,6 +34,7 @@ struct IndexedNote {
     /// 整篇的折叠副本（不分大小写）：粗筛用，命中与否最终由 `match_note` 定。
     folded: String,
     tags: Vec<TaggedTerm>,
+    aliases: Vec<String>,
 }
 
 impl IndexedNote {
@@ -118,6 +120,7 @@ impl Index {
             return;
         };
         let tags = extract_tags(&text);
+        let aliases = frontmatter_aliases(&text);
         self.notes.insert(
             file_id,
             IndexedNote {
@@ -129,6 +132,7 @@ impl Index {
                 folded: fold(&text, false),
                 text,
                 tags,
+                aliases,
             },
         );
     }
@@ -141,6 +145,25 @@ impl Index {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
+    }
+
+    /// 每篇的（文件、版本、路径、正文）。
+    pub(crate) fn texts(&self) -> impl Iterator<Item = (&Uuid, i64, &str, &str)> {
+        self.notes
+            .iter()
+            .map(|(id, note)| (id, note.rev, note.path.as_str(), note.text.as_str()))
+    }
+
+    /// 各篇 frontmatter 里的别名：（路径、别名）。
+    pub(crate) fn aliases(&self) -> Vec<(String, String)> {
+        self.notes
+            .values()
+            .flat_map(|note| {
+                note.aliases
+                    .iter()
+                    .map(|alias| (note.path.clone(), alias.clone()))
+            })
+            .collect()
     }
 
     /// 最近修改的在前，再按路径。
@@ -243,6 +266,54 @@ impl Index {
             .map(|(id, note)| note.summary(id))
             .collect()
     }
+
+    /// 一条 wikilink 指向哪一篇，frontmatter 别名也算（[`VaultView::resolve_wikilinks`] 没有正文，认不出别名）。
+    #[must_use]
+    pub fn resolve_wikilink(&self, view: &VaultView, src: &str, target: &str) -> Option<String> {
+        let notes = view.note_rows();
+        let aliases = self.aliases();
+        LinkIndex::from_rows(&notes, &aliases)
+            .resolve(src, split_wikilink_target(target).0)
+            .map(str::to_owned)
+    }
+
+    /// 这篇与别的笔记之间的链接：谁指向它、它指向谁（解析与改名时改写链接同一份；不含附件与它自己）。
+    #[must_use]
+    pub fn links_of(&self, view: &VaultView, file_id: &Uuid) -> NoteLinks {
+        let Some(this) = self.notes.get(file_id) else {
+            return NoteLinks::default();
+        };
+        let notes = self.newest_first();
+        let world = self.link_world(view);
+        let targets = targets_by_source(
+            &world,
+            notes
+                .iter()
+                .map(|(_, note)| (note.path.as_str(), note.text.as_str())),
+        );
+        let mut links = NoteLinks::default();
+        let mut own = HashSet::new();
+        for ((id, note), targets) in notes.iter().zip(targets) {
+            if *id == file_id {
+                own = targets;
+            } else if targets.contains(&this.path) {
+                links.backlinks.push(note.summary(id));
+            }
+        }
+        links.outgoing = notes
+            .iter()
+            .filter(|(id, note)| *id != file_id && own.contains(&note.path))
+            .map(|(id, note)| note.summary(id))
+            .collect();
+        links
+    }
+}
+
+/// 一篇笔记的双向链接。
+#[derive(Debug, Default, Serialize)]
+pub struct NoteLinks {
+    pub backlinks: Vec<FileSummary>,
+    pub outgoing: Vec<FileSummary>,
 }
 
 /// 一条过滤器放不放行这一篇（与桌面 SQL 里的口径一致：路径 / 文件名是不分大小写的包含，标签含子标签）。
@@ -264,6 +335,12 @@ fn filter_admits(filter: &Filter, note: &IndexedNote) -> bool {
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct TextIndex(Index);
+
+impl TextIndex {
+    pub(crate) fn index(&self) -> &Index {
+        &self.0
+    }
+}
 
 #[wasm_bindgen]
 impl TextIndex {
@@ -332,6 +409,43 @@ impl TextIndex {
         }
         Ok(json!(self.0.tag_notes(tag)).to_string())
     }
+}
+
+#[wasm_bindgen]
+impl TextIndex {
+    /// 一条 wikilink 指向哪一篇（别名也算）；指不到为 `undefined`。
+    #[must_use]
+    pub fn resolve_wikilink(
+        &self,
+        session: &VaultSession,
+        src: &str,
+        target: &str,
+    ) -> Option<String> {
+        self.0.resolve_wikilink(&session.view, src, target)
+    }
+
+    /// 一篇笔记的双向链接：JSON（见 [`NoteLinks`]）。
+    ///
+    /// # Errors
+    /// `invalid_id`。
+    pub fn links_of(&self, session: &VaultSession, file_id: &str) -> Result<String, JsError> {
+        Ok(json!(self.0.links_of(&session.view, &parse_uuid(file_id)?)).to_string())
+    }
+}
+
+/// 点一条库里还没有的 wikilink 时该新建的路径（与桌面同一规则）。
+#[wasm_bindgen]
+#[must_use]
+pub fn missing_note_path(target: &str) -> String {
+    luna_sync_core::links::missing_note_path(target)
+}
+
+/// wikilink 的片段（`#标题` / `#^块`）落在正文第几行（1 起）；没写片段或找不到为 `undefined`。
+#[wasm_bindgen]
+#[must_use]
+pub fn fragment_line(content: &str, target: &str) -> Option<u32> {
+    let (_, fragment) = luna_sync_core::links::split_wikilink_target(target);
+    luna_sync_core::links::locate_fragment(content, fragment?).0
 }
 
 #[wasm_bindgen]

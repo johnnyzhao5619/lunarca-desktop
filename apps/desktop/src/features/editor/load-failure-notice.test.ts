@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 // 笔记没装载成功（E2 抽样 2026-10-06：库目录无读权限时打开的那篇）：编辑区要说清楚并能重试，
-// 不能只剩只读的空白编辑面 +「开始输入…」，状态栏也不能同时报「0 字 · 已保存」。
+// 不能只剩只读的空白编辑面 + 占位文字，状态栏也不能同时报「0 字 · 已保存」。
 // VaultEditor 没有渲染级测试夹具，这里按源码锚定三处接线。
 
 const editors = import.meta.glob("./VaultEditor.tsx", {

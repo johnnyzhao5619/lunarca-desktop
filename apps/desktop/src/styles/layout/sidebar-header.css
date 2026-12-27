@@ -44,6 +44,15 @@
   min-block-size: calc(var(--space-7) + var(--space-2));
 }
 
+/* 标题行右端：新建与「⋯」。 */
+.luna-sidebar-header__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+}
+
 /* 计数徽标已归位为 `components/count-badge.css` 的 `.luna-count-badge`：同一枚"这里有几条"
    此前在页头、搜索命中、标签行、回收站、图谱 CTA 上各有一份长相（§3.3a）。 */
 

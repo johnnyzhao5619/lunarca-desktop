@@ -12,8 +12,9 @@
  * `use-voice-input.ts`（与录音 HUD 的 `use-recording.ts` 同一分工）。
  */
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { SelectBox } from "../../components/ui/SelectBox";
+import { InPlaceSetting } from "../settings/InPlaceSetting";
 import { formatClock } from "../../lib/format-duration";
 import { IconButton } from "../../components/ui/IconButton";
 import { cssVariables } from "../../lib/css-variables";
@@ -82,7 +83,6 @@ export function VoiceInputHud() {
     elapsedMs,
     configOpen,
     setConfigOpen,
-    quickNoteRefine,
     downloadableAsrModel,
     progressById,
     isDownloading,
@@ -98,9 +98,10 @@ export function VoiceInputHud() {
     savedNotePath,
     actions,
   } = useVoiceInput();
-  const pointerStartedRef = useRef(false);
   // 结果框编辑期让面板给输入法候选窗让路（TDD-05 §5.1.1）——改识别错的中文正是在这里打字。
   const resultEditing = usePanelTextEditing();
+  // 结果框正有焦点的是哪一份结果：⌘↵ 只有这时按得到，提示才亮。
+  const [editingResult, setEditingResult] = useState<typeof transcriptFeedback>(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
 
   const message = keyToMessage(state.message_key, state.status, t);
@@ -108,12 +109,9 @@ export function VoiceInputHud() {
   // 圆钮的名字承载实际快捷键（PRD-02-015）：空闲时它也是这一行的提示语。未绑定退化为「开始说话」。
   const primaryLabel =
     primaryAction.kind === "start" && voiceShortcut
-      ? t(state.input_mode === "hold" ? "action.start_hold" : "action.start_toggle", {
-          shortcut: voiceShortcut,
-        })
+      ? t("action.start_with_shortcut", { shortcut: voiceShortcut })
       : t(primaryAction.labelKey);
   const statusTone = voiceStatusTone(state.status);
-  const activeMode = allModes.find((mode) => mode.id === activeModeId) ?? allModes[0];
   const modeLabel = (label: string) =>
     label.startsWith("voice-input:") ? t(label.replace("voice-input:", "")) : label;
   const bars = useMemo(() => compactVoiceLevels(levels, VOICE_METER_FRAMES), [levels]);
@@ -165,28 +163,18 @@ export function VoiceInputHud() {
   }
 
   function handlePrimaryPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
-    if (primaryAction.kind === "start" && state.input_mode === "hold") {
-      // 指针捕获：按住期间手指/鼠标滑出按钮边界不误触停止（松开才结束，PRD-02-017）。
-      event.currentTarget.setPointerCapture(event.pointerId);
-      pointerStartedRef.current = true;
-      void actions.startVoice();
-    }
+    // 指针捕获：按住期间滑出按钮边界不误触停止（松开才结束，PRD-02-017）。
+    event.currentTarget.setPointerCapture(event.pointerId);
+    actions.pressVoice("pressed");
   }
 
   function handlePrimaryPointerUp() {
-    if (pointerStartedRef.current) {
-      pointerStartedRef.current = false;
-      void actions.stopVoice();
-    }
+    actions.pressVoice("released");
   }
 
-  function handlePrimaryClick() {
-    if (primaryAction.kind === "processing") return;
-    if (primaryAction.kind === "start") {
-      if (state.input_mode === "toggle") void actions.startVoice();
-      return;
-    }
-    void actions.stopVoice();
+  /** 键盘（回车 / 空格）没有指针事件，`detail` 为 0：等同点一下。 */
+  function handlePrimaryClick(event: React.MouseEvent<HTMLButtonElement>) {
+    if (event.detail === 0) actions.pressVoice("pressed");
   }
 
   function landPrimary() {
@@ -342,9 +330,11 @@ export function VoiceInputHud() {
           message: downloadError,
           action: { label: t("action.download_and_fix"), onSelect: () => void actions.handleAutoFix() },
         }
-      : landingReceipt !== null
-        ? { kind: "success", message }
-        : null;
+      : state.status === "copied_fallback"
+        ? { kind: "error", message } // 没写进光标、只放进了剪贴板：说怎么粘贴，不自己消失。
+        : landingReceipt !== null
+          ? { kind: "success", message }
+          : null;
 
   const downloadProgress =
     modelFix && isDownloading
@@ -461,9 +451,15 @@ export function VoiceInputHud() {
             rows={resultRows}
             data-no-drag
             onChange={(event) => setEditedText(event.currentTarget.value)}
-            onFocus={resultEditing.onFocus}
+            onFocus={() => {
+              resultEditing.onFocus();
+              setEditingResult(transcriptFeedback);
+            }}
             onPointerDown={resultEditing.onPointerDown}
-            onBlur={resultEditing.onBlur}
+            onBlur={() => {
+              resultEditing.onBlur();
+              setEditingResult(null);
+            }}
             onKeyDown={(event) => {
               // ⌘/Ctrl 组合键不经输入法上屏，无需组字判据。
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -483,7 +479,7 @@ export function VoiceInputHud() {
             <button
               type="button"
               className="luna-btn luna-btn--primary luna-voice__land"
-              aria-keyshortcuts="Meta+Enter Control+Enter"
+              aria-keyshortcuts={editingResult === transcriptFeedback ? "Meta+Enter Control+Enter" : undefined}
               onClick={landPrimary}
             >
               {savedNotePath ? (
@@ -506,22 +502,11 @@ export function VoiceInputHud() {
 
       {downloadProgress}
       {failed && !failureCode && <PermissionRecovery kind="microphone" resumeTarget="voice_input" showReady={false} />}
+      {state.status === "copied_fallback" && <PermissionRecovery kind="accessibility" showReady={false} />}
       <HudReceipt receipt={receipt} onExpire={clearLandingReceipt} />
 
       {configOpen ? (
         <div className="luna-voice__control-panel" data-no-drag>
-          <p className="luna-voice__settings-summary">
-            {t("configuration.summary", {
-              style: modeLabel(activeMode.label),
-              destination: t(`landing.${state.landing_mode}`),
-              input: t(state.input_mode === "hold" ? "mode.hold" : "mode.toggle"),
-              processing: state.translate_enabled
-                ? t("action.translate_output")
-                : state.auto_refine
-                  ? t("action.auto_refine")
-                  : t("mode.raw"),
-            })}
-          </p>
           <label className="luna-voice__control-group">
             <span className="luna-voice__control-label">{t("mode.label")}</span>
             <SelectBox
@@ -552,27 +537,7 @@ export function VoiceInputHud() {
               ))}
             </SelectBox>
           </label>
-          <section className="luna-voice__control-group" aria-label={t("mode.input_label")}>
-            <span className="luna-voice__control-label">{t("mode.input_label")}</span>
-            <div className="luna-voice__segmented">
-              <button
-                type="button"
-                className="luna-voice__segment"
-                aria-pressed={state.input_mode === "hold"}
-                onClick={() => void actions.setInputMode("hold")}
-              >
-                {t("mode.hold")}
-              </button>
-              <button
-                type="button"
-                className="luna-voice__segment"
-                aria-pressed={state.input_mode === "toggle"}
-                onClick={() => void actions.setInputMode("toggle")}
-              >
-                {t("mode.toggle")}
-              </button>
-            </div>
-          </section>
+          <InPlaceSetting settingKey="voice_input.lang_hint" />
           <section className="luna-voice__control-group" aria-label={t("action.processing_options")}>
             <span className="luna-voice__control-label">{t("action.processing_options")}</span>
             <div className="luna-voice__option-row">
@@ -585,18 +550,6 @@ export function VoiceInputHud() {
                 {state.auto_refine ? <CheckSquareIcon size={14} /> : <SquareIcon size={14} />}
                 <span>{t("action.auto_refine")}</span>
               </button>
-              {/* 只在落点是「存为速记」时出现：它作用于落盘之后的那一篇，注入 / 剪贴板没有这一篇。 */}
-              {state.landing_mode === "quick_note" && quickNoteRefine !== null && (
-                <button
-                  type="button"
-                  className="luna-hud-toggle"
-                  aria-pressed={quickNoteRefine}
-                  onClick={() => void actions.setQuickNoteRefine(!quickNoteRefine)}
-                >
-                  {quickNoteRefine ? <CheckSquareIcon size={14} /> : <SquareIcon size={14} />}
-                  <span>{t("action.quick_note_refine")}</span>
-                </button>
-              )}
               <button
                 type="button"
                 className="luna-hud-toggle"

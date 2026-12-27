@@ -120,6 +120,78 @@ describe("录音控制条", () => {
     expect(row).toContain("flex: 0 0 var(--hud-meter-size-5);");
   });
 
+  it("电脑声音没试过就开录：停下来打开会前检查，只录麦克风要自己选；试通后红字撤掉", async () => {
+    const preflight = (ready: boolean) => ({
+      microphone: "granted", system_audio: ready ? "ready" : "needs_check", microphone_required: false,
+      microphone_fallback: !ready, fallback_requires_confirmation: !ready,
+    });
+    setCommandReply("recordingAudioPreflight", preflight(false));
+    controller = fakeRecording("error", { captureSource: "both" });
+    (controller.state as Record<string, unknown>).message_key = "recording:error.system_audio_preparation";
+    render(withI18n(createElement(RecordingHud)));
+    await act(async () => {});
+    expect(screen.getByText(t("recording:sound_check.system"))).toBeTruthy();
+    expect(screen.getByText(t("recording:sound_check.start_microphone_only"))).toBeTruthy();
+    expect(screen.queryAllByText(t("recording:error.system_audio_preparation"))).not.toHaveLength(0);
+
+    setCommandReply("recordingAudioPreflight", preflight(true));
+    setCommandReply("recordingCheckSound", { status: "ok", data: "signal" });
+    await act(async () => { fireEvent.click(screen.getByText(t("recording:sound_check.system"))); });
+    expect(screen.getByText(t("recording:action.start"))).toBeTruthy();
+    expect(screen.queryAllByText(t("recording:error.system_audio_preparation"))).toHaveLength(0);
+  });
+
+  it("麦克风被拒：原因在开始键旁说一次，底部不再重复，办法在会前检查里", async () => {
+    setCommandReply("recordingAudioPreflight", {
+      microphone: "denied", system_audio: "ready", microphone_required: true,
+      microphone_fallback: false, fallback_requires_confirmation: false,
+    });
+    controller = fakeRecording("error");
+    (controller.state as Record<string, unknown>).message_key = "recording:error.microphone_permission";
+    const { container } = render(withI18n(createElement(RecordingHud)));
+    await act(async () => {});
+    const reason = t("recording:error.microphone_permission");
+    expect(container.querySelector(".luna-rec-hud__lane-text")?.textContent).toBe(reason);
+    expect(container.querySelector(".luna-hud-receipt")).toBeNull();
+    expect(screen.getByText(t("recording:sound_check.description"))).toBeTruthy();
+  });
+
+  describe("还没问过麦克风", () => {
+    beforeEach(() =>
+      setCommandReply("recordingAudioPreflight", {
+        microphone: "not_determined", system_audio: "ready", microphone_required: true,
+        microphone_fallback: false, fallback_requires_confirmation: false,
+      }),
+    );
+
+    it("开始键就是「开始录音」，点它直接开始（由开始那一步去问），不先绕去会前检查", async () => {
+      const start = vi.fn();
+      controller = fakeRecording("idle", { actions: { start } });
+      render(withI18n(createElement(RecordingHud)));
+      await act(async () => {});
+      fireEvent.click(screen.getByText(t("recording:action.start")));
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(t("recording:sound_check.description"))).toBeNull();
+    });
+
+    it("等用户答系统弹窗时开始键转圈、点不动", async () => {
+      controller = fakeRecording("idle", { askingMicrophone: true });
+      render(withI18n(createElement(RecordingHud)));
+      await act(async () => {});
+      const button = screen.getByText(t("recording:action.start")).closest("button")!;
+      expect(button.disabled).toBe(true);
+      expect(button.querySelector(".luna-spinner")).not.toBeNull();
+    });
+
+    it("开会的那一场照旧先去会前检查", async () => {
+      controller = fakeRecording("idle", { meetingSession: true });
+      render(withI18n(createElement(RecordingHud)));
+      await act(async () => {});
+      fireEvent.click(screen.getByText(t("recording:sound_check.prepare_microphone")));
+      expect(screen.getByText(t("recording:sound_check.description"))).toBeTruthy();
+    });
+  });
+
   it("归档之后给「已保存 · 打开」，打开去录音详情", () => {
     controller = fakeRecording("idle", { archivedNote: "Recordings/周会.md" });
     const seen: string[] = [];

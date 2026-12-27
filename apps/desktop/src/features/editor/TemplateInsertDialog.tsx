@@ -14,6 +14,8 @@ import { CloseIcon } from "@lunarca/editor-core/Icon";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { commands, type NoteTemplateEntryDto, type TemplateFileDto } from "../../ipc/bindings";
 import { GetMoreTemplates } from "../../components/GetMoreTemplates";
+import { Loading } from "../../components/ui/Loading";
+import { EmptyState } from "../../components/ui/EmptyState";
 
 export function TemplateInsertDialog({
   onPick,
@@ -63,7 +65,7 @@ export function TemplateInsertDialog({
           />
         </header>
         {templates === null ? (
-          <p className="luna-empty">{t("common:status.loading")}</p>
+          <Loading />
         ) : (
           <div className="luna-template-picker__content">
             <section className="luna-template-picker__group luna-template-picker__group--user">
@@ -80,10 +82,7 @@ export function TemplateInsertDialog({
                 </button>
               </div>
               {templates.length === 0 ? (
-                <div className="luna-template-picker__empty">
-                  <p>{t("workspace:template.userEmpty")}</p>
-                  <code>{t("workspace:template.variables")}</code>
-                </div>
+                <EmptyState title={t("workspace:template.userEmpty")} footnote={<code>{t("workspace:template.variables")}</code>} />
               ) : (
                 <div className="luna-template-picker__grid">
                   {templates.map((template) => {

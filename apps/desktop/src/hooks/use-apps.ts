@@ -111,9 +111,3 @@ export async function checkAppUpdates(): Promise<{ ok: true; updates: string[] }
   load();
   return result.status === "ok" ? { ok: true, updates: result.data } : { ok: false, error: result.error };
 }
-
-/** 卸载（ADR-168 ④）：收起全部入口并删掉 Lunarca 下载的组件，库里的内容不动。 */
-export async function uninstallApp(id: string): Promise<boolean> {
-  const result = await commands.appUninstall(id);
-  return result.status === "ok";
-}

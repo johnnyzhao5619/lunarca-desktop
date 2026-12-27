@@ -666,6 +666,7 @@ fn one_window() -> Option<WindowInput> {
         samples: vec![0.0; 16],
         abs_start: 0,
         speech_len: 16,
+        peek: false,
     })
 }
 

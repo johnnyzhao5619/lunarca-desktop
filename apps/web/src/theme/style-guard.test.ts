@@ -144,8 +144,11 @@ describe("网页样式 · 类名有规则也有消费者", () => {
     expect(dangling).toEqual([]);
   });
 
-  it("样式表里的 `luna-web-*` 类都有消费者（否则是死规则）", () => {
-    const dead = [...declared].filter((name) => !used.has(name)).sort();
+  it("样式表里的 `luna-web-*` 类在公开代码里都有消费者（否则是死规则）", () => {
+    // 公开源码树不带语音克隆目录（ADR-182）：只有它在用的类，到了公开树里就是死规则。
+    const publicCode = Object.fromEntries(Object.entries(CODE).filter(([path]) => !path.includes("/voice-clone/")));
+    const publicUsed = usedClassNames({ ...publicCode, ...PACKAGE_CODE });
+    const dead = [...declared].filter((name) => !publicUsed.has(name)).sort();
     expect(dead).toEqual([]);
     expect(declared.size).toBeGreaterThan(10);
   });

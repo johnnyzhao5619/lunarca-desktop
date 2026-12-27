@@ -17,6 +17,7 @@ vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 import { resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
+import { TOPIC_DRAFT_REQUEST_EVENT } from "../knowledge/topic-draft";
 import { TagTreePanel, TagNotesView } from "./TagsView";
 import type { TagBrowserController } from "./use-tag-browser";
 
@@ -72,13 +73,6 @@ describe("标签树按来源分两组（PRD-16-043）", () => {
     expect(screen.getByText("#项目")).toBeTruthy();
     // 折叠不是过滤：它不改写父标签含全部子孙的语义，也不该顶掉用户选中的那一条。
     expect(selectTag).not.toHaveBeenCalled();
-  });
-
-  it("不另立第二个控件：旧的「只看用户标签」开关已不存在", () => {
-    // PRD-06-046 的那枚开关与本分组做的是同一件事；同屏并存时用户无从判断两者是与
-    // 关系还是或关系，故它的呈现形态**就是**这个折叠钮。
-    mountTree(controllerOf());
-    expect(screen.queryByText(t("workspace:tags.onlyUser"))).toBeNull();
   });
 
   it("能力关掉时没有「AI 标签」分组——但一条标签都不许因此消失", () => {
@@ -137,18 +131,18 @@ function mountNotes(controller: TagBrowserController) {
 
 describe("动作分流（PRD-06-033）：按资格渲染，次选恒为同屏可见的第二枚按钮", () => {
   const eligible = {
+    space: "工作",
     topic_page: null,
     can_create_topic: true,
     notes: ["a.md", "b.md", "c.md"],
     dismissed: false,
-    suggestion_token: "tok",
   };
   const withTopicPage = {
+    space: null,
     topic_page: "Notes/项目.md",
     can_create_topic: false,
     notes: [],
     dismissed: false,
-    suggestion_token: "",
   };
 
   it("符合主题页判据 → 首选「合成主题页」，次选「汇总成一篇笔记」", () => {
@@ -157,6 +151,13 @@ describe("动作分流（PRD-06-033）：按资格渲染，次选恒为同屏可
     expect(screen.getByText(t("workspace:tags.createTopic"))).toBeTruthy();
     // 次选**同屏可见**：不折进「更多」、也不只留右键。
     expect(screen.getByText(t("workspace:tags.mergeIntoNote"))).toBeTruthy();
+
+    // 建在资格说的那个空间里（ADR-195 ⑧）。
+    const requested = vi.fn();
+    window.addEventListener(TOPIC_DRAFT_REQUEST_EVENT, requested, { once: true });
+    fireEvent.click(screen.getByText(t("workspace:tags.createTopic")));
+    expect(requested.mock.calls[0][0].detail).toEqual({ tag: "项目", space: "工作" });
+    expect(screen.getByText(t("workspace:tags.createTopic")).closest("button")!.textContent).toContain("工作");
   });
 
   it("两枚动作名下各有一行产物去向（活页 / 快照）", () => {
@@ -164,6 +165,13 @@ describe("动作分流（PRD-06-033）：按资格渲染，次选恒为同屏可
 
     expect(screen.getByText(t("workspace:tags.livingPageHint"))).toBeTruthy();
     expect(screen.getByText(t("workspace:tags.mergeIntoNoteHint"))).toBeTruthy();
+  });
+
+  it("只能汇总时是一颗普通小按钮，不带去向说明", () => {
+    mountNotes(controllerOf({ topicActions: { ...eligible, can_create_topic: false } }));
+
+    expect(screen.getByRole("button", { name: t("workspace:tags.mergeIntoNote") })).toBeTruthy();
+    expect(screen.queryByText(t("workspace:tags.mergeIntoNoteHint"))).toBeNull();
   });
 
   it("被 ✕ 过的标签：首选降为普通可用态（去掉建议色面）但不消失", () => {
@@ -203,11 +211,11 @@ describe("动作分流（PRD-06-033）：按资格渲染，次选恒为同屏可
     mountNotes(
       controllerOf({
         topicActions: {
+          space: null,
           topic_page: "Notes/项目.md",
           can_create_topic: false,
           notes: [],
           dismissed: false,
-          suggestion_token: "",
         },
       }),
     );
@@ -254,11 +262,11 @@ describe("动作分流（PRD-06-033）：按资格渲染，次选恒为同屏可
     mountNotes(
       controllerOf({
         topicActions: {
+          space: null,
           topic_page: null,
           can_create_topic: false,
           notes: [],
           dismissed: false,
-          suggestion_token: "",
         },
       }),
     );

@@ -13,6 +13,7 @@ pub mod cancel;
 pub mod capability;
 pub mod chapters;
 pub mod chat;
+pub mod chat_wire;
 pub mod committed;
 pub mod compute;
 pub mod cue;
@@ -25,12 +26,15 @@ pub mod glossary;
 pub mod ids;
 pub mod job;
 pub mod lang;
+pub mod note_ai;
 pub mod preset;
 pub mod prompt;
 pub mod prompter_align;
 pub mod provider;
 pub mod result;
 pub mod segment;
+#[cfg(feature = "voice-clone")]
+pub mod speak_wire;
 pub mod speech;
 mod text_norm;
 pub mod time;
@@ -41,6 +45,9 @@ pub use backoff::Backoff;
 pub use cancel::{TaskCancel, CANCELLED_CODE};
 pub use capability::Capability;
 pub use chat::{ChatMessage, ChatRole, ToolSpec};
+pub use chat_wire::{
+    build_chat_messages, wire_capability, AssembledPrompt, JobRequestBody, OpenAiMessage,
+};
 pub use committed::CommittedLedger;
 pub use compute::{
     is_text_task, AccountCompute, ComputeMode, ComputePolicy, ComputeSide, ComputeTask,

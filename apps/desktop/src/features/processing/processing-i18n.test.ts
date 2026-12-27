@@ -22,6 +22,7 @@ import type { ProcPhase } from "../../ipc/bindings";
 const ALL_PHASES: Record<ProcPhase, true> = {
   fetching: true,
   decoding: true,
+  recognizing: true,
   converting: true,
   ingesting: true,
   awaiting_server: true,
@@ -77,7 +78,7 @@ describe("处理队列的动态文案（PRD-05-012 / PRD-16-024）", () => {
   });
 
   it("阶段名两两不同——同一个词指两件事，用户就说不清「我点的那个跑到哪儿了」", () => {
-    // 归入刻意不叫 `ingesting`（已被导入的媒体落库占用）。这条断言把那个裁决钉在文案上：
+    // 写进主题页刻意不叫 `ingesting`（已被导入的媒体落库占用）。这条断言把那个裁决钉在文案上：
     // 中文标签撞车即红。
     const zh = Object.keys(ALL_PHASES).map(
       (phase) => lookup(zhWorkspace as unknown as Dict, `processing.phase.${phase}`)!,

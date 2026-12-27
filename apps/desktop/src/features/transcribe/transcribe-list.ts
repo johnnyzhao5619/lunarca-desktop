@@ -1,35 +1,25 @@
 /**
- * 转写列表的排序选项与时长呈现（PRD-07-007 / TDD-07 §4.1a）。
+ * 录音清单的排序选项与时间 / 时长呈现（PRD-07-007 / TDD-07 §4.1a）。
  *
- * **排序与筛选不在这里了**：它们随查询下发给 Rust，在 SQL 层完成。此前这里有一份
- * `filterAndSortTranscripts`——留着它就是第二套排序事实源，而它排的只是**已加载的那几页**：
- * 「按时长排序」实际是「已加载的条目里最长的」，「筛选无结果」实际是「已加载的那几页里
- * 没有」。两句话都错，且两句都不会有任何东西变红。
- *
- * 本文件只剩两样纯呈现：排序控件的选项表、时长徽标的格式化。
+ * 排序与筛选随查询下发给 Rust、在 SQL 层完成；前端再排一遍只排得到已加载的那几页。
  */
 
 import type { ListSortDto } from "../../ipc/bindings";
 import { formatClock } from "../../lib/format-duration";
 
 /**
- * 排序键 → 选项文案 key。
- *
- * 用 `Record<ListSortDto, …>` 而不是一个数组字面量：排序键的事实源是 Rust 的
- * `ListSort`，这里少一格当场编译不过——加了新排序键却忘了给它文案，不会静默漏在界面上。
+ * 排序键 → 菜单文案。用 `Record<ListSortDto, …>` 而不是数组字面量：排序键的事实源是 Rust 的
+ * `ListSort`，这里少一格当场编译不过。
  */
 const SORT_LABEL_KEYS: Record<ListSortDto, string> = {
-  modified: "sort.modified",
-  name: "sort.name",
-  duration: "sort.duration",
-  created: "sort.created",
+  created: "transcribe:sort.created",
+  modified: "transcribe:sort.modified",
+  name: "transcribe:sort.name",
+  duration: "transcribe:sort.duration",
 };
 
-/** 排序控件的选项（顺序即呈现顺序）。 */
-export const TRANSCRIBE_SORT_OPTIONS = Object.entries(SORT_LABEL_KEYS) as [ListSortDto, string][];
-
-/** 默认「最近修改」——转写是持续产出的流水，最新的最常被打开。 */
-export const DEFAULT_TRANSCRIBE_SORT: ListSortDto = "modified";
+/** 排序的几档（顺序即菜单顺序）。 */
+export const RECORDING_SORTS = Object.entries(SORT_LABEL_KEYS) as [ListSortDto, string][];
 
 /** 录音清单默认按「录于何时」排（PRD-07-007）：它的身份时间是录制时间，改一次标题不该把它顶到最前。 */
 export const DEFAULT_RECORDING_SORT: ListSortDto = "created";

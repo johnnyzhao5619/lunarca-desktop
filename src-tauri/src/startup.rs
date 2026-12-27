@@ -1,7 +1,7 @@
 //! 冷启动时间线（TDD-13 §6「冷启动到可响应热键 < 1.5s」的度量落点，ADR-114 ①）。
 //!
 //! 职责：从进程入口起记一串**里程碑**（setup 开始/结束、热键注册完成、首帧、工作区就绪、
-//! 引擎就绪），以毫秒偏移落到设备级诊断文件；设置 › 系统与诊断读回「上一次启动」。
+//! 引擎就绪），以毫秒偏移落到设备级诊断文件，由 `scripts/startup-budget.py` 读。
 //!
 //! 只记时刻，**不记任何用户内容**（TDD-12 脱敏纪律），默认离线、不上报。
 //! 前端只发「首帧」「工作区就绪」两枚标记，判定与持久化都在这里（ADR-003）。
@@ -50,22 +50,11 @@ pub struct StartupMarkDto {
     pub elapsed_ms: u32,
 }
 
-/// 「上一次启动 / 本次启动」两份时间线。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
-pub struct StartupDiagnosticsDto {
-    /// 本次启动到目前为止已到达的里程碑。
-    pub current: Vec<StartupMarkDto>,
-    /// 上一次启动的完整时间线；首次运行为 `None`。
-    pub previous: Option<Vec<StartupMarkDto>>,
-}
-
 /// 进程级时间线（`app.manage`）。
 pub struct StartupTimeline {
     origin: Instant,
     main_shown: AtomicBool,
     marks: Mutex<Vec<StartupMarkDto>>,
-    /// 上一次启动的读回（启动时读一次，之后只读）。
-    previous: Mutex<Option<Vec<StartupMarkDto>>>,
     /// 诊断文件位置；`None` = 无可写目录（测试 / 沙箱），只在内存里记。
     file: Option<PathBuf>,
 }
@@ -75,15 +64,10 @@ impl StartupTimeline {
     #[must_use]
     pub fn new(origin: Instant, app_data_dir: Option<PathBuf>) -> Self {
         let file = app_data_dir.map(|dir| dir.join(DIAGNOSTICS_FILE));
-        let previous = file
-            .as_ref()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<Vec<StartupMarkDto>>(&bytes).ok());
         Self {
             origin,
             main_shown: AtomicBool::new(false),
             marks: Mutex::new(Vec::new()),
-            previous: Mutex::new(previous),
             file,
         }
     }
@@ -129,15 +113,6 @@ impl StartupTimeline {
             }
         }
     }
-
-    /// 读回两份时间线。
-    #[must_use]
-    pub fn snapshot(&self) -> StartupDiagnosticsDto {
-        StartupDiagnosticsDto {
-            current: self.marks.lock().map(|m| m.clone()).unwrap_or_default(),
-            previous: self.previous.lock().ok().and_then(|p| p.clone()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -158,23 +133,22 @@ mod tests {
         assert!(timeline.mark(StartupMilestone::SetupBegin));
         assert!(!timeline.mark(StartupMilestone::SetupBegin));
         assert!(timeline.mark(StartupMilestone::SetupEnd));
-        let snapshot = timeline.snapshot();
-        assert_eq!(snapshot.current.len(), 2);
-        assert_eq!(snapshot.current[0].milestone, StartupMilestone::SetupBegin);
-        assert!(snapshot.current[0].elapsed_ms <= snapshot.current[1].elapsed_ms);
-        assert!(snapshot.previous.is_none());
+        let marks = timeline.marks.lock().unwrap();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].milestone, StartupMilestone::SetupBegin);
+        assert!(marks[0].elapsed_ms <= marks[1].elapsed_ms);
     }
 
     #[test]
-    fn workspace_ready_persists_and_next_run_reads_it_back() {
+    fn workspace_ready_writes_the_timeline_to_disk() {
         let dir = tempfile::tempdir().unwrap();
-        let first = StartupTimeline::new(Instant::now(), Some(dir.path().to_path_buf()));
-        first.mark(StartupMilestone::SetupBegin);
-        first.mark(StartupMilestone::WorkspaceReady);
-        let second = StartupTimeline::new(Instant::now(), Some(dir.path().to_path_buf()));
-        let previous = second.snapshot().previous.expect("previous run persisted");
-        assert_eq!(previous.len(), 2);
-        assert_eq!(previous[1].milestone, StartupMilestone::WorkspaceReady);
+        let timeline = StartupTimeline::new(Instant::now(), Some(dir.path().to_path_buf()));
+        timeline.mark(StartupMilestone::SetupBegin);
+        timeline.mark(StartupMilestone::WorkspaceReady);
+        let written = std::fs::read(dir.path().join(DIAGNOSTICS_FILE)).unwrap();
+        let marks: Vec<StartupMarkDto> = serde_json::from_slice(&written).unwrap();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[1].milestone, StartupMilestone::WorkspaceReady);
     }
 
     /// 前端只能打首帧与工作区就绪；其余由 Rust 打，前端伪造不了「热键已就绪」。

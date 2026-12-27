@@ -95,6 +95,20 @@ describe("抓取错误码本地化（PRD-05-006）", () => {
     expect(taskFailureText("DECODE_FAILED: broken container", t)).toBe("T:common:failure.generic");
   });
 
+  it("导入文档、剪藏网页的失败：用后端已经写好的那句话，不降级成「任务未能完成」", () => {
+    const t = (key: string) => `T:${key}`;
+    expect(taskFailureText("DOC_ENCRYPTED: 这个文件设了打开密码，没有导入。", t)).toBe("这个文件设了打开密码，没有导入。");
+    expect(taskFailureText("FOLDER_LINK: 这是一个链接，没有跟过去。", t)).toBe("这是一个链接，没有跟过去。");
+    expect(taskFailureText("WEB_CLIP_TIMEOUT: 网页一直没有打开。", t)).toBe("网页一直没有打开。");
+    expect(taskFailureText("REMOTE_ASR_DISABLED: 云端转写没有开。", t)).toBe("云端转写没有开。");
+    // 只剩裸码（上次会话回填的历史）时没有那句话可用。
+    expect(taskFailureText("DOC_ENCRYPTED", t)).toBe("T:common:failure.generic");
+    // 这两类后面跟的是系统的原始报错，不上屏。
+    for (const raw of ["DOC_WRITE_FAILED: No space left on device (os error 28)", "WEB_CLIP_TASK_PANIC: task 7 panicked"]) {
+      expect(taskFailureText(raw, t)).toBe("T:common:failure.generic");
+    }
+  });
+
   /**
    * **`common:failure.*` 里已经写过精确文案的码，队列面板必须用上那句话。**
    *
@@ -172,9 +186,13 @@ describe("抓取错误码本地化（PRD-05-006）", () => {
    */
   it("没有精确文案的码照旧走中性兜底（不许把裸码糊到界面上）", () => {
     const t = (key: string) => `T:${key}`;
-    for (const code of ["DECODE_FAILED", "TRANSLATE_NO_TRANSCRIPT", "DIARIZE_MODELS_MISSING"]) {
+    for (const code of ["DECODE_FAILED", "TRANSLATE_NO_TRANSCRIPT"]) {
       expect(taskFailureText(`${code}: 细节`, t)).toBe("T:common:failure.generic");
     }
+  });
+
+  it("区分说话人的失败自带一句说明，原样给出、不带码", () => {
+    expect(taskFailureText("DIARIZE_MODELS_MISSING: 模型没有下载完。", (key) => key)).toBe("模型没有下载完。");
   });
 });
 
@@ -202,9 +220,9 @@ describe("额度文案说的是起跑线，不是半路中断", () => {
   it("说清「这次还没开始」，且给得出下一步", () => {
     // 起跑线语义的全部价值：用户知道没有半成品、没有被扣，且知道补完额度就能继续。
     expect(zhCommon.failure.QUOTA_EXHAUSTED).toMatch(/没有开始|未开始/);
-    expect(enCommon.failure.QUOTA_EXHAUSTED).toMatch(/never started/i);
-    expect(zhCommon.failure.QUOTA_EXHAUSTED, "要给得出下一步：补额度 / 换本地模型").toMatch(
-      /本地模型/,
+    expect(enCommon.failure.QUOTA_EXHAUSTED).toMatch(/nothing started/i);
+    expect(zhCommon.failure.QUOTA_EXHAUSTED, "要给得出下一步：补额度 / 换本机模型").toMatch(
+      /本机模型/,
     );
   });
 });

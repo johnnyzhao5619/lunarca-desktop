@@ -5,7 +5,7 @@
 //!
 //! **只执行白名单步骤**，每一步都落在已有的主干上，不另起调用栈（ADR-001）：
 //! - `transcribe`：取这条录音已有的转写稿（边车段落，带说话人名）。录音落盘时已由转写队列转好，配方不重新转写；
-//!   还没有转写稿就停下、说清楚。
+//!   没有转写稿就停下、说清楚是还没转写，还是转写过但没有听到说话声。
 //!   > 假设：「转写」步骤复用录音已有的转写稿而不是再跑一遍（理由：Lunarca 的录音停止后即由处理队列转写，
 //!   > 再转一遍只会花时间、得到同一份字；没有转写稿时如实停下，比悄悄排一个长任务更可预期）。
 //! - `translate`：`JobKind::Translate`，目标语言是步骤声明的那一个。
@@ -264,14 +264,25 @@ fn find_recipe<'a>(
     Ok((installed, found))
 }
 
+/// 取不到文稿时的错误码：不是录音 / 转写过但没有听到说话声 / 还没转写。
+fn no_segments_error(meta: &luna_vault::LunaMeta, content: &str) -> &'static str {
+    if meta.media.is_empty() {
+        "RECIPE_WRONG_INPUT"
+    } else if luna_vault::transcript_state(meta, content) == luna_vault::TranscriptState::NoSpeech {
+        "RECIPE_NO_SPEECH"
+    } else {
+        "RECIPE_NO_TRANSCRIPT"
+    }
+}
+
 /// 在一篇笔记（或录音）上运行一份配方（PRD-18-003 / 010）。
 ///
 /// `confirmed`：用户在确认框里看过的能力（`RecipeDto.capabilities` 原样交回）。
 ///
 /// # Errors
 /// `RECIPE_NOT_FOUND` / `RECIPE_NOT_RUNNABLE`（本地导入或已被封禁）/ `RECIPE_CONFIRM_AGAIN`（包变了）/
-/// `RECIPE_WRONG_INPUT`（录音配方用在了普通笔记上）/ `RECIPE_NO_TRANSCRIPT` / `RECIPE_EMPTY_INPUT` /
-/// `RECIPE_INPUT_TOO_LONG` / `RECIPE_STEP_FAILED` / `RECIPE_UNKNOWN_FORMAT` / `RECIPE_EXPORT_NEEDS_TIMING`，
+/// `RECIPE_WRONG_INPUT`（录音配方用在了普通笔记上）/ `RECIPE_NO_TRANSCRIPT` / `RECIPE_NO_SPEECH`（转写过但没有听到
+/// 说话声）/ `RECIPE_EMPTY_INPUT` / `RECIPE_INPUT_TOO_LONG` / `RECIPE_STEP_FAILED` / `RECIPE_UNKNOWN_FORMAT` / `RECIPE_EXPORT_NEEDS_TIMING`，
 /// 库未打开与写盘失败。前面的步骤已经写下的笔记不会被撤回（它是一篇普通笔记，可以直接删）。
 #[tauri::command]
 #[specta::specta]
@@ -295,11 +306,7 @@ pub(crate) async fn run_recipe(
             RecipeInput::Recording => {
                 let mut segments = super::playback::collect_note_segments(vault.root(), &doc.meta);
                 if segments.is_empty() {
-                    return Err(if doc.meta.media.is_empty() {
-                        "RECIPE_WRONG_INPUT".to_owned()
-                    } else {
-                        "RECIPE_NO_TRANSCRIPT".to_owned()
-                    });
+                    return Err(no_segments_error(&doc.meta, &doc.content).to_owned());
                 }
                 let i18n = backend_copy_arc(&app);
                 super::playback::resolve_segment_speakers(
@@ -417,6 +424,17 @@ mod tests {
             confidence: None,
             words: None,
         }
+    }
+
+    /// 没有说话声的录音已经转写完了，不能叫用户「转写完成后再运行」。
+    #[test]
+    fn a_silent_recording_is_not_reported_as_waiting_for_transcription() {
+        let mut meta = luna_vault::LunaMeta::default();
+        assert_eq!(no_segments_error(&meta, ""), "RECIPE_WRONG_INPUT");
+        meta.media.push(luna_vault::MediaRef::default());
+        assert_eq!(no_segments_error(&meta, ""), "RECIPE_NO_TRANSCRIPT");
+        meta.transcript_authoritative = true;
+        assert_eq!(no_segments_error(&meta, ""), "RECIPE_NO_SPEECH");
     }
 
     /// 转写稿交给模型时带上说话人；字幕类导出只在时间轴还在时可做，Markdown 与纯文本随时可做。

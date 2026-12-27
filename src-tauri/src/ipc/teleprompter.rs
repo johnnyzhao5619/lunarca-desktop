@@ -373,7 +373,7 @@ pub(crate) fn teleprompter_home(
     Ok(TeleprompterHomeDto {
         current,
         recent,
-        draft_dir: draft_dir(&state.settings_snapshot()),
+        draft_dir: draft_dir(&state.landing_settings(window.label())),
     })
 }
 
@@ -471,7 +471,7 @@ fn create_draft_only(
                 })
                 .unwrap_or_else(|| format!("Script {stamp}"))
         });
-    let rel = format!("{}/{}.md", draft_dir(&state.settings_snapshot()), stem);
+    let rel = format!("{}/{}.md", draft_dir(&state.landing_settings(label)), stem);
     let doc = state.with_vault(label, |vault| {
         super::notes::create_unique_note(i18n.as_deref(), vault, &rel, NoteType::Note, body.clone())
     })?;
@@ -491,7 +491,9 @@ fn prompter_format(path: &Path) -> Option<luna_docimport::DocFormat> {
 }
 
 /// 转换时不要图片与页码：提词器只念文字。
-struct PrompterConvertHost;
+struct PrompterConvertHost {
+    reads_chinese: bool,
+}
 
 impl luna_docimport::ConvertHost for PrompterConvertHost {
     fn image_link(&mut self, _index: usize, _ext: &str) -> String {
@@ -499,6 +501,16 @@ impl luna_docimport::ConvertHost for PrompterConvertHost {
     }
     fn page_marker(&mut self, _page: usize) -> String {
         String::new()
+    }
+    // PowerPoint 不在 `prompter_format` 里，这两处用不到。
+    fn slide_label(&mut self, _slide: usize) -> String {
+        String::new()
+    }
+    fn notes_label(&mut self) -> String {
+        String::new()
+    }
+    fn reads_chinese(&self) -> bool {
+        self.reads_chinese
     }
 }
 
@@ -520,17 +532,28 @@ fn convert_for_prompter(app: &tauri::AppHandle, path: &Path) -> Result<String, S
         let bytes = std::fs::read(path).map_err(|e| format!("FILE_READ_FAILED: {e}"))?;
         (format, bytes)
     };
-    let converted =
-        luna_docimport::convert(format, &input, &mut PrompterConvertHost).map_err(|e| {
-            let (code, key) = match e {
-                E::Empty => ("DOC_EMPTY", "doc-import-empty"),
-                E::Encrypted => ("DOC_ENCRYPTED", "doc-import-encrypted"),
-                E::NoTextLayer => ("DOC_NO_TEXT_LAYER", "doc-import-no-text-layer"),
-                E::TooLarge => ("DOC_TOO_LARGE", "doc-import-too-large"),
-                E::Corrupt(_) | E::NeedsSystemHtml => ("DOC_CORRUPT", "doc-import-corrupt"),
-            };
-            coded_error(app, code, key)
-        })?;
+    let converted = luna_docimport::convert(
+        format,
+        &input,
+        &mut PrompterConvertHost {
+            reads_chinese: is_zh(app),
+        },
+    )
+    .map_err(|e| {
+        let (code, key) = match e {
+            E::Empty => ("DOC_EMPTY", "doc-import-empty"),
+            E::Encrypted => ("DOC_ENCRYPTED", "doc-import-encrypted"),
+            // 提词器不识别扫描件（PRD-20-022），`NothingRecognized` 不会出现在这里。
+            E::NoTextLayer | E::NothingRecognized => {
+                ("DOC_NO_TEXT_LAYER", "doc-import-no-text-layer")
+            }
+            E::TooLarge => ("DOC_TOO_LARGE", "doc-import-too-large"),
+            E::Corrupt(_) | E::NeedsSystemHtml | E::LegacyPowerPoint => {
+                ("DOC_CORRUPT", "doc-import-corrupt")
+            }
+        };
+        coded_error(app, code, key)
+    })?;
     // 文件名比正文第一行更像这篇稿子的名字：正文没有一级标题时用文件名作标题。
     let markdown = converted.markdown;
     Ok(match path.file_stem().and_then(|s| s.to_str()) {
@@ -583,7 +606,9 @@ pub(crate) async fn teleprompter_import_files(
 /// 「送进提词器」快捷键与「服务」菜单（PRD-20-021 / 023）拿到文字后：建稿并打开；失败给通知
 /// （参数不含正文）。`text = None` = 既没有选中的文字、剪贴板里也没有。须在主线程调用。
 pub(crate) fn send_text_to_teleprompter(app: &tauri::AppHandle, text: Option<String>) {
-    use crate::notifications::{NotificationCenter, NotificationEvent, NotificationTarget};
+    use crate::notifications::{
+        NotificationCenter, NotificationEvent, NotificationKind, NotificationTarget,
+    };
     use tauri::Manager as _;
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -594,23 +619,26 @@ pub(crate) fn send_text_to_teleprompter(app: &tauri::AppHandle, text: Option<Str
     );
     let event = if enabled {
         match text.filter(|text| !text.trim().is_empty()) {
-            None => Some(NotificationEvent::failure(
-                "teleprompter_send_empty",
-                NotificationTarget::Workspace,
-            )),
+            None => Some(
+                NotificationEvent::failure(
+                    NotificationKind::SelectionNotSaved,
+                    NotificationTarget::Workspace,
+                )
+                .in_context("empty"),
+            ),
             Some(text) => create_draft_only(app, &state, "main", &text)
                 .and_then(|path| open_script(app, &state, "main", &path, false))
                 .err()
                 .map(|_| {
                     NotificationEvent::failure(
-                        "teleprompter_send_failed",
+                        NotificationKind::SelectionNotSaved,
                         NotificationTarget::Workspace,
                     )
                 }),
         }
     } else {
         Some(NotificationEvent::failure(
-            "teleprompter_app_missing",
+            NotificationKind::TeleprompterAppMissing,
             NotificationTarget::Route("apps://teleprompter".to_owned()),
         ))
     };
@@ -688,7 +716,7 @@ pub(crate) fn teleprompter_follow_start(
     let content = state.with_vault(window.label(), |vault| {
         vault.read(&path).map(|doc| doc.content).map_err(vault_err)
     })?;
-    ensure_microphone_permission()?;
+    ensure_microphone_permission().map_err(|_| "MICROPHONE_PERMISSION_REQUIRED".to_owned())?;
     // 跟读只用本机识别（ADR-176 ④）：即使实时转写设成了服务端，跟读的声音也不出本机。
     let asr = state.follow_stream_asr(&app)?;
     let settings = state.settings_snapshot();
@@ -746,7 +774,7 @@ pub(crate) fn teleprompter_follow_start(
         // 跟读只要最近十几个字、要的是快：增长快照从约 1.5 秒缩到 1 秒（ADR-176 ④）。
         tuning: luna_audio::CaptureTuning {
             stream_snapshot_interval_ms: FOLLOW_SNAPSHOT_INTERVAL_MS,
-            ..capture_tuning(&settings)
+            ..luna_audio::CaptureTuning::default()
         },
         vad: state.vad_factory(&app),
         lang_hint,

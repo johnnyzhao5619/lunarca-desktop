@@ -46,6 +46,11 @@ export interface WasmVaultSession {
   prepare_put(fileId: string, baseRev: number | undefined, path: string, text: string, mtimeMs: number | undefined): WasmPreparedCommit;
   prepare_rename(fileId: string, path: string): WasmPreparedCommit;
   prepare_delete(fileId: string, baseRev: number): WasmPreparedCommit;
+  /** 同一份内容与块，另一个文件、另一个路径（复制附件不重传）。 */
+  prepare_copy(sourceId: string, fileId: string, path: string, mtimeMs: number | undefined): WasmPreparedCommit;
+  duplicate_path(path: string, suffix: string): string;
+  /** 文件夹搬到 `to` 时子树里每个文件的新路径（JSON）；不能搬时抛稳定码。 */
+  folder_moves(from: string, to: string): string;
   record_commit(prepared: WasmPreparedCommit, rev: number): void;
   open_entry_response(response: Uint8Array, adopt: boolean): string;
   assemble_entry(entryJson: string, chunkIds: string[], chunks: Uint8Array[]): Uint8Array;
@@ -85,6 +90,8 @@ export interface WasmApi {
   renamedPath(path: string, name: string): string;
   movedPath(path: string, dir: string): string;
   childPath(dir: string, name: string): string;
+  /** 复制一份笔记时的正文：去掉「钉在桌面上」那一条，其余原样。 */
+  duplicatedNote(text: string): string;
   /** 账户默认库的 id：由规整邮箱派生，同一账户恒同（ADR-178 ③）。 */
   defaultVaultId(email: string): string;
   /** `POST /sync/v1/vaults` 的请求体（内含托管 CMK）：发出后调用方清零。 */
@@ -98,6 +105,14 @@ export interface WasmApi {
   notePropertyEdit(content: string, edit: string): string;
   /** 统一行差异（JSON）。 */
   diffLines(old: string, next: string): string;
+  /** 一段正文的标签：`[{ tag, source }]` JSON。 */
+  noteTags(text: string): string;
+  missingNotePath(target: string): string;
+  fragmentLine(text: string, target: string): number | undefined;
+  /** 笔记 AI 输入（`NoteAiInput` 的 JSON）→ `{ body, landing, truncated, sent_chars, context_chars }` 的 JSON。 */
+  noteAiRequest(input: string): string;
+  /** 这份原文标了「只在本机处理」吗。 */
+  noteLocalOnly(content: string): boolean;
 }
 
 /** WASM 抛出的错误 → 稳定码（不是 `Error` 的一律当作内部错误）。 */
@@ -123,6 +138,21 @@ export interface WasmTextIndex {
   search(query: string, matchCase: boolean): string;
   tags(): string;
   tag_notes(tag: string): string;
+  /** 双向链接（`NoteLinks` 的 JSON）。 */
+  links_of(session: WasmVaultSession, fileId: string): string;
+  resolve_wikilink(session: WasmVaultSession, src: string, target: string): string | undefined;
+  /** 规划一次移动（`moves` 是 `FileMove[]` 的 JSON）；索引要先对照过此刻的清单。 */
+  begin_relocation(session: WasmVaultSession, moves: string): WasmRelocation;
+  free(): void;
+}
+
+/** 一次移动：要提交的改名，以及改名之后哪些笔记的链接要改写（规则与桌面同一份）。 */
+export interface WasmRelocation {
+  moves(): string;
+  drop_move(fileId: string): void;
+  rewrites(index: WasmTextIndex): string;
+  /** 一篇最新的正文该改成什么；不用改为 `undefined`。 */
+  rewrite(fileId: string, text: string): string | undefined;
   free(): void;
 }
 

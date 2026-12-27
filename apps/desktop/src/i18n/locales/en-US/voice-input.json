@@ -1,24 +1,22 @@
 {
-  "title": "Voice Notes",
+  "title": "Voice Input",
   "summary": "{{mode}} · writes across apps",
   "action": {
     "cancel": "$t(common:hud.action.cancel)",
     "close": "$t(common:hud.action.close)",
-    "auto_refine": "Auto-refine",
-    "quick_note_refine": "AI refine saved note",
+    "auto_refine": "Auto-polish",
     "translate_output": "Translate output",
     "processing_options": "Processing",
     "retry": "Retry",
     "start": "$t(common:hud.action.start) speaking",
-    "start_hold": "Hold {{shortcut}} to speak",
-    "start_toggle": "Press {{shortcut}} to $t(common:hud.action.start)",
     "stop": "Finish",
     "processing": "$t(common:hud.status.processing)",
     "download_and_fix": "Download, then start recording",
     "pin": "Pin position",
     "unpin": "Unpin",
     "more": "More",
-    "settings": "Voice settings"
+    "settings": "Voice settings",
+    "start_with_shortcut": "Hold {{shortcut}} to talk, or tap to start"
   },
   "landing": {
     "label": "Output destination",
@@ -31,14 +29,8 @@
     "another": "Record another",
     "review_first": "You review the result before it goes to {{destination}}"
   },
-  "configuration": {
-    "summary": "{{style}} · {{destination}} · {{input}} · {{processing}}"
-  },
   "mode": {
     "label": "Output Style",
-    "input_label": "Speaking mode",
-    "hold": "Hold to talk",
-    "toggle": "Toggle",
     "general": "General Polish",
     "email": "Formal Email",
     "slack": "Slack Message",
@@ -50,8 +42,8 @@
   },
   "close": {
     "title": "Discard this voice input?",
-    "activeBody": "Recording or processing is still in progress. Closing will discard this input.",
-    "resultBody": "This result hasn't been sent anywhere. Closing will discard it.",
+    "activeBody": "It isn't finished. Closing discards it.",
+    "resultBody": "The result hasn't been saved. Closing discards it.",
     "keep": "Keep working",
     "discard": "Discard and close"
   },
@@ -64,13 +56,12 @@
     "translated": "Translated result",
     "edited": "Edited",
     "edit_label": "Edit output before landing",
-    "source": "Source transcript",
     "show_raw": "Show raw transcript"
   },
   "status": {
     "cancelled": "Cancelled",
     "copied": "Copied to clipboard",
-    "copied_fallback": "Insert unavailable; copied to clipboard",
+    "copied_fallback": "Copied. Press {{shortcut}} to paste",
     "diagnostic": "$t(common:hud.status.listening)",
     "error": "Voice input unavailable",
     "idle": "Ready",
@@ -79,7 +70,7 @@
     "target_changed": "The target window is no longer in front; copied to clipboard",
     "landing": "Finishing...",
     "mic_busy": "Microphone is busy",
-    "popup_filled": "Filled popup input",
+    "popup_filled": "Added to the translation window",
     "script_filled": "Inserted into the script",
     "ready_to_land": "Choose output",
     "saved_note": "Saved as quick note",

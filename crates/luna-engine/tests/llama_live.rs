@@ -46,6 +46,7 @@ fn spec(env: &Env, sleep_idle_seconds: u32) -> LaunchSpec {
         role: ModelRole::Chat { thinking: true },
         ctx: 4096,
         kv: luna_engine::llama::KvType::F16,
+        prompt_cache_mib: 512,
     };
     LaunchSpec {
         server_bin: env.bin_dir.join("llama-server"),
@@ -286,6 +287,7 @@ fn fit_params_estimator_refuses_the_panic_shape() {
             id: MODEL_ID.into(),
             ctx: 8192,
             min_ctx: 4096,
+            prompt_cache_mib: 0,
         }],
         &est,
     );
@@ -301,6 +303,7 @@ fn fit_params_estimator_refuses_the_panic_shape() {
             id: MODEL_ID.into(),
             ctx: 262_144,
             min_ctx: 262_144,
+            prompt_cache_mib: 0,
         }],
         &est,
     );

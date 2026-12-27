@@ -67,3 +67,8 @@ export function navigationHandled(event: Event): void {
 export function openNote(path: string): void {
   goTo(`notes://${path}`);
 }
+
+/** 打开一篇刚建出来的笔记，并请人起名（已有的笔记用 `openNote`，不进改名）。 */
+export function openNewNote(path: string): void {
+  goTo(`notes://${path}#new`);
+}

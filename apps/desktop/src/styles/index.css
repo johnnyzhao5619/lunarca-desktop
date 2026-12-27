@@ -12,7 +12,7 @@
 @import "@lunarca/styles/tokens/base.css" layer(tokens.base);
 /* 内置主题（主题包生成物，ADR-169 ③）；导入的主题在运行时注入同一层。 */
 @import "@lunarca/styles/tokens/themes.generated.css" layer(tokens.family);
-@import "@lunarca/styles/tokens/density.css" layer(tokens.base);
+@import "@lunarca/styles/tokens/ui-size.css" layer(tokens.base);
 @import "@lunarca/styles/tokens/accessibility.css" layer(tokens.accessibility);
 @import "./base.css" layer(base);
 @import "../components/button.css" layer(primitives);
@@ -27,6 +27,7 @@
 @import "../components/number-stepper.css" layer(primitives);
 @import "../components/tabs.css" layer(primitives);
 @import "../components/count-badge.css" layer(primitives);
+@import "../components/space-badge.css" layer(primitives);
 @import "../components/theme-swatch.css" layer(primitives);
 @import "../components/pager.css" layer(primitives);
 @import "../components/indexing-notice.css" layer(primitives);
@@ -35,8 +36,10 @@
 @import "../components/task-status.css" layer(primitives);
 @import "@lunarca/styles/markdown.css" layer(primitives);
 @import "../components/progress.css" layer(primitives);
+@import "@lunarca/styles/motion.css" layer(primitives);
 @import "../components/error-text.css" layer(primitives);
 @import "../components/failure-card.css" layer(primitives);
+@import "../components/ai-gate.css" layer(primitives);
 @import "../components/notice-card.css" layer(primitives);
 @import "../components/scroll-fade.css" layer(primitives);
 @import "../components/empty-state.css" layer(primitives);
@@ -50,7 +53,6 @@
 @import "./layout/sidebar-header.css" layer(layout);
 @import "./layout/surfaces.css" layer(layout);
 @import "./layout/main-header.css" layer(layout);
-@import "./layout/next-action-row.css" layer(layout);
 @import "@lunarca/styles/codemirror.css" layer(integrations);
 
 @import "../features/transcribe/transcribe.css" layer(features);
@@ -63,6 +65,7 @@
 @import "@lunarca/styles/reading.css" layer(features);
 @import "@lunarca/styles/editor.css" layer(features);
 @import "@lunarca/styles/editor-chrome.css" layer(features);
+@import "@lunarca/styles/ai-panel.css" layer(features);
 @import "../features/editor/editor-core.css" layer(features);
 @import "../features/editor/tidy-list.css" layer(features);
 @import "../features/usage/usage.css" layer(features);
@@ -76,9 +79,7 @@
 @import "../features/playback/playback.css" layer(features);
 @import "../features/settings/settings.css" layer(features);
 @import "../features/onboarding/onboarding.css" layer(features);
-@import "../features/onboarding/first-task-screen.css" layer(features);
 @import "../features/settings/compute-card.css" layer(features);
-@import "../features/dashboard/dashboard.css" layer(features);
 @import "../features/workspace/workspace.css" layer(features);
 @import "../features/capture/capture.css" layer(features);
 @import "../features/calendar/calendar.css" layer(features);
@@ -88,6 +89,7 @@
 @import "../features/creator/creator.css" layer(features);
 @import "../features/teleprompter/teleprompter.css" layer(features);
 @import "../features/apps/apps.css" layer(features);
+@import "../features/undo/undo.css" layer(features);
 @import "../features/vault/vault.css" layer(features);
 @import "../features/search/search.css" layer(features);
 @import "../features/knowledge/knowledge.css" layer(features);

@@ -1,9 +1,10 @@
 /**
  * 「AI 在哪跑」快照的共享订阅。
  *
- * `compute_status` 是一份快照，由三条广播驱动重算：设置改动（隐私档 / 优先落点）、账户
- * 变化（登录了哪台）与去向变化（额度状态、本机忙不忙）。多个消费者（算力卡、账户页、状态栏）各自取数各自监听的结果是同一帧
- * 里多次 IPC，且它们可能停在不同的快照上。
+ * `compute_status` 是一份快照，由四条广播驱动重算：设置改动（隐私档 / 优先落点）、账户
+ * 变化（登录了哪台）、去向变化（额度状态、本机忙不忙）与本机引擎启停（起不来时那句「暂时不能用」）。
+ * 多个消费者（算力卡、账户页、状态栏）各自取数各自监听的结果是同一帧里多次 IPC，且它们可能停在
+ * 不同的快照上。
  *
  * 订阅收在模块级：首个消费者拉一次并挂监听，最后一个卸载时撤掉。前端零业务（ADR-003）
  * ——这里只做取数与广播，落点判定全在 Rust。
@@ -54,6 +55,7 @@ function subscribe(listener: Listener): () => void {
       events.settingsChanged.listen(() => void load(true)),
       events.accountChanged.listen(() => void load(true)),
       events.computeChanged.listen(() => void load(true)),
+      events.localEngineChanged.listen(() => void load(true)),
     ];
   }
   void load(true);
@@ -70,6 +72,11 @@ export function useComputeStatus(): ComputeStatusDto | null {
   const [status, setStatus] = useState<ComputeStatusDto | null>(current);
   useEffect(() => subscribe(setStatus), []);
   return status;
+}
+
+/** 严格本地开着：要联网的入口一律置灰。 */
+export function useStrictLocal(): boolean {
+  return useComputeStatus()?.location === "strict_local";
 }
 
 /** 改动落点之后回读——等的是**写后**那一次的结果，故不搭在飞的车（见 `load`）。 */

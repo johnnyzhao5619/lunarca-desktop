@@ -227,11 +227,20 @@ export class NoteSession {
    * 记下「还要再存」，落定之后以新的基线再来一轮（Worker 那边同样串行）。
    */
   flush(): Promise<void> {
+    return this.push(false);
+  }
+
+  /** 在别处被删了：把这一页的内容存回去，没改过字也存（Worker 在墓碑上推回，ADR-148 ⑤）。 */
+  restore(): Promise<void> {
+    return this.push(true);
+  }
+
+  private push(unchanged: boolean): Promise<void> {
     if (this.flight) {
       this.again = true;
       return this.flight;
     }
-    if (this.disposed || this.text() === this.savedText) {
+    if (this.disposed || (!unchanged && this.text() === this.savedText)) {
       this.clearTimers();
       if (this.snapshot.status.kind === "saving") this.update({ status: { kind: "saved" } });
       return Promise.resolve();
@@ -349,6 +358,8 @@ export class NoteSession {
       return;
     }
     this.path = head.path;
+    // 别处又把它恢复了。
+    if (this.snapshot.gone) this.update({ gone: false });
     if (head.rev <= this.baseRev) return;
     if (this.text() !== this.savedText || this.flight) {
       this.update({ remoteRev: head.rev });

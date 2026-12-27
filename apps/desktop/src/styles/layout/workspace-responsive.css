@@ -75,25 +75,4 @@
     flex: 1 1 auto;
     justify-content: flex-end;
   }
-
-  .luna-workspace__statusbar-compute-btn {
-    min-inline-size: var(--space-0);
-    flex: 0 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .luna-setup-banner__actions {
-    margin-inline-start: auto;
-  }
-
-  .luna-editor__header {
-    align-items: center;
-  }
-
-  .luna-editor__actions {
-    max-inline-size: var(--size-full);
-    flex: 0 1 auto;
-  }
 }

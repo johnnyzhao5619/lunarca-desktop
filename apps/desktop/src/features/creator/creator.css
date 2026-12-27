@@ -115,14 +115,6 @@
   gap: var(--space-1);
 }
 
-/* 加载中：一行安静的提示（空态才用 EmptyState——那是「没有」，不是「还没到」）。 */
-.luna-creator-page__loading {
-  margin: var(--space-0);
-  padding: var(--space-4) var(--space-0);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-}
-
 /* 即时操作的结果就近说（ADR-165 ⑨）：页头下面一条，失败用警示色；下一次操作时换掉。 */
 .luna-creator-page__notice {
   display: flex;
@@ -293,9 +285,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.luna-creator__card-meta > span + span::before {
+/* 点跟在前一项后面：换行后不会以「·」开头。 */
+.luna-creator__card-meta > span:not(:last-child)::after {
   content: "·";
-  margin-inline-end: var(--space-1-5);
+  margin-inline-start: var(--space-1-5);
 }
 
 .luna-creator__card-next {
@@ -304,60 +297,49 @@
 }
 
 .luna-creator__card-time,
-.luna-creator-list__time {
+.luna-creator-list__meta {
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
 }
 
-/* 侧栏：主动作在上，下面两节清单。 */
+/* 侧栏：标题行、项目清单，「我的频道」与「灵感」贴在底下。 */
 .luna-creator-sidebar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  min-block-size: var(--size-full);
 }
 
-.luna-creator-sidebar__section {
+.luna-creator-sidebar__pages {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  margin-block-start: auto;
 }
 
-/* 阶段筛选后没有项目时的一句；「已归档」一节默认收起，展开箭头随 aria-expanded 转向。 */
-.luna-creator-sidebar__hint {
-  margin: var(--space-0);
-  padding: var(--space-1) var(--space-2);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
-.luna-creator-sidebar__archived {
+.luna-creator-sidebar__page {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.luna-creator-sidebar__toggle {
-  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
+  gap: var(--space-2);
+  padding: var(--space-2);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--font-size-sm);
+  text-align: start;
   cursor: pointer;
 }
 
-.luna-creator-sidebar__toggle:hover,
-.luna-creator-sidebar__toggle:focus-visible {
+.luna-creator-sidebar__page:hover,
+.luna-creator-sidebar__page:focus-visible {
   background: var(--color-bg-hover);
   outline: none;
 }
 
-.luna-creator-sidebar__toggle[aria-expanded="true"] > svg {
-  transform: rotate(90deg);
+.luna-creator-sidebar__page[aria-current="page"] {
+  background: var(--color-bg-selected);
+  color: var(--color-text-primary);
 }
 
 .luna-creator-list {
@@ -511,18 +493,21 @@
 }
 
 /* 表格视图：一行一个项目；窄窗口里表格自己横向滚动，不撑宽主区。 */
-.luna-creator__table-wrap {
+.luna-creator__table-wrap,
+.luna-creator-page__table-wrap {
   overflow: auto;
   min-block-size: var(--space-0);
 }
 
-.luna-creator__table {
+.luna-creator__table,
+.luna-creator-page__table {
   inline-size: var(--size-full);
   border-collapse: collapse;
   font-size: var(--font-size-sm);
 }
 
-.luna-creator__table th {
+.luna-creator__table th,
+.luna-creator-page__table thead > tr > * {
   padding: var(--space-1-5) var(--space-2);
   border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
   color: var(--color-text-muted);
@@ -532,13 +517,15 @@
   white-space: nowrap;
 }
 
-.luna-creator__table td {
+.luna-creator__table td,
+.luna-creator-page__table tbody > tr > * {
   padding: var(--space-1) var(--space-2);
   border-block-end: var(--border-width-thin) solid var(--color-border-subtle);
   vertical-align: middle;
 }
 
-.luna-creator__table tbody tr:hover {
+.luna-creator__table tbody tr:hover,
+.luna-creator-page__table tbody tr:hover {
   background: var(--color-bg-hover);
 }
 
@@ -571,26 +558,26 @@
   gap: var(--space-1);
 }
 
-/* 项目概览（C5a）：一类一节，每项一行——标题、关系、修改时间。 */
-/* 「项目里的东西」一行：「···」叠在卡片右上角，悬停或聚焦时才露出来（ADR-167 ①）；卡片右侧
-   让出它的位置，标题不会被盖住。 */
-.luna-overview__item {
+/* 带菜单的一行：「···」叠在卡片右上角，悬停或聚焦时才露出来（ADR-167 ①）；卡片右侧让出它的
+   位置，标题不会被盖住。 */
+.luna-creator-page__menu-row {
   position: relative;
 }
 
-.luna-overview__item > .luna-creator-page__item {
+.luna-creator-page__menu-row > .luna-creator-page__item {
   padding-inline-end: var(--space-6);
 }
 
-.luna-overview__more {
+.luna-creator-page__row-more {
   position: absolute;
   inset-block-start: var(--space-1);
   inset-inline-end: var(--space-1);
   opacity: 0;
 }
 
-.luna-overview__item:hover .luna-overview__more,
-.luna-overview__item:focus-within .luna-overview__more {
+.luna-creator-page__menu-row:hover .luna-creator-page__row-more,
+.luna-creator-page__menu-row:focus-within .luna-creator-page__row-more,
+.luna-creator-page__row-more[aria-expanded="true"] {
   opacity: 1;
 }
 
@@ -601,9 +588,9 @@
   background: var(--color-accent-surface);
 }
 
-/* 来源的类型与处理状态：与关系标同一种小标；状态配色与录音 / 转写清单一致。 */
+/* 来源的类型与处理状态；状态配色与录音 / 转写清单一致。 */
 .luna-overview__kind,
-.luna-overview__status {
+.luna-creator-page__task-state {
   flex-shrink: 0;
   padding: var(--space-0) var(--space-1);
   border-radius: var(--radius-sm);
@@ -616,29 +603,19 @@
   color: var(--color-text-secondary);
 }
 
-.luna-overview__status {
+.luna-creator-page__task-state {
   background: var(--color-status-muted-surface);
   color: var(--color-status-muted);
 }
 
-.luna-overview__status[data-state="running"] {
+.luna-creator-page__task-state[data-state="running"] {
   background: var(--color-bg-selected);
   color: var(--color-status-active);
 }
 
-.luna-overview__status[data-state="failed"] {
+.luna-creator-page__task-state[data-state="failed"] {
   background: var(--color-status-error-surface);
   color: var(--color-status-error);
-}
-
-/* 跟项目的关系：每种一枚小标签（各自一句译文，不拼接）。 */
-.luna-overview__relation {
-  flex-shrink: 0;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-selected);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
 }
 
 .luna-publish__source {
@@ -903,13 +880,6 @@
   color: var(--color-text-primary);
 }
 
-.luna-recording__check-ok {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--color-status-success);
-}
-
 .luna-recording__check-gap {
   display: inline-flex;
   flex-wrap: wrap;
@@ -952,7 +922,7 @@
 }
 
 /* ── 项目工作区（ADR-165 ⑥）────────────────────────────────────────────────────
-   页头（面包屑 + 下一步）→ 阶段步进条 → 页签 → 内容。内容区自己滚动，页头与页签不动。 */
+   页头（面包屑 + 下一步）→ 页签（兼做进度）→ 内容。内容区自己滚动，页头与页签不动。 */
 
 .luna-project {
   display: flex;
@@ -963,111 +933,7 @@
   container: project / inline-size;
 }
 
-/* 页头下面一行：左边阶段步进条，右边计划发布日期（PRD-19-040）；窄时日期换到下一行。 */
-.luna-project__status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-}
-
-/* 阶段推进提示（S6c）：步进条下一行，一句事实 + 「进入下一阶段」+ 收起。 */
-.luna-project__hint {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.luna-project__date {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.luna-project__date-label {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-
-/* 阶段步进条：做过的、当前、还没到的三态；点哪一格就把项目移到哪一格。 */
-.luna-project__stepper {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-  margin: var(--space-0);
-  padding: var(--space-0);
-  list-style: none;
-}
-
-.luna-project__step {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.luna-project__step + .luna-project__step::before {
-  content: "";
-  inline-size: var(--space-4);
-  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-.luna-project__step-button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border: var(--border-width-thin) solid transparent;
-  border-radius: var(--radius-full);
-  background: none;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-
-.luna-project__step-button:hover:not(:disabled),
-.luna-project__step-button:focus-visible {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
-  outline: none;
-}
-
-.luna-project__step[data-state="done"] .luna-project__step-button {
-  color: var(--color-text-secondary);
-}
-
-.luna-project__step[data-state="current"] .luna-project__step-button {
-  border-color: var(--color-accent);
-  background: var(--color-bg-selected);
-  color: var(--color-text-primary);
-  font-weight: 600;
-}
-
-.luna-project__step-dot {
-  inline-size: var(--space-2);
-  block-size: var(--space-2);
-  border: var(--border-width-thin) solid currentColor;
-  border-radius: var(--radius-full);
-}
-
-.luna-project__step[data-state="done"] .luna-project__step-dot {
-  border-color: var(--color-status-success);
-  background: var(--color-status-success);
-}
-
-.luna-project__step[data-state="current"] .luna-project__step-dot {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-}
-
-/* 页签行：固定页签 + 从项目里点开的那一篇（可关）。 */
+/* 页签行：固定页签 + 从项目里点开的那一篇（可关），右端是编辑器的「阅读 / AI / ⋯」。 */
 .luna-project__tabbar {
   display: flex;
   flex-wrap: wrap;
@@ -1082,6 +948,9 @@
 }
 
 .luna-project__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
   border: none;
   border-block-end: var(--border-width-thick) solid transparent;
@@ -1102,6 +971,21 @@
   border-block-end-color: var(--color-accent);
   color: var(--color-text-primary);
   font-weight: 600;
+}
+
+.luna-project__tab > svg {
+  color: var(--color-status-success);
+}
+
+.luna-project__tab-dot {
+  inline-size: var(--space-1-5);
+  block-size: var(--space-1-5);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+.luna-project__spacer {
+  flex: 1;
 }
 
 .luna-project__doc {
@@ -1183,47 +1067,8 @@
 
 .luna-overview__materials-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
-.luna-overview__materials-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.luna-overview__materials-group h3 {
-  margin: var(--space-0);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-/* 一组的标题行：「素材与来源」右边是「写研究简报…」（ADR-167 ⑥）。 */
-.luna-overview__group-head {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.luna-overview__group-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
   gap: var(--space-1);
-}
-
-/* 面板里一行放不下标题 + 关系 + 时间：标题独占一行，关系与时间折到下一行（真机 2026-10-19：
-   标题被挤成零宽，只剩标签与时间）。 */
-.luna-overview__materials .luna-creator-page__item {
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-}
-
-.luna-overview__materials .luna-creator-page__item-title {
-  flex-basis: 100%;
 }
 
 /* ── 脚本工作区（ADR-165 ⑦）：动作在上方工具栏，事实在右侧检查器 ─────────────── */
@@ -1606,13 +1451,17 @@
 }
 
 .luna-creator-calendar__date {
+  align-self: flex-start;
+  padding: var(--space-0);
+  border: none;
+  background: none;
+  cursor: pointer;
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .luna-creator-calendar__day[data-today] .luna-creator-calendar__date {
-  align-self: flex-start;
   padding: var(--space-0) var(--space-1);
   border-radius: var(--radius-full);
   background: var(--color-action-primary);
@@ -1988,17 +1837,11 @@
    生成按钮上面一行：标签 + 输入框，下面一句说明它和频道风格一起带给 AI。 */
 .luna-extra-request {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-}
-
-.luna-extra-request__field {
-  display: flex;
   align-items: center;
   gap: var(--space-2);
 }
 
-.luna-extra-request__field > input {
+.luna-extra-request > input {
   flex: 1;
   min-inline-size: var(--space-0);
 }
@@ -2007,11 +1850,6 @@
   flex: none;
   font-size: var(--font-size-sm);
   font-weight: 500;
-}
-
-.luna-extra-request__hint {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 
 /* ── 添加来源（ADR-167 ③）：四个页签——文件（拖放区）、网页、粘贴文字、库里的笔记。 */
@@ -2251,4 +2089,83 @@
   margin: var(--space-0);
   font-size: var(--font-size-sm);
   color: var(--color-status-warning);
+}
+
+/* ── 「我的频道」与连接对话框（PRD-19-048）─────────────────────────────────── */
+.luna-youtube__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-block-size: var(--space-0);
+}
+
+.luna-youtube__summary h2 {
+  margin: var(--space-0);
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+}
+
+.luna-youtube__summary dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  margin: var(--space-2) var(--space-0) var(--space-0);
+}
+
+.luna-youtube__summary dt {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-youtube__summary dd {
+  margin: var(--space-0);
+  font-size: var(--font-size-lg);
+  font-variant-numeric: tabular-nums;
+}
+
+.luna-creator-page__table tbody > tr > th {
+  min-inline-size: 12rem;
+  font-weight: 400;
+  text-align: start;
+}
+
+.luna-creator-page__table tbody > tr > td {
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.luna-creator-page__table [data-number] {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.luna-youtube__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.luna-youtube__promises {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-0);
+  padding-inline-start: var(--space-4);
+  font-size: var(--font-size-sm);
+}
+
+.luna-youtube__choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.luna-youtube__choices label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }

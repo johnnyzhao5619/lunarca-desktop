@@ -19,13 +19,14 @@ function task(status: ProcStatus, queue: ProcTaskDto["queue"] = null): ProcTaskD
     kind: "import",
     label: "a.mp3",
     note_rel: null,
+    folder: null,
     status,
     executed_by: null,
     queue,
     held: null,
     restored: false,
-    notify_in_background: null,
     asr_model_fallback: false,
+    folder_import: null,
   };
 }
 
@@ -92,7 +93,7 @@ describe("处理队列任务状态谓词", () => {
   });
 
   it("三种终态一律不算活跃（角标/spinner/互斥按钮据此复位）", () => {
-    // PRD-05-010 引入 cancelled 时，顶栏角标与回放内联互斥都曾把它误判为进行中，
+    // PRD-05-010 引入 cancelled 时，状态栏角标与回放内联互斥都曾把它误判为进行中，
     // 导致取消后角标常亮、按钮永久禁用。谓词收敛为单一来源后由本测试锁定。
     expect(isTaskActive(task({ state: "done", data: { note_rel: "T/a.md", awaiting_review: 0 } }))).toBe(false);
     expect(

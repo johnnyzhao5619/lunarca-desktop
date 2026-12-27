@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { buildCodeBlockLineDecorations } from "./code-block-lines";
+import { fullyParsed, starvedState } from "./syntax-tree-test-fixture";
 
 /** 复制按钮组件本身不在这里测（它是宿主的）；只看挂载点挂在哪、带的是哪段代码。 */
 const CopyButton = () => null;
 
 function mdState(doc: string): EditorState {
-  return EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
+  return fullyParsed(starvedState({ doc, extensions: [markdown({ base: markdownLanguage })] }));
 }
 
 /** 行装饰的 class（同一个装饰集里还有复制按钮 widget，按下面的 `copyWidgets` 取）。 */

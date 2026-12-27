@@ -1,4 +1,4 @@
-// Lunar Workbench / Lunar Paper、密度与无障碍根属性控制器（TDD-11 §主题与 a11y）。
+// Lunar Workbench / Lunar Paper、界面大小与无障碍根属性控制器（TDD-11 §主题与 a11y）。
 // 业务事实源在 Rust（appearance.* 设置）；此处只把已读出的设置投影到 documentElement
 // 的 data-* 与 CSS 变量上，CSS 经语义 Token 响应（禁内联样式/硬编码颜色，AGENTS.md §4）。
 
@@ -10,14 +10,6 @@ export type ThemeMode = "system" | "light" | "dark";
  * 已回落 `luna`），这里不再维护一张已知取值表。
  */
 export type ThemeFamily = string;
-/** 信息密度档（PRD-12-021）：与明暗、配色族正交。 */
-export type Density = "compact" | "comfortable";
-
-/** 与 Rust `resolve_density` 同一条回落规则：未知值一律紧凑。 */
-export function resolveDensity(value: string): Density {
-  return value === "comfortable" ? "comfortable" : "compact";
-}
-
 export type BodyWidth = "narrow" | "medium" | "wide";
 
 /** 正文宽度三档（`editor.body_width`，对标方案 E）；未知值回落到默认「中」。 */
@@ -75,9 +67,8 @@ export interface ThemeOptions {
   family: ThemeFamily;
   reduceMotion: boolean;
   highContrast: boolean;
-  /** 字号缩放倍率（1 = 100%）。注册表以百分比整数存储，调用方除以 100 后传入。 */
-  fontScale: number;
-  density: Density;
+  /** `small` / `standard` / `large` / `xlarge`：字号与疏密由 `tokens/ui-size.css` 按它取。 */
+  uiSize: string;
 }
 
 /** 解析 system 模式下的明暗（依赖系统 prefers-color-scheme）。 */
@@ -95,8 +86,7 @@ export function applyTheme({
   family,
   reduceMotion,
   highContrast,
-  fontScale,
-  density,
+  uiSize,
 }: ThemeOptions): void {
   const root = document.documentElement;
   root.dataset.theme = resolveTheme(mode);
@@ -104,6 +94,5 @@ export function applyTheme({
   const systemReduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   root.dataset.reduceMotion = reduceMotion || systemReduceMotion ? "true" : "false";
   root.dataset.contrast = highContrast ? "high" : "normal";
-  root.style.setProperty("--font-scale", String(fontScale));
-  root.dataset.density = resolveDensity(density);
+  root.dataset.uiSize = uiSize;
 }

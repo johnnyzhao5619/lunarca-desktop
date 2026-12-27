@@ -5,28 +5,30 @@
  */
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
-import type { ProjectStageDto, ProjectWorkspaceDto, WorkspaceMetricEntryResultDto } from "../../ipc/bindings";
+import type { ProjectStageDto, ProjectWorkspaceDto } from "../../ipc/bindings";
 import type { CreateActionContext } from "../capture/create-actions";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { ConfirmHost } from "../../components/ConfirmHost";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
+import { useEditorTabSlot } from "../editor/editor-tab-slot";
 import { PromptHost } from "../../components/PromptHost";
-import { ProjectWorkspace, paneFor, type ProjectPane } from "./ProjectWorkspace";
+import { ProjectWorkspace, paneFor, type ProjectPane, type RecordingSlot } from "./ProjectWorkspace";
 
 const HOME = "Creator/P/P.md";
-const ENTRY: WorkspaceMetricEntryResultDto = "arrived";
 /** 修复动作要用的入口（录制页签的开录前检查）。 */
 const CREATE_ACTIONS: CreateActionContext = {
-  captureText: vi.fn(async () => ENTRY),
-  captureVoice: vi.fn(async () => ENTRY),
-  createNote: vi.fn(async () => ENTRY),
-  startRecording: vi.fn(async () => ENTRY),
-  importMaterial: vi.fn(async () => ENTRY),
+  captureText: vi.fn(async () => {}),
+  captureVoice: vi.fn(async () => {}),
+  createNote: vi.fn(async () => {}),
+  startRecording: vi.fn(async () => {}),
+  importMaterial: vi.fn(async () => {}),
+  importFolder: vi.fn(async () => {}),
+  importWeb: vi.fn(async () => {}),
 };
 const STAGES: ProjectStageDto[] = ["idea", "research", "writing", "recording", "editing", "publishing", "published"];
 
@@ -38,40 +40,54 @@ function project(overrides: Partial<ProjectWorkspaceDto> = {}): ProjectWorkspace
     stages: STAGES,
     research: "Creator/P/P-研究.md",
     script: "Creator/P/P-脚本.md",
-    next_action: "open_teleprompter",
+    next_action: "write_script",
     channels: ["youtube", "bilibili"],
     publish_date: null,
     archived: false,
-    stage_hint: null,
+    advanced: false,
     ...overrides,
   };
+}
+
+/** 编辑器替身：只报告自己放的是哪一篇、宿主让不让改名。 */
+function EditorStub({ path }: { path: string }) {
+  const slot = useEditorTabSlot();
+  return createElement("div", { "data-testid": "editor", "data-renamable": String(slot?.renamable) }, path);
 }
 
 interface Rendered {
   onPane: ReturnType<typeof vi.fn>;
   onActiveDocument: ReturnType<typeof vi.fn>;
   projectNav: Record<"onOpen" | "onRenamed" | "onDeleted" | "onChanged", ReturnType<typeof vi.fn>>;
+  /** 宿主换到另一个页签。 */
+  goTo: (pane: ProjectPane) => void;
 }
 
-function show(pane: ProjectPane = { tab: "overview" }, data: ProjectWorkspaceDto = project()): Rendered {
+function show(
+  pane: ProjectPane = { tab: "overview" },
+  data: ProjectWorkspaceDto = project(),
+  wrapRecording?: (recording: RecordingSlot) => ReactNode,
+): Rendered {
   setCommandReply("creatorProject", { status: "ok", data });
   setCommandReply("creatorProjectOverview", { status: "ok", data: { stage: data.stage, items: [], exports: [] } });
   setCommandReply("creatorProjectQuotes", { status: "ok", data: [] });
-  setCommandReply("creatorSwipeLibrary", { status: "ok", data: { groups: [], total: 0 } });
+  setCommandReply("creatorSwipeLibrary", { status: "ok", data: { groups: [], total: 0, missing_to_group: 3 } });
+  setCommandReply("appsList", []);
+  setCommandReply("processingQueueSnapshot", []);
   const onPane = vi.fn();
   const onActiveDocument = vi.fn();
   const projectNav = { onOpen: vi.fn(), onRenamed: vi.fn(), onDeleted: vi.fn(), onChanged: vi.fn() };
-  render(
+  const tree = (current: ProjectPane) =>
     withI18n(
       createElement(
         ConfirmHost,
         null,
         createElement(PromptHost, null, createElement(ContextMenuHost, null, createElement(ProjectWorkspace, {
           home: HOME,
-          pane,
+          pane: current,
           onPane,
           onBoard: () => {},
-          renderEditor: (path: string): ReactNode => createElement("div", { "data-testid": "editor" }, path),
+          renderEditor: (path: string): ReactNode => createElement(EditorStub, { path }),
           renderPublish: (): ReactNode => createElement("div", { "data-testid": "publish" }),
           onImportQueued: () => {},
           onOpenInNotes: () => {},
@@ -80,14 +96,18 @@ function show(pane: ProjectPane = { tab: "overview" }, data: ProjectWorkspaceDto
           createActions: CREATE_ACTIONS,
           projectNav,
           onItemMenu: vi.fn(),
+          wrapRecording,
         }))),
       ),
-    ),
-  );
-  return { onPane, onActiveDocument, projectNav };
+    );
+  const view = render(tree(pane));
+  return { onPane, onActiveDocument, projectNav, goTo: (next) => view.rerender(tree(next)) };
 }
 
-beforeEach(resetBindingsDouble);
+beforeEach(() => {
+  resetBindingsDouble();
+  setCommandReply("listSettings", { status: "ok", data: [] });
+});
 afterEach(cleanup);
 
 describe("项目工作区", () => {
@@ -128,10 +148,11 @@ describe("项目工作区", () => {
     window.addEventListener("luna:editor-reveal", onReveal);
     const { onPane } = show({ tab: "recording" });
     expect(await screen.findByText(t("workspace:create.reason.micPermissionRequired"))).toBeTruthy();
-    // 跟读默认关（ADR-176 ④）：主按钮是「开启跟读并开始」。
-    const start = screen.getByRole("button", { name: t("workspace:creator.recording.enableFollow") }) as HTMLButtonElement;
-    expect(start.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: t("workspace:create.repair") }));
+    // 缺一项时主按钮就是去补它的那一步，不摆一颗点不动的「开始跟读」。
+    expect(screen.queryByRole("button", { name: t("workspace:creator.recording.enableFollow") })).toBeNull();
+    const repair = screen.getByRole("button", { name: t("onboarding:permission_recovery.request_microphone") });
+    expect(repair.className).toContain("luna-btn--primary");
+    fireEvent.click(repair);
     expect(commandMock("requestPermission")).toHaveBeenCalledWith("microphone");
     fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.recording.openOnly") }));
     expect(commandMock("teleprompterOpen")).toHaveBeenCalledWith("Creator/P/P-脚本.md", false);
@@ -140,6 +161,88 @@ describe("项目工作区", () => {
     expect(onPane).toHaveBeenCalledWith({ tab: "script" });
     expect(reveals).toEqual([{ path: "Creator/P/P-脚本.md", line: 6, headingIndex: null, focusEditor: true }]);
     window.removeEventListener("luna:editor-reveal", onReveal);
+  });
+
+  it("录制页签的包裹口：没给就是录制面板本身，一点不多；给了由它决定显示什么，拿得到脚本、回到某行与「项目变了」", async () => {
+    setCommandReply("creatorRecordingCheck", { microphone: { kind: "available" }, transcriber: { kind: "available" } });
+    setCommandReply("creatorScriptRetakes", { status: "ok", data: [] });
+    const bare = show({ tab: "recording" });
+    const openOnly = t("workspace:creator.recording.openOnly");
+    await screen.findByRole("button", { name: openOnly });
+    const panel = screen.getByRole("tabpanel");
+    expect([...panel.children].map((child) => child.className)).toEqual(["luna-recording"]);
+    expect(bare.projectNav.onChanged).not.toHaveBeenCalled();
+    cleanup();
+
+    let slot: RecordingSlot | null = null;
+    const { onPane, projectNav, goTo } = show({ tab: "recording" }, project(), (recording) => {
+      slot = recording;
+      return createElement("div", { "data-testid": "wrapped" }, recording.panel);
+    });
+    expect(within(await screen.findByTestId("wrapped")).getByRole("button", { name: openOnly })).toBeTruthy();
+    expect(slot).toMatchObject({ home: HOME, script: "Creator/P/P-脚本.md" });
+    act(() => slot?.onOpenScriptAt(6));
+    expect(onPane).toHaveBeenCalledWith({ tab: "script" });
+    const read = commandMock("creatorProject").mock.calls.length;
+    act(() => slot?.onProjectChanged());
+    expect(projectNav.onChanged).toHaveBeenCalledWith(HOME);
+    await waitFor(() => expect(commandMock("creatorProject").mock.calls.length).toBe(read + 1));
+    goTo({ tab: "publish" });
+    await waitFor(() => expect(screen.queryByTestId("wrapped")).toBeNull());
+  });
+
+  it("录制页签：麦克风被拒绝过，主按钮直接打开系统的麦克风设置", async () => {
+    setCommandReply("creatorRecordingCheck", {
+      microphone: { kind: "needs_attention", reason: "microphone_permission_denied", repair: { kind: "open_microphone_settings" } },
+      transcriber: { kind: "available" },
+    });
+    setCommandReply("creatorScriptRetakes", { status: "ok", data: [] });
+    setCommandReply("openPermissionSettings", null);
+    show({ tab: "recording" });
+    fireEvent.click(await screen.findByRole("button", { name: t("onboarding:permission_recovery.microphone.settings") }));
+    expect(commandMock("openPermissionSettings")).toHaveBeenCalledWith("microphone");
+  });
+
+  it("录制页签：缺的那一项应用补不了（麦克风被占着），主按钮仍是跟读、点不动", async () => {
+    setCommandReply("creatorRecordingCheck", {
+      microphone: { kind: "unavailable", reason: "audio_busy" },
+      transcriber: { kind: "available" },
+    });
+    setCommandReply("creatorScriptRetakes", { status: "ok", data: [] });
+    show({ tab: "recording" });
+    expect(await screen.findByText(t("workspace:create.reason.audioBusy"))).toBeTruthy();
+    const start = screen.getByRole("button", { name: t("workspace:creator.recording.enableFollow") }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+  });
+
+  it("页头「导入成片…」直接选文件，排进任务后去发布页签；取消就留在原地", async () => {
+    setCommandReply("creatorRecordingCheck", { microphone: { kind: "available" }, transcriber: { kind: "available" } });
+    setCommandReply("creatorScriptRetakes", { status: "ok", data: [] });
+    setCommandReply("pickMediaFiles", { status: "ok", data: [] });
+    setCommandReply("taskEstimate", null);
+    setCommandReply("creatorImportFinalCut", { status: "ok", data: 1 });
+    const { onPane } = show({ tab: "recording" }, project({ stage: "editing", next_action: "import_final_cut" }));
+    const button = (await screen.findByRole("button", { name: t("workspace:creator.nextAction.import_final_cut") })) as HTMLButtonElement;
+    fireEvent.click(button);
+    await waitFor(() => expect(commandMock("pickMediaFiles")).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(onPane).not.toHaveBeenCalled();
+    setCommandReply("pickMediaFiles", { status: "ok", data: ["/Users/me/成片.mp4"] });
+    fireEvent.click(button);
+    await waitFor(() => expect(onPane).toHaveBeenCalledWith({ tab: "publish" }));
+    expect(commandMock("creatorImportFinalCut")).toHaveBeenCalledWith(HOME, ["/Users/me/成片.mp4"]);
+  });
+
+  it("页头导入成片失败：在页头下面说清，不换页", async () => {
+    setCommandReply("creatorRecordingCheck", { microphone: { kind: "available" }, transcriber: { kind: "available" } });
+    setCommandReply("creatorScriptRetakes", { status: "ok", data: [] });
+    setCommandReply("pickMediaFiles", { status: "ok", data: ["/Users/me/成片.mp4"] });
+    setCommandReply("taskEstimate", null);
+    setCommandReply("creatorImportFinalCut", { status: "error", error: "CREATOR_NOT_A_PROJECT: 这不是视频项目" });
+    const { onPane } = show({ tab: "recording" }, project({ stage: "editing", next_action: "import_final_cut" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.nextAction.import_final_cut") }));
+    expect(await screen.findByText(/这不是视频项目/)).toBeTruthy();
+    expect(onPane).not.toHaveBeenCalled();
   });
 
   it("录制页签：麦克风与转写都就绪时「开始跟读」打开提词器并直接开跟读", async () => {
@@ -151,9 +254,11 @@ describe("项目工作区", () => {
       data: [{ key: "teleprompter.follow_enabled", current_value: { kind: "bool", value: true }, control: { kind: "toggle" } }],
     });
     show({ tab: "recording" });
-    expect(await screen.findByText(t("workspace:creator.recording.noRetakes"))).toBeTruthy();
     const start = (await screen.findByRole("button", { name: t("workspace:creator.recording.startFollow") })) as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
+    // 都就绪、也没有重来标记：不列「就绪」，也不摆空的一节。
+    expect(screen.queryByRole("list", { name: t("workspace:creator.recording.check") })).toBeNull();
+    expect(screen.queryByText(t("workspace:creator.recording.retakes"))).toBeNull();
     fireEvent.click(start);
     await waitFor(() => expect(commandMock("teleprompterOpen")).toHaveBeenCalledWith("Creator/P/P-脚本.md", true));
     expect(commandMock("setSetting")).not.toHaveBeenCalled();
@@ -183,62 +288,69 @@ describe("项目工作区", () => {
     expect(onActiveDocument).toHaveBeenLastCalledWith(null);
   });
 
-  it("步进条标出当前阶段，点另一格就把项目移过去并重读", async () => {
-    setCommandReply("creatorSetProjectStage", { status: "ok", data: { view: "board", stages: [], hidden_stages: [], projects: [], archived: [] } });
+  it("页签兼做进度：前面的打勾、正在做的一个点、后面的不标", async () => {
     show();
-    const current = await screen.findByRole("button", { name: t("workspace:creator.stage.writing") });
-    expect(current.getAttribute("aria-current")).toBe("step");
-    fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.stage.editing") }));
-    await waitFor(() => expect(commandMock("creatorSetProjectStage")).toHaveBeenCalledWith(HOME, "editing"));
-    await waitFor(() => expect(commandMock("creatorProject")).toHaveBeenCalledTimes(2));
+    const tab = async (key: string) => screen.findByRole("tab", { name: t(`workspace:creator.project.tab.${key}`) });
+    await waitFor(async () => expect((await tab("script")).title).toBe(t("workspace:creator.project.progress.current")));
+    expect((await tab("overview")).title).toBe("");
+    expect((await tab("research")).title).toBe(t("workspace:creator.project.progress.done"));
+    expect((await tab("publish")).title).toBe("");
   });
 
-  it("「下一步」随阶段：撰稿打开提词器，剪辑与发布去发布页签，已发布去分发页签", async () => {
-    setCommandReply("teleprompterOpen", { status: "ok", data: null });
-    show();
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.nextAction.open_teleprompter") }));
-    await waitFor(() => expect(commandMock("teleprompterOpen")).toHaveBeenCalledWith("Creator/P/P-脚本.md", false));
-    cleanup();
+  it("换页签时重取；阶段往前推了一步就让侧栏与看板跟着换", async () => {
+    const { goTo, projectNav } = show({ tab: "script" });
+    await waitFor(() => expect(commandMock("creatorProject")).toHaveBeenCalledTimes(1));
+    setCommandReply("creatorProject", { status: "ok", data: project({ stage: "recording", next_action: "start_follow", advanced: true }) });
+    act(() => goTo({ tab: "overview" }));
+    await waitFor(() => expect(projectNav.onChanged).toHaveBeenCalledWith(HOME));
+    expect(await screen.findByRole("button", { name: t("workspace:creator.nextAction.start_follow") })).toBeTruthy();
+  });
 
-    // 录制阶段：先到录制页签看开录前检查。
-    const recording = show({ tab: "overview" }, project({ stage: "recording", next_action: "start_follow" }));
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.nextAction.start_follow") }));
-    expect(recording.onPane).toHaveBeenCalledWith({ tab: "recording" });
-    cleanup();
-
-    const { onPane } = show({ tab: "overview" }, project({ stage: "editing", next_action: "import_final_cut" }));
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.nextAction.import_final_cut") }));
-    expect(onPane).toHaveBeenCalledWith({ tab: "publish" });
-    cleanup();
-
-    // 已发布：去分发页签改写与挑短视频。
-    const published = show({ tab: "overview" }, project({ stage: "published", next_action: "distribute" }));
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.nextAction.distribute") }));
-    expect(published.onPane).toHaveBeenCalledWith({ tab: "distribute" });
-    cleanup();
-
-    // 没有下一步时页头不放主按钮。
-    show({ tab: "overview" }, project({ stage: "published", next_action: null }));
-    const header = within((await screen.findByRole("heading", { name: "P" })).closest("header") as HTMLElement);
-    for (const action of ["write_idea", "import_material", "open_teleprompter", "start_follow", "import_final_cut", "open_publish", "distribute"]) {
-      expect(header.queryByRole("button", { name: t(`workspace:creator.nextAction.${action}`) })).toBeNull();
+  it("「下一步」带去该做的页签；已经站在那里就不放第二颗实色按钮", async () => {
+    const cases = [
+      ["writing", "write_script", "script"],
+      ["recording", "start_follow", "recording"],
+      ["publishing", "open_publish", "publish"],
+      ["published", "distribute", "distribute"],
+    ] as const;
+    for (const [stage, action, tab] of cases) {
+      const name = t(`workspace:creator.nextAction.${action}`);
+      const { onPane, goTo } = show({ tab: "overview" }, project({ stage, next_action: action }));
+      fireEvent.click(await screen.findByRole("button", { name }));
+      expect(onPane).toHaveBeenCalledWith({ tab });
+      act(() => goTo({ tab }));
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      cleanup();
     }
   });
 
-  it("计划发布日期：选一天写回项目主页并重读；有日期时可以清掉", async () => {
-    setCommandReply("creatorSetPublishDate", { status: "ok", data: { view: "board", stages: [], hidden_stages: [], projects: [], archived: [] } });
-    show();
-    // 没排期时是一个按钮（空日期框在 WebKit 里会把今天淡淡地画出来，像已经排了）。
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.project.date.set") }));
-    const input = screen.getByLabelText(t("workspace:creator.project.date.label")) as HTMLInputElement;
-    expect(input.value).toBe("");
-    fireEvent.change(input, { target: { value: "2026-10-24" } });
-    await waitFor(() => expect(commandMock("creatorSetPublishDate")).toHaveBeenCalledWith(HOME, "2026-10-24"));
-    await waitFor(() => expect(commandMock("creatorProject")).toHaveBeenCalledTimes(2));
-    cleanup();
-    show({ tab: "overview" }, project({ publish_date: "2026-10-24" }));
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.project.date.clear") }));
-    await waitFor(() => expect(commandMock("creatorSetPublishDate")).toHaveBeenLastCalledWith(HOME, null));
+  it("研究阶段：概览里已有「添加来源」，页头不再放；别的页签上点了打开同一个对话框", async () => {
+    const data = project({ stage: "research", next_action: "import_material" });
+    const name = t("workspace:creator.nextAction.import_material");
+    const { goTo } = show({ tab: "overview" }, data);
+    // 只有「材料」标题旁的那一颗。
+    await waitFor(() => expect(screen.getAllByRole("button", { name: t("workspace:creator.overview.addSources") })).toHaveLength(1));
+    act(() => goTo({ tab: "research" }));
+    fireEvent.click(await screen.findByRole("button", { name }));
+    expect(await screen.findByRole("dialog", { name: t("workspace:creator.addSources.title") })).toBeTruthy();
+  });
+
+  it("发布清单齐了：「标记为已发布」才改阶段——应用不替用户判断发没发", async () => {
+    setCommandReply("creatorSetProjectStage", {
+      status: "ok",
+      data: { view: "board", stages: [], hidden_stages: [], projects: [], archived: [] },
+    });
+    const { projectNav } = show({ tab: "publish" }, project({ stage: "publishing", next_action: "mark_published" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.nextAction.mark_published") }));
+    await waitFor(() => expect(commandMock("creatorSetProjectStage")).toHaveBeenCalledWith(HOME, "published"));
+    await waitFor(() => expect(projectNav.onChanged).toHaveBeenCalledWith(HOME));
+  });
+
+  it("主页、研究、脚本跟着项目改名，编辑器里不单独给；临时打开的一篇可以", async () => {
+    const { goTo } = show({ tab: "script" });
+    await waitFor(() => expect(screen.getByTestId("editor").dataset.renamable).toBe("false"));
+    act(() => goTo({ tab: "doc", path: "Creator/P/素材/访谈.md" }));
+    expect(screen.getByTestId("editor").dataset.renamable).toBe("true");
   });
 
   it("从项目里点开的其它笔记是一张可关的卡片，关掉回概览", async () => {
@@ -261,10 +373,12 @@ describe("项目工作区", () => {
     const { projectNav } = show({ tab: "script" });
     fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.project.more.label") }));
     const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    // 已经在项目里：不列「打开项目」，换成「在笔记中打开」。
     expect(items).toEqual([
-      t("workspace:creator.projectMenu.open"),
-      t("workspace:creator.projectMenu.openPublish"),
+      t("workspace:creator.page.openInNotes"),
       t("workspace:creator.projectMenu.moveTo"),
+      t("workspace:creator.projectMenu.date"),
+      t("workspace:creator.projectMenu.channels"),
       t("workspace:creator.projectMenu.rename"),
       t("common:menu.revealInFileManager"),
       t("workspace:creator.projectMenu.archive"),
@@ -296,39 +410,47 @@ describe("项目工作区", () => {
     expect(await screen.findByRole("menuitem", { name: t("workspace:creator.projectMenu.restore") })).toBeTruthy();
   });
 
-  it("删除项目：先列出会删什么、写明去向，确认后交给笔记删除同一条路，宿主回看板", async () => {
-    setCommandReply("vaultDeleteMode", "vault_trash");
-    setCommandReply("creatorProjectDeletion", {
+  it("删除项目：不先问，交给笔记删除同一条通道，宿主回看板", async () => {
+    setCommandReply("creatorProjectDeletion", { status: "ok", data: ["Creator/P"] });
+    setCommandReply("vaultDelete", {
       status: "ok",
-      data: { targets: ["Creator/P"], whole_folder: true, notes: 3, other_files: 2 },
+      data: { deleted: ["Creator/P"], failed: [], undo: { trash_ids: ["1"], research_links: [] } },
     });
-    setCommandReply("vaultDelete", { status: "ok", data: { deleted: ["Creator/P"], failed: [] } });
     const { projectNav } = show();
     fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.project.more.label") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.projectMenu.delete") }));
-    const dialog = within(await screen.findByRole("alertdialog"));
-    expect(dialog.getByText(t("workspace:creator.projectMenu.deleteTitle", { name: "P" }))).toBeTruthy();
-    expect(dialog.getByText(/3/).textContent).toContain("2");
-    expect(commandMock("vaultDelete")).not.toHaveBeenCalled();
-    fireEvent.click(dialog.getByRole("button", { name: t("workspace:creator.projectMenu.deleteConfirm") }));
-    await waitFor(() => expect(commandMock("vaultDelete")).toHaveBeenCalledWith(["Creator/P"], null));
+    await waitFor(() => expect(commandMock("vaultDelete")).toHaveBeenCalledWith(["Creator/P"]));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() => expect(projectNav.onDeleted).toHaveBeenCalledWith(HOME, ["Creator/P"]));
   });
 
-  it("阶段推进提示只建议：点了才改阶段，「先不用」收起这一条", async () => {
-    setCommandReply("creatorSetProjectStage", {
+  it("起草脚本会切到脚本页：写到哪、参考了哪几篇在新页签上照样看得到", async () => {
+    setCommandReply("creatorDraftScript", {
       status: "ok",
-      data: { view: "board", stages: [], hidden_stages: [], projects: [], archived: [] },
+      data: {
+        path: "Creator/P/P-脚本.md",
+        into_script: true,
+        library: { sources: [{ path: "经验/上期复盘.md", title: "上期复盘" }], failed: false },
+      },
     });
-    show({ tab: "overview" }, project({ stage: "idea", next_action: "write_idea", stage_hint: "research" }));
-    const research = t("workspace:creator.stage.research");
-    expect(await screen.findByText(t("workspace:creator.project.hint.idea"))).toBeTruthy();
-    expect(commandMock("creatorSetProjectStage")).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: t("workspace:creator.project.hint.move", { stage: research }) }));
-    await waitFor(() => expect(commandMock("creatorSetProjectStage")).toHaveBeenCalledWith(HOME, "research"));
-    cleanup();
-    show({ tab: "overview" }, project({ stage: "idea", next_action: "write_idea", stage_hint: "research" }));
-    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.project.hint.dismiss") }));
-    expect(screen.queryByText(t("workspace:creator.project.hint.idea"))).toBeNull();
+    setCommandReply("processingQueueSnapshot", []);
+    const { onPane, goTo } = show({ tab: "publish" });
+    onPane.mockImplementation(goTo);
+    const source = { path: "Creator/P/素材/访谈.md", title: "访谈", modified_ms: 3, group: "sources", kind: "text", removable: false, started: true };
+    setCommandReply("creatorProjectOverview", { status: "ok", data: { stage: "writing", items: [source], exports: [] } });
+    act(() => goTo({ tab: "overview" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("workspace:creator.overview.actions") }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("workspace:creator.overview.fromBrief") }));
+    const dialog = within(await screen.findByRole("dialog", { name: t("workspace:creator.research.nextTitle") }));
+    fireEvent.click(dialog.getByRole("button", { name: t("workspace:creator.research.draft") }));
+    await waitFor(() => expect(onPane).toHaveBeenCalledWith({ tab: "script" }));
+    expect(
+      await screen.findByText(
+        t("workspace:creator.overview.scriptLibrary", {
+          drafted: t("workspace:creator.overview.scriptDrafted"),
+          titles: "上期复盘",
+        }),
+      ),
+    ).toBeTruthy();
   });
 });

@@ -99,3 +99,11 @@
   justify-content: center;
   gap: var(--space-2);
 }
+
+/* 区块里的一行「没有」（`.luna-empty`）：整块、整页用上面的空状态，列表里一小节空着用这一行。 */
+.luna-empty {
+  margin: var(--space-0);
+  padding: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}

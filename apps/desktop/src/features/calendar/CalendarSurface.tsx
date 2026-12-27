@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { isImeKeyEvent } from "../../lib/ime-key-event";
+import { isImeKeyEvent } from "@lunarca/editor-core/ime-key-event";
 import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "@lunarca/editor-core/Icon";
 import { commands, events, type BookingAction, type CalendarView, type EventFields, type MeetingSettings, type Occurrence, type Recurrence, type RepeatPreview, type Snapshot, type SourceAction } from "../../ipc/bindings";
 import { SelectBox } from "../../components/ui/SelectBox";
@@ -8,10 +8,12 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { weekStartsOn } from "../../lib/format-datetime";
 import { shiftMonth } from "./calendar-time";
 import { MonthView, WeekView, type CalendarViewProps } from "./CalendarViews";
+import { HudActionMenu } from "../../components/ui/HudActionMenu";
 import { IconButton } from "../../components/ui/IconButton";
-import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { useVaultReload } from "../../hooks/use-vault-reload";
 import { CALENDAR_REFRESH_SETTINGS } from "./refresh-settings";
+import { Loading } from "../../components/ui/Loading";
+import { EmptyState } from "../../components/ui/EmptyState";
 
 type Change = { occurrence?: Occurrence; fields: EventFields };
 type Scope = "series" | "instance";
@@ -22,6 +24,7 @@ function calendarError(t: CalendarCopy, code: string) {
   return t(code === "CALENDAR_CHANGED" ? "calendar.changed"
     : code === "CALENDAR_LOCK_UNKNOWN" ? "calendar.lockUnknown"
     : code === "CALENDAR_CAPTURE_UNAVAILABLE" ? "calendar.captureUnavailable"
+    : code === "CALENDAR_AUDIO_CHECK" ? "calendar.audioCheck"
     : code === "CALENDAR_STRICT_LOCAL" ? "calendar.localOnly"
     : code === "CALENDAR_INVALID" ? "calendar.invalid" : "calendar.unavailable");
 }
@@ -63,47 +66,6 @@ function shiftDay(value: string, by: number) {
   return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 10);
 }
 
-export function CalendarEntry({ enabled }: { enabled: boolean }) {
-  const { t } = useTranslation("workspace");
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const ref = useDialogBehavior<HTMLDivElement>({
-    enabled: enabled && open, modal: false, onClose: () => setOpen(false),
-  });
-  useEffect(() => { if (!enabled) setOpen(false); }, [enabled]);
-  if (!enabled) return null;
-  return (
-    <div ref={ref} className="luna-calendar-entry">
-      <IconButton
-        ref={trigger}
-        className="luna-workspace__tool-button"
-        label={t("calendar.quick")}
-        icon={<CalendarIcon />}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        onClick={() => {
-          if (!open && document.activeElement === document.body) trigger.current?.focus();
-          setOpen((current) => !current);
-        }}
-      />
-      {open && <CalendarPopover onClose={() => setOpen(false)} />}
-    </div>
-  );
-}
-
-function CalendarPopover({ onClose }: { onClose: () => void }) {
-  const { t } = useTranslation("workspace");
-  return (
-    <div className="luna-calendar-popover" role="dialog" aria-label={t("calendar.title")}>
-      <CalendarSurface onOpenFull={async (date) => {
-        const result = await commands.calendarOpen(date);
-        if (result.status === "ok") onClose();
-        return result;
-      }} onLeave={onClose} />
-    </div>
-  );
-}
-
 export function CalendarWindow() {
   const { t } = useTranslation("workspace");
   const [initial, setInitial] = useState<string | null | undefined>();
@@ -112,7 +74,7 @@ export function CalendarWindow() {
     void commands.calendarWindowDate().then((date) => { if (alive) setInitial(date); });
     return () => { alive = false; };
   }, []);
-  if (initial === undefined) return <p role="status">{t("calendar.loading")}</p>;
+  if (initial === undefined) return <Loading />;
   return (
     <main className="luna-calendar-window" aria-label={t("calendar.title")}>
       <CalendarSurface initialDate={initial} />
@@ -120,12 +82,7 @@ export function CalendarWindow() {
   );
 }
 
-function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
-  initialDate?: string | null;
-  onOpenFull?: typeof commands.calendarOpen;
-  /** 已跳到工作区别处：小面板收起，不挡住要看的那一页。 */
-  onLeave?: () => void;
-}) {
+function CalendarSurface({ initialDate }: { initialDate: string | null }) {
   const { t, i18n } = useTranslation("workspace");
   const [date, setDate] = useState(initialDate);
   const editingRef = useRef(false);
@@ -134,27 +91,26 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
   const [change, setChange] = useState<Change | null>(null);
   const [disconnect, setDisconnect] = useState<string | null>(null);
   const [sourceBusy, setSourceBusy] = useState(false);
-  const [confirmPlan, setConfirmPlan] = useState<Occurrence | null>(null);
+  const [confirmPlan, setConfirmPlan] = useState<{ entry: Occurrence; action: "arm" | "arm_meeting" } | null>(null);
   const [meeting, setMeeting] = useState<Occurrence | "defaults" | null>(null);
   const [error, setError] = useState("");
   /** 拖动了重复日程的一次，等用户选「仅本次 / 整个系列」（PRD-24-004）。 */
   const [moving, setMoving] = useState<{ entry: Occurrence; start: string; end: string; revision: number } | null>(null);
   const scopeChoice = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (moving) scopeChoice.current?.focus(); }, [moving]);
-  // 只有完整窗口按周 / 月排；一周从哪天起跟界面语言走。
-  const weekStart = onOpenFull ? null : weekStartsOn(i18n.resolvedLanguage ?? i18n.language);
+  // 一周从哪天起跟界面语言走。
+  const weekStart = weekStartsOn(i18n.resolvedLanguage ?? i18n.language);
 
   useEffect(() => {
-    if (onOpenFull) return;
     const off = events.calendarWindowOpened.listen(({ payload }) => {
-      // 活动栏只唤起窗口；面板可指定日期，不能覆盖未保存的表单。
+      // 指定日期的唤起不能覆盖未保存的表单。
       if (payload.date && !editingRef.current) {
         setError("");
         setDate(payload.date);
       }
     });
     return () => { void off.then((dispose) => dispose()); };
-  }, [onOpenFull]);
+  }, []);
 
   useVaultReload(() => setGeneration((value) => value + 1));
 
@@ -251,7 +207,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
     if (!offset && !page) return;
     event.preventDefault();
     focusDate.current = offset ? shiftDay(day, offset)
-      : snapshot?.view === "week" && !onOpenFull ? shiftDay(day, 7 * page) : shiftMonth(day, page);
+      : snapshot?.view === "week" ? shiftDay(day, 7 * page) : shiftMonth(day, page);
     pickDate(focusDate.current);
   };
   const finished = () => {
@@ -263,7 +219,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
   };
   if (!snapshot) return (
     <div className="luna-calendar">
-      <p role="status">{error || t("calendar.loading")}</p>
+      {error ? <p className="luna-field-error" role="alert">{error}</p> : <Loading />}
       {error && <button type="button" className="luna-btn luna-btn--secondary" onClick={() => {
         pickDate(null);
         finished();
@@ -295,7 +251,6 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
   const openResult = async (route: string) => {
     const result = await commands.openWorkspaceRoute(route);
     setError(result.status === "error" ? t("calendar.unavailable") : "");
-    if (result.status === "ok") onLeave?.();
   };
   const book = async (action: BookingAction, entry?: Occurrence) => {
     setConfirmPlan(null);
@@ -304,7 +259,30 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
     } : null, action);
     setError(result.status === "error" ? calendarError(t, result.error) : "");
   };
-  const view: CalendarView = onOpenFull ? "day" : snapshot.view;
+  const record = async (entry: Occurrence, twin: boolean) => {
+    const result = await commands.calendarRecord({
+      revision: snapshot.revision, id: entry.id, occurrence_date: entry.occurrence_date,
+    }, twin);
+    setError(result.status === "error" ? calendarError(t, result.error) : "");
+  };
+  const meet = (entry: Occurrence) => {
+    if (entry.meet === "install") void openResult("apps://voice_clone");
+    else if (entry.meet === "setup") void openResult("voice_clone://");
+    else if (entry.meet === "start") void record(entry, true);
+    else setConfirmPlan({ entry, action: "arm_meeting" });
+  };
+  /** 只录音、不带会议分身的两个入口。能「开会」时收进「⋯」，卡上只留一个最该点的。 */
+  const recordOnly = (entry: Occurrence) => [
+    ...((entry.automation?.status === "available" || entry.automation?.status === "changed") && !snapshot.automation_paused ? [{
+      id: "schedule", label: t("calendar.schedule"), primary: false,
+      onSelect: () => setConfirmPlan({ entry, action: "arm" }),
+    }] : []),
+    ...((entry.can_record || entry.settings.mode === "captions_only") && entry.automation?.status !== "claimed" ? [{
+      id: "record", label: t(entry.settings.mode === "captions_only" ? "calendar.captionNow" : "calendar.recordNow"),
+      primary: true, onSelect: () => void record(entry, false),
+    }] : []),
+  ];
+  const view: CalendarView = snapshot.view;
   const chooseView = async (next: CalendarView) => {
     const result = await commands.setSetting("calendar.view", { kind: "str", value: next });
     setError(result.status === "error" ? t("calendar.unavailable") : "");
@@ -335,7 +313,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
     setGeneration((value) => value + 1);
   };
   const viewProps: CalendarViewProps = {
-    snapshot, locale, weekStart: weekStart ?? 1, selectedDay, onDayKey: dayKeys, onPick: pickDate, onShowDay: showDay,
+    snapshot, locale, weekStart, selectedDay, onDayKey: dayKeys, onPick: pickDate, onShowDay: showDay,
     onOpen: (entry, day) => entry.source ? showDay(day) : setChange({ occurrence: entry, fields: entry.fields }),
     onCreate: (start, end) => setChange({ fields: { ...snapshot.draft, start, end } }),
     onMove: (entry, start, end) => void move({ entry, start, end, revision: snapshot.revision }),
@@ -358,9 +336,9 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
     </div>
   );
   return (
-    <div className="luna-calendar luna-calendar--overview" onKeyDown={(event) => {
+    <div className="luna-calendar" onKeyDown={(event) => {
       // N 新建（PRD-24 §5 键盘可完成全部操作）；输入框里的 n 是字。
-      if (onOpenFull || event.key.toLowerCase() !== "n" || event.altKey || event.metaKey || event.ctrlKey
+      if (event.key.toLowerCase() !== "n" || event.altKey || event.metaKey || event.ctrlKey
         || isImeKeyEvent(event.nativeEvent) || event.target instanceof HTMLInputElement) return;
       event.preventDefault();
       setChange({ fields: snapshot.draft });
@@ -368,9 +346,9 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
       <header className="luna-calendar__heading">
         <CalendarIcon />
         <h2>{t("calendar.title")}</h2>
-        {!onOpenFull && <SegmentedControl label={t("calendar.view")} value={view}
+        <SegmentedControl label={t("calendar.view")} value={view}
           options={(["day", "week", "month"] as const).map((id) => ({ value: id, label: t(`calendar.views.${id}`) }))}
-          onChange={(next) => void chooseView(next)} />}
+          onChange={(next) => void chooseView(next)} />
         <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
           onClick={() => setMeeting("defaults")}>{t("calendar.defaults")}</button>
         {(snapshot.has_plans || snapshot.automation_paused) && <button type="button"
@@ -378,11 +356,6 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
           onClick={() => void book(snapshot.automation_paused ? "resume" : "pause")}>
           {t(snapshot.automation_paused ? "calendar.resume" : "calendar.pause")}
         </button>}
-        {onOpenFull && <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={() => {
-          void onOpenFull(snapshot.selected_date).then((result) => {
-            if (result.status === "error") setError(calendarError(t, result.error));
-          });
-        }}>{t("calendar.full")}</button>}
       </header>
       {error && <p role="alert">{error}</p>}
       {view !== "day" ? <section className="luna-calendar__views">
@@ -448,7 +421,7 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
               );
             })}
           </div>
-          {!onOpenFull && snapshot.connections.length > 0 && (
+          {snapshot.connections.length > 0 && (
             <details className="luna-calendar__sources" onToggle={() => setDisconnect(null)}>
               <summary>{t("calendar.sources")}</summary>
               <ul className="luna-calendar__agenda">
@@ -493,9 +466,13 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
               <PlusIcon />{t("calendar.add")}
             </button>
           </div>
-          {snapshot.events.length === 0 ? <p className="luna-calendar__empty">{t("calendar.empty")}</p> :
+          {snapshot.events.length === 0 ? <EmptyState title={t("calendar.empty")} /> :
             <ul className="luna-calendar__agenda">
-              {snapshot.events.map((entry) => (
+              {snapshot.events.map((entry) => {
+                const confirming = confirmPlan?.entry === entry ? confirmPlan.action : null;
+                const canMeet = entry.meet === "arm" || entry.meet === "start";
+                const others = recordOnly(entry);
+                return (
                 <li key={`${entry.id}/${entry.occurrence_date}`} ref={entry.next ? nextMeeting : null}>
                   <strong>{entry.fields.title || t("calendar.untitled")}</strong>
                   <p>{entry.fields.all_day ? t("calendar.allDay")
@@ -516,8 +493,9 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
                       })}
                     </p>
                   ))}
-                  {entry.automation && <p>{t(`calendar.plan.${entry.automation.status}`)}
-                    {entry.automation.status !== "missed" && entry.automation.status !== "skipped" && <> · {planTime.formatRange(
+                  {entry.automation && <p>{t(entry.automation.twin && entry.automation.status === "armed"
+                    ? "calendar.meet.armed" : `calendar.plan.${entry.automation.status}`)}
+                    {!["missed", "skipped", "changed"].includes(entry.automation.status) && <> · {planTime.formatRange(
                       new Date(entry.automation.start), new Date(entry.automation.stop),
                     )}</>}
                   </p>}
@@ -534,18 +512,24 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
                       {result.processing && <span role="status">{t("calendar.processing")}</span>}
                     </div>
                   ))}
-                  {confirmPlan === entry && entry.automation && <p>{t(entry.settings.mode === "audio_only" ? "calendar.scopeNotice"
-                    : entry.automation.audio_to_server ? "calendar.scopeServerAudio" : "calendar.scopeLocalAudio")}</p>}
+                  {confirming === "arm_meeting" ? <p>{t(snapshot.transcribes_on_server
+                    ? "calendar.scopeServerAudio" : "calendar.scopeLocalAudio")} {t("calendar.meet.scope")}</p>
+                    : confirming === "arm" && entry.automation && <p>{t(entry.settings.mode === "audio_only" ? "calendar.scopeNotice"
+                      : entry.automation.audio_to_server ? "calendar.scopeServerAudio" : "calendar.scopeLocalAudio")}</p>}
                   {!entry.source && <div className="luna-calendar__heading">
-                    {entry.automation?.status === "available" && !snapshot.automation_paused && (
-                      confirmPlan === entry ? <>
-                        <button type="button" className="luna-btn luna-btn--primary luna-btn--sm"
-                          onClick={() => void book("arm", entry)}>{t("calendar.arm")}</button>
-                        <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
-                          onClick={() => setConfirmPlan(null)}>{t("calendar.cancel")}</button>
-                      </> : <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
-                        onClick={() => setConfirmPlan(entry)}>{t("calendar.schedule")}</button>
-                    )}
+                    {confirming ? <>
+                      <button type="button" className="luna-btn luna-btn--primary luna-btn--sm"
+                        onClick={() => void book(confirming, entry)}>{t("calendar.arm")}</button>
+                      <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
+                        onClick={() => setConfirmPlan(null)}>{t("calendar.cancel")}</button>
+                    </> : <>
+                      {entry.meet && <button type="button"
+                        className={`luna-btn ${canMeet ? "luna-btn--primary" : "luna-btn--secondary"} luna-btn--sm`}
+                        disabled={entry.meet === "arm" && snapshot.automation_paused}
+                        onClick={() => meet(entry)}>{t(`calendar.meet.${entry.meet}`)}</button>}
+                      {!canMeet && others.filter((item) => !item.primary).map((item) => <button key={item.id} type="button"
+                        className="luna-btn luna-btn--secondary luna-btn--sm" onClick={item.onSelect}>{item.label}</button>)}
+                    </>}
                     {entry.automation?.status === "armed" && <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
                       onClick={() => void book("skip", entry)}>{t("calendar.skip")}</button>}
                     {entry.automation?.status === "claimed" && <>
@@ -554,14 +538,12 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
                       <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
                         onClick={() => void book("take_over", entry)}>{t("calendar.takeOver")}</button>
                     </>}
-                    {entry.twin && <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
-                      disabled={snapshot.automation_paused && (entry.twin === "arm" || entry.twin === "start")}
-                      onClick={() => {
-                        if (entry.twin === "install") void openResult("apps://voice_clone");
-                        else if (entry.twin === "setup" || entry.twin === "view") void openResult("voice_clone://");
-                        else void book(entry.twin === "cancel" ? "skip_twin" : "arm_twin", entry);
-                      }}>{t(`calendar.twin.${entry.twin}`)}</button>}
-                    {entry.fields.meeting_url && <button type="button" className="luna-btn luna-btn--primary luna-btn--sm" onClick={async () => {
+                    {entry.fields.title.trim() && entry.results.length === 0 && <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
+                      onClick={async () => {
+                        const result = await commands.calendarPrepare({ revision: snapshot.revision, id: entry.id, occurrence_date: entry.occurrence_date });
+                        setError(result.status === "error" ? calendarError(t, result.error) : "");
+                      }}>{t("calendar.prepare")}</button>}
+                    {entry.fields.meeting_url && <button type="button" className={`luna-btn ${canMeet ? "luna-btn--secondary" : "luna-btn--primary"} luna-btn--sm`} onClick={async () => {
                       const result = await commands.calendarJoin({ revision: snapshot.revision, id: entry.id, occurrence_date: entry.occurrence_date });
                       setError(result.status === "error" ? calendarError(t, result.error) : "");
                     }}>{t("calendar.join")}</button>}
@@ -569,13 +551,14 @@ function CalendarSurface({ initialDate = null, onOpenFull, onLeave }: {
                       onClick={() => setChange({ occurrence: entry, fields: entry.fields })}>{t("calendar.edit")}</button>
                     <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm"
                       onClick={() => setMeeting(entry)}>{t("calendar.meeting")}</button>
-                    {(entry.can_record || entry.settings.mode === "captions_only") && entry.automation?.status !== "claimed" && <button type="button" className="luna-btn luna-btn--primary luna-btn--sm" onClick={async () => {
-                      const result = await commands.calendarRecord({ revision: snapshot.revision, id: entry.id, occurrence_date: entry.occurrence_date });
-                      setError(result.status === "error" ? calendarError(t, result.error) : "");
-                    }}>{t(entry.settings.mode === "captions_only" ? "calendar.captionNow" : "calendar.recordNow")}</button>}
+                    {canMeet
+                      ? others.length > 0 && <HudActionMenu label={t("calendar.more")} density="sm" side="bottom" items={others} />
+                      : others.filter((item) => item.primary).map((item) => <button key={item.id} type="button"
+                        className="luna-btn luna-btn--primary luna-btn--sm" onClick={item.onSelect}>{item.label}</button>)}
                   </div>}
                 </li>
-              ))}
+                );
+              })}
             </ul>}
         </section>
       </div>}

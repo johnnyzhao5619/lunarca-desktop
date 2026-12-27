@@ -428,6 +428,7 @@ fn feed_with(
                     samples: tone(FRAME_SAMPLES, i * FRAME_SAMPLES),
                     abs_start: (i * FRAME_SAMPLES) as u64,
                     speech_len: FRAME_SAMPLES,
+                    peek: false,
                 }))
                 .is_err()
             {

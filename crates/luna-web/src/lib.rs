@@ -1,7 +1,7 @@
 //! 网页版笔记的 WASM 封装（ADR-177 ⑥、TDD-17 §2 / §3）。
 //!
-//! 只做一件事：把 `luna-sync-core`（加解密、分块、清单与提交请求体、合并、路径名口径、文件命名规则）与
-//! `luna-opaque`（口令登录）原样交给浏览器里的专用 Worker。这里不另写任何格式或规则——两端结果逐字节一致由互通夹具钉住
+//! 只做一件事：把 `luna-sync-core`（加解密、分块、清单与提交请求体、合并、路径名口径、文件命名规则）、
+//! `luna-opaque`（口令登录）与 `luna-core` 的笔记 AI 核心动作原样交给浏览器里的专用 Worker。这里不另写任何格式或规则——两端结果逐字节一致由互通夹具钉住
 //! （`luna-sync-core/tests/fixtures/sync-interop-v1.json`，本 crate 的 WASM 测试读同一份）。
 //!
 //! 接口约定：字节进出用 `Uint8Array`，结构化结果用 JSON 字符串；失败只抛稳定码（`JsError` 的
@@ -32,7 +32,19 @@ pub mod view;
 
 // 附件的上传与下载、版本恢复（PRD-21-014 / 024 / 025 / 026）；全文搜索与标签（PRD-21-041 / 042）。
 pub mod media;
+pub mod relocate;
 pub mod search;
+
+// 笔记 AI 的核心动作（TDD-17 §5.8）：请求体由 `luna-core` 组装，与桌面逐字节一致。
+pub mod note_ai;
+
+// 用我的声音朗读（语音克隆，ADR-182 闭源）：Speak 线上格式与切句由 `luna-core` 提供，与桌面同一份。
+#[cfg(feature = "voice-clone")]
+pub mod speak;
+
+// 录我的声音（语音克隆，ADR-182 闭源）：录音质量判定、电平条与上传的 WAV 由 `luna-audio-core` 提供，与桌面同一份。
+#[cfg(feature = "voice-clone")]
+pub mod record;
 
 /// 信封里的托管槽（服务端为已登录设备解封后下发明文 CMK，ADR-150 ①）；与桌面 `cloud_sync` 同名。
 const MANAGED_SLOT: &str = "managed";
@@ -478,7 +490,15 @@ impl VaultSession {
     pub fn prepare_rename(&self, file_id: &str, path: &str) -> Result<PreparedCommit, JsError> {
         let id = parse_uuid(file_id)?;
         let head = self.view.head(&id).ok_or_else(|| code("not_found"))?;
-        self.check_target(path, &id)?;
+        // 转写边车跟着媒体走（改名规划给出的落点）：只许边车换到边车的位置，别的隐藏路径照样不许写。
+        let sidecar = |path: &str| {
+            path.strip_prefix(path::LUNA_SYNCED_DIR)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|name| !name.contains('/') && name.ends_with(".segments.json"))
+        };
+        if !(sidecar(&head.entry.path) && sidecar(path) && !self.view.path_taken(path, Some(&id))) {
+            self.check_target(path, &id)?;
+        }
         let file = manifest::PreparedFile {
             entry: EntryPlain {
                 path: path::nfc(path).into_owned(),
@@ -494,6 +514,49 @@ impl VaultSession {
             file.size_padded,
             Vec::new(),
         ))
+    }
+
+    /// 复制一个文件：内容与块照旧（块按库寻址，不重传），是另一个 `file_id`、另一个路径。
+    ///
+    /// # Errors
+    /// `invalid_id` / `not_found` / `invalid_number` / `invalid_name_*` / `path_taken`。
+    pub fn prepare_copy(
+        &self,
+        source_id: &str,
+        file_id: &str,
+        path: &str,
+        mtime_ms: Option<f64>,
+    ) -> Result<PreparedCommit, JsError> {
+        let id = parse_uuid(file_id)?;
+        let source = self
+            .view
+            .head(&parse_uuid(source_id)?)
+            .ok_or_else(|| code("not_found"))?;
+        self.check_target(path, &id)?;
+        let file = manifest::PreparedFile {
+            entry: EntryPlain {
+                path: path::nfc(path).into_owned(),
+                mtime_ms: mtime_ms.map(int).transpose()?,
+                ..source.entry.clone()
+            },
+            size_padded: source.size_padded,
+            chunks: Vec::new(),
+        };
+        let item = commit::put(self.crypto.ring.current(), id, None, &file);
+        Ok(PreparedCommit::new(
+            &item,
+            Some(file.entry),
+            file.size_padded,
+            Vec::new(),
+        ))
+    }
+
+    /// 「复制一份」的路径：与桌面同一个命名，避开库里已有的名字。
+    #[must_use]
+    pub fn duplicate_path(&self, path: &str, suffix: &str) -> String {
+        naming::duplicate_name(path, suffix, |candidate| {
+            self.view.path_taken(candidate, None)
+        })
     }
 
     /// 墓碑（ADR-148 ⑤：带当前 rev）。

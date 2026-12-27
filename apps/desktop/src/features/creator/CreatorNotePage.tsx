@@ -1,15 +1,14 @@
 /**
  * 创作空间里的一篇非项目笔记（灵感条目，ADR-165 ⑥）：就地编辑，不跳去「笔记」空间。
  *
- * 页头与项目工作区同一种写法：面包屑回到它来的地方（灵感库），「在笔记中打开」与「更多」是次要
- * 动作；「更多」是这篇笔记的笔记菜单（重命名、删除……，与侧栏那一行同一份，ADR-167 ①）。
+ * 页头与项目工作区同一种写法：面包屑回到它来的地方（灵感库），右端就是编辑器的「阅读 / AI / ⋯」；
+ * 「在笔记中打开」与「删除」并在那个「⋯」里，改名就地改在标题上。
  */
 
-import { useEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import { IconButton } from "../../components/ui/IconButton";
-import { EllipsisIcon } from "@lunarca/editor-core/Icon";
+import { EditorActionsSlot, EditorTabSlotProvider, EditorTitleSlot } from "../editor/editor-tab-slot";
 import { CreatorPageHeader } from "./CreatorPage";
 
 export interface CreatorNotePageProps {
@@ -21,8 +20,7 @@ export interface CreatorNotePageProps {
   onOpenPath: (path: string) => void;
   onOpenInNotes: (path: string) => void;
   onActiveDocument: (path: string | null) => void;
-  /** 「更多」：这篇笔记的笔记菜单（宿主组装）。 */
-  onMore: (event: ReactMouseEvent, path: string) => void;
+  onDelete: (path: string) => void;
 }
 
 function stemOf(path: string): string {
@@ -37,7 +35,7 @@ export function CreatorNotePage({
   onOpenPath,
   onOpenInNotes,
   onActiveDocument,
-  onMore,
+  onDelete,
 }: CreatorNotePageProps) {
   const { t } = useTranslation("workspace");
 
@@ -47,26 +45,24 @@ export function CreatorNotePage({
   useEffect(() => () => onActiveDocument(null), [onActiveDocument]);
 
   return (
-    <section className="luna-creator" aria-labelledby="creator-note-title">
-      <CreatorPageHeader
-        crumb={{ label: t("creator.swipeLibrary.title"), onClick: onBack }}
-        title={stemOf(path)}
-        titleId="creator-note-title"
-        secondary={
-          <>
-            <button type="button" className="luna-btn luna-btn--secondary" onClick={() => onOpenInNotes(path)}>
-              {t("creator.page.openInNotes")}
-            </button>
-            <IconButton
-              label={t("creator.page.more")}
-              icon={<EllipsisIcon size={16} />}
-              aria-haspopup="menu"
-              onClick={(event) => onMore(event, path)}
+    <EditorTabSlotProvider>
+      <section className="luna-creator" aria-labelledby="creator-note-title">
+        <CreatorPageHeader
+          crumb={{ label: t("creator.swipeLibrary.title"), onClick: onBack }}
+          title={<EditorTitleSlot>{stemOf(path)}</EditorTitleSlot>}
+          titleId="creator-note-title"
+          secondary={
+            <EditorActionsSlot
+              menu={() => [
+                { kind: "action", id: "swipe_open_in_notes", label: t("creator.page.openInNotes"), onSelect: () => onOpenInNotes(path) },
+                { kind: "separator", id: "swipe_sep" },
+                { kind: "action", id: "swipe_delete", label: t("common:menu.delete"), danger: true, onSelect: () => onDelete(path) },
+              ]}
             />
-          </>
-        }
-      />
-      <div className="luna-creator-page__editor">{renderEditor(path, onOpenPath)}</div>
-    </section>
+          }
+        />
+        <div className="luna-creator-page__editor">{renderEditor(path, onOpenPath)}</div>
+      </section>
+    </EditorTabSlotProvider>
   );
 }

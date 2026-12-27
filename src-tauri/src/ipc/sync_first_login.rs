@@ -1,7 +1,7 @@
 //! 登录官方云后的一屏（ADR-178 ② ④；TDD-14 §5.2）：这台设备此刻打开的库要不要同步、与云端怎么合。
 //!
 //! 未登录时 `gate` 直接失败，零网络。决定按账户加库记在本机，问过一次就不再问；已经同步的库、
-//! 连在别的账户下的库、放在第三方同步盘里的库都不问（后者由用户在账户页自己决定，ADR-148 ⑨）。
+//! 连在别的账户下的库、放在别的同步盘里的库都不问（后者由用户在账户页自己决定，ADR-148 ⑨）。
 
 use std::path::Path;
 
@@ -74,7 +74,7 @@ pub async fn sync_first_login_offer(
     let Some(root) = app.state::<AppState>().vault_root() else {
         return Ok(None);
     };
-    if luna_sync::policy::in_third_party_sync_folder(&root) {
+    if crate::vault_location::sync_drive_of(&root).is_some() {
         return Ok(None);
     }
     let Ok(Target { id, root, name }) = target(&app, &root.to_string_lossy()) else {

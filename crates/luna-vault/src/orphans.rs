@@ -1,8 +1,8 @@
 //! 孤儿附件（PRD-06-012 ②，TDD-06 §4.6；笔记库对标轮 V2）：库里没有任何笔记引用的文件。
 //!
-//! **只列不删**：列出来、按体积倒序、给合计，用户勾选后按当前删除策略移走（可还原）。
+//! **只列不删**：列出来、按体积倒序、给合计，用户勾选后移进回收站（可还原）。
 //!
-//! 「被引用」的口径与改名重构同一个解析器（[`crate::relink::resolved_targets`]）：`![[图.png]]`
+//! 「被引用」的口径与改名重构同一个解析器（[`luna_sync_core::relink::resolved_targets`]）：`![[图.png]]`
 //! 按文件名全库找、md 链接按源笔记目录找、HTML 媒体标签的 `src`、frontmatter `media[]` 与
 //! 转写边车。此前删除跟随用的是「按源目录拼路径」的简化口径，`![[图.png]]` 引用放在
 //! `assets/` 里的图会被它看漏——孤儿检测照抄就会把在用的图当孤儿，这是最坏的误判。
@@ -26,6 +26,8 @@ pub struct OrphanAsset {
 pub struct OrphanRemoval {
     /// 已移走（或本来就不在了）。
     pub removed: Vec<String>,
+    /// 真移走了的那些在回收站里的条目 id（撤销用）。
+    pub trash_ids: Vec<String>,
     /// 列出来之后又被引用上了（或是笔记本身）：没动。
     pub kept: Vec<String>,
     /// 移走失败（路径, 原因）。
@@ -59,12 +61,8 @@ impl Vault {
     }
 
     /// 移走用户勾选的孤儿：**删除那一刻重判一次**——列出来之后若有笔记引用了它（或勾的是
-    /// 一篇笔记），原样留下。走当前删除策略，与删除笔记同一条路（可还原）。
-    pub fn remove_orphan_assets(
-        &self,
-        paths: &[String],
-        mode: crate::DeleteMode,
-    ) -> Result<OrphanRemoval> {
+    /// 一篇笔记），原样留下。进回收站，与删除笔记同一条路（可还原）。
+    pub fn remove_orphan_assets(&self, paths: &[String]) -> Result<OrphanRemoval> {
         let referenced = self.referenced_files()?;
         let excluded = self.exclusions();
         let mut out = OrphanRemoval::default();
@@ -75,8 +73,11 @@ impl Vault {
             } else if !self.root().join(&path).is_file() {
                 out.removed.push(path);
             } else {
-                match self.delete(&path, mode) {
-                    Ok(()) => out.removed.push(path),
+                match self.delete(&path, crate::DeleteMode::VaultTrash) {
+                    Ok(trash_id) => {
+                        out.trash_ids.extend(trash_id);
+                        out.removed.push(path);
+                    }
                     Err(error) => out.failed.push((path, error)),
                 }
             }
@@ -127,7 +128,7 @@ impl Vault {
         }
 
         let world = self.link_world()?;
-        let mut referenced = crate::relink::resolved_targets(
+        let mut referenced = luna_sync_core::relink::resolved_targets(
             &world,
             sources
                 .iter()
@@ -215,16 +216,14 @@ mod tests {
         );
         vault.write("笔记.md", "![](b.png)").unwrap();
         let out = vault
-            .remove_orphan_assets(
-                &[
-                    "a.png".into(),
-                    "b.png".into(),
-                    "笔记.md".into(),
-                    "早没了.png".into(),
-                ],
-                DeleteMode::VaultTrash,
-            )
+            .remove_orphan_assets(&[
+                "a.png".into(),
+                "b.png".into(),
+                "笔记.md".into(),
+                "早没了.png".into(),
+            ])
             .unwrap();
+        assert_eq!(out.trash_ids.len(), 1, "本来就不在的那个没有可撤销的条目");
         assert_eq!(
             out.removed,
             vec!["a.png".to_owned(), "早没了.png".to_owned()]

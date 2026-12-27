@@ -21,7 +21,8 @@
     "signUp": "注册",
     "downloadUrl": "https://lunarca.app/download.html",
     "home": "Lunarca 首页",
-    "downloadNav": "下载"
+    "downloadNav": "下载",
+    "forgot": "忘记口令？"
   },
   "signup": {
     "title": "注册 Lunarca",
@@ -38,7 +39,11 @@
     "working": "正在处理…",
     "haveAccount": "已有账户？",
     "backToSignIn": "去登录",
-    "badCode": "验证码不对，或已经过期。"
+    "badCode": "验证码不对，或已经过期。",
+    "resend": "重新发送验证码",
+    "resendIn": "重新发送验证码（{{seconds}} 秒）",
+    "codeResent": "新的验证码已发往 {{email}}，请用最新一封里的。",
+    "changeEmail": "换个邮箱"
   },
   "error": {
     "invalid_credentials": "邮箱或口令不对。",
@@ -50,9 +55,10 @@
     "terms_required": "请先查看服务条款和云隐私政策，再创建账户。",
     "password_invalid": "口令设置失败，请重试。",
     "rate_limited": "尝试次数太多，请稍后再试。",
-    "web_access_disabled": "这个账户关闭了网页访问。可以在桌面端「账户」页重新打开。",
+    "web_access_disabled": "这个账户关闭了网页访问。可以在桌面版「设置 › 账户与同步」里重新打开。",
     "web_origin_rejected": "这次请求没有从 Lunarca 网页发出，已被拒绝。请刷新页面后重试。",
-    "password_login_disabled": "这个账户由组织单点登录管理，不能在网页上用口令登录。",
+    "password_login_disabled": "这台服务器关闭了口令登录。",
+    "enterprise_sign_in_only": "这个账户由组织单点登录管理，不能在网页上登录，请用桌面版。",
     "password_not_set": "这个账户没有设口令，请用 Google 或 Facebook 解锁。",
     "network_unavailable": "连不上 Lunarca 云，请检查网络后重试。",
     "account_disabled": "这个账户已停用。",
@@ -81,15 +87,18 @@
     "download_too_large_unknown": "这个附件超过了网页的下载上限，请到桌面端打开。",
     "fulltext_not_ready": "全文索引还没建好。",
     "fulltext_cancelled": "已取消，索引没有保留。",
-    "changed_elsewhere": "这个文件刚在别处被恢复或改过，这次没有恢复。请刷新列表后再看。",
+    "changed_elsewhere": "这个文件刚在别处改过，这次没有动它。请看过最新内容再决定。",
     "invalid_kind": "这种附件没法上传。",
-    "generic": "出了点问题（{{code}}），请稍后再试。"
+    "generic": "出了点问题（{{code}}），请稍后再试。",
+    "last_org_owner": "你是组织里唯一的所有者，组织还有其他成员。请先把所有者转给其他成员，再删除账户。",
+    "billing_unavailable": "暂时无法取消订阅，什么都没有删除。请稍后再试。",
+    "voice_provider_unavailable": "账户正在删除：声音还在请供应商清理，完成后账户会自动删除。"
   },
   "signinError": {
     "provider_unavailable": "暂时连不上这个登录方式，请稍后再试，或改用邮箱与口令登录。",
     "signin_expired": "登录已过期，请重新登录。",
     "account_unavailable": "这个账户暂时无法用此方式登录。可以试试邮箱登录，还没有账户可在这里注册。",
-    "web_access_disabled": "这个账户关闭了网页访问。可以在桌面端「账户」页重新打开。",
+    "web_access_disabled": "这个账户关闭了网页访问。可以在桌面版「设置 › 账户与同步」里重新打开。",
     "unlock_mismatch": "解锁没有成功：登录的不是这个会话的账户，或这个会话已经结束。",
     "generic": "登录没有完成（{{code}}），请重试。"
   },
@@ -109,8 +118,9 @@
     "sealed": "请保留此页，别关闭或刷新。{{count}} 篇笔记的改动已加密暂存在本页，解锁后会继续保存到云端。"
   },
   "header": {
-    "account": "账户与会话",
-    "signOut": "退出"
+    "account": "账户设置",
+    "signOut": "退出登录",
+    "menu": "账户菜单"
   },
   "vaults": {
     "title": "选择笔记库",
@@ -119,13 +129,19 @@
     "defaultName": "我的笔记",
     "welcomeBody": "# 欢迎使用 Lunarca\n\n有个念头？直接写在这里，改动会自动存到云端。想另起一篇，点「新建笔记」。\n\n想在电脑上保留 Markdown 文件？在 Lunarca 桌面端登录同一账户，开启笔记同步。\n",
     "notEntitledTitle": "你的方案不含云同步",
-    "notEntitled": "网页版显示的是同步到 Lunarca 云的笔记。在桌面端「账户」页开通含云同步的方案并开启同步后，就能在这里查看。",
+    "notEntitled": "网页版显示的是同步到 Lunarca 云的笔记。在桌面版「设置 › 账户与同步」里换成含云同步的方案，再开启同步。",
     "unnamed": "无法显示库名",
-    "switch": "切换库",
-    "loading": "正在读取笔记库…"
+    "switch": "切换笔记库",
+    "subtitle": "同步到 Lunarca 云的笔记库，选一个打开。",
+    "noneTitle": "还没有笔记库"
   },
   "nav": {
     "label": "笔记",
+    "sidebar": "侧栏",
+    "sidebarHide": "收起侧栏（{{shortcut}}）",
+    "sidebarResize": "调整侧栏宽度",
+    "sidebarResizeHint": "拖动调整侧栏宽度，双击恢复默认",
+    "sidebarShow": "展开侧栏（{{shortcut}}）",
     "tree": "文件夹",
     "recent": "最近",
     "newNote": "新建笔记",
@@ -133,31 +149,50 @@
     "inFolder": "新建在「{{folder}}」里",
     "inRoot": "新建在库的根目录",
     "tags": "标签",
-    "trash": "回收站"
+    "trash": "回收站",
+    "itemMenu": "「{{name}}」的操作",
+    "sort": "排序",
+    "sortBy": {
+      "name": "按名称",
+      "mtime": "最近修改在前"
+    },
+    "select": "选择",
+    "selected": "已选 {{count}} 项",
+    "selectionClear": "取消选择"
+  },
+  "plan": {
+    "recheck": "重新检查",
+    "unchanged": "刚检查过，方案还没变"
   },
   "search": {
     "label": "搜索标题与路径",
+    "clear": "清除搜索",
     "placeholder": "搜索标题与路径",
-    "empty": "标题和路径里都没找到。试试别的词，或搜索正文。",
+    "empty": "标题和路径里都没找到。",
     "fulltext": "搜索正文",
     "fulltextPlaceholder": "搜索笔记正文",
-    "failed": "未能搜索标题和路径。请重试。"
+    "failed": "未能搜索标题和路径。请重试。",
+    "scope": "正文",
+    "fulltextOff": "改为搜索笔记正文",
+    "fulltextOn": "正在搜索正文，点一下改回搜索标题与路径"
   },
   "tree": {
+    "dragCount": "{{count}} 项",
     "empty": "笔记库还是空的。"
   },
   "reader": {
     "imageFailed": "无法预览「{{name}}」。可以重试，或下载原图。",
     "empty": "选一篇笔记，接着读或写。",
     "loading": "正在载入…",
-    "mediaHint": "这段媒体可以在 Lunarca 桌面端播放。",
+    "mediaHint": "这个浏览器放不了这种格式。可以下载，或在 Lunarca 桌面端播放。",
     "fileMeta": "{{name}} · {{size}}",
     "back": "返回笔记列表",
     "copy": "复制",
     "copied": "已复制",
     "diagramTimeout": "图表加载超时",
     "download": "下载",
-    "downloading": "正在下载…"
+    "downloading": "正在下载…",
+    "play": "播放"
   },
   "fulltext": {
     "privacy": "正文搜索和标签需要下载这个库里所有笔记的正文。索引只在当前页的内存中，关闭页面即清除。",
@@ -188,7 +223,8 @@
     "expired": "已过保留期，无法恢复",
     "unreadable": "（名字无法读取）",
     "more": "加载更多",
-    "restored": "已恢复「{{path}}」。"
+    "restored": "已恢复「{{path}}」。",
+    "unreadableGroup": "无法读取名字的 {{count}} 项"
   },
   "history": {
     "open": "版本历史",
@@ -219,10 +255,9 @@
     "saveFirst": "请等笔记保存后再上传附件。"
   },
   "account": {
-    "title": "账户与会话",
-    "signedInAs": "已登录：{{email}}",
+    "title": "账户设置",
     "webAccess": "允许在网页上访问我的笔记",
-    "webAccessHint": "关闭会立即退出所有浏览器，并暂停网页登录。要重新开启，请到桌面端的「账户」。",
+    "webAccessHint": "关闭会立即退出所有浏览器，并暂停网页登录。要重新开启，请到桌面版「设置 › 账户与同步」。",
     "webAccessConfirm": "关闭网页访问？",
     "sessions": "已登录的浏览器",
     "sessionsHint": "最多可同时登录 {{max}} 个浏览器。超过上限时，最久没用的浏览器会退出。",
@@ -246,7 +281,61 @@
     "back": "返回笔记",
     "signOut": "退出登录",
     "loadFailed": "读取失败（{{code}}）。",
-    "webAccessConfirmAction": "关掉网页访问"
+    "webAccessConfirmAction": "关掉网页访问",
+    "plan": {
+      "tier": {
+        "free": "免费方案",
+        "pro": "Pro 方案",
+        "max": "Max 方案",
+        "organization": "组织方案"
+      },
+      "storage": "云端容量",
+      "used": "{{used}} / {{limit}}",
+      "unlimited": "不限",
+      "maxFile": "单个文件最大 {{limit}}",
+      "label": "方案"
+    },
+    "password": {
+      "change": "修改口令",
+      "changeHint": "修改后，其他设备和浏览器上的登录会退出，这个浏览器保持登录。",
+      "current": "现在的口令",
+      "next": "新口令",
+      "wrong": "现在的口令不对。",
+      "changed": "口令已修改",
+      "set": "设置口令",
+      "forgot": "用邮箱验证码重设口令",
+      "resetHint": "会先退出登录，再把验证码发到 {{email}}。设好后，其他设备和浏览器上的登录也会退出。",
+      "signOutAndSet": "退出并继续",
+      "isSet": "已设置口令",
+      "notSet": "还没有设置口令"
+    },
+    "delete": {
+      "title": "删除账户",
+      "button": "删除账户…",
+      "warning": "云端的账户、设备与全部笔记库会删除，不可撤销。",
+      "confirm": "永久删除",
+      "subscription": "你的 {{tier}}会立即取消，本期已付的费用不退。",
+      "credits": "剩余的 {{credits}} credits 会作废。",
+      "voice": "「我的录音」里的 {{count}} 段录音会立即删除。",
+      "retention": "计费与用量记录按法律要求保留 {{count}} 年，不含你的邮箱。",
+      "local": "已同步到桌面上的笔记与录音不受影响。",
+      "needsPassword": "删除账户需要验证口令，请先设置口令。"
+    },
+    "language": "语言",
+    "theme": "外观",
+    "themeOption": {
+      "system": "跟随系统",
+      "light": "浅色",
+      "dark": "深色"
+    },
+    "section": {
+      "account": "账户",
+      "plan": "方案与容量",
+      "web": "网页访问与浏览器会话",
+      "lock": "锁定",
+      "appearance": "语言与外观",
+      "danger": "危险操作"
+    }
   },
   "footer": {
     "version": "服务端 {{version}}",
@@ -260,11 +349,13 @@
   "common": {
     "retry": "重试",
     "cancel": "取消",
-    "confirm": "确定"
+    "confirm": "确定",
+    "close": "关闭"
   },
   "note": {
     "placeholder": "先写一句，标题可以晚点想…",
     "untitled": "未命名",
+    "location": "位置",
     "conflictLabel": "冲突 网页",
     "status": {
       "saved": "已保存",
@@ -276,7 +367,11 @@
       "rename": "改名",
       "move": "移动",
       "delete": "删除",
-      "menu": "文件操作"
+      "menu": "文件操作",
+      "duplicate": "复制一份",
+      "info": "信息",
+      "download": "下载",
+      "print": "打印"
     },
     "readOnly": {
       "sync_quota_exceeded": "云端空间已满。可删除笔记腾出空间。未保存的改动仅留在本页。",
@@ -284,7 +379,8 @@
       "account_frozen": "账户已冻结，无法修改或删除笔记。未保存的改动仅留在本页。",
       "generic": "笔记现在只读（{{code}}）。没能保存的改动还留在这一页。"
     },
-    "gone": "这篇在别处被删除了。没保存的改动还在这一页，保存就会把它恢复。",
+    "gone": "这篇在别处被删除了。继续写也会把它恢复。",
+    "restore": "恢复这篇",
     "remote": {
       "body": "另一处也修改了这篇笔记。本页还有未保存的改动。",
       "compare": "查看对比",
@@ -328,13 +424,22 @@
       "label": "目标文件夹",
       "root": "库的根目录",
       "confirm": "移动",
-      "occupied": "目标文件夹已有同名文件。换个文件夹，或先给笔记改名。"
+      "occupied": "目标文件夹已有同名文件。换个文件夹，或先给笔记改名。",
+      "many": "移动 {{count}} 项"
     },
     "delete": {
       "title": "删除「{{name}}」？",
       "body": "这篇笔记会从所有同步设备移入回收站。保留期内可以恢复。",
       "confirm": "移入回收站",
-      "changedElsewhere": "另一处刚修改了这篇笔记。请先查看最新版本，再决定是否删除。"
+      "changedElsewhere": "另一处刚修改了这篇笔记。请先查看最新版本，再决定是否删除。",
+      "many": "删除选中的 {{count}} 项？",
+      "unsaved": "还有没存上的改动，删除后找不回来。",
+      "deleting": "正在删除「{{name}}」",
+      "deletingMany": "正在删除 {{count}} 项",
+      "done": "「{{name}}」已移到回收站",
+      "doneMany": "{{count}} 项已移到回收站",
+      "undo": "撤销",
+      "restored": "已恢复"
     },
     "signOutUnsaved": {
       "title": "还有没保存的改动",
@@ -347,7 +452,22 @@
       "source": "源码",
       "live": "可视编辑"
     },
-    "currentPath": "当前文件：{{path}}"
+    "currentPath": "当前文件：{{path}}",
+    "currentFolder": "当前文件夹：{{path}}",
+    "duplicate": {
+      "suffix": "副本"
+    },
+    "deleteFolder": {
+      "body": "共 {{count}} 个文件会从所有同步设备移入回收站。保留期内可以恢复。"
+    },
+    "batch": {
+      "index": "正在查找指向它的链接 {{done}} / {{total}}",
+      "move": "正在移动 {{done}} / {{total}}",
+      "relink": "正在更新链接 {{done}} / {{total}}",
+      "delete": "正在删除 {{done}} / {{total}}",
+      "restore": "正在恢复 {{done}} / {{total}}",
+      "failed": "{{count}} 个文件没有完成"
+    }
   },
   "unsaved": {
     "title": "登录已结束",
@@ -360,5 +480,74 @@
     "copyFailed": "复制失败。请允许浏览器复制，然后重试。",
     "discard": "放弃未复制的改动",
     "discardHint": "还有草稿没有复制。继续后，本页将清除这些改动。"
+  },
+  "reset": {
+    "title": "重设口令",
+    "subtitle": "填账户邮箱，我们会发一封带验证码的邮件。",
+    "password": "新口令",
+    "effect": "设好后，其他设备和浏览器上的登录会全部退出。",
+    "submit": "设好并登录"
+  },
+  "quickOpen": {
+    "title": "快速打开",
+    "hint": "快速打开（{{shortcut}}）",
+    "empty": "没有匹配的文件。",
+    "create": "新建「{{name}}」",
+    "keys": {
+      "select": "选择",
+      "open": "打开",
+      "close": "关闭",
+      "esc": "Esc"
+    }
+  },
+  "info": {
+    "title": "本篇信息",
+    "words": "{{count}} 字",
+    "outline": "大纲",
+    "links": "双向链接",
+    "linksNeedIndex": "要先建好全文索引才看得到。",
+    "backlinks": "链接到这篇的",
+    "outgoing": "这篇链接到的",
+    "none": "没有"
+  },
+  "ai": {
+    "open": "AI",
+    "openTitle": "AI 操作（{{shortcut}}）",
+    "badge": "订阅",
+    "summarizeNote": "总结整篇",
+    "subscription": {
+      "title": "网页版 AI 需要订阅方案",
+      "body": "在桌面版「设置 › 账户与同步」里换成任一订阅方案，就能在网页上总结、翻译、改写笔记。查看、编辑和同步不受影响。"
+    },
+    "route": {
+      "selection": "云端 · 将发送选区 {{count}} 字符",
+      "selection_context": "云端 · 将发送选区 {{count}} 字符及前后段落",
+      "cursor": "云端 · 将发送光标前 {{count}} 字符",
+      "cursor_start": "云端 · 光标在开头，没有可发送的正文",
+      "doc": "云端 · 将发送整篇 {{count}} 字符",
+      "sent": "云端 · 已发送 {{count}} 字符",
+      "sent_model": "云端 · {{model}} · 已发送 {{count}} 字符"
+    },
+    "failure": {
+      "reset": "，{{time}} 恢复",
+      "web_subscription_required": "网页版 AI 需要订阅方案。升级到任一订阅方案即可使用。",
+      "quota_exhausted": "本期的文本 AI 额度已用完{{reset}}。升级方案可以获得更多额度。",
+      "spend_cap_reached": "已到你设的本月预付上限{{reset}}。可以调高上限，或升级方案。",
+      "free_quota_withheld": "免费的文本 AI 额度暂时不可用{{reset}}。升级方案即可继续使用。",
+      "capability_not_allowed": "你的方案不含这项 AI 能力。",
+      "account_frozen": "账户已冻结，暂时不能使用 AI。",
+      "rate_limited": "请求太频繁，请稍后再试。",
+      "route_lane_empty": "这项 AI 暂时没有可用的模型，请稍后再试。",
+      "network_unavailable": "连不上 Lunarca 云，请检查网络后重试。",
+      "stream_truncated": "连接中断，结果不完整，可以重试。",
+      "note_local_only": "这篇笔记标了只在本机处理，网页上不提供 AI。",
+      "empty_instruction": "请先写下要 AI 做什么。",
+      "empty_after_thinking": "模型只给出了推理过程，没有生成正文。重试通常即可完成。",
+      "generic": "AI 暂时不可用，请稍后再试。"
+    },
+    "translateAuto": "自动（智能双向）"
+  },
+  "desktop": {
+    "download": "下载桌面版"
   }
 }

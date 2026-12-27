@@ -269,6 +269,26 @@ impl StreamSegmenter {
         windows
     }
 
+    /// 刚喂完的这一帧（`frame` 个样本）让停顿满了 `lull` 个样本：给出到此为止的整段，不含尾静音，每次停顿
+    /// 一次。不算增长快照：出字节奏与 RTF 分母都不变。
+    #[must_use]
+    pub fn lull(&self, lull: usize, frame: usize) -> Option<SpeechWindow> {
+        let speech_len = self.speech_buf.len().saturating_sub(self.silence_run);
+        let just_reached = (lull..lull + frame).contains(&self.silence_run);
+        if !self.in_speech || !just_reached || speech_len < self.cfg.min_speech_samples {
+            return None;
+        }
+        let mut samples = self.speech_buf[..speech_len].to_vec();
+        samples.resize(self.cfg.window_samples.max(speech_len), 0.0);
+        Some(SpeechWindow {
+            samples,
+            abs_start: self.speech_start_abs,
+            speech_len,
+            elapsed_samples: 0,
+            is_snapshot: true,
+        })
+    }
+
     /// 手动停止（录音结束）：将缓冲中剩余语音产出最后一窗（若足够长）。
     pub fn flush(&mut self) -> Option<SpeechWindow> {
         // 剔除未定尾静音（同 hangover 收尾口径：静音垫不喂 whisper）。
@@ -386,6 +406,40 @@ mod tests {
         assert!(
             w.abs_start < 320 * (ATTACK_SAMPLES / 320 + 2) as u64,
             "abs_start 应在会话头部"
+        );
+    }
+
+    /// 一次停顿给一次「到此为止」，不带尾静音；原来的出窗一个不多、一个不少。
+    #[test]
+    fn a_lull_hands_out_what_was_said_once_and_changes_no_window() {
+        const LULL: usize = 4_800;
+        let mut seg = StreamSegmenter::new(cfg());
+        let mut plain = StreamSegmenter::new(cfg());
+        let (mut lulls, mut windows, mut expected) = (Vec::new(), Vec::new(), Vec::new());
+        // 说 0.6 秒、停 0.4 秒、再说 0.6 秒、停 1 秒。
+        for (label, frames) in [
+            (VadLabel::Speech, 30),
+            (VadLabel::Silence, 20),
+            (VadLabel::Speech, 30),
+            (VadLabel::Silence, 50),
+        ] {
+            for _ in 0..frames {
+                windows.extend(seg.push(&[0.5; 320], label));
+                lulls.extend(seg.lull(LULL, 320));
+                expected.extend(plain.push(&[0.5; 320], label));
+            }
+        }
+        assert_eq!(windows, expected);
+        let lens: Vec<_> = lulls.iter().map(|w| w.speech_len / 320).collect();
+        assert_eq!(lens, [30, 80]);
+        let last = windows.last().unwrap();
+        assert_eq!(
+            (last.speech_len, last.abs_start),
+            (80 * 320, lulls[1].abs_start)
+        );
+        assert_eq!(
+            last.samples, lulls[1].samples,
+            "确认说完时的终窗就是停顿时那一段"
         );
     }
 

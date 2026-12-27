@@ -75,11 +75,12 @@ Lunarca/
 │   ├── luna-provider/   # AI Provider 抽象层（ASR/LLM/嵌入）
 │   ├── luna-jobqueue/   # Job 队列调度
 │   ├── luna-audio/      # 音频采集管线（VAD/重采样/AEC3）
+│   ├── luna-audio-core/ # 音频纯逻辑（VAD/电平/重采样，桌面与网页同一份）
 │   ├── luna-fetch/      # 网络媒体抓取
-│   ├── luna-docimport/  # 文档导入（txt/md/CSV/HTML/docx → Markdown）
+│   ├── luna-docimport/  # 文档导入（txt/md/CSV/HTML/Office/PDF → Markdown）
+│   ├── luna-youtube/    # 连接创作者自己的 YouTube 频道（只读）
 │   ├── luna-vault/      # Markdown Vault（索引/解析/持久化/回收站）
 │   ├── luna-export/     # 导出管线
-│   ├── luna-metrics/    # 本地知识闭环度量
 │   ├── luna-model-catalog/ # 本地模型目录
 │   ├── luna-model-fetch/   # 模型下载与校验
 │   ├── luna-content-schema/ # 主题包与模板包的公共契约

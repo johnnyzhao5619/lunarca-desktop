@@ -19,6 +19,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { IconButton } from "../../components/ui/IconButton";
 import {
   BookOpenIcon,
+  EllipsisIcon,
   FolderPlusIcon,
   MicIcon,
   PencilIcon,
@@ -27,13 +28,16 @@ import {
 } from "@lunarca/editor-core/Icon";
 import type { NoteSelection } from "../workspace/use-note-selection";
 import { formatClock } from "../../lib/format-duration";
-import { formatRelativeTime } from "../../lib/format-relative-time";
+import { formatRelativeTime } from "@lunarca/editor-core/format-relative-time";
 import type { DraftFilterDto, DraftNoteDto } from "../../ipc/bindings";
+import { ActiveFilter } from "../workspace/ActiveFilter";
 import { FolderedItems } from "../workspace/FolderedItems";
-import { listHasNothing } from "../workspace/note-folder-tree";
+import { listHasNothing } from "../../lib/note-folder-tree";
 import type { ListLoadState } from "../workspace/ListLoadMore";
 import type { NoteFolders } from "../workspace/use-note-folders";
+import { useContextMenu } from "../../components/ContextMenuHost";
 import { QueryBox } from "../../components/ui/QueryBox";
+import { buildMenu, separator } from "../../lib/context-menu";
 import { CaptureBox } from "./CaptureBox";
 import { bucketDrafts } from "./draft-inbox";
 
@@ -133,6 +137,7 @@ export function DraftInbox({
   onItemContextMenu,
 }: DraftInboxProps) {
   const { t, i18n } = useTranslation("workspace");
+  const menu = useContextMenu();
   // 相对时龄按"这一次渲染的此刻"算：`Date.now()` 不进纯函数（同 `format-relative-time`）。
   const now = Date.now();
   /** 新建文件夹的行内输入态（与另外四条清单同一形态，由 `FolderedItems` 渲染）。 */
@@ -150,22 +155,43 @@ export function DraftInbox({
 
   return (
     <section className="luna-inbox" aria-busy={loadState.loading}>
-      {/* 页头与另外四条清单同形（PRD-07-071，2026-09-08 真机上报「上面仍没有统计数字和
-          创建文件夹」）。此前这里刻意没有页头，理由是"条数在活动栏图标上已经有一份"——
-          但七个空间里只有这一个没有，用户读到的是"这一页跟别的页不一样"，而不是"这里
-          省了一份重复"。同一事实出现两次的代价，小于同一套界面有两种说法。 */}
+      {/* 页头与另外四条清单同形（PRD-07-071 ⑦）：标题、件数、「⋯」。 */}
       <header className="luna-sidebar-header">
         <div className="luna-sidebar-header__title">
+          <h1>{t("nav.quickNotes")}</h1>
           {(notes.length > 0 || (loadState.exhausted && !loadState.loading && !loadState.failed)) && (
             <span className="luna-count-badge">{total}</span>
           )}
-          {folders.rootDir !== undefined && (
+          <div className="luna-sidebar-header__actions">
             <IconButton
-              label={t("tree.newFolder")}
-              icon={<FolderPlusIcon size={14} />}
-              onClick={() => setCreatingFolder(true)}
+              label={t("common:action.more")}
+              icon={<EllipsisIcon size={14} />}
+              aria-haspopup="menu"
+              onClick={(event) =>
+                menu.open(
+                  event,
+                  buildMenu([
+                    // 四档筛选（PRD-06-058 A′）：判定全在 Rust，这里交出去的只有用户点了哪一档。
+                    ...DRAFT_FILTERS.map((id) => ({
+                      kind: "action" as const,
+                      id: `draft_filter_${id}`,
+                      label: t(`draft.filter.${id}`),
+                      checked: filter === id,
+                      onSelect: () => onFilterChange(id),
+                    })),
+                    separator("folder"),
+                    folders.rootDir !== undefined && {
+                      kind: "action",
+                      id: "newFolder",
+                      label: t("tree.newFolder"),
+                      icon: <FolderPlusIcon size={13} />,
+                      onSelect: () => setCreatingFolder(true),
+                    },
+                  ]),
+                )
+              }
             />
-          )}
+          </div>
         </div>
       </header>
       <CaptureBox
@@ -175,11 +201,9 @@ export function DraftInbox({
         openRequest={captureOpenRequest}
       />
 
-      {/* 就地查找 + 四档筛选（PRD-06-058 A′）。
-          判定全在 Rust：前端就地筛「已加载的那几页」会当场说谎——清单一分页，被筛掉的
-          条目里有多少还没取回来，界面根本不知道。这里交出去的只有用户敲了什么、点了哪
-          一档（ADR-003）。只在有东西可筛时才出现——全库一条都没有时，筛选器比空态碍事。 */}
-      {(total > 0 || filter !== "all" || query !== "") && (
+      {/* 就地查找（PRD-06-058 A′）：判定在 Rust——前端就地筛「已加载的那几页」会当场说谎。只在有东西可筛时出现。
+          选了某一档筛选时，那一档写在框下面，点一下就回到全部。 */}
+      {(total > 0 || filtering) && (
         <div className="luna-inbox__filters">
           <QueryBox
             value={query}
@@ -187,20 +211,9 @@ export function DraftInbox({
             placeholder={t("draft.filterPlaceholder")}
             ariaLabel={t("draft.filterLabel")}
           />
-          <div className="luna-inbox__chips" role="group" aria-label={t("draft.filterLabel")}>
-            {DRAFT_FILTERS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                className="luna-inbox__chip"
-                // 单选一组：`aria-pressed` 说的是"这一档开着"，与勾选集那种多选不是一回事。
-                aria-pressed={filter === id}
-                onClick={() => onFilterChange(id)}
-              >
-                {t(`draft.filter.${id}`)}
-              </button>
-            ))}
-          </div>
+          {filter !== "all" && (
+            <ActiveFilter label={t(`draft.filter.${filter}`)} onClear={() => onFilterChange("all")} />
+          )}
         </div>
       )}
 

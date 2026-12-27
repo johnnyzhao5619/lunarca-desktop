@@ -126,6 +126,8 @@ export const fakeEditorUi: EditorUi = {
   SelectBox: ({ ariaLabel, value, onChange, children }) => createElement("select", { "aria-label": ariaLabel, value, onChange }, children),
   MenuButton: FakeMenuButton,
   inputClassName: "fake-input",
+  fieldClassName: "fake-field",
+  buttonClassName: { primary: "fake-button fake-button--primary", secondary: "fake-button", small: "fake-button fake-button--small" },
   fieldErrorClassName: "fake-error",
 };
 

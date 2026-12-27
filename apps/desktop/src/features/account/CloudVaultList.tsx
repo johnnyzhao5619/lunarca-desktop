@@ -19,6 +19,8 @@ import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { formatDate, formatDateTime } from "../../lib/format-datetime";
 import { syncErrorText } from "./sync-error";
 import { downloadCloudVault, pickParentTitle } from "./cloud-vault-download";
+import { useSyncDriveCheck } from "./use-sync-drive-check";
+import { Loading } from "../../components/ui/Loading";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
@@ -188,12 +190,15 @@ export function CloudVaultList({ refreshKey }: {
     void load();
   }, [load, refreshKey]);
 
+  const checkDrive = useSyncDriveCheck();
   const download = useCallback(
     async (vault: CloudVaultDto) => {
       setActionError(null);
       setNotice(null);
       // 与库切换菜单「云端库」一节同一条流程（`cloud-vault-download`）。
-      const outcome = await downloadCloudVault(vault.id, pickParentTitle(vault.name, t), () => setBusyId(vault.id));
+      const outcome = await downloadCloudVault(vault.id, pickParentTitle(vault.name, t), checkDrive, () =>
+        setBusyId(vault.id),
+      );
       if (!mounted.current || outcome.kind === "cancelled") return;
       setBusyId(null);
       if (outcome.kind === "failed") {
@@ -203,7 +208,7 @@ export function CloudVaultList({ refreshKey }: {
       setNotice(t("sync.cloud_vaults.downloaded", { path: outcome.path }));
       void load();
     },
-    [load, t],
+    [checkDrive, load, t],
   );
 
   const restore = useCallback(
@@ -334,9 +339,7 @@ export function CloudVaultList({ refreshKey }: {
           </button>
         </div>
       ) : vaults === null ? (
-        <p className="luna-settings-panel__hint" role="status">
-          {t("sync.cloud_vaults.loading")}
-        </p>
+        <Loading />
       ) : null}
       {actionError ? (
         <p className="luna-field-error" role="alert">

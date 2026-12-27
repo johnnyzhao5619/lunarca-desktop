@@ -3,20 +3,19 @@
  *
  * ① 你常发哪些渠道（内置渠道多选，至少一个）：存成「我的渠道」、都作新项目默认
  *    （`creator_set_channel_favorites`，ADR-166 ⑦）；之后在发布页「管理渠道…」里细调；
- * ② 创作文件放在库里哪个文件夹（`vault.creator_dir`，去设置里改）；
+ * ② 项目放在库里哪个文件夹（`noteTypeArchiveDir`：有当前空间时在空间里，PRD-06-066）；
  * ③ 从示例项目开始（`creator_create_example_project`：每个阶段都填好一点内容），或新建第一个项目。
  *
  * 存渠道与建示例都走 Rust，这里只发命令（ADR-003）。
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { commands } from "../../ipc/bindings";
-import { useStringSetting } from "../../hooks/use-bool-setting";
 import { goTo } from "../../lib/navigate";
 import { vaultErrorText } from "../../lib/vault-error";
-import { creatorRoute } from "../workspace/workspace-routes";
+import { openExampleProject } from "./open-example";
 import { channelName, saveFavorites, useChannelFavorites, useChannels } from "./use-channels";
 
 export function CreatorSetup({ onDone }: { onDone: () => void }) {
@@ -24,9 +23,19 @@ export function CreatorSetup({ onDone }: { onDone: () => void }) {
   const builtin = useChannels().filter((channel) => channel.builtin);
   const favorites = useChannelFavorites();
   const on = new Set(favorites.map((favorite) => favorite.id));
-  const folder = useStringSetting("vault.creator_dir", "Creator");
+  const [folder, setFolder] = useState("Creator");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void commands.noteTypeArchiveDir("video-project").then((reply) => {
+      if (!cancelled && reply.status === "ok") setFolder(reply.data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const toggle = async (id: string) => {
     // 至少留一个（Rust 同样兜底）；新勾的都作新项目默认。
@@ -42,14 +51,10 @@ export function CreatorSetup({ onDone }: { onDone: () => void }) {
   const openExample = async () => {
     setBusy(true);
     setNotice(null);
-    const reply = await commands.creatorCreateExampleProject();
+    const error = await openExampleProject();
     setBusy(false);
-    if (reply.status !== "ok") {
-      setNotice(vaultErrorText(reply.error));
-      return;
-    }
-    onDone();
-    goTo(creatorRoute({ view: "project", home: reply.data.path, tab: "overview" }));
+    if (error) setNotice(error);
+    else onDone();
   };
 
   return (
@@ -78,18 +83,11 @@ export function CreatorSetup({ onDone }: { onDone: () => void }) {
         <li className="luna-creator-setup__step">
           <span className="luna-creator-setup__name">{t("creator.setup.folder")}</span>
           <span className="luna-creator-page__hint">{t("creator.setup.folderValue", { folder })}</span>
-          <button
-            type="button"
-            className="luna-btn luna-btn--secondary luna-btn--sm"
-            onClick={() => goTo("settings://notes/vault.creator_dir")}
-          >
-            {t("creator.setup.changeFolder")}
-          </button>
         </li>
         <li className="luna-creator-setup__step">
           <span className="luna-creator-setup__name">{t("creator.setup.start")}</span>
           <button type="button" className="luna-btn luna-btn--primary luna-btn--sm" disabled={busy} onClick={() => void openExample()}>
-            {t("creator.setup.example")}
+            {t("creator.page.openExample")}
           </button>
           <button
             type="button"

@@ -10,12 +10,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { Loading } from "../../components/ui/Loading";
 import { useDialogBehavior } from "../../hooks/use-dialog-behavior";
 import { commands, type MergePreviewDto, type RemoteVaultDto } from "../../ipc/bindings";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
 import { formatInstant } from "../../lib/format-datetime";
 import { downloadCloudVault, pickParentTitle } from "./cloud-vault-download";
 import { syncErrorText } from "./sync-error";
+import { useSyncDriveCheck } from "./use-sync-drive-check";
 
 /** 「新建」、合并进某个云端库，或把它下载成新库（ADR-178 ④，只在登录后那一屏出现）。 */
 type Choice = { kind: "new" } | { kind: "join"; id: string } | { kind: "download"; id: string };
@@ -24,6 +26,7 @@ export function SyncSetupDialog({
   vaultPath,
   vaultName,
   takeOver,
+  driveAccepted,
   localBytes,
   remainingBytes,
   linkedRemotes,
@@ -38,6 +41,8 @@ export function SyncSetupDialog({
    * 绑定由 Rust 在新绑定落下时解除；向导取消则原样保留。
    */
   takeOver: boolean;
+  /** 库在别的同步盘里、用户看过风险说明仍要开启（ADR-148 ⑨）。 */
+  driveAccepted: boolean;
   /** 这个库同步范围的本地大小（开同步大约要占多少）；`null` = 还没算出来。 */
   localBytes: number | null;
   /** 账户容量还剩多少；`null` = 不限或还没取到。 */
@@ -50,6 +55,7 @@ export function SyncSetupDialog({
 }) {
   const { t, i18n } = useTranslation("cloud");
   const { t: tCommon } = useTranslation("common");
+  const checkDrive = useSyncDriveCheck();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [vaults, setVaults] = useState<RemoteVaultDto[] | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
@@ -95,12 +101,14 @@ export function SyncSetupDialog({
       if (firstLogin) {
         const newest = [...list].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
         setChoice(newest ? { kind: "join", id: newest.id } : { kind: "new" });
+      } else if (list.length === 0) {
+        // 没有能加入的库时只剩「新建」一条路，不让人再点一次；有得选时仍由用户自己选。
+        setChoice({ kind: "new" });
       }
     }).catch((cause: unknown) => {
       if (mounted.current && sequence === listSequence.current) setListError(String(cause));
     });
     // firstLogin 只决定打开那一刻的预选，不因父组件重渲染重取清单。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(loadVaults, [loadVaults]);
 
@@ -133,7 +141,7 @@ export function SyncSetupDialog({
     try {
     if (choice.kind === "download") {
       const vault = vaults.find((item) => item.id === choice.id);
-      const outcome = await downloadCloudVault(choice.id, pickParentTitle(vault?.name ?? null, t));
+      const outcome = await downloadCloudVault(choice.id, pickParentTitle(vault?.name ?? null, t), checkDrive);
       if (!mounted.current || outcome.kind === "cancelled") return;
       if (outcome.kind === "failed") {
         setError(outcome.code);
@@ -145,8 +153,8 @@ export function SyncSetupDialog({
     if (skipRecordings) await commands.setSetting("sync.recordings_mode", { kind: "str", value: "off" });
     const result =
       choice.kind === "new"
-        ? await commands.syncEnable(vaultPath, takeOver)
-        : await commands.syncJoin(vaultPath, choice.id, takeOver);
+        ? await commands.syncEnable(vaultPath, takeOver, driveAccepted)
+        : await commands.syncJoin(vaultPath, choice.id, takeOver, driveAccepted);
     if (!mounted.current) return;
     if (result.status === "error") {
       setError(result.error);
@@ -249,9 +257,7 @@ export function SyncSetupDialog({
                   onClick={loadVaults}>{t("sync.wizard.retry")}</button>
               </div>
             ) : vaults === null ? (
-              <p className="luna-settings-panel__hint" role="status">
-                {t("sync.wizard.loading_vaults")}
-              </p>
+              <Loading />
             ) : null}
           </fieldset>
           {choice ? <p className="luna-settings-panel__desc">

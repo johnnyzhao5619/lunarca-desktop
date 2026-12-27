@@ -15,6 +15,7 @@ import { sameStructure } from "../../hooks/use-store-selector";
 import { vaultErrorText } from "../../lib/vault-error";
 import { syncErrorText } from "../account/sync-error";
 import { pickParentTitle } from "../account/cloud-vault-download";
+import { useSyncDriveCheck } from "../account/use-sync-drive-check";
 import { downloadCloudVaultHere, pickAndOpenVault } from "./vault-actions";
 import { useVaultList } from "./vault-list-store";
 import { useVaultPickPrompts } from "./use-vault-pick-prompts";
@@ -33,6 +34,7 @@ export function VaultEmptyActions({ onSwitched, onOpenVault }: VaultEmptyActions
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pickPrompts = useVaultPickPrompts();
+  const checkDrive = useSyncDriveCheck();
 
   const open = async (create: boolean) => {
     const outcome = await pickAndOpenVault(create, pickPrompts);
@@ -45,7 +47,9 @@ export function VaultEmptyActions({ onSwitched, onOpenVault }: VaultEmptyActions
 
   const download = async (vault: CloudVaultDto) => {
     setError(null);
-    const outcome = await downloadCloudVaultHere(vault.id, pickParentTitle(vault.name, tCloud), () => setBusy(true));
+    const outcome = await downloadCloudVaultHere(vault.id, pickParentTitle(vault.name, tCloud), checkDrive, () =>
+      setBusy(true),
+    );
     setBusy(false);
     if (outcome.kind === "failed") {
       setError(syncErrorText(outcome.code, tCloud));

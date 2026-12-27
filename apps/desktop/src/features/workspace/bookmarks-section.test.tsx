@@ -11,7 +11,8 @@ vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { withI18n } from "../../i18n/i18n-test-fixture";
 import { ContextMenuHost } from "../../components/ContextMenuHost";
-import { BookmarksSection, useVaultBookmarks } from "./BookmarksSection";
+import { useVaultBookmarks } from "../editor/note-file-entries";
+import { BookmarksSection } from "./BookmarksSection";
 
 const flush = () => act(async () => {});
 

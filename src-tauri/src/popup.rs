@@ -138,6 +138,8 @@ pub struct PopupSession {
     /// 这一次取选区借用了剪贴板、却没能把用户原来的内容原样放回（Windows 热键取选区，
     /// ADR-163 ②）。弹窗据此如实提示；每次捕获重新判定。
     clipboard_not_restored: bool,
+    /// 这一次是截屏翻译缺屏幕录制权限才打开的（PRD-01-007）：窗里给去开权限的按钮。
+    screen_permission_missing: bool,
     /// 会话内结果缓存：键 `(源文本, preset_id)` → LLM 最终译文。仅内存、关窗即清、不落盘。
     ///
     /// 注：MVP 每个 preset 的选项固定（`preset.options`），故 preset_id 已蕴含"关键选项"；
@@ -175,6 +177,7 @@ impl PopupSession {
         self.selection_snapshot = None;
         self.save_to_translate_space = false;
         self.clipboard_not_restored = false;
+        self.screen_permission_missing = false;
         self.cache.clear();
     }
 
@@ -187,6 +190,18 @@ impl PopupSession {
     #[must_use]
     pub fn clipboard_not_restored(&self) -> bool {
         self.clipboard_not_restored
+    }
+
+    /// 截屏翻译没有屏幕录制权限：开成输入态，窗里给去开权限的按钮，也能当场粘贴原文（PRD-01-007）。
+    pub fn open_without_screen_permission(&mut self) {
+        self.set_empty_input();
+        self.screen_permission_missing = true;
+    }
+
+    /// 这一次开窗是不是因为截屏翻译缺屏幕录制权限。
+    #[must_use]
+    pub fn screen_permission_missing(&self) -> bool {
+        self.screen_permission_missing
     }
 
     /// 设置展示模式的源文本（双击 / 选区触发捕获，§1.4 / PRD-01-024）。
@@ -216,6 +231,7 @@ impl PopupSession {
             self.cache.clear();
         }
         self.clipboard_not_restored = false;
+        self.screen_permission_missing = false;
         self.source_text = Some(text);
         self.mode = mode;
     }
@@ -270,6 +286,7 @@ impl PopupSession {
         self.mode = PopupMode::default();
         self.selection_snapshot = None;
         self.clipboard_not_restored = false;
+        self.screen_permission_missing = false;
         self.cache.clear();
     }
 }
@@ -684,6 +701,25 @@ mod tests {
         s.mark_clipboard_not_restored();
         s.clear();
         assert!(!s.clipboard_not_restored(), "关窗即清");
+    }
+
+    /// 「缺屏幕录制权限」只属于那一次截屏翻译：开着的窗据此给去开权限的按钮，换一次内容、关窗都清掉。
+    #[test]
+    fn the_missing_screen_permission_belongs_to_one_opening() {
+        let mut s = PopupSession::default();
+        s.set_display("上一次的原文".into());
+        s.open_without_screen_permission();
+        assert!(s.screen_permission_missing());
+        assert_eq!(s.mode(), PopupMode::Input, "可以当场粘贴原文");
+        assert_eq!(s.source_text(), None);
+        s.set_input("粘贴的原文".into());
+        assert!(!s.screen_permission_missing());
+        s.open_without_screen_permission();
+        s.set_empty_input();
+        assert!(!s.screen_permission_missing());
+        s.open_without_screen_permission();
+        s.clear();
+        assert!(!s.screen_permission_missing(), "关窗即清");
     }
 
     #[test]

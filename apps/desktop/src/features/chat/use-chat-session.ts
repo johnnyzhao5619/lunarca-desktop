@@ -56,9 +56,9 @@ export interface ChatUiMessage {
  * 检索透明行上的**一次性**覆盖（PRD-16-006/008/041）：一次查询有效、不改设置，
  * 由 Rust 在该轮成功收尾时复位。
  *
- * 三项一起传而不是各给一个动作：透明行上的每一次调整都要**整体重答**，分开传就会
- * 出现"勾了排除记录、顺手又剔一篇，结果第一项被上一次的旧值覆盖回去"。这三项是同一个
- * 快照的三个字段，不是三条独立指令。
+ * 各项一起传而不是各给一个动作：透明行上的每一次调整都要**整体重答**，分开传就会
+ * 出现"勾了排除记录、顺手又剔一篇，结果第一项被上一次的旧值覆盖回去"。它们是同一个
+ * 快照的几个字段，不是几条独立指令。
  */
 export interface ReaskOverrides {
   /** 临时纳入对话笔记（PRD-16-008，默认排除的口径翻转）。 */
@@ -67,6 +67,8 @@ export interface ReaskOverrides {
   excludeDrafts: boolean;
   /** 本次剔除的笔记路径（PRD-16-006）。 */
   excluded: string[];
+  /** 这一问不限在对话的空间里，在整个库里找（PRD-06-066）；下一问回到原来的空间。 */
+  entireLibrary: boolean;
   /** 本次「这次不用」的记忆条目 id（PRD-16-071）。 */
   excludedMemory: string[];
 }
@@ -83,6 +85,8 @@ export interface ChatSessionSnapshot {
   notePath: string | null;
   /** 本会话是否检索知识库（PRD-16-005 输入区芯片的真值）。 */
   grounding: boolean;
+  /** 在哪个空间里找（PRD-06-066）；`null` = 整个库。 */
+  space: string | null;
   /** 记忆的预览 / 回执卡（PRD-16-069/070）；没有进行中的记忆操作时为空。 */
   memoryCard: MemoryCard | null;
 }
@@ -91,6 +95,10 @@ export interface ChatSessionSnapshot {
 export interface ChatSessionActions {
   /** 切换本会话的知识库开关。 */
   setGrounding: (enabled: boolean) => Promise<void>;
+  /** 把这段对话改成在另一个空间里找，`null` = 整个库。 */
+  setSpace: (space: string | null) => Promise<void>;
+  /** 名单或当前空间变了：只重取 `space` 这一位——整份对齐会冲掉失败卡与检索结果。 */
+  syncSpace: () => Promise<void>;
   /** 换一批检索依据重答（PRD-16-006/008/041 透明行的三个动作共用）。 */
   reask: (overrides: ReaskOverrides) => Promise<void>;
   /**
@@ -121,7 +129,7 @@ export interface ChatSessionActions {
   /** 确认「忘掉」勾选的条目。 */
   confirmForget: (ids: string[], fingerprint: string) => Promise<void>;
   /** 确认「拆成一页」勾选的条目。 */
-  confirmSplit: (name: string, ids: string[], fingerprint: string) => Promise<void>;
+  confirmSplit: (name: string, space: string | null, ids: string[], fingerprint: string) => Promise<void>;
   /** 历史里的一条回到原节。 */
   restoreMemory: (id: string) => Promise<void>;
   dismissMemoryCard: () => void;
@@ -152,6 +160,7 @@ const INITIAL_SNAPSHOT: ChatSessionSnapshot = {
   presetId: null,
   notePath: null,
   grounding: true,
+  space: null,
   memoryCard: null,
 };
 
@@ -200,6 +209,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
       presetId: dto.preset_id,
       notePath: dto.note_path,
       grounding: dto.grounding,
+      space: dto.space,
       memoryCard: null,
     });
   };
@@ -404,8 +414,28 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     }
   };
 
+  const setSpace = async (space: string | null) => {
+    const result = await commands.chatSetSpace(scope, space);
+    if (result.status === "ok") {
+      patch({ space });
+    }
+  };
+
+  const syncSpace = async () => {
+    const result = await commands.chatAttach(scope);
+    if (result.status === "ok") {
+      patch({ space: result.data.space });
+    }
+  };
+
   /** 换一批检索依据重答：设覆盖项 → 重新生成（覆盖项由 Rust 在该轮收尾时复位）。 */
-  const reask = async ({ includeChat, excludeDrafts, excluded, excludedMemory }: ReaskOverrides) => {
+  const reask = async ({
+    includeChat,
+    excludeDrafts,
+    excluded,
+    excludedMemory,
+    entireLibrary,
+  }: ReaskOverrides) => {
     if (snapshot.isRunning) {
       return;
     }
@@ -415,6 +445,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
       excludeDrafts,
       excluded,
       excludedMemory,
+      entireLibrary,
       [],
     );
     if (result.status !== "ok") {
@@ -433,7 +464,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     // 「发新消息即复位」是 RetrievalOverrides 的既定契约，这里是它的执行点。
     // 形态解析在 Rust（认不出的一律丢弃）；设失败就照常发——范围收窄不了
     // 远好过整条消息发不出去。
-    await commands.chatSetRetrievalOverrides(scope, false, false, [], [], mentions);
+    await commands.chatSetRetrievalOverrides(scope, false, false, [], [], false, mentions);
     await send(message);
   };
 
@@ -483,8 +514,8 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     settle("forget", await commands.memoryForgetApply(ids, fingerprint));
   };
 
-  const confirmSplit = async (name: string, ids: string[], fingerprint: string) => {
-    settle("split", await commands.memorySplitApply(name, ids, fingerprint));
+  const confirmSplit = async (name: string, space: string | null, ids: string[], fingerprint: string) => {
+    settle("split", await commands.memorySplitApply(name, space, ids, fingerprint));
   };
 
   const restoreMemory = async (id: string) => {
@@ -507,6 +538,8 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     openNote,
     saveToNote,
     setGrounding,
+    setSpace,
+    syncSpace,
     reask,
     sendWithScope,
     saveMessageToNote,

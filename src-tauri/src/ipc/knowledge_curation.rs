@@ -351,11 +351,12 @@ pub(crate) fn topic_draft_planned(
 pub(crate) fn topic_draft_ready(
     state: tauri::State<'_, AppState>,
     tag: String,
+    space: Option<String>,
 ) -> Result<Option<TopicDraftPlanDto>, String> {
     let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
     Ok(vault
-        .ready_topic_draft_for(tag.trim())
+        .ready_topic_draft_for(tag.trim(), space.as_deref())
         .map(|draft| topic_draft_planned(vault, &draft)))
 }
 
@@ -385,29 +386,13 @@ pub(crate) fn confirm_topic_draft(
     let Ok(id) = uuid::Uuid::parse_str(&operation_id) else {
         return rejected(luna_vault::PlanRejection::InvalidPlan);
     };
-    let (published, intent, written, accepted) = {
+    let (published, intent, written) = {
         let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
         let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
         let draft = match vault.load_topic_draft(id) {
             Ok(draft) => draft,
             Err(rejection) => return rejected(rejection),
         };
-        // 建议「已接受」与展示时同一枚令牌（标签 + 当时够格的知识笔记集），发布前算：
-        // 发布后这一标签就有主题页了，不再是建议。
-        let accepted = vault
-            .tag_knowledge_notes(&draft.topic_src)
-            .ok()
-            .map(|notes| {
-                (
-                    vault.root().display().to_string(),
-                    super::knowledge::suggestion_token(
-                        vault.root(),
-                        "topic",
-                        &draft.topic_src,
-                        &notes.join("\n"),
-                    ),
-                )
-            });
         let body = luna_vault::body_of(&draft.content).to_owned();
         let intent = super::knowledge::prepare_knowledge_write_locked(
             &app,
@@ -416,13 +401,11 @@ pub(crate) fn confirm_topic_draft(
             &body,
             "topic_draft",
             true,
-            true,
-        )?
-        .with_topic_src(&draft.topic_src);
+        )?;
         match vault.publish_topic_draft(id, &result_hash) {
             Ok(published) => {
                 let written = written_contents(vault, std::slice::from_ref(&published.path));
-                (published, intent, written, accepted)
+                (published, intent, written)
             }
             Err(rejection) => {
                 super::knowledge::abandon_knowledge_write(&app, intent);
@@ -436,15 +419,6 @@ pub(crate) fn confirm_topic_draft(
         super::knowledge::abandon_knowledge_write(&app, intent);
     } else {
         super::knowledge::commit_knowledge_write(&app, intent)?;
-        if let Some((root, token)) = accepted {
-            super::knowledge::record_suggestion_metric(
-                &app,
-                &root,
-                &token,
-                luna_metrics::SuggestionEvent::Accepted,
-                None,
-            );
-        }
     }
     Ok(TopicDraftPublishDto::Published {
         path: published.path,
@@ -861,6 +835,8 @@ fn topic_curation_status_of(
 /// 「待你看」里一页主题的待确认内容（PRD-16-059）：后台已准备好、仍然有效的那份封存计划。
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct ReviewGroupDto {
+    /// 这一页在哪个空间；`None` = 不在任何空间。
+    pub space: Option<String>,
     pub topic_path: String,
     pub topic_title: String,
     pub operation_id: String,
@@ -874,16 +850,21 @@ pub(crate) struct ReviewGroupDto {
     pub input_complete: bool,
 }
 
-/// 知识库首页「待你看」：各主题页上等你确认的整理建议，按主题分组（PRD-16-059）。
+/// 知识库首页「待你看」：各主题页上等你确认的整理建议，按主题分组（PRD-16-059），以及够格
+/// 新建的主题（PRD-16-016）。
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct KnowledgeReviewInboxDto {
     pub groups: Vec<ReviewGroupDto>,
+    /// 够格新建的主题，至多 [`REVIEW_TOPIC_LIMIT`] 条；处理掉一条，下一条补上。
+    pub new_topics: Vec<super::knowledge::TopicSuggestionDto>,
     /// 超出上限没列出的主题页数。
     pub omitted: u32,
 }
 
 /// 「待你看」一次最多列几页：这是首页上的一块，不是第二个主题目录。
 const REVIEW_INBOX_LIMIT: usize = 20;
+/// 「待你看」一次最多建议几个新主题。
+const REVIEW_TOPIC_LIMIT: usize = 3;
 
 /// 只读：不调用模型、不写主题。列出每页主题最近一份仍然有效、没在排队应用的封存计划；
 /// 失效的计划不在这里列（回到那一页会如实说明并给重新检查）。
@@ -918,6 +899,7 @@ fn review_inbox_of(
     mut shown: impl FnMut(&str, &str),
 ) -> Result<KnowledgeReviewInboxDto, String> {
     use crate::processing_queue::PlanApplyState;
+    let spaces = vault.spaces().unwrap_or_default();
     let mut groups = Vec::new();
     let mut omitted = 0u32;
     let mut topics = vault.topic_pages().map_err(vault_err)?;
@@ -968,6 +950,7 @@ fn review_inbox_of(
             shown(&operation_id, &result_hash);
         }
         groups.push(ReviewGroupDto {
+            space: luna_vault::space_of(&spaces, &topic_path).map(str::to_owned),
             topic_title: luna_sync_core::links::title_of(&topic_path).to_owned(),
             topic_path,
             operation_id,
@@ -978,7 +961,19 @@ fn review_inbox_of(
             input_complete,
         });
     }
-    Ok(KnowledgeReviewInboxDto { groups, omitted })
+    let ignored = vault.topic_suggestion_ignores().unwrap_or_default();
+    let new_topics = vault
+        .topic_suggestions(&ignored)
+        .map_err(vault_err)?
+        .into_iter()
+        .take(REVIEW_TOPIC_LIMIT)
+        .map(|suggestion| super::knowledge::topic_suggestion_dto(vault, suggestion))
+        .collect();
+    Ok(KnowledgeReviewInboxDto {
+        groups,
+        new_topics,
+        omitted,
+    })
 }
 
 /// 主题页持续整理的只读现场查询；不调用模型、不写文件。
@@ -1333,142 +1328,6 @@ pub(crate) fn topic_reading_summary(
     let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
     let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
     topic_reading_summary_of(vault, &topic_path)
-}
-
-/// 知识库首页「近 7 天」的窗口（PRD-16-067）：滚动 7 天，不按自然周——周一一早不会是一片
-/// 空白，也不必按地区约定一周从哪天开始。
-const WEEK_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// 「近 7 天」里列几页主题、几篇还没进主题的来源：这是一块回顾，不是第二个目录。
-const WEEK_LIST_LIMIT: usize = 5;
-
-/// 「继续阅读」的目标页。
-#[derive(Debug, Clone, Serialize, Type)]
-pub(crate) struct KnowledgeVisitDto {
-    pub path: String,
-    pub title: String,
-}
-
-/// 「近 7 天」里有新结论的一页主题。
-#[derive(Debug, Clone, Serialize, Type)]
-pub(crate) struct WeekTopicDto {
-    pub path: String,
-    pub title: String,
-    pub claims: u32,
-    pub conflicts: u32,
-}
-
-/// 「近 7 天」收进来、还没被任何主题页引用的一篇来源。
-#[derive(Debug, Clone, Serialize, Type)]
-pub(crate) struct WeekSourceDto {
-    pub path: String,
-    pub title: String,
-}
-
-/// 知识库首页的「近 7 天」（PRD-16-067 / ADR-136 ⑦）：全部由既有事实确定性派生，不调用模型。
-#[derive(Debug, Clone, Serialize, Type)]
-pub(crate) struct KnowledgeWeekDto {
-    /// 按「录于何时」收进来的来源篇数，分三类（录音含导入媒体的转写）。
-    pub notes: u32,
-    pub quick_notes: u32,
-    pub recordings: u32,
-    /// 这 7 天整理出、此刻仍在主题页上的结论数（其中分歧数）。
-    pub claims: u32,
-    pub conflicts: u32,
-    /// 新结论最多的至多 5 页；其余只计数。
-    pub topics: Vec<WeekTopicDto>,
-    pub topics_omitted: u32,
-    /// 这 7 天收进来、还没被任何主题页引用的来源（新近在前，至多 5 篇）与总数。
-    pub unfiled: Vec<WeekSourceDto>,
-    pub unfiled_count: u32,
-}
-
-/// 知识库工作台的回访入口：继续阅读 + 近 7 天。
-#[derive(Debug, Clone, Serialize, Type)]
-pub(crate) struct KnowledgeRecentActivityDto {
-    pub continue_reading: Option<KnowledgeVisitDto>,
-    pub week: KnowledgeWeekDto,
-}
-
-/// 知识库工作台的「继续阅读」与「近 7 天」。只读，不调用模型。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn knowledge_recent_activity(
-    state: tauri::State<'_, AppState>,
-) -> Result<KnowledgeRecentActivityDto, String> {
-    let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
-    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    let since = u64::try_from(super::checkup::now_ms())
-        .unwrap_or(0)
-        .saturating_sub(WEEK_WINDOW_MS);
-    Ok(KnowledgeRecentActivityDto {
-        continue_reading: vault.last_knowledge_visit().map(|path| KnowledgeVisitDto {
-            title: luna_sync_core::links::title_of(&path).to_owned(),
-            path,
-        }),
-        week: knowledge_week_of(vault, since)?,
-    })
-}
-
-fn knowledge_week_of(vault: &luna_vault::Vault, since_ms: u64) -> Result<KnowledgeWeekDto, String> {
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let sources = vault
-        .sources_created_since(i64::try_from(since_ms).unwrap_or(i64::MAX))
-        .map_err(vault_err)?;
-    let of_type = |types: &[luna_vault::NoteType]| {
-        count(
-            sources
-                .iter()
-                .filter(|source| types.contains(&source.note_type))
-                .count(),
-        )
-    };
-    let unfiled: Vec<&luna_vault::RecentSource> =
-        sources.iter().filter(|source| !source.cited).collect();
-    let topics = vault
-        .topic_claims_added_since(since_ms)
-        .map_err(vault_err)?;
-    Ok(KnowledgeWeekDto {
-        notes: of_type(&[luna_vault::NoteType::Note]),
-        quick_notes: of_type(&[luna_vault::NoteType::QuickNote]),
-        recordings: of_type(&[
-            luna_vault::NoteType::Recording,
-            luna_vault::NoteType::Transcript,
-        ]),
-        claims: topics.iter().map(|topic| topic.claims).sum(),
-        conflicts: topics.iter().map(|topic| topic.conflicts).sum(),
-        topics_omitted: count(topics.len().saturating_sub(WEEK_LIST_LIMIT)),
-        topics: topics
-            .into_iter()
-            .take(WEEK_LIST_LIMIT)
-            .map(|topic| WeekTopicDto {
-                title: luna_sync_core::links::title_of(&topic.path).to_owned(),
-                path: topic.path,
-                claims: topic.claims,
-                conflicts: topic.conflicts,
-            })
-            .collect(),
-        unfiled_count: count(unfiled.len()),
-        unfiled: unfiled
-            .into_iter()
-            .take(WEEK_LIST_LIMIT)
-            .map(|source| WeekSourceDto {
-                path: source.path.clone(),
-                title: luna_sync_core::links::title_of(&source.path).to_owned(),
-            })
-            .collect(),
-    })
-}
-
-/// 阅读视图打开了一页知识产物：记为「继续阅读」的目标（库内 `.luna` 界面现场，只存路径）。
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn record_knowledge_visit(
-    state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<(), String> {
-    let guard = state.vault.lock().map_err(|_| state.vault_not_open())?;
-    let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-    vault.record_knowledge_visit(&path).map_err(vault_err)
 }
 
 /// 旧主题升级的封闭原因码（Rust 判定，前端不从 Display 猜）。
@@ -2284,7 +2143,7 @@ pub(crate) fn open_topic_link(
         return Ok(TopicLinkOpenDto::NotCitation);
     };
     let anchor = locator_anchor(&citation.meta.locator, &citation.meta.source_hash);
-    let (_, outcome) = open_source_at_anchor(&app, &state, &source_path, &anchor, true)?;
+    let outcome = open_source_at_anchor(&app, &state, &source_path, &anchor, true)?;
     Ok(TopicLinkOpenDto::Opened {
         outcome,
         title: luna_sync_core::links::title_of(&source_path).to_owned(),
@@ -2314,7 +2173,7 @@ pub(crate) fn open_topic_citation(
         return Ok(TopicLinkOpenDto::NotCitation);
     };
     let anchor = locator_anchor(&citation.meta.locator, &citation.meta.source_hash);
-    let (_, outcome) = open_source_at_anchor(&app, &state, &source_path, &anchor, true)?;
+    let outcome = open_source_at_anchor(&app, &state, &source_path, &anchor, true)?;
     Ok(TopicLinkOpenDto::Opened {
         outcome,
         title: luna_sync_core::links::title_of(&source_path).to_owned(),
@@ -2357,7 +2216,7 @@ pub(crate) fn open_sealed_plan_source(
             .ok_or_else(unavailable)?;
         (evidence.source_path.clone(), plan_evidence_anchor(evidence))
     };
-    open_source_at_anchor(&app, &state, &path, &anchor, true).map(|(_, outcome)| outcome)
+    open_source_at_anchor(&app, &state, &path, &anchor, true)
 }
 
 #[cfg(test)]
@@ -2384,25 +2243,6 @@ mod tests {
                 KnowledgeMaintenanceStep::Index,
                 KnowledgeMaintenanceStep::Baseline
             ]
-        );
-    }
-
-    /// 新建主题页确认发布时记「建议已接受」，令牌与展示时同一口径（标签 + 够格笔记集），
-    /// 否则展示与接受对不上，建议接受率只剩分母。
-    #[test]
-    fn publishing_a_topic_draft_accepts_the_same_suggestion_token_that_was_shown() {
-        let source = include_str!("knowledge_curation.rs");
-        let confirm = source
-            .split("pub(crate) fn confirm_topic_draft(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .unwrap();
-        assert!(confirm.contains("tag_knowledge_notes(&draft.topic_src)"));
-        assert!(confirm.contains("\"topic\""));
-        assert!(confirm.contains("SuggestionEvent::Accepted"));
-        let shown = include_str!("knowledge.rs");
-        assert!(
-            shown.contains("suggestion_token(vault.root(), \"topic\", &tag, &notes.join(\"\\n\"))")
         );
     }
 
@@ -2524,49 +2364,6 @@ mod tests {
             let (result, attempts) = retry_within_budget::<()>(|| Err(error), || cancelled).await;
             assert_eq!((result, attempts), (Err(error), 1));
         }
-    }
-
-    /// 「近 7 天」（PRD-16-067）：按录于时间数来源、分三类；被主题页链接过的不算「还没进主题」；
-    /// 窗口之前录的不算；结论按这段时间整理出、此刻仍在页上的计。
-    #[test]
-    fn the_week_counts_sources_by_recorded_time_and_lists_the_unfiled_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let (vault, _plan) = sealed_fixture(dir.path());
-        let note = |path: &str, kind: &str, created: &str| {
-            let luna = if kind == "note" {
-                format!("luna:\n  created: {created}\n")
-            } else {
-                format!("luna:\n  type: {kind}\n  created: {created}\n")
-            };
-            vault
-                .write(path, &format!("---\n{luna}---\n# 题\n\n正文。\n"))
-                .unwrap();
-        };
-        note("Notes/已归.md", "note", "2026-09-30T09:00:00+08:00");
-        note("Notes/未归.md", "note", "2026-09-30T10:00:00+08:00");
-        note("Quick/随手.md", "quick-note", "2026-09-29T09:00:00+08:00");
-        note("Recordings/会.md", "recording", "2026-09-28T09:00:00+08:00");
-        note("Notes/很早.md", "note", "2020-01-01T09:00:00+08:00");
-        vault
-            .write_topic(
-                "Knowledge/旧页.md",
-                "# 旧页\n\n见 [已归](../Notes/已归.md)。\n",
-                Some("旧"),
-            )
-            .unwrap();
-
-        // 2026-09-27 00:00 UTC 起。
-        let week = knowledge_week_of(&vault, 1_790_467_200_000).unwrap();
-        assert_eq!((week.notes, week.quick_notes, week.recordings), (2, 1, 1));
-        assert_eq!(week.unfiled_count, 3, "被主题页链接过的那篇不算");
-        assert_eq!(week.unfiled[0].path, "Notes/未归.md", "新近在前");
-        assert!(week
-            .unfiled
-            .iter()
-            .all(|source| source.path != "Notes/已归.md"));
-        // 夹具里那条结论刚刚生成，落在窗口内。
-        assert_eq!(week.claims, 1);
-        assert_eq!(week.topics[0].path, SEALED_TARGET);
     }
 
     /// 知识网络预览卡（PRD-16-062）：只摆站得住的结论（出处都是当前、非分歧），来源一改就
@@ -3068,6 +2865,37 @@ mod tests {
         assert!(items
             .iter()
             .all(|item| !item.low_risk && item.quick_note_record));
+    }
+
+    /// 够格新建的主题并进同一块（PRD-16-016）：至多几条，不采用的那条不再出现、由下一条补上。
+    #[test]
+    fn review_inbox_offers_new_topics_and_refills_after_a_decline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, _plan) = sealed_fixture(dir.path());
+        for tag in ["甲", "乙", "丙", "丁"] {
+            for index in 0..3 {
+                vault
+                    .write(
+                        &format!("Notes/{tag}{index}.md"),
+                        &format!("---\ntags: [{tag}]\n---\n# {tag} {index}\n\n进展。\n"),
+                    )
+                    .unwrap();
+            }
+        }
+        let tags = || -> Vec<String> {
+            review_inbox_of(&vault, |_| None, |_, _| {})
+                .unwrap()
+                .new_topics
+                .into_iter()
+                .map(|topic| topic.tag)
+                .collect()
+        };
+        let first = tags();
+        assert_eq!(first.len(), REVIEW_TOPIC_LIMIT);
+        vault.ignore_topic_suggestion(&first[0], None).unwrap();
+        let next = tags();
+        assert_eq!(next.len(), REVIEW_TOPIC_LIMIT);
+        assert!(!next.contains(&first[0]));
     }
 
     #[test]

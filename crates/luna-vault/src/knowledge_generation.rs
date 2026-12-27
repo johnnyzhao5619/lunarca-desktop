@@ -4,7 +4,7 @@
 //! Markdown。此处做结构与证据集合校验，语义是否属于范围仍须模型评测及人工验收。
 
 use crate::frontmatter::{body_of, read_luna};
-use crate::frontmatter::{NoteStage, NoteType};
+use crate::frontmatter::{LunaMeta, NoteStage, NoteType};
 use crate::{
     evidence_eligibility, ClaimKind, EvidenceLocator, EvidenceReason, PlanEvidence, SourcePolicy,
     TopicScope, Vault, VaultError, VaultOpenError,
@@ -432,6 +432,29 @@ pub fn has_authoritative_transcript(content: &str) -> bool {
 #[must_use]
 pub fn has_transcript_text(content: &str) -> bool {
     !transcript_source_lines(content).is_empty()
+}
+
+/// 一篇录音的文稿处在哪一步。列表、播放页、完成通知与转写后的自动动作都只问这里。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptState {
+    /// 还没有文稿，也没有完整转写过。
+    Missing,
+    /// 有文稿（含录音时的实时稿）。
+    Ready,
+    /// 完整转写过，但一个字都没有。
+    NoSpeech,
+}
+
+/// 见 [`TranscriptState`]。媒体标记先判：早期笔记的文稿只在边车里，正文没有转写块。
+#[must_use]
+pub fn transcript_state(meta: &LunaMeta, content: &str) -> TranscriptState {
+    if meta.media.iter().any(|media| media.transcript) || has_transcript_text(content) {
+        TranscriptState::Ready
+    } else if meta.transcript_authoritative {
+        TranscriptState::NoSpeech
+    } else {
+        TranscriptState::Missing
+    }
 }
 
 fn extract_formal_lines(content: &str) -> Vec<FormalLine> {
@@ -1054,8 +1077,18 @@ mod tests {
         assert!(!has_authoritative_transcript(&preview));
         let empty = note(false, "");
         assert!(!has_transcript_text(&empty));
+        let state = |content: &str| transcript_state(&read_luna(content), content);
+        assert_eq!(state(&preview), TranscriptState::Ready);
+        assert_eq!(state(&empty), TranscriptState::Missing);
+        assert_eq!(state(&note(true, "")), TranscriptState::NoSpeech);
+        // 只有书签、没有说话声，仍然是没听到。
+        assert_eq!(
+            state(&note(true, "[00:00:01.000] \u{1F516}\n")),
+            TranscriptState::NoSpeech
+        );
         let done = note(true, "[00:00:01.000] 批量转写的一句。\n");
         assert!(has_transcript_text(&done) && has_authoritative_transcript(&done));
+        assert_eq!(state(&done), TranscriptState::Ready);
     }
 
     #[test]

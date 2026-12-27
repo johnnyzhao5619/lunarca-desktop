@@ -10,8 +10,10 @@
 
 mod hallucination;
 pub mod llama;
+mod model_hold;
 mod whisper;
 
+pub use model_hold::{model_in_use, ModelHold};
 pub use whisper::{
     SharedStreamLang, WhisperBackend, WhisperConfig, WhisperError, WhisperProvider,
     BATCH_PROVIDER_ID as WHISPER_BATCH_PROVIDER_ID, PROVIDER_ID as WHISPER_PROVIDER_ID,

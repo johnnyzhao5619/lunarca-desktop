@@ -42,16 +42,6 @@ describe("外部工具面板的动态文案", () => {
     }
   });
 
-  it("面板只留一条别处没写的管辖边界；设置中心不再有「外部工具」页（ADR-167 ⑤）", () => {
-    // 组件面板住在「应用 ▸ 从链接导入」的「组件」一节，标题与说明由详情页给。`managed_scope`
-    // 回答的是「列表里显示可用的那个 ffmpeg，Lunarca 会不会去动它」，全仓仅此一处。
-    for (const bundle of BUNDLES) {
-      expect(lookup(bundle, "group_description.external_tools"), "外部工具页已删除").toBeUndefined();
-      expect(lookup(bundle, "tools.managed_scope")).toBeTruthy();
-      expect(lookup(bundle, "tools.description"), "面板 description 应已并入页描述").toBeUndefined();
-    }
-  });
-
   it("中英两份的 tools 段落键集合完全一致（漏译即红）", () => {
     const keysOf = (bundle: Dict): string[] => {
       const walk = (node: unknown, prefix: string): string[] => {

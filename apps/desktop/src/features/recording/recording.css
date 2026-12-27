@@ -12,6 +12,7 @@
 
 .luna-rec-hud__banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-3);
@@ -279,11 +280,24 @@
 }
 
 /* 被折叠的其余横幅条数（悬停 title 列全文）。 */
-.luna-rec-hud__banner-more {
+.luna-rec-hud__banner-why {
   flex: 0 0 auto;
   margin-inline-start: auto;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
+  padding: var(--space-0);
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.luna-rec-hud__banner-reasons {
+  flex-basis: var(--size-full);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  color: var(--color-text-secondary);
 }
 
 /* 书签备注输入（PRD-04-005）：打点后紧跟一格，回车保存 */
@@ -338,4 +352,98 @@
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
+}
+
+/* ── 录音页的主区（PRD-07-012）：一颗大录音键，下面是这一场怎么录 ── */
+.luna-recording-start {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* 内容比容器高时退化为顶端对齐，第一行不会被裁到够不着的地方。 */
+  justify-content: safe center;
+  gap: var(--space-5);
+  block-size: var(--size-full);
+  min-block-size: var(--space-0);
+  box-sizing: border-box;
+  padding: var(--space-5);
+  overflow-y: auto;
+}
+
+.luna-recording-start__button {
+  display: grid;
+  flex: none;
+  justify-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.luna-recording-start__disc {
+  display: grid;
+  place-items: center;
+  inline-size: calc(var(--space-7) * 2.25);
+  block-size: calc(var(--space-7) * 2.25);
+  margin-block-end: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--color-action-primary);
+  color: var(--color-action-primary-text);
+}
+
+.luna-recording-start__button:hover .luna-recording-start__disc {
+  opacity: 0.95;
+  box-shadow: var(--shadow-sm);
+}
+
+.luna-recording-start__disc[data-active] {
+  background: var(--color-bg-selected);
+  color: var(--color-status-error);
+}
+
+.luna-recording-start__label {
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+}
+
+.luna-recording-start__shortcut {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.luna-recording-start__options {
+  flex: none;
+  inline-size: min(28rem, 100%);
+  border: var(--border-width-thin) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+}
+
+/* 一行 = 名称在左、控件在右；行间一条线，与设置行同一副样子。 */
+.luna-recording-start__options .luna-in-place-setting {
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-4);
+  min-block-size: calc(var(--control-height-md) + var(--space-2));
+}
+
+/* 下拉按内容定宽，靠右对齐（设置页那份是撑满字段列）。 */
+.luna-recording-start__options .luna-settings-field__select {
+  flex: 0 1 auto;
+}
+
+.luna-recording-start__options .luna-in-place-setting + .luna-in-place-setting {
+  border-block-start: var(--border-width-thin) solid var(--color-border-subtle);
+}
+
+.luna-recording-start__where {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
 }

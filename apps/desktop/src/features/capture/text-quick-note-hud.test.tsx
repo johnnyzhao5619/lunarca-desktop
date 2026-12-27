@@ -86,7 +86,7 @@ describe("全局文字速记面板（PRD-06-058 B″）", () => {
     // 先把焦点挪走，模拟"上一次用完之后窗被隐藏、焦点早就不在这儿了"。
     input()!.blur();
     expect(document.activeElement).not.toBe(input());
-    window.__lunaShowQuickNote!("shortcut");
+    window.__lunaShowQuickNote!();
     expect(document.activeElement, "桥断了的表现是窗浮出来但打不进字").toBe(input());
   });
 
@@ -125,7 +125,7 @@ describe("全局文字速记面板（PRD-06-058 B″）", () => {
     );
     const { view, input } = mount();
     await waitFor(() =>
-      // 原因文案来自创建动作注册表——同一个原因在「添加内容」与这里不该有两种说法。
+      // 原因文案来自创建动作注册表——同一个原因在「新建」与这里不该有两种说法。
       expect(view.container.querySelector('.luna-hud-receipt[data-kind="error"]')?.textContent).toBe(
         t("workspace:create.reason.vaultUnavailable"),
       ),
@@ -143,26 +143,7 @@ describe("全局文字速记面板（PRD-06-058 B″）", () => {
     fireEvent.keyDown(input()!, { key: "Enter" });
     await waitFor(() => expect(commandMock("createNoteFromText")).toHaveBeenCalled());
     expect(input()!.value).toBe("写了一半");
-    expect(view.getByRole("alert").textContent).toContain("内容仍保留");
-  });
-
-  it("入口面按唤起来源归档：托盘不混记成快捷键", async () => {
-    const { input } = mount();
-    await waitFor(() => expect(input()).not.toBeNull());
-    window.__lunaShowQuickNote!("tray");
-    fireEvent.change(input()!, { target: { value: "从托盘进来的这条" } });
-    fireEvent.keyDown(input()!, { key: "Enter" });
-    await waitFor(() => expect(commandMock("recordWorkspaceMetric")).toHaveBeenCalled());
-    const calls = commandMock("recordWorkspaceMetric").mock.calls as Array<
-      [Record<string, unknown>]
-    >;
-    // 两条路径的到达率必须分得开——混成同一个数就等于没测（PRD-07-070）。
-    expect(calls[calls.length - 1][0]).toMatchObject({
-      kind: "create_entry_finished",
-      action: "text_quick_note",
-      entry: "tray",
-      result: "arrived",
-    });
+    expect(view.getByRole("alert").textContent).toContain("内容还在输入框里");
   });
 
   it("存下的回执在行内、带「打开」，敲下一条时让位", async () => {

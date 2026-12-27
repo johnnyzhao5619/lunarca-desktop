@@ -28,14 +28,17 @@ pub enum ChatSessionError {
     NoUserTurn,
 }
 
-/// 本轮的**瞬态上下文**：随本轮请求提交，**不写入 `messages`、不进归档笔记**；每轮由调用方
-/// 重新给，不缓存（重答时换一批依据 / 去掉某条记忆，正是靠这一点成立）。
+/// **瞬态上下文**：随请求提交，**不写入 `messages`、不进归档笔记**；每轮由调用方重新给，
+/// 这里不缓存（重答时换一批依据 / 去掉某条记忆，正是靠这一点成立）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransientContext<'a> {
     /// 记忆层常驻块（ADR-185 ⑥）：调用方已按输入上限的 10% 装好。
     pub memory: Option<&'a str>,
-    /// 库内检索摘录（PRD-16 D3 / ADR-026 ⑤）。
-    pub grounding: Option<&'a str>,
+    /// 依据摘录回答的规则（PRD-16 D3）：整段会话不变，排在历史之前。
+    pub instructions: Option<&'a str>,
+    /// 各轮的检索材料（ADR-026 ⑤）：`(那条用户消息在 messages 里的下标, 材料)`，发出时拼在它前面。
+    /// 前几轮的位置和内容都不动，引擎就能沿用已经算过的前缀，追问只算新增的那一截。
+    pub materials: &'a [(usize, String)],
 }
 
 /// 一次提交前组装好的上下文。
@@ -49,7 +52,13 @@ pub struct ChatContext {
     pub tokens_in: u32,
     /// 输入预算。
     pub input_limit: u32,
+    /// 留在上下文里的第一条历史消息，在会话 `messages` 里的下标。
+    pub history_start: usize,
 }
+
+/// 历史装不下时，起点按这个条数对齐着往后挪：一次多丢几条，之后几轮的前缀都不变；
+/// 每轮只丢刚好放不下的那条，前缀就轮轮作废，本机每次追问都要从头算一遍。
+const HISTORY_STEP: usize = 8;
 
 /// ChatSession：唯一事实源为内存 messages，退出不落盘。
 pub struct ChatSession {
@@ -98,7 +107,7 @@ impl ChatSession {
         turn.stop();
     }
 
-    /// 最近的 `n` 条用户消息，新的在前（命令层拿去做库内检索：本轮 + 上一条，PRD-16-005）。
+    /// 最近的 `n` 条用户消息，新的在前（命令层拿去做库内检索，PRD-16-005）。
     #[must_use]
     pub fn recent_user_messages(&self, n: usize) -> Vec<&str> {
         self.messages
@@ -114,6 +123,12 @@ impl ChatSession {
     #[must_use]
     pub fn input_limit(&self) -> u32 {
         self.token_budget.input_limit()
+    }
+
+    /// 最后一条用户消息的下标；还没有时为 `None`。
+    #[must_use]
+    pub fn last_user_index(&self) -> Option<usize> {
+        self.messages.iter().rposition(|m| m.role == ChatRole::User)
     }
 
     /// 发送一条用户消息：追加 user → 截断上下文 → 提交 `JobKind::Chat`。
@@ -189,100 +204,84 @@ impl ChatSession {
 
     /// 组装本轮提交的 messages。
     ///
-    /// 瞬态上下文以 **System 消息**注入、排在预设 system 之后与历史之前：
-    /// - System 角色使它在 [`shrink_to_budget`] 里**不被丢弃**（先丢的是历史轮次）——
-    ///   本轮检索到的依据比三轮之前的闲聊更该留下；
-    /// - 排在历史之前而不是贴着末条 user，是为了让「指令与依据」整体靠前、稳定，
-    ///   与蒸馏侧「旧内容排在最后」的排布理由相同：模型对**开头**的指令遵循最好。
+    /// 开头是不随轮次变的几段 System：预设、记忆、依据规则。System 角色使它们在
+    /// [`shrink_to_budget`] 里不被丢弃；这里各是一条，发给引擎前由
+    /// `luna_core::build_chat_messages` 按原顺序合成一条打头的 system。
+    /// 检索材料跟着它那一轮的用户消息走，只在发出的这份里拼上，会话里存的仍是用户原话。
     ///
-    /// 预算上先给瞬态块**留位**再选历史窗口，否则会出现「历史刚好填满 → 摘录挤不进去 →
-    /// 检索白做」这种静默失效。摘录本身超过半个预算时按字符截断（检索侧已有字符预算，
-    /// 这里只是最后一道兜底，绝不让它把用户自己的问题挤掉）。
-    ///
-    /// 记忆块排在预设之后、摘录之前（ADR-185 ⑥），同样先留位；它的 10% 预算由调用方装好，
-    /// 这里不再截。这几段在这里各是一条 System，便于分别计预算；发给引擎前由
-    /// `luna_provider::build_chat_messages` 按原顺序合成一条打头的 system。
+    /// 一轮的材料超过半个预算时按字符截断（检索侧已有字符预算，这里只是最后一道兜底，
+    /// 绝不让它把用户自己的问题挤掉）。
     fn build_context(&self, transient: TransientContext<'_>) -> ChatContext {
         let input_limit = self.token_budget.input_limit();
-        let (system, rest) = split_system(&self.messages);
+        let (system, history) = split_system(&self.messages);
+        let offset = self.messages.len() - history.len();
+        let tokens = |messages: &[ChatMessage]| self.counter.count_chat_tokens(messages).tokens;
 
         let mut truncated = false;
-        let memory_message = transient
-            .memory
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(|m| ChatMessage::new(ChatRole::System, m));
-        let grounding_message = transient
-            .grounding
-            .map(str::trim)
-            .filter(|g| !g.is_empty())
-            .map(|g| {
-                let message = ChatMessage::new(ChatRole::System, g);
-                let tokens = self
-                    .counter
-                    .count_chat_tokens(std::slice::from_ref(&message))
-                    .tokens;
-                if tokens * 2 <= input_limit {
-                    return message;
-                }
+        let mut rest = history.to_vec();
+        for (at, material) in transient.materials {
+            let Some(message) = at.checked_sub(offset).and_then(|i| rest.get_mut(i)) else {
+                continue;
+            };
+            let mut material = material.trim().to_owned();
+            let size = tokens(&[ChatMessage::new(ChatRole::User, material.as_str())]);
+            if size * 2 > input_limit {
                 truncated = true;
-                let keep = g.chars().count() * (input_limit as usize / 2).max(1)
-                    / (tokens as usize).max(1);
-                ChatMessage::new(ChatRole::System, g.chars().take(keep).collect::<String>())
-            });
+                let keep = material.chars().count() * (input_limit as usize / 2) / size as usize;
+                material = material.chars().take(keep).collect();
+            }
+            message.content = format!("{material}\n\n{}", message.content);
+        }
 
-        let reserved: u32 = [&memory_message, &grounding_message]
+        let fixed: Vec<ChatMessage> = [transient.memory, transient.instructions]
             .into_iter()
             .flatten()
-            .map(|m| {
-                self.counter
-                    .count_chat_tokens(std::slice::from_ref(m))
-                    .tokens
-            })
-            .sum();
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| ChatMessage::new(ChatRole::System, text))
+            .collect();
+        let reserved: u32 = fixed.iter().map(|m| tokens(std::slice::from_ref(m))).sum();
         let history_limit = input_limit.saturating_sub(reserved);
 
-        let mut selected_rest = Vec::new();
-        for start in (0..rest.len()).rev() {
-            let candidate_rest = &rest[start..];
-            let candidate = join_system_and_rest(system.as_ref(), candidate_rest);
-            if self.counter.count_chat_tokens(&candidate).tokens <= history_limit {
-                selected_rest = candidate_rest.to_vec();
-            } else {
-                break;
+        let mut start = rest.len();
+        while start > 0
+            && tokens(&join_system_and_rest(system.as_ref(), &rest[start - 1..])) <= history_limit
+        {
+            start -= 1;
+        }
+        if start > 0 {
+            // 至少留下最近两轮，追问才接得上。
+            let stepped = start.next_multiple_of(HISTORY_STEP);
+            if stepped + 4 < rest.len() {
+                start = stepped;
             }
         }
-
-        while matches!(
-            selected_rest.first().map(|m| m.role),
-            Some(ChatRole::Assistant)
-        ) {
-            selected_rest.remove(0);
+        while rest.get(start).map(|m| m.role) == Some(ChatRole::Assistant) {
+            start += 1;
         }
 
-        let mut messages = join_system_and_rest(system.as_ref(), &selected_rest);
-        let original_len = self.messages.len();
-        truncated |= messages.len() < original_len;
-        // 插在预设 system 之后（无预设时即队首）：记忆在前，摘录在后。
+        let mut messages = join_system_and_rest(system.as_ref(), &rest[start..]);
+        truncated |= start > 0;
+        // 插在预设 system 之后（无预设时即队首）。
         let at = usize::from(system.is_some());
-        if let Some(grounding_message) = grounding_message {
-            messages.insert(at, grounding_message);
-        }
-        if let Some(memory_message) = memory_message {
-            messages.insert(at, memory_message);
-        }
+        messages.splice(at..at, fixed);
         shrink_to_budget(
             &mut messages,
             input_limit,
             self.counter.as_ref(),
             &mut truncated,
         );
-        let tokens_in = self.counter.count_chat_tokens(&messages).tokens;
+        let kept = messages
+            .iter()
+            .filter(|m| m.role != ChatRole::System)
+            .count();
+        let tokens_in = tokens(&messages);
         ChatContext {
             messages,
             truncated,
             tokens_in,
             input_limit,
+            history_start: self.messages.len() - kept,
         }
     }
 }

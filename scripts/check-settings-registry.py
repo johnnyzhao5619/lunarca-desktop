@@ -1,47 +1,23 @@
 #!/usr/bin/env python3
-"""设置注册表一致性校验（注册表 ↔ 双语文案 ↔ 前端信息架构）。
+"""设置注册表一致性校验（注册表 ↔ 双语文案 ↔ 读取它的代码）。
 
 事实源是代码侧 settings registry（crates/luna-config）。本脚本由 CI 调用，漂移即红。
-校验的都是代码与代码之间的一致性，不依赖任何文档。
+页数、每页几项、去处（页 / 使用现场 / 内部）由 `luna-config` 的单测管，不在这里重复。
 
 用法：
     python3 scripts/check-settings-registry.py <settings-registry.json> [<locales 目录>]
     python3 scripts/check-settings-registry.py --self-test
 
 校验项：
-  2) 每个设置有非空 i18n_key；
-  3) 每个 onboarding.* key 为 device 作用域；
-  6) （给定 locales 目录时）每个非内部设置的 i18n_key 在
-     zh-CN 与 en-US 的 settings.json 中都存在——杜绝设置页渲染裸 key。
-  7) （同上）每个用户可见设置都有**一句说明**（`<i18n_key>_desc`），且枚举型设置的
-     **每个选项**都有本地化标签（`option.<key>.<value>`，纯语言码可走 `common:lang.*`）——
-     否则设置页会出现「一句占位说明」或下拉里蹦出裸取值（PRD-09-070）；声明了组内分节
-     （`section`，PRD-09-070 ⑦）的设置，其节标题（`section.<group>.<id>`）同样双语在场——
-     否则分节标题渲染为裸 key。
-  8) 某分组的**全部**键都不渲染为设置行（内部键 / 面板承载 / 全局投影控件）时，它必须
-     登记在前端 `SETTINGS_PANEL_PAGES` 里——否则 `orderedPages` 在**任何投影**下都判定
-     该组"没有内容"，**整组连同它的专属面板一起从设置页消失**，`settings://<组>` 深链
-     同时落空（模型组正是这样蒸发过一次）。只在标准投影下隐藏的**高级分层分组**
-     （实验室 / 系统与诊断 / 外部工具，TDD-05 §7.6）是刻意的渐进披露，不在此列；
-     标准投影必须在场的面板型分组（如模型组）由前端 IA 测试逐组钉住。
-  9) 反向：登记为面板型的页必须真的登记了面板——`SettingsView.tsx` 的 `PAGE_PANELS`，
-     或 `WorkspaceApp.tsx` 的 `SETTINGS_PAGE_PANELS`（整页由外部 feature 承载的账户页）；
-     并且 `PAGE_PANELS` 里 `afterSection` 的每个键都必须是该页在注册表里真有的 `section`
-     ——键写错时那个面板**一个渲染分支都不进**，而 typecheck（`Record<string, …>`）与
-     全部用例都不会红
-     （条目形如 `<组>: { … <XxxPanel …> }`），否则等于声明了一个永远空白的分组。
- 10) 同义词（`<i18n_key>_aliases` 与 `group_aliases.<页>`）中英**成对**在场：只译一半时
-     搜索会在一种语言下悄悄失灵。
- 11) **分段控件的选项标签在中英两份真实文案下都排得下**：控件列定宽（16rem），四个标签
-     里只要有一个是短语就会换行成两排，而这只有真机截图看得见——中文排得下、英文裂开
-     是常态（"Extra large"）。判据认**标签总长**，不认选项个数。
- 12) **标准投影的说明字符预算**（中英各自量）：简易层是给"打开设置几秒内找到那一项"
-     的人看的，一行说明拖成四五行时那一页就没法扫读了。高级项**不设上限**——它们解释的
-     正是简易层刻意藏起来的概念（VAD 判据、文件名模板、签名公钥），压短等于把话说不清。
- 13) `ordered_multi_select` 必须导出**非空** `options`，且 `min`/`max` 在场且成立
-     （`1 <= min <= max`）。第 7b 条的选项 i18n 校验是**遍历 `options`** 的：导出为空数组
-     时它对该项一条都不检查，静静地全绿（导出侧漏 match 一种控件就会这样）。这条把"空跑"
-     本身变成失败。
+  1) 每个设置有非空 i18n_key；onboarding.* 为 device 作用域；
+  2) 每个设置在注册表之外都有代码读它（PRD-09-071「不设伪开关」）；
+  3) 设置页里面板承载的键不得自造原生勾选框（ADR-122 ⑤）；
+  4) 有序开关列表导出非空选项，名字键两种语言都在场；
+  5) （给定 locales 目录时，下同）界面上出现的键有双语标签与选项标签；它所在的页、分节、
+     使用现场都有双语名字——缺一个，界面上就是一个裸 key；
+  6) 说明可以没有，有就必须中英成对，中文不超过一句话的长度（PRD-09-084）；
+  7) 同义词中英成对，页的同义词不得指向不存在的页；
+  8) 分段控件的选项标签在两种语言下都排得下。
 """
 
 import json
@@ -52,12 +28,10 @@ import sys
 def validate(settings: list[dict]) -> list[str]:
     errors: list[str] = []
 
-    # 2) 必须有非空 i18n_key。
     for s in settings:
         if not s["i18n_key"].strip():
             errors.append(f"设置 {s['key']} 缺 i18n_key")
 
-    # 3) onboarding.* 必须 device 作用域。
     for s in settings:
         if s["key"].startswith("onboarding.") and s["scope"] != "device":
             errors.append(f"onboarding 设置 {s['key']} 应为 device 作用域，实为 {s['scope']}")
@@ -66,11 +40,11 @@ def validate(settings: list[dict]) -> list[str]:
 
 
 def validate_toggle_options(settings: list[dict], locales_dir: str | None) -> list[str]:
-    """校验项 11：有序开关列表必须导出非空 `toggle_options`，且每个名字键在两种语言里存在。
+    """有序开关列表必须导出非空 `toggle_options`，且每个名字键在两种语言里存在。
 
     这种控件**不用** `option.<key>.<id>` 标签——它复用各对象已有的那一个名字（活动栏的七格
-    就叫活动栏上的名字，PRD-07-003 / PRD-07-066「每个目的地只有一个名字键」）。故 7b 那条
-    对它天然空跑；本条补上另一半：`label_key` 是 `ns:key`，去对应命名空间文件里找，找不到
+    就叫活动栏上的名字，PRD-07-003 / PRD-07-066「每个目的地只有一个名字键」）。故选项标签
+    那条对它天然空跑；本条补上另一半：`label_key` 是 `ns:key`，去对应命名空间文件里找，找不到
     就是设置页里一整行裸 key。
     """
     errors: list[str] = []
@@ -122,151 +96,6 @@ def validate_toggle_options(settings: list[dict], locales_dir: str | None) -> li
     return errors
 
 
-def validate_ordered_multi_select(settings: list[dict]) -> list[str]:
-    """校验项 10：有序多选必须真的导出选项与上下限。
-
-    这一条守的是**另一条校验会不会空跑**。第 7b 条按 `options` 遍历检查选项 i18n；导出
-    侧漏掉一种控件时，`options` 是空数组，7b 对它一条都不检查而全绿——少一条标签的表现
-    是设置页下拉里蹦出裸取值（如 `text_quick_note`）。
-
-    `min`/`max` 同理：控件按它们决定"还能不能加/还能不能删"（TDD-05 §7.5a）。导出面上
-    没有它们，前端就只能在自己那边写一份 2/4——而那份必然先陈旧。
-    """
-    errors: list[str] = []
-    for s in settings:
-        if s.get("control") != "ordered_multi_select":
-            continue
-        if not s.get("options"):
-            errors.append(
-                f"设置 {s['key']} 是 ordered_multi_select 却没有导出 options"
-                "——选项 i18n 校验会对它整项空跑"
-            )
-        lower, upper = s.get("min"), s.get("max")
-        if lower is None or upper is None:
-            errors.append(f"设置 {s['key']} 缺 min/max（控件据此决定还能不能增删）")
-        elif not 1 <= lower <= upper:
-            errors.append(f"设置 {s['key']} 的 min/max 不成立：min={lower}, max={upper}")
-    return errors
-
-
-def frontend_groups(ia_source: str) -> set[str]:
-    """解析前端 IA 的页面清单：`SETTINGS_PAGES = ["<页>", …] as const`。
-
-    锚定到声明本体（`export const SETTINGS_PAGES`）再取方括号内的字符串字面量：
-    文件头部注释也会提到页名，裸扫全文会把注释里的例子当成登记。
-    """
-    match = re.search(
-        r"export const SETTINGS_PAGES\s*=\s*\[(.*?)\]\s*as const", ia_source, re.DOTALL
-    )
-    if not match:
-        return set()
-    return set(re.findall(r'"([a-z_]+)"', match.group(1)))
-
-
-def validate_frontend_ia(settings: list[dict], ia_source: str) -> list[str]:
-    """Rust 注册表里的每个页，前端 IA 清单里都必须在场。
-
-    设置中心只呈现 `SETTINGS_PAGES` 里登记的页（`orderedPages` 按它过滤），于是 Rust
-    新增一页而忘了在前端登记时，那一整页设置**在界面上根本不存在**——而 Rust 侧编译、
-    前端 typecheck、既有测试没有任何一处会红。这条把它变成 CI 失败。
-    """
-    listed = frontend_groups(ia_source)
-    errors: list[str] = []
-    for group in sorted({s["group"] for s in settings}):
-        if group not in listed:
-            errors.append(
-                f"页 {group} 在 Rust 注册表里有设置项，却不在前端 SETTINGS_PAGES 中"
-                "——该页设置在设置中心里不会出现"
-            )
-    return errors
-
-
-def panel_groups(ia_source: str) -> set[str]:
-    """解析前端 `SETTINGS_PANEL_PAGES`（面板承载、零设置行也照常呈现的页）。"""
-    # 锚定到声明本体（`export const`）：文件头部注释也会提到这个名字，裸名匹配会把
-    # 注释后的第一个数组（SETTINGS_PAGES）误当成面板清单。
-    match = re.search(
-        r"export const SETTINGS_PANEL_PAGES[^=]*=\s*\[(.*?)\]", ia_source, re.DOTALL
-    )
-    if not match:
-        return set()
-    return set(re.findall(r'"([a-z_]+)"', match.group(1)))
-
-
-def validate_panel_groups(
-    settings: list[dict], ia_source: str, settings_view_source: str, app_source: str = ""
-) -> list[str]:
-    """校验项 8/9：零行页必须是面板型页，面板型页必须真的有面板。
-
-    `orderedPages` 按"这一屏有没有设置行"过滤页。于是一页的全部键被标成内部/面板承载时，
-    **任何投影下整页连同它的专属面板都不存在**——而 Rust 编译、前端 typecheck、前后端
-    全部用例没有任何一处会红。模型页正是这样蒸发过一次：五个分配槽 + 两项参考单价全被
-    标成面板承载，侧栏里从此没有「AI 算力与模型」。
-
-    只在标准投影下隐藏（全部行为 advanced）的页是 TDD-05 §7.6 的刻意分层，不在此报错；
-    "哪些面板型页必须在标准投影在场"由前端 IA 测试逐页钉住。
-    """
-    declared = panel_groups(ia_source)
-    errors: list[str] = []
-    for group in sorted({s["group"] for s in settings}):
-        rows = [s for s in settings if s["group"] == group and s.get("surface") == "row"]
-        if not rows and group not in declared:
-            errors.append(
-                f"页 {group} 的全部键都不渲染为设置行，却未登记进 SETTINGS_PANEL_PAGES"
-                "——任何投影下该页连同其专属面板都不会出现在设置中心里"
-            )
-    # 两处登记面都算数：页内面板在 `SettingsView.PAGE_PANELS`，整页由外部 feature 承载的
-    # 页（账户）在 `WorkspaceApp.SETTINGS_PAGE_PANELS`——跨 feature 组装归 `app/`
-    # （TDD-15 §2.2），设置中心不反向依赖它。只认前者会把账户页判成"永远空白"。
-    registered = group_panel_registrations(settings_view_source) | app_page_panels(app_source)
-    for group in sorted(declared):
-        if group not in registered:
-            errors.append(
-                f"页 {group} 声明为面板型，但 SettingsView 的 PAGE_PANELS 与 WorkspaceApp 的"
-                " SETTINGS_PAGE_PANELS 里都没有它的面板——它会呈现为一个永远空白的页"
-            )
-    return errors
-
-
-def after_section_keys(settings_view_source: str) -> dict[str, set[str]]:
-    """解析 `PAGE_PANELS` 里各页的 `afterSection` 键：`<页> → {节 id}`。
-
-    `afterSection` 让"属于某一节"的面板挂在那一节之后（一页多节时 `trail` 会把它甩到
-    整页末尾，同一个概念于是在一页里出现两处）。键的类型是 `Record<string, …>`，写错
-    一个字母 TypeScript 不会红，那个面板从此不进任何渲染分支。
-    """
-    block = re.search(r"const PAGE_PANELS[^=]*=\s*\{\n(.*?)\n\};", settings_view_source, re.DOTALL)
-    if not block:
-        return {}
-    body = block.group(1)
-    heads = list(re.finditer(r"^  ([a-z_]+): \{", body, re.MULTILINE))
-    found: dict[str, set[str]] = {}
-    for index, head in enumerate(heads):
-        end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
-        entry = body[head.start():end]
-        after = re.search(r"afterSection:\s*\{(.*?)\}", entry, re.DOTALL)
-        if after:
-            found[head.group(1)] = set(re.findall(r"([a-z_]+):", after.group(1)))
-    return found
-
-
-def validate_after_section(settings: list[dict], settings_view_source: str) -> list[str]:
-    """`afterSection` 的每个键都必须是该页在注册表里真有的分节。"""
-    declared: dict[str, set[str]] = {}
-    for s in settings:
-        if s.get("section"):
-            declared.setdefault(s["group"], set()).add(s["section"])
-    errors: list[str] = []
-    for page, keys in sorted(after_section_keys(settings_view_source).items()):
-        for key in sorted(keys):
-            if key not in declared.get(page, set()):
-                errors.append(
-                    f"PAGE_PANELS.{page}.afterSection 的键「{key}」不是该页的分节"
-                    "——挂在它上面的面板永远不会渲染"
-                )
-    return errors
-
-
 # 分段控件一行排得下的**显示宽度**上限（中日韩字符记 2，西文记 1）。
 #
 # 不能按"字符数"量：中文 16 字与英文 16 字在同一列里差一倍宽。26 这个数由真机反推——
@@ -314,75 +143,27 @@ def validate_segmented_labels(
     return errors
 
 
-# 字符宽度预算仅用于提示文案风险；实际行数必须通过渲染验收（ADR-132）。
-STANDARD_DESC_WIDTH_BUDGET = 120
-SIMPLE_SETTING_BUDGET = 29
+# 一句说明最多这么长（中文字数，PRD-09-084）。写不下说明控件或命名没说清，先改那里。
+DESC_BUDGET = 30
 
 
-def validate_simple_projection_budget(settings: list[dict]) -> list[str]:
-    """简易设置的可见偏好必须维持已审阅的 29 项预算。"""
-    simple_count = sum(setting.get("visibility") == "standard" for setting in settings)
-    if simple_count == SIMPLE_SETTING_BUDGET:
-        return []
-    return [
-        f"简易设置项数为 {simple_count}，应为 {SIMPLE_SETTING_BUDGET}；"
-        "变更分层判据时须同步修改 PRD-09-082、ADR-130 与本门禁"
-    ]
-
-
-def validate_standard_desc_length(settings: list[dict], locales: dict[str, dict]) -> list[str]:
-    """标准投影的说明字符预算（PRD-09-083 / ADR-132）。
-
-    **只管标准投影**：高级项解释的正是简易层刻意藏起来的概念，压短等于把话说不清。
-    判据认显示宽度而不是字符数——中文 60 字与英文 60 字在同一列里差一倍宽，而真机上
-    先崩的从来是英文（同一句话英文长一倍）。
-    """
+def validate_descriptions(settings: list[dict], locales: dict[str, dict]) -> list[str]:
+    """说明可选；有就中英成对，中文不超过 `DESC_BUDGET` 字。"""
     errors: list[str] = []
-    flat = {locale: flatten_entries(tree) for locale, tree in locales.items()}
+    zh, en = flatten_entries(locales["zh-CN"]), flatten_entries(locales["en-US"])
     for setting in settings:
-        if setting.get("surface") != "row" or setting.get("visibility") != "standard":
-            continue
-        # 与 §7a 同一条派生（`desc_i18n_key`，去掉 `settings:` 前缀），不另猜一份 key。
-        desc_key = setting.get("desc_i18n_key", f"{setting['i18n_key']}_desc").removeprefix(
-            "settings:"
-        )
-        for locale, keys in flat.items():
-            text = keys.get(desc_key)
-            if not isinstance(text, str):
-                continue
-            width = display_width(text)
-            if width > STANDARD_DESC_WIDTH_BUDGET:
-                errors.append(
-                    f"{setting['key']} 是标准项，但 {locale} 的说明宽 {width}"
-                    f"（字符预算 {STANDARD_DESC_WIDTH_BUDGET}）；须缩短说明并检查实际渲染"
-                )
+        key = setting["desc_i18n_key"].removeprefix("settings:")
+        if (key in zh) != (key in en):
+            errors.append(f"设置 {setting['key']} 的说明只有一种语言：{key}")
+        text = zh.get(key)
+        if isinstance(text, str) and len(text) > DESC_BUDGET:
+            errors.append(f"设置 {setting['key']} 的说明 {len(text)} 字，上限 {DESC_BUDGET}：{text}")
+        if setting["surface"] == "internal" and (key in zh or key in en):
+            errors.append(f"设置 {setting['key']} 不在界面上，说明没人看得到：{key}")
     return errors
 
 
-DESC_PRESENTATIONS = ("inline", "disclosure", "label_only")
-
-
-def validate_desc_presentation(settings: list[dict]) -> list[str]:
-    """设置说明的呈现方式由注册表逐键声明（PRD-09-084 / TDD-07 §4.1b）。
-
-    每个渲染为设置行的键都必须带一个合法取值——缺失时前端只能自己猜（按长度、按前缀），
-    那正是这条契约要杜绝的事。说明文案本身是否双语在场仍由 §7a 管：不常显的说明照样是
-    搜索语料。
-    """
-    errors: list[str] = []
-    for setting in settings:
-        if setting.get("surface") != "row":
-            continue
-        value = setting.get("desc_presentation")
-        if value not in DESC_PRESENTATIONS:
-            errors.append(
-                f"{setting['key']} 的 desc_presentation 为 {value!r}，"
-                f"应为 {' / '.join(DESC_PRESENTATIONS)} 之一（由 Rust 注册表声明）"
-            )
-    return errors
-
-
-def validate_aliases(locales: dict[str, dict]) -> list[str]:
+def validate_aliases(settings: list[dict], locales: dict[str, dict]) -> list[str]:
     """同义词中英成对：`<i18n_key>_aliases` 与 `group_aliases.<页>`。
 
     别名是**匹配面**而不是显示文案，漏译不会渲染成裸 key、不会有任何一处变红——
@@ -398,47 +179,17 @@ def validate_aliases(locales: dict[str, dict]) -> list[str]:
         return found
 
     zh, en = alias_keys(locales["zh-CN"]), alias_keys(locales["en-US"])
-    return [
+    known = {f"group_aliases.{s['page']}" for s in settings if s["page"]} | {
+        f"{s['i18n_key'].removeprefix('settings:')}_aliases" for s in settings if s["surface"] != "internal"
+    }
+    dead = [f"同义词 {key} 对应的页或设置不在界面上" for key in sorted((zh | en) - known)]
+    return dead + [
         f"同义词 {key} 只在 {have} 有，{miss} 缺——搜索会在一种语言下悄悄失灵"
         for key, have, miss in (
             *((k, "zh-CN", "en-US") for k in sorted(zh - en)),
             *((k, "en-US", "zh-CN") for k in sorted(en - zh)),
         )
     ]
-
-
-def app_page_panels(app_source: str) -> set[str]:
-    """解析 `WorkspaceApp.tsx` 的 `SETTINGS_PAGE_PANELS`：条目 `<页>: <XxxPanel>,`。
-
-    这里的值是**组件本身**而不是渲染函数（整页由它承载），故形状与 `PAGE_PANELS` 不同，
-    单独解析而不是硬套同一条正则。
-    """
-    match = re.search(
-        r"const SETTINGS_PAGE_PANELS[^=]*=\s*\{(.*?)\};", app_source, re.DOTALL
-    )
-    if not match:
-        return set()
-    return set(re.findall(r"^\s*([a-z_]+):\s*[A-Za-z]+,", match.group(1), re.MULTILINE))
-
-
-def group_panel_registrations(settings_view_source: str) -> set[str]:
-    """解析 `SettingsView.tsx` 的 `PAGE_PANELS` 登记面：条目 `<页>: { … <XxxPanel …> }`。
-
-    与前端守护 `settings-panels.test.ts` 按同一形状解析：先切出对象字面量主体，再按两格
-    缩进的条目头切块，块内出现 `…Panel` 组件的条目才算"真的有面板"（`ComputeCard` 是
-    首屏答案卡、`OnboardingRerunRow` 是一行动作，都不是面板）。
-    """
-    block = re.search(r"const PAGE_PANELS[^=]*=\s*\{\n(.*?)\n\};", settings_view_source, re.DOTALL)
-    if not block:
-        return set()
-    body = block.group(1)
-    heads = list(re.finditer(r"^  ([a-z_]+): \{", body, re.MULTILINE))
-    registered: set[str] = set()
-    for index, head in enumerate(heads):
-        end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
-        if re.search(r"<[A-Za-z]+Panel\b", body[head.start():end]):
-            registered.add(head.group(1))
-    return registered
 
 
 def flatten_entries(tree: dict, prefix: str = "") -> dict[str, object]:
@@ -463,10 +214,9 @@ def validate_i18n(
     locales: dict[str, dict],
     common_locales: dict[str, dict] | None = None,
 ) -> list[str]:
-    """校验项 6/7：标签、说明、枚举选项标签在每个 locale 都在场。
+    """界面上出现的每个名字两种语言都在场：标签、选项、页、分节、使用现场。
 
-    说明（`_desc`）对**内部状态**豁免（它们不渲染为可编辑行）；密钥项有标签与说明、
-    但不校验取值。选项标签允许回落 `common:lang.*`（语言码的标签只该有一份）。
+    选项标签允许回落 `editor-core:lang.*`（语言码的标签只该有一份，在共享渲染包里）。
     """
     errors: list[str] = []
     flat = {locale: flatten_keys(tree) for locale, tree in locales.items()}
@@ -474,308 +224,107 @@ def validate_i18n(
         locale: flatten_keys(tree) for locale, tree in (common_locales or {}).items()
     }
     for s in settings:
-        internal = s.get("internal", False)
-        i18n_key = s["i18n_key"]
-        if not i18n_key.startswith("settings:"):
-            if not internal:
-                errors.append(f"设置 {s['key']} 的 i18n_key 不在 settings 命名空间：{i18n_key}")
+        if s["surface"] == "internal":
             continue
-        suffix = i18n_key.removeprefix("settings:")
-        if not internal:
-            for locale, keys in flat.items():
-                if suffix not in keys:
-                    errors.append(
-                        f"设置 {s['key']} 的 i18n 标签缺失：{locale}/settings.json 无 {suffix}"
-                    )
-        if internal:
+        if not s["i18n_key"].startswith("settings:"):
+            errors.append(f"设置 {s['key']} 的 i18n_key 不在 settings 命名空间：{s['i18n_key']}")
             continue
-        # 7a) 一句说明（用户可见项必须能自我解释，密钥项同样要讲清密钥存哪儿）。
-        desc_key = s.get("desc_i18n_key", f"{i18n_key}_desc").removeprefix("settings:")
+        needed = [("标签", s["i18n_key"].removeprefix("settings:"))]
+        if s["place"]:
+            needed.append(("使用现场的名字", f"place.{s['place']}"))
+        if s["page"]:
+            needed += [
+                ("页名", f"group.{s['page']}"),
+                ("分节标题", f"section.{s['page']}.{s['section']}"),
+            ]
         for locale, keys in flat.items():
-            if desc_key not in keys:
-                errors.append(
-                    f"设置 {s['key']} 缺说明文案：{locale}/settings.json 无 {desc_key}"
-                )
-        # 7b) 枚举选项标签（否则下拉里出现裸取值）。
-        for option in s.get("options", []):
-            option_key = f"option.{s['key']}.{option}"
-            for locale, keys in flat.items():
-                if option_key in keys:
-                    continue
-                if f"lang.{option}" in common_flat.get(locale, set()):
-                    continue
-                errors.append(
-                    f"设置 {s['key']} 的选项「{option}」缺标签：{locale} 无 {option_key}"
-                )
-        # 7c) 组内分节标题（PRD-09-070 ⑦）——否则分节标题渲染为裸 key。
-        section = s.get("section")
-        if section:
-            section_key = f"section.{s['group']}.{section}"
-            for locale, keys in flat.items():
-                if section_key not in keys:
-                    errors.append(
-                        f"设置 {s['key']} 的分节「{section}」缺标题：{locale} 无 {section_key}"
-                    )
+            errors += [
+                f"设置 {s['key']} 缺{what}：{locale}/settings.json 无 {key}"
+                for what, key in needed
+                if key not in keys
+            ]
+            for option in s.get("options", []):
+                option_key = f"option.{s['key']}.{option}"
+                if option_key not in keys and f"lang.{option}" not in common_flat.get(locale, set()):
+                    errors.append(f"设置 {s['key']} 的选项「{option}」缺标签：{locale} 无 {option_key}")
     return errors
 
 
 def run_self_test() -> int:
-    base_settings = [
-        {
-            "key": "editor.autosave_enabled",
-            "group": "notes",
-            "scope": "vault",
-            "i18n_key": "settings:editor.autosave_enabled",
-        },
-        {
-            "key": "editor.autosave_debounce_ms",
-            "group": "notes",
-            "scope": "vault",
-            "i18n_key": "settings:editor.autosave_debounce_ms",
-        },
-        {
-            "key": "vault.snapshot_max_versions",
-            "group": "notes",
-            "scope": "vault",
-            "i18n_key": "settings:vault.snapshot_max_versions",
-        },
-        {
-            "key": "editor.floating_summary_lang",
-            "group": "notes",
-            "scope": "device",
-            "i18n_key": "settings:editor.floating_summary_lang",
-        },
-        {
-            "key": "onboarding.completed",
-            "group": "general",
-            "scope": "device",
-            "i18n_key": "settings:onboarding.completed",
-        },
-    ]
-    by_key = {setting["key"]: setting for setting in base_settings}
-    cases = [
-        ("valid", base_settings, False),
-        (
-            "missing i18n",
-            [dict(base_settings[0], i18n_key="")],
-            True,
-        ),
-        (
-            "onboarding scope",
-            [dict(by_key["onboarding.completed"], scope="vault")],
-            True,
-        ),
-    ]
-
     failures: list[str] = []
-    for name, settings, should_error in cases:
-        errors = validate(settings)
+
+    def check(name: str, errors: list[str], should_error: bool) -> None:
         if bool(errors) != should_error:
             failures.append(f"{name}: expected error={should_error}, got {errors}")
 
-    # 校验项 6 自测：标签齐全通过；缺一个 locale 报错；internal 豁免。
-    locales_ok = {
-        "zh-CN": {"editor": {"autosave_enabled": "自动保存", "autosave_enabled_desc": "说明"}},
-        "en-US": {"editor": {"autosave_enabled": "Autosave", "autosave_enabled_desc": "Desc"}},
+    row = {
+        "key": "general.autostart",
+        "page": "general",
+        "section": "startup",
+        "folded": False,
+        "scope": "device",
+        "i18n_key": "settings:general.autostart",
+        "desc_i18n_key": "settings:general.autostart_desc",
+        "control": "toggle",
+        "options": [],
+        "surface": "row",
+        "place": None,
     }
-    locales_missing_en = {
-        "zh-CN": {"editor": {"autosave_enabled": "自动保存", "autosave_enabled_desc": "说明"}},
-        "en-US": {},
+    in_place = dict(row, page=None, section=None, surface="in_place", place="editor")
+    internal = dict(row, page=None, section=None, surface="internal")
+    names = {
+        "general": {"autostart": "开机启动"},
+        "group": {"general": "通用"},
+        "section": {"general": {"startup": "启动"}},
+        "place": {"editor": "编辑器"},
     }
-    locales_missing_desc = {
-        "zh-CN": {"editor": {"autosave_enabled": "自动保存"}},
-        "en-US": {"editor": {"autosave_enabled": "Autosave"}},
-    }
-    select_setting = dict(
-        base_settings[3],
-        options=["native", "zh"],
-    )
-    locales_select_ok = {
-        "zh-CN": {
-            "editor": {"floating_summary_lang": "总结语言", "floating_summary_lang_desc": "说明"},
-            "option": {"editor.floating_summary_lang": {"native": "母语"}},
-        },
-        "en-US": {
-            "editor": {"floating_summary_lang": "Summary language", "floating_summary_lang_desc": "Desc"},
-            "option": {"editor.floating_summary_lang": {"native": "Native"}},
-        },
-    }
+    ok = {"zh-CN": names, "en-US": names}
+
+    def without(*path: str) -> dict[str, dict]:
+        """英文那份去掉一个键。"""
+        tree = json.loads(json.dumps(names))
+        node = tree
+        for part in path[:-1]:
+            node = node[part]
+        del node[path[-1]]
+        return {"zh-CN": names, "en-US": tree}
+
+    check("valid", validate([row]), False)
+    check("missing i18n", validate([dict(row, i18n_key="")]), True)
+    check("onboarding scope", validate([dict(row, key="onboarding.completed", scope="vault")]), True)
+
+    select = dict(row, options=["native", "zh"])
+    select_names = dict(names, option={"general.autostart": {"native": "母语"}})
+    select_ok = {"zh-CN": select_names, "en-US": select_names}
     common_ok = {"zh-CN": {"lang": {"zh": "中文"}}, "en-US": {"lang": {"zh": "Chinese"}}}
-    i18n_cases = [
-        ("i18n complete", base_settings[:1], locales_ok, None, False),
-        ("i18n missing in en", base_settings[:1], locales_missing_en, None, True),
-        ("desc missing", base_settings[:1], locales_missing_desc, None, True),
-        (
-            "internal exempt from i18n",
-            [dict(base_settings[0], internal=True)],
-            locales_missing_en,
-            None,
-            False,
-        ),
-        ("select options labelled", [select_setting], locales_select_ok, common_ok, False),
-        ("select option label missing", [select_setting], locales_select_ok, None, True),
-        # 校验项 7c 自测：分节标题双语在场通过；缺失即红（PRD-09-070 ⑦）。
-        (
-            "section title labelled",
-            [dict(base_settings[0], section="privacy")],
-            {
-                locale: {
-                    **tree,
-                    "section": {"notes": {"privacy": "隐私"}},
-                }
-                for locale, tree in locales_ok.items()
-            },
-            None,
-            False,
-        ),
-        (
-            "section title missing",
-            [dict(base_settings[0], section="privacy")],
-            locales_ok,
-            None,
-            True,
-        ),
-    ]
-    for name, settings, locales, common, should_error in i18n_cases:
-        errors = validate_i18n(settings, locales, common)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
-
-    # 前端 IA 自测：页面清单从 `SETTINGS_PAGES` 的声明本体解析，注释里提到的名字不算登记。
-    ia_with_group = (
-        "/** 例：`recording` 是录音与转写页。 */\n"
-        "export const SETTINGS_PAGES = [\n"
-        '  "general",\n  "shortcuts",\n  "recording",\n'
-        "] as const;"
-    )
-    ia_missing_group = (
-        "/** 例：`recording` 是录音与转写页。 */\n"
-        "export const SETTINGS_PAGES = [\n"
-        '  "general",\n  "shortcuts",\n'
-        "] as const;"
-    )
-    recording_row = {
-        "key": "recording.format",
-        "group": "recording",
-        "scope": "device",
-        "i18n_key": "settings:recording.format",
-        "visibility": "standard",
-        "surface": "row",
-    }
-    for name, ia, should_error in [
-        ("frontend ia lists the page", ia_with_group, False),
-        ("frontend ia misses the page (comment mention does not count)", ia_missing_group, True),
+    for name, settings, locales, common, should_error in [
+        ("row labelled", [row], ok, None, False),
+        ("label missing in en", [row], without("general", "autostart"), None, True),
+        ("page name missing", [row], without("group", "general"), None, True),
+        ("section title missing", [row], without("section", "general", "startup"), None, True),
+        ("in-place labelled", [in_place], ok, None, False),
+        ("in-place needs no section", [in_place], without("section", "general", "startup"), None, False),
+        ("place name missing", [in_place], without("place", "editor"), None, True),
+        ("internal exempt", [internal], without("general", "autostart"), None, False),
+        ("select options labelled", [select], select_ok, common_ok, False),
+        ("select option label missing", [select], select_ok, None, True),
     ]:
-        errors = validate_frontend_ia([recording_row], ia)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
+        check(name, validate_i18n(settings, locales, common), should_error)
 
-    # 校验项 8/9 自测：模型页整页蒸发那一幕的最小复现（全部键面板承载 + 未登记面板型）。
-    hidden_row = {
-        "key": "ai.assignment.default_llm",
-        "group": "local_models",
-        "scope": "device",
-        "i18n_key": "settings:ai.assignment.default_llm",
-        "visibility": "standard",
-        "surface": "panel",
-    }
-    advanced_row = dict(
-        hidden_row,
-        key="provider.asr_cost_per_min",
-        i18n_key="settings:provider.asr_cost_per_min",
-        visibility="advanced",
-        surface="row",
-    )
-    standard_row = dict(advanced_row, visibility="standard")
-    ia_without_panel = 'export const SETTINGS_PANEL_PAGES: readonly X[] = ["glossary"];'
-    ia_with_panel = (
-        'export const SETTINGS_PANEL_PAGES: readonly X[] = ["glossary", "local_models"];'
-    )
-    view_with_branch = (
-        "const PAGE_PANELS: Partial<Record<SettingsPageId, PagePanels>> = {\n"
-        "  glossary: {\n    trail: () => <GlossaryPanel />,\n  },\n"
-        "  local_models: {\n    lead: () => <ComputeCard />,\n"
-        "    trail: () => (\n      <ModelManagementPanel />\n    ),\n  },\n"
-        "};"
-    )
-    view_glossary_only = (
-        "const PAGE_PANELS: Partial<Record<SettingsPageId, PagePanels>> = {\n"
-        "  glossary: {\n    trail: () => <GlossaryPanel />,\n  },\n"
-        "  local_models: {\n    lead: () => <ComputeCard />,\n  },\n"
-        "};"
-    )
-    panel_cases = [
-        # 全部面板承载 + 未登记 → 任何投影下整页消失，必须红。
-        ("panel page unregistered", [hidden_row], ia_without_panel, view_glossary_only, True),
-        # 只剩高级行 = TDD-05 §7.6 的刻意分层（完整投影下在场），不报错。
-        (
-            "advanced-only page is deliberate tiering",
-            [advanced_row],
-            ia_without_panel,
-            view_glossary_only,
-            False,
-        ),
-        # 登记为面板型且面板真的存在 → 通过。
-        ("panel page registered", [hidden_row], ia_with_panel, view_with_branch, False),
-        # 登记了却没有任何渲染分支 → 永远空白的页，必须红。
-        ("panel page without panel", [hidden_row], ia_with_panel, view_glossary_only, True),
-        # 账户页整页由 `WorkspaceApp.SETTINGS_PAGE_PANELS` 承载：只认 SettingsView 会把它
-        # 误判成"永远空白的页"，而它恰恰是全设置中心最不能消失的一页。
-        # 有标准设置行的普通页不需要登记。
-        (
-            "plain group needs no exemption",
-            [standard_row],
-            ia_without_panel,
-            view_glossary_only,
-            False,
-        ),
-    ]
-    for name, rows, ia, view, should_error in panel_cases:
-        errors = validate_panel_groups(rows, ia, view)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
+    def with_desc(zh: str | None, en: str | None) -> dict[str, dict]:
+        return {
+            locale: {"general": {} if text is None else {"autostart_desc": text}}
+            for locale, text in (("zh-CN", zh), ("en-US", en))
+        }
 
-    # 标准项说明的两行上限：只管标准投影，高级项不设限（它解释的正是简易层藏起来的概念）。
-    desc_setting = {
-        "key": "privacy.strict_local",
-        "i18n_key": "settings:privacy.strict_local",
-        "desc_i18n_key": "settings:privacy.strict_local_desc",
-        "surface": "row",
-        "visibility": "standard",
-    }
-    short_desc = {loc: {"privacy": {"strict_local_desc": "开启后不再发起任何出站联网。"}}
-                  for loc in ("zh-CN", "en-US")}
-    long_desc = {
-        "zh-CN": {"privacy": {"strict_local_desc": "开" * 80}},
-        "en-US": short_desc["en-US"],
-    }
-    for name, bundles, setting, should_error in [
-        ("standard desc fits two lines", short_desc, desc_setting, False),
-        ("standard desc overflows", long_desc, desc_setting, True),
-        # 同一句话挂在高级项上不报错——判据只管标准投影。
-        ("advanced desc is exempt", long_desc, dict(desc_setting, visibility="advanced"), False),
+    for name, spec, locales, should_error in [
+        ("no description is fine", row, with_desc(None, None), False),
+        ("short description", row, with_desc("登录后自动打开。", "Opens at login."), False),
+        ("description in one language", row, with_desc("登录后自动打开。", None), True),
+        ("description too long", row, with_desc("开" * (DESC_BUDGET + 1), "Opens at login."), True),
+        ("description nobody sees", internal, with_desc("登录后自动打开。", "Opens at login."), True),
     ]:
-        errors = validate_standard_desc_length([setting], bundles)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
-
-    # 说明呈现方式：设置行必须带合法取值；非设置行不管（面板承载与内部键没有行可呈现）。
-    for name, row, should_error in [
-        ("row declares inline", dict(desc_setting, desc_presentation="inline"), False),
-        ("row declares label_only", dict(desc_setting, desc_presentation="label_only"), False),
-        ("row missing presentation", desc_setting, True),
-        ("row with unknown presentation", dict(desc_setting, desc_presentation="hover"), True),
-        ("panel-owned key is exempt", dict(desc_setting, surface="panel"), False),
-    ]:
-        errors = validate_desc_presentation([row])
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
-
-    simple_rows = [dict(desc_setting, key=f"simple.{index}") for index in range(SIMPLE_SETTING_BUDGET)]
-    if validate_simple_projection_budget(simple_rows):
-        failures.append("simple setting budget accepts the reviewed count")
-    if not validate_simple_projection_budget(simple_rows[:-1]):
-        failures.append("simple setting budget rejects a drifted count")
+        check(name, validate_descriptions([spec], locales), should_error)
 
     # 分段控件的标签预算：中文排得下、英文裂开是常态，故两套口径各自校验。
     seg_src = 'SettingSpec {\n        key: "appearance.theme_family",\n        style: SelectStyle::Segmented,\n    },'
@@ -802,36 +351,20 @@ def run_self_test() -> int:
     if not validate_segmented_labels([seg_setting], "", short):
         failures.append("segmented guard runs empty when no segmented control exists")
 
-    # 同义词中英成对：只译一半时搜索会在一种语言下悄悄失灵。
-    paired = {
-        "zh-CN": {"group_aliases": {"glossary": "词典"}, "appearance": {"theme_aliases": "深色"}},
-        "en-US": {"group_aliases": {"glossary": "dictionary"}, "appearance": {"theme_aliases": "dark"}},
-    }
-    half = {
-        "zh-CN": {"group_aliases": {"glossary": "词典"}, "appearance": {"theme_aliases": "深色"}},
-        "en-US": {"group_aliases": {}, "appearance": {"theme_aliases": "dark"}},
-    }
-    for name, bundles, should_error in [
-        ("aliases paired", paired, False),
-        ("aliases half translated", half, True),
+    # 同义词中英成对：只译一半时搜索会在一种语言下悄悄失灵；指向已不存在的页则永远匹配不到。
+    aliases = {"group_aliases": {"general": "外观"}, "general": {"autostart_aliases": "自启"}}
+    for name, en, should_error in [
+        ("aliases paired", aliases, False),
+        ("aliases half translated", dict(aliases, group_aliases={}), True),
+        ("aliases of a page that is gone", dict(aliases, group_aliases={"general": "a", "ai_services": "b"}), True),
     ]:
-        errors = validate_aliases(bundles)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
+        check(name, validate_aliases([row], {"zh-CN": aliases, "en-US": en}), should_error)
 
     # 面板承载的键不得配一个自造的原生控件（ADR-122 ⑤）。判据要同时抓住两件事：
     # 承载了那个键、且自造了控件——只占其一都不该红。
-    panel_row = {
-        "key": "provider.remote_asr_enabled",
-        "group": "ai_services",
-        "scope": "device",
-        "i18n_key": "settings:provider.remote_asr_enabled",
-        "visibility": "standard",
-        # 形状逐字取自 `target/settings-registry.json`（字符串，不是 TS 侧那个联合类型的
-        # 对象形式）——自测编一个形状出来，测的就是一件线上不存在的事。
-        "surface": "panel",
-        "section": "compute",
-    }
+    # `surface` 的形状逐字取自 `target/settings-registry.json`（字符串，不是 TS 侧那个联合类型
+    # 的对象形式）——自测编一个形状出来，测的就是一件线上不存在的事。
+    panel_row = {"key": "provider.remote_asr_enabled", "surface": "panel"}
     row_row = dict(panel_row, key="ai.compute_mode", surface="row")
     for name, rows, sources, should_error in [
         (
@@ -898,77 +431,7 @@ def run_self_test() -> int:
         if bool(errors) != should_error:
             failures.append(f"{name}: expected error={should_error}, got {errors}")
 
-    # `afterSection` 的键必须是真分节：写错一个字母，那个面板一个渲染分支都不进。
-    after_view = (
-        "const PAGE_PANELS: Partial<Record<SettingsPageId, PagePanels>> = {\n"
-        "  external_tools: {\n    afterSection: { tools: () => <ExternalToolsPanel /> },\n  },\n"
-        "};"
-    )
-    tools_row = {
-        "key": "transcribe.fetch_proxy",
-        "group": "external_tools",
-        "scope": "device",
-        "i18n_key": "settings:transcribe.fetch_proxy",
-        "visibility": "advanced",
-        "surface": "row",
-        "section": "tools",
-    }
-    for name, rows, should_error in [
-        ("afterSection key is a real section", [tools_row], False),
-        ("afterSection key is a typo", [dict(tools_row, section="tool")], True),
-    ]:
-        errors = validate_after_section(rows, after_view)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
-
-    # 账户页整页由 `WorkspaceApp.SETTINGS_PAGE_PANELS` 承载：只认 SettingsView 的登记面会把
-    # 它误判成"永远空白的页"，而它恰恰是全设置中心最不能消失的一页。
-    account_ia = 'export const SETTINGS_PANEL_PAGES: readonly X[] = ["account"];'
-    account_app = (
-        "const SETTINGS_PAGE_PANELS: SettingsPagePanels = {\n  account: AccountPanel,\n};"
-    )
-    for name, app, should_error in [
-        ("account page carried by app", account_app, False),
-        ("account page carried by nobody", "", True),
-    ]:
-        errors = validate_panel_groups([], account_ia, view_glossary_only, app)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
-
-    # 校验项 10 自测：导出侧漏掉一种控件（options 空 / 缺 min-max）必须红。
-    ordered_ok = {
-        "key": "workspace.quick_start_actions",
-        "group": "workspace",
-        "scope": "device",
-        "i18n_key": "settings:workspace.quick_start_actions",
-        "control": "ordered_multi_select",
-        "options": ["text_quick_note", "import_material"],
-        "min": 2,
-        "max": 4,
-    }
-    ordered_cases = [
-        ("ordered multi select fully exported", [ordered_ok], False),
-        # 这就是本批修掉的那一幕：`_ => Vec::new()` 把它变成空数组，选项 i18n 校验随之空跑。
-        ("ordered multi select without options", [dict(ordered_ok, options=[])], True),
-        (
-            "ordered multi select without bounds",
-            [{k: v for k, v in ordered_ok.items() if k not in ("min", "max")}],
-            True,
-        ),
-        ("ordered multi select with inverted bounds", [dict(ordered_ok, min=4, max=2)], True),
-        # 其它控件不受这条约束（`Toggle` 本来就没有选项与区间）。
-        (
-            "other controls are untouched",
-            [dict(base_settings[0], control="toggle", options=[])],
-            False,
-        ),
-    ]
-    for name, rows, should_error in ordered_cases:
-        errors = validate_ordered_multi_select(rows)
-        if bool(errors) != should_error:
-            failures.append(f"{name}: expected error={should_error}, got {errors}")
-
-    # 校验项 11 自测：有序开关列表的名字键必须是 ns:key、且在两种语言的命名空间里都存在。
+    # 有序开关列表的名字键必须是 ns:key、且在两种语言的命名空间里都存在。
     import tempfile
 
     with tempfile.TemporaryDirectory() as locales_dir:
@@ -1009,12 +472,24 @@ def run_self_test() -> int:
                 ],
                 True,
             ),
-            ("other controls are untouched", [dict(base_settings[0], control="toggle")], False),
+            ("other controls are untouched", [row], False),
         ]
         for name, rows, should_error in toggle_cases:
             errors = validate_toggle_options(rows, locales_dir)
             if bool(errors) != should_error:
                 failures.append(f"{name}: expected error={should_error}, got {errors}")
+
+    reader_cases = [
+        ("a quoted key counts as a reader", 'get_bool("a.b")', "", False),
+        ("a deep link counts as a reader", 'goTo("settings://notes/a.b")', "", False),
+        ("a constant naming the key counts", "get_bool(A_KEY)", 'pub const A_KEY: &str = "a.b";', False),
+        ("a longer key is not a reader", 'get_bool("a.b.c")', "", True),
+        ("nobody reads it", "", 'pub const A_KEY: &str = "a.b";', True),
+    ]
+    for name, source, registry_source, should_error in reader_cases:
+        errors = validate_settings_have_readers([{"key": "a.b"}], {"x.rs": source}, registry_source)
+        if bool(errors) != should_error:
+            failures.append(f"{name}: expected error={should_error}, got {errors}")
 
     if failures:
         print("SELF-TEST FAIL:")
@@ -1040,14 +515,11 @@ def stale_snapshot_reason(registry_path: str) -> str | None:
     if not os.path.exists(registry_path):
         return f"{registry_path} 不存在"
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    source = os.path.join(repo_root, "crates/luna-config/src/registry.rs")
-    if not os.path.exists(source):
-        return None
     snapshot_mtime = os.path.getmtime(registry_path)
-    if snapshot_mtime < os.path.getmtime(source):
-        return f"{os.path.basename(registry_path)} 比 registry.rs 旧"
+    for name in ("registry.rs", "layout.rs"):
+        if snapshot_mtime < os.path.getmtime(os.path.join(repo_root, "crates/luna-config/src", name)):
+            return f"{os.path.basename(registry_path)} 比 {name} 旧"
     return None
-
 
 
 def frontend_tsx_sources(repo_root: str) -> dict[str, str]:
@@ -1113,6 +585,59 @@ def strip_ts_comments(source: str) -> str:
     return "".join(out)
 
 
+RUST_TEST_MOD_RE = re.compile(
+    r"\n#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\([a-z]+\))? )?mod \w+ \{\n.*?\n\}\n", re.S
+)
+RUST_KEY_CONST_RE = re.compile(r'\bconst (\w+): &str = "([\w.]+)";')
+
+
+def setting_reader_sources(repo_root: str) -> dict[str, str]:
+    """注册表之外、可能读取设置的源码（去掉注释、测试与生成物）。"""
+    out: dict[str, str] = {}
+    for base in ("apps/desktop/src", "crates", "src-tauri/src"):
+        for dirpath, dirs, files in os.walk(os.path.join(repo_root, base)):
+            dirs[:] = [d for d in dirs if d not in ("target", "node_modules", "tests")]
+            for name in files:
+                rel = os.path.relpath(os.path.join(dirpath, name), repo_root)
+                if (
+                    not name.endswith((".rs", ".ts", ".tsx"))
+                    or ".test." in name
+                    or name.endswith("bindings.ts")
+                    or rel == "crates/luna-config/src/registry.rs"
+                ):
+                    continue
+                with open(os.path.join(repo_root, rel), encoding="utf-8") as fh:
+                    text = fh.read()
+                if name.endswith(".rs"):
+                    text = RUST_TEST_MOD_RE.sub("\n", text)
+                out[rel] = "\n".join(
+                    line for line in text.split("\n") if not re.match(r"\s*(//|\*|/\*)", line)
+                )
+    return out
+
+
+def validate_settings_have_readers(
+    settings: list[dict], sources: dict[str, str], registry_source: str
+) -> list[str]:
+    """每个设置在注册表之外都要有人读它（PRD-09-071「不设伪开关」）。
+
+    没人读的设置照样能改、能存、能搜到，只是不起任何作用，而类型检查与单测都不会红。
+    判据是键的字面量（或注册表里那个键的常量名）出现在非测试代码里。
+    """
+    haystack = "\n".join(sources.values())
+    const_of = {key: name for name, key in RUST_KEY_CONST_RE.findall(registry_source)}
+    errors: list[str] = []
+    for spec in settings:
+        key = spec["key"]
+        if re.search(rf'["\'`/]{re.escape(key)}["\'`]', haystack):
+            continue
+        name = const_of.get(key)
+        if name and re.search(rf"\b{name}\b", haystack):
+            continue
+        errors.append(f"{key} 在注册表之外没有任何代码读取——改了不起作用，删掉它或接上功能")
+    return errors
+
+
 def validate_panel_controls(settings: list[dict], sources: dict[str, str]) -> list[str]:
     """面板承载的键必须走共享控件渲染器（ADR-122 ⑤）。
 
@@ -1121,10 +646,9 @@ def validate_panel_controls(settings: list[dict], sources: dict[str, str]) -> li
     没有任何东西会变红——这正是转写同意那一处的成因：注册表声明 `Toggle`，承载它的
     算力卡手写了原生勾选框，全应用唯一一个原生勾选框正好落在那条隐私同意上）。
     """
-    # `surface` 在导出物里是**字符串**（`row` / `panel` / `internal`）。初版按 TS 侧的
-    # 联合类型写成了 dict 判断，于是这张清单恒为空、门禁恒绿——而自测自己编了 dict 形状，
-    # 连自测都没发现。判据下面那条「不许空转」就是为这件事加的。
-    panel_keys = [spec["key"] for spec in settings if spec.get("surface") == "panel"]
+    # `surface` 在导出物里是**字符串**，不是 TS 侧的联合类型；形状认错时清单恒空、门禁恒绿，
+    # 故下面那条「不许空转」。
+    panel_keys = [s["key"] for s in settings if s["surface"] == "panel"]
     errors: list[str] = []
     if not panel_keys:
         return ["注册表里一个面板承载键都没有——判据已空转（多半是 `surface` 的形状变了）"]
@@ -1162,35 +686,12 @@ def main() -> int:
     errors = validate(settings)
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ia_path = os.path.join(
-        repo_root,
-        "apps/desktop/src/features/settings/settings-information-architecture.ts",
-    )
-    settings_view_path = os.path.join(
-        repo_root, "apps/desktop/src/features/settings/SettingsView.tsx"
-    )
-    app_path = os.path.join(repo_root, "apps/desktop/src/app/WorkspaceApp.tsx")
-    with open(ia_path, encoding="utf-8") as fh:
-        ia_source = fh.read()
-    if 'import { SETTINGS_PAGES } from "../../ipc/bindings"' in ia_source:
-        with open(os.path.join(repo_root, "apps/desktop/src/ipc/bindings.ts"), encoding="utf-8") as fh:
-            generated = fh.read()
-        declaration = re.search(
-            r"export const SETTINGS_PAGES\s*=\s*\[.*?\]\s*as const", generated, re.DOTALL
-        )
-        if declaration:
-            ia_source += "\n" + declaration.group(0)
-    with open(settings_view_path, encoding="utf-8") as fh:
-        settings_view_source = fh.read()
-    with open(app_path, encoding="utf-8") as fh:
-        app_source = fh.read()
-    errors += validate_frontend_ia(settings, ia_source)
-    errors += validate_panel_groups(settings, ia_source, settings_view_source, app_source)
-    errors += validate_after_section(settings, settings_view_source)
     errors += validate_panel_controls(settings, frontend_tsx_sources(repo_root))
-    errors += validate_ordered_multi_select(settings)
-    errors += validate_simple_projection_budget(settings)
-    errors += validate_desc_presentation(settings)
+    with open(os.path.join(repo_root, "crates/luna-config/src/registry.rs"), encoding="utf-8") as fh:
+        registry_source = fh.read()
+    errors += validate_settings_have_readers(
+        settings, setting_reader_sources(repo_root), registry_source
+    )
     errors += validate_toggle_options(settings, locales_arg)
 
     if locales_arg is not None:
@@ -1201,23 +702,24 @@ def main() -> int:
             path = os.path.join(locales_dir, locale, "settings.json")
             with open(path, encoding="utf-8") as fh:
                 locales[locale] = json.load(fh)
-            common_path = os.path.join(locales_dir, locale, "common.json")
+            # 语言码的标签在共享渲染包里（桌面与网页版共用一份）。
+            common_path = os.path.join(
+                repo_root, "packages/editor-core/src/locales", locale, "editor-core.json"
+            )
             with open(common_path, encoding="utf-8") as fh:
                 common_locales[locale] = json.load(fh)
         errors += validate_i18n(settings, locales, common_locales)
-        errors += validate_aliases(locales)
-        errors += validate_standard_desc_length(settings, locales)
-        registry_source_path = os.path.join(repo_root, "crates/luna-config/src/registry.rs")
-        with open(registry_source_path, encoding="utf-8") as fh:
-            errors += validate_segmented_labels(settings, fh.read(), locales)
+        errors += validate_descriptions(settings, locales)
+        errors += validate_aliases(settings, locales)
+        errors += validate_segmented_labels(settings, registry_source, locales)
     if errors:
         print("设置注册表一致性校验失败：")
         for err in errors:
             print(f"  - {err}")
         return 1
 
-    present_groups = sorted({s["group"] for s in settings})
-    print(f"PRD-09 设置一致性校验通过（{len(settings)} 项，分组 {len(present_groups)} 个）。")
+    shown = sum(s["surface"] != "internal" for s in settings)
+    print(f"设置一致性校验通过（{len(settings)} 项，界面上 {shown} 项）。")
     return 0
 
 

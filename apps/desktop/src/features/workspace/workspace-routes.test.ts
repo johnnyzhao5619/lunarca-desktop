@@ -16,32 +16,36 @@ import { locationFor } from "./workspace-ia";
 import { creatorRoute, parseWorkspaceRoute } from "./workspace-routes";
 
 describe("深链落点", () => {
-  it("录音与转写各是一级空间、各有自己的前缀；不带对象时就是纯落点", () => {
+  it("录音与导入的音视频同在「录音」；两个前缀都到得了，不带对象时就是纯落点", () => {
     expect(parseWorkspaceRoute("recording://")).toEqual({
       kind: "recording",
       path: null,
       location: locationFor("recordings"),
     });
     expect(parseWorkspaceRoute("transcribe://")).toEqual({
-      kind: "transcript",
+      kind: "recording",
       path: null,
-      location: locationFor("transcripts"),
+      location: locationFor("recordings"),
     });
   });
 
   it("录音 / 转写深链带路径时**把对象一起交出去**，不静默丢弃", () => {
     // 只切格不选中，调用方以为自己送用户去看某一篇，用户看到的却是一张列表加一句
-    // 「选择一个录音以回放」。
+    // 「选一条来回放」。
     expect(parseWorkspaceRoute("recording://Recordings/会议.md")).toEqual({
       kind: "recording",
       path: "Recordings/会议.md",
       location: locationFor("recordings"),
     });
     expect(parseWorkspaceRoute("transcribe://Transcripts/访谈.md")).toMatchObject({
-      kind: "transcript",
+      kind: "recording",
       path: "Transcripts/访谈.md",
-      location: locationFor("transcripts"),
+      location: locationFor("recordings"),
     });
+  });
+
+  it("「从链接导入」落录音空间，并说明要打开贴链接的框", () => {
+    expect(parseWorkspaceRoute("link-import://")).toEqual({ kind: "link_import", location: locationFor("recordings") });
   });
 
   it("`current` 是哨兵不是路径——落空间本身，绝不去开一篇叫 current 的笔记", () => {
@@ -142,7 +146,7 @@ describe("深链落点", () => {
 
   it("浮层类深链不切目的地（体检报告 / 处理队列 / 设置）", () => {
     expect(parseWorkspaceRoute("checkup://")).toEqual({ kind: "checkup", location: null });
-    expect(parseWorkspaceRoute("queue://current")).toEqual({ kind: "queue", location: null });
+    expect(parseWorkspaceRoute("queue://current")).toEqual({ kind: "queue", view: "now", location: null });
     expect(parseWorkspaceRoute("settings://ai_services/usage")).toEqual({
       kind: "settings",
       route: "settings://ai_services/usage",
@@ -192,7 +196,7 @@ describe("创作深链（ADR-162）", () => {
     });
   });
 
-  it("creator:// 落看板；swipes 落灵感库；不认识的写法同样落看板", () => {
+  it("creator:// 落看板；swipes 落灵感库；channel 落「我的频道」；不认识的写法同样落看板", () => {
     for (const route of ["creator://", "creator://current", "creator://Creator/第一期/第一期.md"]) {
       expect(parseWorkspaceRoute(route)).toEqual({
         kind: "creator",
@@ -201,6 +205,7 @@ describe("创作深链（ADR-162）", () => {
       });
     }
     expect(parseWorkspaceRoute("creator://swipes")).toMatchObject({ target: { view: "swipes" } });
+    expect(parseWorkspaceRoute("creator://channel")).toMatchObject({ target: { view: "channel" } });
   });
 
   it("creator://project/<主页>#<页签> 落项目的那个页签；页签缺省或不认识落概览（ADR-165 ⑥）", () => {
@@ -220,6 +225,7 @@ describe("创作深链（ADR-162）", () => {
     for (const target of [
       { view: "board" as const },
       { view: "swipes" as const },
+      { view: "channel" as const },
       { view: "project" as const, home: "Creator/P #1/P #1.md", tab: "publish" as const },
     ]) {
       expect(parseWorkspaceRoute(creatorRoute(target))).toMatchObject({ target });

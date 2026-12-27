@@ -76,6 +76,8 @@ export function AccountVoices() {
     setBusy(false);
   }
 
+  // 没有声音就不占地方；取不到要说（注销前得知道自己留着什么）。
+  if (!error && (voices === null || voices.length === 0)) return null;
   return (
     <div aria-busy={busy}>
       <div className="luna-settings-panel__row">
@@ -89,11 +91,7 @@ export function AccountVoices() {
           {t("voices.refresh")}
         </button>
       </div>
-      {voices === null ? (
-        error ? null : <p className="luna-empty" role="status">{t("voices.loading")}</p>
-      ) : voices.length === 0 ? (
-        <p className="luna-empty">{t("voices.empty")}</p>
-      ) : (
+      {voices === null ? null : (
         <ul className="luna-settings-panel__rows">
           {voices.map((voice) => (
             <li key={voice.id} className="luna-settings-panel__row">

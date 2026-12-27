@@ -17,6 +17,13 @@
   overflow-wrap: anywhere;
 }
 .luna-inline-details__body > p { margin: var(--space-0); }
+/* 一个原因下的文件名：一行一个，多了在里面滚。 */
+.luna-inline-details .luna-inline-details__files {
+  max-block-size: 8rem;
+  font-size: inherit;
+  overflow-y: auto;
+  white-space: pre-line;
+}
 .luna-inline-details__location { min-inline-size: var(--space-0); }
 .luna-inline-details__preview {
   display: block;

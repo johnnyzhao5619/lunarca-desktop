@@ -35,7 +35,9 @@ if (installed !== wanted) {
   fail(`wasm-bindgen CLI 是 ${installed}，Cargo.lock 里是 ${wanted}；重装：cargo install wasm-bindgen-cli --locked --version ${wanted}`);
 }
 
-const cargo = spawnSync("cargo", ["build", "-p", "luna-web", "--release", "--target", "wasm32-unknown-unknown"], {
+// 语音克隆（ADR-182）闭源：模块在场才开功能，公开树里没有它就按默认功能构建（同桌面 voice-clone-slot.ts）。
+const features = existsSync(join(repoRoot, "crates/luna-web/src/speak.rs")) ? ["--features", "voice-clone"] : [];
+const cargo = spawnSync("cargo", ["build", "-p", "luna-web", "--release", "--target", "wasm32-unknown-unknown", ...features], {
   cwd: repoRoot,
   stdio: "inherit",
 });

@@ -1,8 +1,8 @@
 /**
  * 创作看板的「日历」视图（PRD-19-040）：按计划发布日期把项目排进月历，旁边一栏是还没排期的。
  *
- * 把卡片拖到某一天 = 把那一天写进项目主页的 `luna.project_publish_date`；拖回「未排期」= 清掉。
- * 拖拽走全应用共用的指针拖拽基元；不便拖拽时，项目页头的日期框做同一件事。哪一天是计划发布
+ * 把卡片拖到某一天，或点那一天、从还没排期的里选一个 = 把那一天写进项目主页的
+ * `luna.project_publish_date`；拖回「未排期」= 清掉。拖拽走全应用共用的指针拖拽基元。哪一天是计划发布
  * 日期由 Rust 判定下发，月历几何（一个月排几行、每格是哪天）是这里的纯函数（`creator-calendar`）。
  */
 
@@ -11,10 +11,12 @@ import { useTranslation } from "react-i18next";
 
 import type { ProjectCardDto } from "../../ipc/bindings";
 import { ChevronLeftIcon, ChevronRightIcon } from "@lunarca/editor-core/Icon";
+import { useContextMenu } from "../../components/ContextMenuHost";
 import { IconButton } from "../../components/ui/IconButton";
+import { buildMenu, heading } from "../../lib/context-menu";
 import { cssVariables } from "../../lib/css-variables";
-import { formatMonthTitle, weekStartsOn, weekdayNames } from "../../lib/format-datetime";
-import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "../../lib/pointer-drag";
+import { formatMonthDay, formatMonthTitle, weekStartsOn, weekdayNames } from "../../lib/format-datetime";
+import { DRAG_GHOST_OFFSET_PX, usePointerDrag } from "@lunarca/editor-core/pointer-drag";
 import {
   UNSCHEDULED_DROP_ID,
   dateDropId,
@@ -41,6 +43,7 @@ export interface CreatorCalendarProps {
 
 export function CreatorCalendar({ projects, moving, onOpen, onCardMenu, onSetDate }: CreatorCalendarProps) {
   const { t, i18n } = useTranslation("workspace");
+  const menu = useContextMenu();
   const today = isoDay(new Date());
   const [month, setMonth] = useState<CalendarMonth>(() => monthOf(new Date()));
   const weekStart = weekStartsOn(i18n.language);
@@ -73,6 +76,32 @@ export function CreatorCalendar({ projects, moving, onOpen, onCardMenu, onSetDat
     }
   }
 
+  /** 点一天的空白处：列出还没排期的，选一个就排到那天。点卡片、刚拖完松手都不算。 */
+  const schedule = (event: ReactMouseEvent, iso: string) => {
+    if (justDragged.current !== null || (event.target as Element).closest(".luna-creator-calendar__chip")) return;
+    menu.open(
+      event,
+      buildMenu([
+        heading("schedule", t("creator.calendar.schedule", { date: formatMonthDay(iso, i18n.language) })),
+        ...unscheduled.map((card) => ({
+          kind: "action" as const,
+          id: `schedule_${card.path}`,
+          label: card.title,
+          title: card.path,
+          disabled: moving === card.path,
+          onSelect: () => onSetDate(card, iso),
+        })),
+        unscheduled.length === 0 && {
+          kind: "action" as const,
+          id: "schedule_none",
+          label: t("creator.calendar.noneUnscheduled"),
+          disabled: true,
+          onSelect: () => {},
+        },
+      ]),
+    );
+  };
+
   const chip = (card: ProjectCardDto) => (
     <button
       key={card.path}
@@ -94,7 +123,7 @@ export function CreatorCalendar({ projects, moving, onOpen, onCardMenu, onSetDat
   );
 
   return (
-    <div className="luna-creator-calendar" data-dragging={drag.payload !== null || undefined}>
+    <div className="luna-creator-calendar" data-drop-scope data-dragging={drag.payload !== null || undefined}>
       <section className="luna-creator-calendar__month" aria-label={t("creator.calendar.label")}>
         <header className="luna-creator-calendar__nav">
           <IconButton
@@ -141,8 +170,17 @@ export function CreatorCalendar({ projects, moving, onOpen, onCardMenu, onSetDat
                     data-outside={!day.inMonth || undefined}
                     data-today={day.today || undefined}
                     aria-label={day.iso}
+                    onClick={(event) => schedule(event, day.iso)}
                   >
-                    <span className="luna-creator-calendar__date">{day.day}</span>
+                    {/* 键盘的入口：点它冒泡到这一格。 */}
+                    <button
+                      type="button"
+                      className="luna-creator-calendar__date"
+                      aria-haspopup="menu"
+                      aria-label={t("creator.calendar.schedule", { date: formatMonthDay(day.iso, i18n.language) })}
+                    >
+                      {day.day}
+                    </button>
                     {cards.slice(0, CARDS_PER_DAY).map(chip)}
                     {cards.length > CARDS_PER_DAY ? (
                       <span className="luna-creator-calendar__more">

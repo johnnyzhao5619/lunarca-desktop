@@ -177,9 +177,7 @@ export function SecondaryVaultWindow() {
         </header>
         {/* 能力边界如实说在界面上（PRD-06-050）：收窄是刻意的，不是故障。 */}
         <p className="luna-vault-window__hint">{t("vault.windowHint")}</p>
-        {/* 笔记 / 图谱 视图切换：复用共享胶囊开关原语（`.luna-pill-toggle`，
-            共享控件；.luna-editor__mode-toggle 的按钮样式挂在编辑器页头作用域下，
-            游离使用会退化成原生按钮——真机反馈「样式不统一」的病根之一）。 */}
+        {/* 笔记 / 图谱 视图切换：复用共享胶囊开关原语（`.luna-pill-toggle`）。 */}
         <div className="luna-vault-window__views" role="group" aria-label={vaultName}>
           <button
             type="button"

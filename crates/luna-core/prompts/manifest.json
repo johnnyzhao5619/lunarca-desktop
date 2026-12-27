@@ -1,5 +1,5 @@
 {
-  "manifest_version": 17,
+  "manifest_version": 18,
   "scopes": [
     {
       "scope": "common",
@@ -320,6 +320,14 @@
           "since": 2
         },
         {
+          "name": "cite",
+          "since": 18
+        },
+        {
+          "name": "reference",
+          "since": 18
+        },
+        {
           "name": "memory",
           "since": 13
         },
@@ -461,6 +469,8 @@
       "scope": "knowledge",
       "templates": [
         "voice_clone.answer",
+        "voice_clone.talk",
+        "voice_clone.auto_check",
         "voice_clone.aside"
       ]
     }

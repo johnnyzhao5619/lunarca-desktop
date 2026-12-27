@@ -10,6 +10,7 @@
 //!   Metal 的视角（16 GB 机器上恒约 12 GB），看不到其他进程，**不能当判据**。
 //!
 //! 放不下时按「KV 改 q8_0（速度无差，P0-4）→ 上下文减半」逐级退，到下限仍放不下即拒绝。
+//! 提示缓存只影响速度：所有模型都排完、额度还有剩才给。
 
 use super::preset::KvType;
 
@@ -79,6 +80,8 @@ pub struct FitRequest {
     pub ctx: u32,
     /// 上下文下限：低于它这个模型就不值得加载（对话 4096，嵌入 = 分块上限对应的窗）。
     pub min_ctx: u32,
+    /// 想要的主机侧提示缓存（MiB，估算器看不见它）；0 = 不要。
+    pub prompt_cache_mib: u32,
 }
 
 /// 预检结论。
@@ -90,7 +93,9 @@ pub enum FitVerdict {
         ctx: u32,
         /// 定下的 KV 类型。
         kv: KvType,
-        /// 这组参数的估算占用。
+        /// 分到的提示缓存上限（MiB）；0 = 没要，或额度不够没给。
+        prompt_cache_mib: u32,
+        /// 这组参数的估算占用（含提示缓存）。
         need_mib: u64,
         /// 是否低于期望（KV 退到 q8_0 或上下文被减）。
         degraded: bool,
@@ -131,7 +136,7 @@ pub fn plan(
     est: &dyn Estimator,
 ) -> Vec<FitVerdict> {
     let mut budget = available_mib.saturating_sub(margin);
-    requests
+    let mut verdicts: Vec<FitVerdict> = requests
         .iter()
         .map(|req| {
             let verdict = fit_one(budget, req, est);
@@ -140,7 +145,23 @@ pub fn plan(
             }
             verdict
         })
-        .collect()
+        .collect();
+    for (req, verdict) in requests.iter().zip(&mut verdicts) {
+        let want = u64::from(req.prompt_cache_mib);
+        if let FitVerdict::Fits {
+            prompt_cache_mib,
+            need_mib,
+            ..
+        } = verdict
+        {
+            if want <= budget {
+                *prompt_cache_mib = req.prompt_cache_mib;
+                *need_mib += want;
+                budget -= want;
+            }
+        }
+    }
+    verdicts
 }
 
 fn fit_one(budget: u64, req: &FitRequest, est: &dyn Estimator) -> FitVerdict {
@@ -157,6 +178,7 @@ fn fit_one(budget: u64, req: &FitRequest, est: &dyn Estimator) -> FitVerdict {
                 return FitVerdict::Fits {
                     ctx,
                     kv,
+                    prompt_cache_mib: 0,
                     need_mib: need,
                     degraded: ctx < req.ctx || kv != KvType::F16,
                 };
@@ -309,6 +331,7 @@ mod tests {
             id: "m".into(),
             ctx,
             min_ctx: 4096,
+            prompt_cache_mib: 0,
         }
     }
 
@@ -324,6 +347,7 @@ mod tests {
             vec![FitVerdict::Fits {
                 ctx: 16_384,
                 kv: KvType::F16,
+                prompt_cache_mib: 0,
                 need_mib: 3512,
                 degraded: false
             }]
@@ -343,6 +367,7 @@ mod tests {
             vec![FitVerdict::Fits {
                 ctx: 16_384,
                 kv: KvType::Q8_0,
+                prompt_cache_mib: 0,
                 need_mib: 3256,
                 degraded: true
             }]
@@ -392,6 +417,34 @@ mod tests {
                 budget_mib: 2500
             }
         );
+    }
+
+    /// 提示缓存排在所有模型之后：绝不为它挤掉后面的模型，也绝不不记账地给。
+    #[test]
+    fn prompt_cache_takes_only_what_every_model_left_over() {
+        let est = Linear {
+            base: 1000,
+            per_k_ctx: 0,
+        };
+        let chat = FitRequest {
+            prompt_cache_mib: 512,
+            ..req(8192)
+        };
+        let granted = |budget| {
+            plan(budget, 0, &[chat.clone(), req(8192)], &est)
+                .into_iter()
+                .map(|v| match v {
+                    FitVerdict::Fits {
+                        prompt_cache_mib,
+                        need_mib,
+                        ..
+                    } => (prompt_cache_mib, need_mib),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(granted(2512), [(512, 1512), (0, 1000)]);
+        assert_eq!(granted(2511), [(0, 1000), (0, 1000)]);
     }
 
     #[test]

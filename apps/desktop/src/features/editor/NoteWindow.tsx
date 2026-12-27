@@ -60,6 +60,7 @@ export function NoteWindow() {
         path={path}
         onStatus={setStatus}
         onSavedPath={(savedPath) => setPath(savedPath)}
+        onDeleted={(deleted) => setPath((current) => (current === deleted ? null : current))}
         onOpenPath={(openedPath) => setPath(openedPath)}
         // 独立窗口里点标签 = 回主窗看那个标签（与关闭回主窗同一语义）。走同一扇门
         // （`goTo` 在辅助窗里就是唤起主窗那条路），不再自己挑通道。

@@ -12,6 +12,8 @@ import { useTranslation } from "react-i18next";
 import { commands, type ChannelLimitsDto, type PackageDto, type PackageIssueDto, type PublishSourceDto } from "../../ipc/bindings";
 import { noteStem } from "../../lib/note-path";
 import { vaultErrorText } from "../../lib/vault-error";
+import { AiGate } from "../../components/AiGate";
+import { useAiGap } from "../../hooks/use-ai-gap";
 import { ExtraRequestField, extraRequest } from "./ExtraRequestField";
 import { packageIssueText } from "./publish-issues";
 
@@ -62,6 +64,7 @@ export interface PackageSectionProps {
 
 export function PackageSection({ home, source, channel, name, limits, aiNotice, onOpenNote, onSaved }: PackageSectionProps) {
   const { t } = useTranslation("workspace");
+  const gap = useAiGap();
   const [draft, setDraft] = useState<PackageDto>(EMPTY_PACKAGE);
   const [issues, setIssues] = useState<PackageIssueDto[] | null>(null);
   const [generating, setGenerating] = useState(false);
@@ -169,23 +172,26 @@ export function PackageSection({ home, source, channel, name, limits, aiNotice, 
             : t("creator.publish.package.noLimits")}
         </p>
       ) : null}
-      <ExtraRequestField value={extra} onChange={setExtra} />
+      {gap ? null : <ExtraRequestField value={extra} onChange={setExtra} />}
       {aiNotice ? (
         <p className="luna-creator-page__hint" role="note">
           {t(`creator.channelNotice.${channel}`)}
         </p>
       ) : null}
-      <div className="luna-creator-page__row">
-        <button
-          type="button"
-          className="luna-btn luna-btn--secondary"
-          disabled={!source || generating}
-          onClick={() => void generate()}
-        >
-          {t(generating ? "creator.publish.common.generating" : "creator.publish.package.generate")}
-        </button>
-        {hasText ? <span className="luna-creator-page__hint">{t("creator.publish.package.hintReplace")}</span> : null}
-      </div>
+      {hasText ? null : gap ? (
+        <AiGate gap={gap} what={t("creator.publish.package.generate")} primary={source !== null} />
+      ) : (
+        <div className="luna-creator-page__row">
+          <button
+            type="button"
+            className={`luna-btn ${source ? "luna-btn--primary" : "luna-btn--secondary"}`}
+            disabled={!source || generating}
+            onClick={() => void generate()}
+          >
+            {t(generating ? "creator.publish.common.generating" : "creator.publish.package.generate")}
+          </button>
+        </div>
+      )}
       {FIELDS.map(([field, rows]) => (
         <div key={field} className="luna-creator-page__field">
           <div className="luna-creator-page__row">
@@ -216,11 +222,21 @@ export function PackageSection({ home, source, channel, name, limits, aiNotice, 
           ))}
         </ul>
       ) : null}
-      <div className="luna-creator-page__row">
-        <button type="button" className="luna-btn luna-btn--primary luna-btn--sm" disabled={!hasText} onClick={() => void save()}>
-          {t("creator.publish.common.save")}
-        </button>
-      </div>
+      {hasText ? (
+        <>
+          <div className="luna-creator-page__row">
+            <button type="button" className="luna-btn luna-btn--primary" onClick={() => void save()}>
+              {t("creator.publish.common.save")}
+            </button>
+            {source && !gap ? (
+              <button type="button" className="luna-btn luna-btn--secondary" disabled={generating} onClick={() => void generate()}>
+                {t(generating ? "creator.publish.common.generating" : "creator.publish.common.regenerate")}
+              </button>
+            ) : null}
+          </div>
+          {source && !gap ? <p className="luna-creator-page__hint">{t("creator.publish.common.replaceHint")}</p> : null}
+        </>
+      ) : null}
       {savedPath ? (
         <div className="luna-creator-page__row" role="status">
           <span className="luna-creator-page__hint">

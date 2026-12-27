@@ -114,6 +114,17 @@ impl VectorMatrix {
     /// 结果都是编的（调用方据此走"重建索引"引导，而不是拿到一串随机相似度）。
     #[must_use]
     pub fn search(&self, query: &[f32], limit: usize) -> Vec<SemanticHit> {
+        self.search_where(query, limit, |_| true)
+    }
+
+    /// 同 [`Self::search`]，只看 `keep` 认下的笔记：先筛再取前几名，被筛掉的不占名额。
+    #[must_use]
+    pub fn search_where(
+        &self,
+        query: &[f32],
+        limit: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<SemanticHit> {
         if self.dim == 0 || query.len() != self.dim || limit == 0 {
             return Vec::new();
         }
@@ -121,6 +132,7 @@ impl VectorMatrix {
             .rows
             .iter()
             .enumerate()
+            .filter(|(_, row)| keep(&row.path))
             .map(|(i, row)| {
                 let start = i * self.dim;
                 let score = dot(query, &self.data[start..start + self.dim]);
@@ -429,6 +441,19 @@ mod tests {
         assert!(hits[2].score.abs() < 1e-6);
         // 行号随命中一起回传——跳转直接用它，不必回头再算。
         assert_eq!(hits[0].line_start, 3);
+    }
+
+    /// 先筛再取前几名：被筛掉的再像也不占名额。
+    #[test]
+    fn a_filtered_search_fills_its_places_from_what_is_kept() {
+        let matrix = VectorMatrix::build(vec![
+            (row("工作/a.md", 0, 1), vec![1.0, 0.0]),
+            (row("工作/b.md", 0, 1), vec![1.0, 0.0]),
+            (row("个人/c.md", 0, 1), vec![0.6, 0.8]),
+        ]);
+        let hits = matrix.search_where(&[1.0, 0.0], 1, |path| path.starts_with("个人/"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "个人/c.md");
     }
 
     /// 查询向量维度不符 → 空结果，绝不编一串相似度。

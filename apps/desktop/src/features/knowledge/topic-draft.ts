@@ -6,22 +6,17 @@
  * 用户确认后 `confirm_topic_draft` 发布同一份字节。候选来源由 Rust 按标签取，前端不传笔记清单。
  */
 
-import { commands } from "../../ipc/bindings";
-
 /** 请求为这个标签新建主题页（由 `TopicDraftHost` 承接：准备 → 预览 → 确认）。 */
 export const TOPIC_DRAFT_REQUEST_EVENT = "luna:topic-draft-request";
 
 export interface TopicDraftRequestDetail {
   tag: string;
+  /** 建在哪个空间：原样来自建议或动作资格，`null` = 不在任何空间（ADR-195 ⑧）。 */
+  space: string | null;
 }
 
-export function requestTopicDraft(tag: string): void {
+export function requestTopicDraft(tag: string, space: string | null): void {
   window.dispatchEvent(
-    new CustomEvent<TopicDraftRequestDetail>(TOPIC_DRAFT_REQUEST_EVENT, { detail: { tag } }),
+    new CustomEvent<TopicDraftRequestDetail>(TOPIC_DRAFT_REQUEST_EVENT, { detail: { tag, space } }),
   );
-}
-
-/** 忽略一条主题页建议（✕ 即对该标签永久安静，PRD-16-004）。 */
-export async function ignoreTopicSuggestion(tag: string, suggestionToken: string): Promise<void> {
-  await commands.ignoreTopicSuggestion(tag, suggestionToken);
 }

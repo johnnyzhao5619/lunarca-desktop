@@ -26,13 +26,8 @@
 //! - **不支持** `OR`、正则、`line:`/`section:`/`block:`——未识别的 `foo:bar` 一律按裸词
 //!   处理（不静默丢弃），UI 侧给出语法速查，避免"写了没生效还不知道"。
 
+use crate::frontmatter::body_of;
 use crate::scaffold::{is_scaffold_line, timecode_spans};
-
-/// frontmatter 之后的正文（无 frontmatter 即全文）：区段定位与写入器同一口径。
-fn body_of(content: &str) -> &str {
-    crate::frontmatter::find_frontmatter(content)
-        .map_or(content, |span| &content[span.body_start..])
-}
 
 /// 过滤器字段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

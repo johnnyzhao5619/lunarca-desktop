@@ -156,7 +156,7 @@ export interface EditorSelectBoxProps {
 }
 
 /**
- * 包里的界面（格式工具条、属性面板）用到的宿主控件原语（TDD-17 §2）：按钮、下拉、菜单与输入框的外观和
+ * 包里的界面（格式工具条、属性面板、AI 面板）用到的宿主控件原语（TDD-17 §2）：按钮、下拉、菜单与输入框的外观和
  * 行为各宿主各有一套（桌面是全应用唯一的菜单宿主与控件原语，网页是自己的控件），包只说「这里要一个什么」。
  */
 export interface EditorUi {
@@ -165,6 +165,13 @@ export interface EditorUi {
   MenuButton: ComponentType<EditorMenuButtonProps>;
   /** 嵌在面板里的小号单行输入框的类名。 */
   inputClassName: string;
+  /** 常规尺寸的单行输入框的类名（AI 指令框与追问框，TDD-17 §5.8）。 */
+  fieldClassName: string;
+  /**
+   * 带字按钮的类名（AI 结果区的落地 / 停止 / 重试、落地横条的「撤销」，TDD-17 §5.8）：主、次两档，`small` 是
+   * 横条里那颗小号次按钮。
+   */
+  buttonClassName: { primary: string; secondary: string; small: string };
   /** 字段下方一行错误说明的类名。 */
   fieldErrorClassName: string;
 }

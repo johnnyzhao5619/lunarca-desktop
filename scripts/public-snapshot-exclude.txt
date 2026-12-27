@@ -16,16 +16,29 @@ docs/agents
 scripts/check-docs-context-budget.py
 scripts/check-ci-gate-coverage.py
 
+# 按 AGENTS.md 的清单跑门禁、看开发仓的线上结果：公开仓里两样都没有。
+.githooks
+scripts/gate_scope.py
+scripts/run-gates.py
+scripts/test-run-gates.py
+
 # 语音克隆：官方安装包以商业授权分发，客户端代码不公开（ADR-182）。共享文件里只留以 Cargo 功能
-# `voice-clone`（默认关）门控的挂点，公开树以默认功能构建；前端经 app/voice-clone-slot.ts 按目录在否装配。
+# `voice-clone`（默认关）门控的挂点，公开树以默认功能构建；前端经 app/voice-clone-slot.ts 按目录在否装配
+# （网页版另有 apps/web/src/app/voice-clone-slot.ts 与 worker/voice-clone-slot.ts 两个槽位）。
 # 样式入口 styles/index.css 里指向下面路径的 @import 行由 scripts/public-tree.sh 一并去掉。
 apps/desktop/src/features/voice-clone
+apps/web/src/features/voice-clone
+apps/web/src/worker/voice-clone
+apps/web/e2e/voice-clone.spec.ts
+apps/web/e2e/voice-record.spec.ts
 src-tauri/src/voice_clone
 src-tauri/src/ipc/voice_clone.rs
 src-tauri/src/ipc/voice_clone_ask.rs
 src-tauri/src/ipc/voice_clone_bank.rs
+src-tauri/src/ipc/voice_clone_dubbing.rs
 src-tauri/src/ipc/voice_clone_phrases.rs
 src-tauri/src/ipc/voice_clone_preview.rs
+src-tauri/src/ipc/voice_clone_script_dubbing.rs
 src-tauri/src/ipc/voice_clone_twin.rs
 src-tauri/src/ipc/voice_clone_twin_answer.rs
 src-tauri/src/platform/macos/audio_output.rs
@@ -33,12 +46,22 @@ crates/luna-access-schema/src/twin.rs
 crates/luna-audio/src/playback.rs
 crates/luna-audio/src/speak_mixer.rs
 crates/luna-audio/src/training.rs
+crates/luna-audio-core/src/bank.rs
+crates/luna-audio-core/src/training.rs
+crates/luna-audio-core/tests/fixtures/record-check-v1.json
 crates/luna-cloud/src/twin.rs
 crates/luna-cloud/src/voice_bank.rs
 crates/luna-cloud/src/voice_training.rs
 crates/luna-content-schema/src/voice_script.rs
+crates/luna-core/src/speak_wire.rs
+crates/luna-core/tests/fixtures/speak-wire-v1.json
+crates/luna-core/tests/speak_wire_fixture.rs
 crates/luna-provider/src/speak_cloud.rs
 crates/luna-provider/tests/speak_cloud_session.rs
+crates/luna-web/src/record.rs
+crates/luna-web/src/speak.rs
+crates/luna-web/tests/record.rs
+crates/luna-web/tests/speak.rs
 # 本机兜底的合成引擎（ADR-186）：引擎源码、构建脚本、官方构建配置与它的接线守护。
 native/speak-engine
 scripts/build-speak-engine.sh

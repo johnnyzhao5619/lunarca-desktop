@@ -100,12 +100,41 @@ pub fn board_stage_tokens(entries: &[(&str, bool)]) -> Vec<String> {
         .collect()
 }
 
+/// 把一列与它左边（或右边）最近的**显示着的**一列换位；已在尽头时不动。
+pub fn move_board_stage(entries: &mut [(&str, bool)], id: &str, left: bool) {
+    let Some(from) = entries.iter().position(|(entry, _)| *entry == id) else {
+        return;
+    };
+    let to = if left {
+        entries[..from].iter().rposition(|(_, visible)| *visible)
+    } else {
+        entries[from + 1..]
+            .iter()
+            .position(|(_, visible)| *visible)
+            .map(|offset| from + 1 + offset)
+    };
+    if let Some(to) = to {
+        entries.swap(from, to);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn tokens(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn moving_a_column_skips_hidden_neighbours_and_stops_at_the_edge() {
+        let mut entries = vec![("a", true), ("b", false), ("c", true)];
+        move_board_stage(&mut entries, "c", true);
+        assert_eq!(entries, [("c", true), ("b", false), ("a", true)]);
+        move_board_stage(&mut entries, "c", true);
+        assert_eq!(entries[0].0, "c");
+        move_board_stage(&mut entries, "c", false);
+        assert_eq!(entries, [("a", true), ("b", false), ("c", true)]);
     }
 
     #[test]

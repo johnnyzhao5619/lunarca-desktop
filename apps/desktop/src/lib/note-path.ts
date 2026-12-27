@@ -23,10 +23,12 @@ export interface NoteRouteTarget {
   path: string;
   /** 目标行（1-based）；`null` = 只打开笔记不定位。 */
   line: number | null;
+  /** 刚建出来的一篇（`#new`）：打开就请人起名。 */
+  created?: true;
 }
 
 /**
- * 解析 `notes://<path>[#L<n>]` 深链。
+ * 解析 `notes://<path>[#L<n>|#new]` 深链。
  *
  * 行锚用 web 查看器惯用的 `#L12`（GitHub 同形）而非编辑器惯用的 `:12`——路径里出现
  * 冒号是合法的，`#` 则天然是 URL 片段分隔符，不会与文件名争。锚只是**路由参数**：
@@ -41,6 +43,9 @@ export function parseNoteRoute(route: string): NoteRouteTarget | null {
   const rest = route.slice(prefix.length);
   if (!rest) {
     return null;
+  }
+  if (rest.endsWith("#new")) {
+    return { path: rest.slice(0, -"#new".length), line: null, created: true };
   }
   const hash = rest.lastIndexOf("#L");
   if (hash < 0) {

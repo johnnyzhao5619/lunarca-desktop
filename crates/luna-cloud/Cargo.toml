@@ -52,6 +52,8 @@ chrono = { workspace = true }
 # 能力提示词集合与注册表（目录验签后装进进程级注册表，ADR-050）。凭据不在本 crate 落盘：
 # 存储由宿主注入（`CredentialStoreFactory`，本机保险箱，TDD-12 §2），本 crate 不碰系统钥匙串。
 luna-core = { path = "../luna-core" }
+# 素材库录音的指标与表单字段（语音克隆，与网页版同一份）：只在 voice-clone 下用。
+luna-audio-core = { path = "../luna-audio-core", optional = true }
 # 接入层的线上形状（ADR-181）：「已连接的应用」与会议分身的类型只取这一份；`specta` 让它们原样进前端绑定。
 luna-access-schema = { path = "../luna-access-schema", features = ["specta"] }
 
@@ -92,6 +94,11 @@ core-foundation = "0.10"
 winreg = "0.55"
 
 [dev-dependencies]
+# 只给 `examples/web_e2e_seed.rs` 的 `desktop-sync`（网页版端到端里的桌面那一端，TDD-17 §8）：它把装配层的
+# 两个同步适配器原样编进去，跑真的桌面引擎。产品依赖不变：本 crate 与中层仍互不依赖（TDD-00 §3）。
+luna-sync = { path = "../luna-sync" }
+luna-vault = { path = "../luna-vault" }
+async-trait = { workspace = true }
 # 客户端↔服务端**契约测试不在本仓**：它需要真起一个 cp-api，而服务端是闭源的
 # （ADR-037：仅客户端开源）。公开仓绝不 dev-depend 闭源 crate——那会让开源构建
 # 无法离线自证。契约测试随服务端留在商业仓（对着 pinned upstream 的本 crate 跑）。
@@ -100,4 +107,4 @@ tempfile = "3"
 
 [features]
 # 语音克隆的训练提交与会议分身本场只在私有开发仓（ADR-182）；官方构建开启。
-voice-clone = ["luna-access-schema/voice-clone"]
+voice-clone = ["luna-access-schema/voice-clone", "dep:luna-audio-core", "luna-audio-core/voice-clone"]

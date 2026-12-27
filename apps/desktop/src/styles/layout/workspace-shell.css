@@ -12,7 +12,8 @@
   grid-template-rows: 40px auto minmax(0, 1fr) var(--workspace-statusbar-block);
   height: var(--size-full);
   max-height: var(--size-full);
-  overflow: hidden;
+  /* 不用 `hidden`：它仍能被程序滚动，编辑器定位时会把整个外壳推上去，而且没有东西会复位。 */
+  overflow: clip;
   color: var(--color-text-primary);
   background: var(--color-bg-canvas);
   /* 字体栈不在这里再声明一遍：它从 `html,body,#root` 继承下来，唯一定义点是
@@ -34,7 +35,7 @@
 }
 
 /* 左组必须**可收缩**（`min-inline-size: 0`）：flex 项默认 `min-width: auto`，于是一个
-   长笔记名会把整条顶栏撑开，把右侧那排动作（搜索 / 信息 / 翻译…）挤出可视区。真机上
+   长笔记名会把整条顶栏撑开，把右侧那排动作（新建 / 搜索 / 信息）挤出可视区。真机上
    那个名字长达 40 余字，窄一点的窗口就会撞上。 */
 .luna-workspace__topbar-left {
   display: flex;
@@ -220,6 +221,38 @@
   box-sizing: border-box;
 }
 
+/* 「笔记」侧栏上下两端的去处（速记 / 回收站 / 返回）：在滚动区之外，树再长也看得见。 */
+.luna-workspace__sidebar-link {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3);
+  padding: var(--space-1-5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.luna-workspace__sidebar-link:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.luna-workspace__sidebar-link[aria-current="true"] {
+  background: var(--color-bg-selected);
+  color: var(--color-text-primary);
+}
+
+.luna-workspace__sidebar-link > .luna-count-badge {
+  margin-inline-start: auto;
+}
+
 /* 标签树进主侧栏后，去掉其自带的右边框与宽度上限（改由侧栏统一承载宽度/边框）；
    自然高度，超高时由 sidebar-body 滚动兜底（与历史会话同一模型）。 */
 .luna-workspace__sidebar .luna-tags-panel {
@@ -299,13 +332,6 @@
   text-overflow: ellipsis;
 }
 
-.luna-capture-toolbar {
-  display: grid;
-  gap: var(--space-2);
-  inline-size: 100%;
-  min-inline-size: 0;
-}
-
 /* 按钮上的快捷键提示（`CaptureStartButton`）。
    **不能落到那条裸 `kbd` 规则上**：`features/settings/settings.css` 里有一条全应用
    生效的 `kbd { display: inline-flex; height: 24px; … }`——24px 的立体键帽塞进内容行高
@@ -330,28 +356,8 @@
   line-height: 1;
 }
 
-.luna-transcribe-actions > .luna-capture-start {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-
-/* 拆分按钮的尾键（「从链接」）：与主键同一行高档、同一圆角，描边而非透明——它是主动作
-   的第二个来源，不是一枚悬浮的工具图标。 */
-.luna-transcribe-actions__tail {
-  flex: 0 0 auto;
-  /* 与主键同高：图标键原语是定尺寸的，这里放开让它随行拉伸。 */
-  inline-size: auto;
-  block-size: auto;
-  min-inline-size: var(--control-height-md);
-  min-block-size: var(--control-height-md);
-  padding-inline: var(--space-2);
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-surface);
-}
-
 /* 拖入音/视频的放置态（PRD-05-001）：整窗描边提示"松手即导入"，不遮挡内容。
-   窗口级而非某个区域级——用户拖到哪儿都受理，不必先切到「转写」再瞄准一个小方框。 */
+   窗口级而非某个区域级——用户拖到哪儿都受理，不必先切到「录音」再瞄准一个小方框。 */
 .luna-workspace[data-media-drop]::after {
   content: "";
   position: fixed;
@@ -364,7 +370,7 @@
   z-index: var(--z-floating-menu);
 }
 
-/* 指针拖拽的拖影（文件树 / 标签条共用，`lib/pointer-drag.ts`）。 */
+/* 指针拖拽的拖影（文件树 / 标签条共用，`@lunarca/editor-core/pointer-drag`）。 */
 .luna-drag-ghost {
   position: fixed;
   inset-block-start: var(--drag-y);
@@ -387,41 +393,6 @@
 /* ==========================================================================
    前端风格统一与体验一致性优化新增样式
    ========================================================================== */
-
-.luna-workspace__topbar-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding-inline-end: var(--space-2);
-  border-inline-end: var(--border-width-thin) solid var(--color-border-subtle);
-}
-
-.luna-workspace__tool-button {
-  position: relative;
-}
-
-.luna-workspace__tool-button::after {
-  content: "";
-  position: absolute;
-  inset-block-end: var(--space-0-5);
-  inset-inline: var(--space-2);
-  block-size: var(--border-width-thick);
-  border-radius: var(--radius-full);
-  background: transparent;
-  transition: background var(--transition-fast);
-}
-
-.luna-workspace__tool-button:hover::after,
-.luna-workspace__tool-button:focus-visible::after {
-  background: var(--color-accent);
-}
-
-/* 切换型工具键（译境）：开启中必须**持续**可见，否则用户无从判断会话是否还在运行。
-   按下态的底色与字色由 `.luna-icon-btn[aria-pressed]` 统一给（此处曾再写一遍 `color`，
-   是同一属性的第二个负责者）；这里只补它独有的那条下划线。 */
-.luna-workspace__tool-button[aria-pressed="true"]::after {
-  background: var(--color-accent);
-}
 
 /* 状态栏布局与子项 */
 /* 左侧（库名 + 状态消息）让位，右侧各项不折行：状态栏行高固定，折行只会溢出。 */
@@ -453,11 +424,6 @@
   gap: var(--space-1);
 }
 
-/* 字数目标达成（W6b）：同一行字换成强调色，不另起徽标。 */
-.luna-workspace__statusbar-words[data-goal-reached] {
-  color: var(--color-accent);
-}
-
 /* 「正在录音」指示（可点，跳到录音目的地）。`border`/`background`/`cursor` 此前是从
    `.luna-workspace__statusbar button` 元素兜底继承来的，兜底删除后由它自己声明。 */
 .luna-workspace__statusbar-recording {
@@ -477,32 +443,7 @@
   background: var(--color-bg-hover);
 }
 
-/* CPU / GPU 收进一颗按钮（R5）：与状态栏其余文字按钮同一形态，展开时数值接在图标后。 */
-.luna-workspace__statusbar-res {
-  gap: var(--space-2);
-  font-variant-numeric: tabular-nums;
-  border: 0;
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-  padding: var(--space-0-5) var(--space-1-5);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-}
-
-.luna-workspace__statusbar-res:hover,
-.luna-workspace__statusbar-res[aria-pressed="true"] {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
-}
-
-.luna-workspace__statusbar-res-metric {
-  color: var(--color-text-muted);
-}
-
-/* 状态栏里的文字按钮：算力标签与「Tab 移动焦点」指示同一形态。 */
-.luna-workspace__statusbar-compute-btn,
+/* 状态栏里的文字按钮：字数、同步待办与「Tab 移动焦点」指示同一形态。 */
 .luna-workspace__statusbar-sync-btn,
 .luna-workspace__statusbar-mode-btn {
   display: inline-flex;
@@ -519,15 +460,19 @@
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.luna-workspace__statusbar-compute-btn:hover,
 .luna-workspace__statusbar-sync-btn:hover,
-.luna-workspace__statusbar-mode-btn:hover {
+.luna-workspace__statusbar-mode-btn:hover:not(:disabled) {
   background: var(--color-bg-hover);
   color: var(--color-text-primary);
 }
 
-/* 要用户动手的同步状态（待确认删除、待解锁、只读、出错）用警示色，安静的状态不抢眼。 */
-.luna-workspace__statusbar-sync-btn[data-attention="true"] {
+/* 字数目标达成（W6b）：同一行字换成强调色，不另起徽标。 */
+.luna-workspace__statusbar-words[data-goal-reached] {
+  color: var(--color-accent);
+}
+
+/* 同步只在要用户处理时才出现，故用警示色。 */
+.luna-workspace__statusbar-sync-btn {
   color: var(--color-status-warning);
 }
 

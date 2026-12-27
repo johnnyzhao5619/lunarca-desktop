@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::account::{
@@ -37,9 +36,7 @@ pub struct ExportPickerState(pub ExportDestinationPicker);
 /// **成组的动作只在这里写一次**：换服务端、换钥重钉、按受众重选、按龄刷新、用户的「刷新目录」。
 ///
 /// - `models`：本地模型目录（M3 / ADR-145），条目由 `luna-model-catalog` 宽松解析；
-/// - `prompts`：能力提示词目录（ADR-050）。模板正文是**运营侧产品配置**，但「此刻生效的是哪一版、
-///   有没有因清单版本落差而回落随包」是用户能核对的事实（ADR-050 修订 2026-09-04），故有只读的
-///   [`prompt_catalog_status`]；
+/// - `prompts`：能力提示词目录（ADR-050），由观察者装进提示词注册表；
 /// - `themes`：主题目录（ADR-159 ③，纵切 7a）。宿主在用户打开「获取更多」时经 [`CatalogClient::current`]
 ///   取条目、按 `luna-content-schema` 逐条解析；观察者只通知宿主「交付变了，重读」（封禁要在运行中生效）；
 /// - `templates`：模板目录（ADR-159 ③ ⑥，纵切 7b），同主题目录的取法与观察者。
@@ -154,21 +151,6 @@ impl Catalogs {
             Err(CloudError::TrustAnchorChanged)
         ))
     }
-}
-
-/// 能力提示词目录状态：目录客户端的状态机 + 注册表此刻的事实（零网络）。
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-pub struct PromptCatalogStatusDto {
-    /// 目录客户端状态（验签 / 过期 / 防回滚 / 上次刷新）。
-    pub catalog: CatalogStatusDto,
-    /// 当前生效的提示词版本；`0` = 随包默认。
-    pub prompt_version: u32,
-    /// 已验签覆盖齐备到的 manifest 版本；`None` = 没有覆盖在场。
-    pub manifest_version: Option<u32>,
-    /// 本客户端要求的 manifest 版本。
-    pub client_manifest_version: u32,
-    /// 覆盖里缺、正从随包取的必备键（`scope.name`）。
-    pub missing: Vec<String>,
 }
 
 /// 账户变化观察者（装配方注入，见 [`crate::AccountObserver`]）。
@@ -762,30 +744,6 @@ pub async fn billing_verify_card(state: State<'_, CloudState>) -> Result<(), Clo
     browser::open_url(&url)
 }
 
-/// 目录状态快照（版本 / 上次刷新 / 失败原因 / 严格本地标记，PRD-13-031）。零网络。
-#[tauri::command]
-#[specta::specta]
-pub async fn catalog_status(catalogs: State<'_, Catalogs>) -> Result<CatalogStatusDto, CloudError> {
-    Ok(catalogs.models.status())
-}
-
-/// 能力提示词目录状态（设置页「能力提示词」行，ADR-050 修订 2026-09-04）。**零网络**：
-/// 只读目录客户端的本地状态机与进程级注册表。
-#[tauri::command]
-#[specta::specta]
-pub async fn prompt_catalog_status(
-    catalogs: State<'_, Catalogs>,
-) -> Result<PromptCatalogStatusDto, CloudError> {
-    let registry = luna_core::prompt::registry().status();
-    Ok(PromptCatalogStatusDto {
-        catalog: catalogs.prompts.status(),
-        prompt_version: registry.version,
-        manifest_version: registry.manifest_version,
-        client_manifest_version: registry.client_manifest_version,
-        missing: registry.missing,
-    })
-}
-
 /// 信任锚状态（**零网络**：只读本地钉住状态）。
 ///
 /// 判定（未钉住 / 已钉住 / 变更阻断 / env 旁路 / 官方云）全在 Rust 侧算好（ADR-003），
@@ -896,9 +854,6 @@ mod surface_tests {
         // `service_models` 不再是命令：ADR-048 后前端没有任何消费者（对话上下文预算走
         // Rust 侧 `CloudClient::service_models`，不经 IPC）。留一个没人调用的命令面
         // 就是留一条没人守的联网通路。
-        ("catalog_status", Reach::LocalOnly),
-        // 零网络：只读提示词目录客户端的本地状态 + 进程级注册表（ADR-050 修订）。
-        ("prompt_catalog_status", Reach::LocalOnly),
         // **零网络**：只读本地钉住状态。取公钥只发生在登录与「检查更新」（验签失败那一支，
         // `Catalogs::refresh_checking_trust`）里，两者都已是用户显式动作（ADR-060 ②、ADR-071、ADR-170）。
         ("trust_status", Reach::LocalOnly),

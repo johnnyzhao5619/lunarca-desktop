@@ -133,6 +133,15 @@ BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_BUNDLE/Contents/Info.plist" >/dev/null 2>&1 \
   || { echo "打出来的包没有应用图标：检查 tauri.conf.json 的 bundle.icon" >&2; exit 1; }
 
+# 「创作」接 YouTube 要在构建时注入 Google 客户端标识（ADR-196 ⑧）；没有它，这个包里整项功能不出现。
+# shortcut: 没给标识只提示、不拦发版；第一个带标识的包发出之后改成必须有——之后的包少了它，已连接的人就没处断开，数字到期也不删
+if [[ -n "${LUNARCA_YOUTUBE_CLIENT_ID:-}" ]]; then
+  grep -rqaF -- "$LUNARCA_YOUTUBE_CLIENT_ID" "$APP_BUNDLE/Contents/MacOS" \
+    || { echo "打出来的包里没有给定的 LUNARCA_YOUTUBE_CLIENT_ID" >&2; exit 1; }
+else
+  echo "提示：没有设 LUNARCA_YOUTUBE_CLIENT_ID，这个包里没有「连接 YouTube」" >&2
+fi
+
 sign_app_bundle "$SIGN_IDENTITY" "$APP_BUNDLE"
 /usr/bin/codesign --verify --deep --strict "$APP_BUNDLE"
 

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import zhWorkspace from "../../i18n/locales/zh-CN/workspace.json";
 import enWorkspace from "../../i18n/locales/en-US/workspace.json";
 import type { NoteTreeDto } from "../../ipc/bindings";
-import { ancestorDirsOf, containsDraft, countEntries, hideDraftNodes } from "./note-tree-view";
+import { ancestorDirsOf, containsDraft, hideDraftNodes } from "./note-tree-view";
 
 function dir(path: string, children: NoteTreeDto[]): NoteTreeDto {
   return {
@@ -53,13 +53,8 @@ function file(path: string, draft = false): NoteTreeDto {
   };
 }
 
-describe("countEntries", () => {
-  it("递归数文件，不数目录本身", () => {
-    expect(
-      countEntries([dir("A", [file("A/1.md"), dir("A/B", [file("A/B/2.md")])]), file("c.md")]),
-    ).toBe(3);
-  });
-});
+const countFiles = (nodes: readonly NoteTreeDto[]): number =>
+  nodes.reduce((total, node) => total + (node.is_dir ? countFiles(node.children) : 1), 0);
 
 describe("「隐藏待整理」过滤（PRD-06-052 / ADR-086）", () => {
   const tree = [
@@ -73,7 +68,7 @@ describe("「隐藏待整理」过滤（PRD-06-052 / ADR-086）", () => {
 
   it("摘掉记录态笔记行——含嵌在子目录里的那些", () => {
     const kept = hideDraftNodes(tree);
-    expect(countEntries(kept)).toBe(2);
+    expect(countFiles(kept)).toBe(2);
     expect(kept[0].children.map((n) => n.path)).toEqual(["Notes/定稿.md", "Notes/收件箱"]);
   });
 
@@ -86,7 +81,7 @@ describe("「隐藏待整理」过滤（PRD-06-052 / ADR-086）", () => {
 
   it("原树不被就地改写（同一份 DTO 还要喂给未过滤的判据）", () => {
     hideDraftNodes(tree);
-    expect(countEntries(tree)).toBe(4);
+    expect(countFiles(tree)).toBe(4);
   });
 
   it("`containsDraft` 递归找到嵌套的记录态；全库没有记录时为假", () => {

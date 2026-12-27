@@ -19,6 +19,7 @@ function vault(overrides: Partial<VaultSyncDto> = {}): VaultSyncDto {
     local_bytes: null,
     cloud_bytes: null,
     bound_account: null,
+    sync_drive: null,
     ...overrides,
   };
 }
@@ -45,30 +46,24 @@ describe("projectStatusBarSync", () => {
     expect(projectStatusBarSync(overview([vault()], { gate: "strict_local" })).kind).toBe("hidden");
   });
 
-  it("只停了大文件（ADR-156 ③）：说出原因，排在整体暂停之后、同步中之前", () => {
-    expect(projectStatusBarSync(overview([vault()], { large_paused: "metered" })).kind).toBe(
-      "large_paused_metered",
-    );
-    expect(
-      projectStatusBarSync(overview([vault({ phase: "syncing" })], { large_paused: "low_battery" })).kind,
-    ).toBe("large_paused_battery");
-    expect(
-      projectStatusBarSync(
-        overview([vault()], { large_paused: "metered", paused: { until_ms: null } }),
-      ).kind,
-    ).toBe("paused");
+  it("没有事要用户处理就不占底栏：已同步、同步中、暂停、只停大文件、断网", () => {
+    for (const quiet of [
+      overview([vault()]),
+      overview([vault({ phase: "syncing" })]),
+      overview([vault()], { paused: { until_ms: 9 } }),
+      overview([vault({ phase: "paused", paused: true })]),
+      overview([vault()], { large_paused: "metered" }),
+      overview([vault({ phase: "error", last_error: "network" })]),
+    ]) {
+      expect(projectStatusBarSync(quiet).kind).toBe("hidden");
+    }
   });
 
   it("连在另一个账户下的库不算选中：不占底栏、不计数（ADR-151 修订 2026-10-15）", () => {
     const elsewhere = vault({ path: "/v/home", phase: "other_account", bound_account: { label: "jo***@gmail.com", server_host: "api.lunarca.app", server_official: true } });
     expect(projectStatusBarSync(overview([elsewhere])).kind).toBe("hidden");
-    expect(projectStatusBarSync(overview([vault(), elsewhere]))).toEqual({ kind: "synced", count: 1 });
-  });
-
-  it("全部已同步时报出选中的库数（未选中的不算）", () => {
-    expect(
-      projectStatusBarSync(overview([vault(), vault({ path: "/v/b" }), vault({ phase: "off" })])),
-    ).toEqual({ kind: "synced", count: 2 });
+    const conflicted = { ...elsewhere, conflict_copies: 3 };
+    expect(projectStatusBarSync(overview([vault(), conflicted])).kind).toBe("hidden");
   });
 
   it("要用户动手的那件事压过安静的状态，跨库聚合", () => {
@@ -82,18 +77,17 @@ describe("projectStatusBarSync", () => {
     expect(projectStatusBarSync(overview([busy, vault({ phase: "locked" })])).kind).toBe("locked");
   });
 
-  it("出错按码分成只读 / 离线 / 其他", () => {
+  it("出错按码分成只读 / 其他", () => {
     const err = (code: string) =>
       projectStatusBarSync(overview([vault({ phase: "error", last_error: code })])).kind;
     expect(err("sync_read_only")).toBe("read_only");
     expect(err("sync_quota_exceeded")).toBe("read_only");
     // 失去同步权益（退订 / 降级，PRD-13-015）：同样是「能看不能写」。
     expect(err("sync_not_entitled")).toBe("read_only");
-    expect(err("network")).toBe("offline");
     expect(err("sync_remote_corrupt")).toBe("error");
   });
 
-  it("账户被冻结（纵切 3 C3）：说出上传为什么停了，排在只读之后、离线之前", () => {
+  it("账户被冻结（纵切 3 C3）：说出上传为什么停了，排在只读之后", () => {
     expect(projectStatusBarSync(overview([vault()], { account_frozen: true })).kind).toBe(
       "account_frozen",
     );
@@ -116,16 +110,11 @@ describe("projectStatusBarSync", () => {
     expect(projectStatusBarSync(overview([vault()])).kind).not.toBe("account_erasing");
   });
 
-  it("全部暂停，或选中的每个库都单独暂停了，才算暂停", () => {
-    expect(projectStatusBarSync(overview([vault()], { paused: { until_ms: 9 } })).kind).toBe("paused");
-    expect(
-      projectStatusBarSync(overview([vault({ phase: "paused", paused: true })])).kind,
-    ).toBe("paused");
-    expect(
-      projectStatusBarSync(
-        overview([vault({ phase: "paused", paused: true }), vault({ path: "/v/b", phase: "syncing" })]),
-      ).kind,
-    ).toBe("syncing");
+  it("别的同步盘也在同步这个库（ADR-148 ⑨）：一直写着是哪个盘，排在更急的事之后；没开同步的库不算", () => {
+    const both = vault({ sync_drive: "iCloud" });
+    expect(projectStatusBarSync(overview([vault(), both]))).toEqual({ kind: "sync_drive", count: 0, drive: "iCloud" });
+    expect(projectStatusBarSync(overview([{ ...both, conflict_copies: 2 }])).kind).toBe("conflicts");
+    expect(projectStatusBarSync(overview([vault(), { ...both, phase: "off" }])).kind).toBe("hidden");
   });
 
   it("冲突副本跨库合计", () => {

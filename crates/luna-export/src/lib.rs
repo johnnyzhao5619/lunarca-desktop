@@ -32,9 +32,9 @@ pub use ass::AssExporter;
 pub use bcc::BccExporter;
 pub use han::to_simplified;
 pub use lrc::LrcExporter;
-pub use srt::SrtExporter;
+pub use srt::{srt_of_cues, SrtExporter};
 pub use txt::TxtExporter;
-pub use vtt::VttExporter;
+pub use vtt::{vtt_timestamp, VttExporter};
 
 // ─── 统一输入与选项 ───────────────────────────────────────────────────────────
 

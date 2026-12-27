@@ -9,17 +9,7 @@ use crate::knowledge_evidence::{
     TopicScope,
 };
 use crate::{Result, Vault, VaultError};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-const READING_META: &str = "knowledge_reading";
-
-/// 最近打开的一页知识产物；只存路径。
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KnowledgeVisit {
-    path: String,
-}
 
 /// 页头逐项列出的需关注来源上限；其余只计数，不让一页坏出处把页头撑成清单。
 pub const MAX_ATTENTION_SOURCES: usize = 20;
@@ -108,21 +98,6 @@ pub struct TopicClaimView {
 /// 一次筛选至多返回的声明数；其余只计数。
 pub const MAX_FILTERED_CLAIMS: usize = 200;
 
-/// 一页主题在一段时间内新写入的结论（PRD-16-067「近 7 天」）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TopicClaimsAdded {
-    pub path: String,
-    pub claims: u32,
-    /// 其中标为分歧的条数。
-    pub conflicts: u32,
-}
-
-/// 声明 ID（UUIDv7）里编着的生成时刻（Unix 毫秒）；不是 v7 的 ID 返回 `None`。
-fn claim_created_ms(id: &str) -> Option<u64> {
-    let (secs, nanos) = uuid::Uuid::parse_str(id).ok()?.get_timestamp()?.to_unix();
-    Some(secs.saturating_mul(1000) + u64::from(nanos / 1_000_000))
-}
-
 fn severity(state: EvidenceState) -> u8 {
     match state {
         EvidenceState::Missing => 0,
@@ -138,69 +113,6 @@ fn count(value: usize) -> u32 {
 }
 
 impl Vault {
-    fn is_knowledge_product(&self, rel: &str) -> bool {
-        self.read(rel)
-            .is_ok_and(|doc| doc.meta.topic || doc.meta.knowledge_map)
-    }
-
-    /// 阅读视图打开了一页知识产物：记为工作台「继续阅读」的目标。非产物路径静默忽略。
-    pub fn record_knowledge_visit(&self, rel: &str) -> Result<()> {
-        if !self.is_knowledge_product(rel) {
-            return Ok(());
-        }
-        crate::meta::write_meta(
-            self.root(),
-            READING_META,
-            &[KnowledgeVisit {
-                path: rel.to_owned(),
-            }],
-        )
-    }
-
-    /// 「继续阅读」：最近打开且此刻仍是知识产物的那一页；被删、被移走或已转为普通笔记时为空。
-    /// 记录读不出（未知版本、损坏）同样为空——这只是一个便捷入口，不值得报错。
-    #[must_use]
-    pub fn last_knowledge_visit(&self) -> Option<String> {
-        let visits: Vec<KnowledgeVisit> = crate::meta::read_meta(self.root(), READING_META).ok()?;
-        let path = visits.into_iter().next()?.path;
-        self.is_knowledge_product(&path).then_some(path)
-    }
-
-    /// 某时刻以来各主题页新写入的结论（PRD-16-067）：证据格式页上此刻仍在的声明里，ID
-    /// （UUIDv7）的生成时刻不早于 `since_ms` 的那些——即这段时间里整理出、此刻仍在页上的结论；
-    /// 替换一条旧说法也会生成新 ID，同样算。不看快照、不看修改时间（人工改正文不算整理），
-    /// 旧格式页没有声明 ID，不计。只列有新结论的页，按条数降序、同数按路径。
-    pub fn topic_claims_added_since(&self, since_ms: u64) -> Result<Vec<TopicClaimsAdded>> {
-        let mut out = Vec::new();
-        for path in self.topic_pages()? {
-            let Ok(doc) = self.read(&path) else {
-                continue;
-            };
-            let Ok(knowledge) = validate_topic_document(&doc.content) else {
-                continue;
-            };
-            let mut claims = 0u32;
-            let mut conflicts = 0u32;
-            for (id, meta) in &knowledge.claims {
-                if claim_created_ms(id).is_some_and(|at| at >= since_ms) {
-                    claims += 1;
-                    if meta.kind == ClaimKind::Conflict {
-                        conflicts += 1;
-                    }
-                }
-            }
-            if claims > 0 {
-                out.push(TopicClaimsAdded {
-                    path,
-                    claims,
-                    conflicts,
-                });
-            }
-        }
-        out.sort_by(|a, b| b.claims.cmp(&a.claims).then_with(|| a.path.cmp(&b.path)));
-        Ok(out)
-    }
-
     /// 新格式主题的阅读汇总；旧格式、未知 schema 与坏证据返回格式错误，由调用方呈现
     /// 为「没有汇总」而不是「零条声明」。
     pub fn topic_reading_summary(&self, topic_rel: &str) -> Result<TopicReadingSummary> {
@@ -617,85 +529,6 @@ mod tests {
             .unwrap();
         let peer = conflicts[0].conflicts_with.as_ref().unwrap();
         assert_eq!(peer.citations[0].recorded_ms, Some(1_788_224_400_000));
-    }
-
-    #[test]
-    fn claims_added_since_counts_claims_generated_in_the_window_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::open(dir.path()).unwrap();
-        vault
-            .write("Notes/周会.md", "# 周会\n\n原型已完成。\n内测推迟。\n")
-            .unwrap();
-        let hash = vault.body_fingerprint("Notes/周会.md").unwrap();
-        let source = |quote: &str, line: u32| ClaimSource {
-            path: "Notes/周会.md",
-            title: "周会",
-            source_hash: &hash,
-            locator: locator(quote, line),
-            complete_input: true,
-        };
-        let (done, delayed) = ([source("原型已完成", 3)], [source("内测推迟", 4)]);
-        // 一条「很久以前」生成的结论（v7 时间戳取 2020 年），一条刚生成的分歧。
-        let old = Uuid::new_v7(uuid::Timestamp::from_unix(
-            uuid::NoContext,
-            1_577_836_800,
-            0,
-        ));
-        let claims = [
-            NewClaim {
-                id: old,
-                text: "原型已完成",
-                kind: ClaimKind::Synthesis,
-                sources: &done,
-            },
-            NewClaim {
-                id: Uuid::now_v7(),
-                text: "内测推迟",
-                kind: ClaimKind::Conflict,
-                sources: &delayed,
-            },
-        ];
-        let content = vault
-            .scoped_topic_content(TARGET, Some("项目"), TopicScope::from_tag("项目"), &claims)
-            .unwrap();
-        vault.publish_scoped_topic(TARGET, &content).unwrap();
-        vault
-            .write(
-                "Knowledge/旧页.md",
-                "---\nluna:\n  topic: true\n---\n# 旧页\n",
-            )
-            .unwrap();
-
-        let since = claim_created_ms(&Uuid::now_v7().to_string()).unwrap() - 60_000;
-        assert_eq!(
-            vault.topic_claims_added_since(since).unwrap(),
-            vec![TopicClaimsAdded {
-                path: TARGET.to_owned(),
-                claims: 1,
-                conflicts: 1,
-            }],
-            "旧结论不算；旧格式页没有声明 ID"
-        );
-        assert_eq!(vault.topic_claims_added_since(u64::MAX).unwrap(), vec![]);
-    }
-
-    #[test]
-    fn last_visit_survives_reopen_and_disappears_with_the_page() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::open(dir.path()).unwrap();
-        vault
-            .write(TARGET, "---\nluna:\n  topic: true\n---\n# 项目\n")
-            .unwrap();
-        vault.write("Notes/普通.md", "# 普通\n").unwrap();
-        assert_eq!(vault.last_knowledge_visit(), None);
-        vault.record_knowledge_visit(TARGET).unwrap();
-        // 普通笔记不是知识产物：不覆盖已记下的那一页。
-        vault.record_knowledge_visit("Notes/普通.md").unwrap();
-        drop(vault);
-        let vault = Vault::open(dir.path()).unwrap();
-        assert_eq!(vault.last_knowledge_visit().as_deref(), Some(TARGET));
-        vault.delete(TARGET, crate::DeleteMode::VaultTrash).unwrap();
-        assert_eq!(vault.last_knowledge_visit(), None);
     }
 
     #[test]

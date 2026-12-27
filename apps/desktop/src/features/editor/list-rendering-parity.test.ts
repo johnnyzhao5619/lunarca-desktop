@@ -114,15 +114,15 @@ describe("列表渲染：两面同源", () => {
   });
 
   /**
-   * 反向条款（有序编号）：阅读面的编号只能由计数器产出。
+   * 反向条款（有序编号）：阅读面的编号照每一项的 `value` 显示，不由样式自己数——自己数的话
+   * 每个列表都从 1 开始，写着「3.」的段落单独成列表时会显示成「1.」。
    * `::marker` 的 `content` 覆盖在 WKWebView 上被静默丢弃（同上一条），而回到原生
    * `list-style: decimal` 就等于放弃着色——两条路都会让这次收敛在真机上无声失效。
    */
-  it("阅读面有序编号走 CSS 计数器，不回到原生 marker", () => {
+  it("阅读面有序编号照 `value` 显示，不自己数、不回到原生 marker", () => {
     const readingSelectors = READING_CSS.replace(/\/\*[\s\S]*?\*\//gu, "");
-    expect(readingSelectors).toContain("counter-increment: luna-md-ol");
-    expect(readingSelectors).toContain("content: counter(luna-md-ol)");
-    expect(readingSelectors).toContain("ol > li::before");
+    expect(readingSelectors).toMatch(/ol > li::before\s*\{\s*content: attr\(value\) "\."/);
+    expect(readingSelectors).not.toMatch(/counter/);
     expect(readingSelectors).not.toMatch(/list-style(-type)?:\s*decimal/);
   });
 

@@ -624,6 +624,10 @@ mod tests {
             .and_then(|tail| tail.split("\n}\n").next())
             .expect("install_recording_state_broadcast");
         assert!(squash(observer).contains("crate::vault_lists::retry_pending(&app);"));
+        // 收场后再刷一次分身：散会那一刻录音还在收尾，「开会并录音」会写成「开会」。
+        let over = squash(observer);
+        let over = over.split("std::thread::spawn(").nth(1).unwrap();
+        assert!(over.contains("crate::refresh_meeting_twin(&app);"));
         let recording = squash(&recording_source);
         assert!(recording.contains("letticket=PostStopTicket::take(&app);"));
         assert!(

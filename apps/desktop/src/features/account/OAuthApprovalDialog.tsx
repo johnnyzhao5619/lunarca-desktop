@@ -11,6 +11,7 @@ import {
 } from "../../ipc/bindings";
 import { errorMessage } from "../../lib/cloud-error";
 import { goTo } from "../../lib/navigate";
+import { Loading } from "../../components/ui/Loading";
 
 const ACCOUNT_ROUTE = "settings://account";
 const STRICT_LOCAL_ROUTE = "settings://privacy/privacy.strict_local";
@@ -174,7 +175,7 @@ function Body({ shown, busy, onDecide, onClose, onLeave, onRetry, onReopen }: Bo
 
   switch (shown.kind) {
     case "loading":
-      return <p role="status">{t("oauth_approval.loading")}</p>;
+      return <Loading />;
     case "ready":
       return <ReadyBody view={shown.request} block={shown.block} busy={busy} onDecide={onDecide} onLeave={onLeave} />;
     case "not_signed_in":

@@ -6,7 +6,7 @@
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 import { ACCOUNTS } from "./global-setup";
-import { core, cspViolations, openVault, signIn, submitPassword, switchMode, treeItem, watchCsp, zh } from "./helpers";
+import { accountMenu, core, cspViolations, openVault, signIn, submitPassword, switchMode, treeItem, treeRows, watchCsp, zh } from "./helpers";
 
 /** 图表渲染沙箱的框架（第一次画图时才建）。 */
 function sandboxFrame(page: Page): Frame {
@@ -77,7 +77,7 @@ test.describe("网页版", () => {
     await signIn(page, ACCOUNTS[0]);
     await openVault(page);
     // 树：隐藏路径（.luna/）不出现；目录置顶、名称自然序。
-    const rows = await page.getByTestId("note-tree").getByRole("button").allTextContents();
+    const rows = await treeRows(page).allTextContents();
     expect(rows.slice(0, 4)).toEqual(["安全", "附件", "录音", "项目"]);
     expect(rows).not.toContain(".luna");
 
@@ -103,7 +103,8 @@ test.describe("网页版", () => {
 
     // 双链：同库笔记，按桌面同一份规则解析（裸名字找到子目录里的那篇）。
     await reader.getByRole("button", { name: "计划", exact: true }).click();
-    await expect(reader.getByRole("heading", { name: "计划", exact: true })).toBeVisible();
+    // 笔记页的大标题也叫「计划」：这里看的是阅读面里的那个一级标题。
+    await expect(reader.locator("article.luna-web-reader__note").getByRole("heading", { name: "计划", exact: true })).toBeVisible();
     await expect(reader.locator("math").first()).toBeVisible();
     await expect(reader.locator("table")).toBeVisible();
     // 库内相对链接回到欢迎。
@@ -126,9 +127,10 @@ test.describe("网页版", () => {
     const darkUrl = (await diagram.getAttribute("src")) ?? "";
     expect(await page.evaluate(loadsAsImage, darkUrl)).toBe("alive");
 
-    // 录音只给名称、大小与「请在桌面端播放」。
+    // 录音点了才下载；浏览器放不了的写明原因（这一段不是真的音频），真能放的在双向同步用例里。
     await treeItem(page, "录音").click();
     await treeItem(page, "会议.m4a").click();
+    await page.getByTestId("media-placeholder").getByRole("button", { name: zh.reader.play, exact: true }).click();
     await expect(page.getByTestId("media-placeholder")).toContainText(zh.reader.mediaHint);
     expect(await page.evaluate(loadsAsImage, darkUrl)).toBe("revoked");
 
@@ -288,7 +290,7 @@ test.describe("网页版", () => {
     await signIn(a, ACCOUNTS[1]);
     await signIn(b, ACCOUNTS[1]);
 
-    await b.getByRole("button", { name: zh.header.account }).click();
+    await accountMenu(b, "account");
     const sessions = b.getByTestId("session-list").locator("li");
     const others = sessions.filter({ hasNotText: zh.account.current });
     await expect(others.first()).toBeVisible();

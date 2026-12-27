@@ -130,8 +130,6 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::billing_checkout,
             commands::billing_portal,
             commands::billing_verify_card,
-            commands::catalog_status,
-            commands::prompt_catalog_status,
             commands::trust_status,
             commands::trust_confirm_change,
         ])

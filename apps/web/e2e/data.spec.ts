@@ -11,17 +11,22 @@ import { readFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { ACCOUNTS } from "./global-setup";
 import {
+  accountMenu,
   cspViolations,
   desktopHead,
   desktopPull,
   editorText,
+  giveFiles,
   mainPane,
+  newNoteButton,
+  noteAction,
   openVault,
   openWritingNote,
   seededFileId,
   signIn,
   switchMode,
   treeItem,
+  treeRows,
   typeAtEnd,
   waitSaved,
   watchCsp,
@@ -34,31 +39,6 @@ const PNG = Buffer.from(
     "1f15c4890000000d49444154789c6360f8cfc0f01f0005000201e2b8a52b0000000049454e44ae426082",
   "hex",
 );
-
-/** 把文件交给编辑器：粘贴（剪贴板里的文件）或拖进正文（带落点坐标）。 */
-async function giveFiles(page: Page, kind: "paste" | "drop", files: Array<{ name: string; type: string; bytes: number[] }>) {
-  await mainPane(page)
-    .locator(".cm-content")
-    .evaluate(
-      (content, { kind, files }) => {
-        const data = new DataTransfer();
-        for (const file of files) data.items.add(new File([new Uint8Array(file.bytes)], file.name, { type: file.type }));
-        const box = content.getBoundingClientRect();
-        const event =
-          kind === "paste"
-            ? new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
-            : new DragEvent("drop", {
-                dataTransfer: data,
-                bubbles: true,
-                cancelable: true,
-                clientX: box.left + 4,
-                clientY: box.bottom - 4,
-              });
-        content.dispatchEvent(event);
-      },
-      { kind, files },
-    );
-}
 
 /** 展开树里的一个文件夹（已经展开就不动：再点一下是收起）。 */
 async function openFolder(page: Page, folder: string, child: string): Promise<void> {
@@ -87,7 +67,7 @@ test.describe("网页的数据功能", () => {
   test.afterAll(async () => {
     expect(await cspViolations(page)).toEqual([]);
     // 退出：后面的用例在同一个账户上数会话。
-    await page.getByRole("button", { name: zh.header.signOut, exact: true }).click();
+    await accountMenu(page, "signOut");
     await expect(page.getByRole("button", { name: zh.signin.submit })).toBeVisible();
     await context.close();
   });
@@ -110,22 +90,22 @@ test.describe("网页的数据功能", () => {
   });
 
   test("文件夹方向键展开、选中子项并返回父级，Enter 才打开笔记", async () => {
-    const tree = page.getByTestId("note-tree");
+    const rows = treeRows(page);
     const folder = treeItem(page, "写作");
     await folder.focus();
     await folder.press("ArrowRight");
     await expect(folder).toHaveAttribute("aria-expanded", "true");
     await folder.press("ArrowRight");
-    const child = folder.locator("..").getByRole("button").nth(1);
+    const child = folder.locator("xpath=ancestor::li[1]/ul").locator(".luna-web-tree__row").first();
     await expect(child).toBeFocused();
     await child.press("ArrowLeft");
     await expect(folder).toBeFocused();
     await folder.press("ArrowLeft");
     await expect(folder).toHaveAttribute("aria-expanded", "false");
     await folder.press("Home");
-    await expect(tree.getByRole("button").first()).toBeFocused();
+    await expect(rows.first()).toBeFocused();
     await page.keyboard.press("End");
-    await expect(tree.getByRole("button").last()).toBeFocused();
+    await expect(rows.last()).toBeFocused();
     await treeItem(page, "欢迎.md").press("Enter");
     await expect(mainPane(page).getByTestId("note-editor")).toHaveAttribute("data-note-path", "欢迎.md");
   });
@@ -229,7 +209,7 @@ test.describe("网页的数据功能", () => {
     const feedback = pane.getByTestId("upload-status");
     await expect(feedback).toHaveAttribute("data-status", "failed");
     await expect(feedback).toContainText("单个文件的上限");
-    await page.getByRole("button", { name: zh.nav.newNote, exact: true }).click();
+    await newNoteButton(page).click();
     await expect(pane.getByTestId("note-editor")).toHaveAttribute("data-note-path", /未命名_/);
     await expect(pane.getByTestId("save-status")).toHaveText(zh.note.status.saved);
     const otherName = await pane.getByRole("heading").first().innerText();
@@ -241,7 +221,7 @@ test.describe("网页的数据功能", () => {
     await giveFiles(page, "drop", [{ name: "from-A.txt", type: "text/plain", bytes: [65] }]);
     await expect(feedback).toContainText("上传.md");
     await openWritingNote(page, "历史");
-    await page.getByRole("button", { name: zh.history.open, exact: true }).click();
+    await noteAction(page, zh.history.open);
     await expect(page.getByTestId("history-panel")).toBeVisible();
     await expect(page.getByTestId("upload-status")).toHaveCount(0);
     await page.getByTestId("history-panel").getByRole("button", { name: zh.history.back }).click();
@@ -250,14 +230,15 @@ test.describe("网页的数据功能", () => {
   test("删除 → 最近删除 → 恢复：同一个 file_id 回来，路径照原样", async () => {
     const fileId = seededFileId(0, "写作/回收.md");
     await openWritingNote(page, "回收");
-    await mainPane(page).getByRole("button", { name: zh.note.actions.delete, exact: true }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: zh.note.delete.confirm }).click();
+    await noteAction(page, zh.note.actions.delete);
     await expect(treeItem(page, "回收.md")).toHaveCount(0);
     await expect.poll(() => desktopHead(0, fileId).deleted).toBe(true);
 
     await page.getByRole("tab", { name: zh.nav.trash }).click();
     const trash = page.getByTestId("recently-deleted");
-    const item = trash.locator("li").filter({ hasText: "写作/回收.md" });
+    // 一行是名字（不带 .md）与原来所在的文件夹，完整路径在悬停提示里。
+    const item = trash.locator("li").filter({ hasText: "回收" }).filter({ hasText: "写作" });
+    await expect(item).toHaveAttribute("title", "写作/回收.md");
     await expect(item).toContainText(zh.trash.deletedAt.split("{{")[0]);
     await item.getByRole("button", { name: zh.trash.restore }).click();
     await expect(trash).toContainText(zh.trash.restored.replace("{{path}}", "写作/回收.md"));
@@ -275,7 +256,7 @@ test.describe("网页的数据功能", () => {
     await waitSaved(mainPane(page));
     await expect.poll(() => desktopPull(0, "写作/历史.md").rev).toBe(2);
 
-    await page.getByRole("button", { name: zh.history.open }).click();
+    await noteAction(page, zh.history.open);
     const panel = page.getByTestId("history-panel");
     const revs = panel.locator("li");
     await expect(revs).toHaveCount(2);
@@ -336,11 +317,12 @@ test.describe("网页的数据功能", () => {
     }
     await list.getByRole("button", { name: /^#한국어/u }).click();
     const notes = page.getByTestId("tag-notes");
-    await expect(notes.getByRole("button", { name: /韩文\.md/u })).toBeVisible();
+    // 名字不带 .md（与「最近」同一种），悬停提示是完整路径。
+    await expect(notes.getByRole("button", { name: /^韩文/u })).toHaveAttribute("title", /韩文\.md$/u);
     await expect(notes.getByRole("button")).toHaveCount(2); // 「全部标签」与那一篇
     await notes.getByRole("button", { name: zh.tags.all }).click();
     await list.getByRole("button", { name: /^#入门/u }).click();
-    await expect(page.getByTestId("tag-notes").getByRole("button", { name: /欢迎\.md/u })).toBeVisible();
+    await expect(page.getByTestId("tag-notes").getByRole("button", { name: /^欢迎/u })).toHaveAttribute("title", /欢迎\.md$/u);
     await page.getByRole("button", { name: zh.tags.all }).click();
   });
 

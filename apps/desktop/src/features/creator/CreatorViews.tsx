@@ -17,7 +17,7 @@ import { ChevronDownIcon, ChevronRightIcon } from "@lunarca/editor-core/Icon";
 import { SelectBox } from "../../components/ui/SelectBox";
 import { formatDateTime, formatMonthDay } from "../../lib/format-datetime";
 import { formatClock } from "../../lib/format-duration";
-import type { PointerDragHandle } from "../../lib/pointer-drag";
+import type { PointerDragHandle } from "@lunarca/editor-core/pointer-drag";
 import { isDisplacedCard, stageDropId, stageLabelKey, type BoardColumn } from "./creator-board";
 import { channelNameById, useChannels } from "./use-channels";
 
@@ -64,7 +64,7 @@ export function CardSignals({ card }: { card: ProjectCardDto }) {
     <>
       <span className="luna-creator__card-meta">
         {date ? <span>{t("creator.card.date", { date })}</span> : null}
-        <span>{channelNames(card, catalog, t)}</span>
+        {card.channels.length > 0 ? <span>{channelNames(card, catalog, t)}</span> : null}
         {signals.script_seconds !== null && signals.script_seconds > 0 ? (
           <span>{t("creator.card.script", { duration: formatClock(signals.script_seconds * 1000) })}</span>
         ) : null}
@@ -102,7 +102,7 @@ export function BoardColumnsView({
 }: CreatorViewProps) {
   const { t } = useTranslation("workspace");
   return (
-    <div className="luna-creator__board" role="list" aria-label={t("creator.boardLabel")}>
+    <div className="luna-creator__board" data-drop-scope role="list" aria-label={t("creator.boardLabel")}>
       {columns.map((column) => (
         <section
           key={column.stage}
@@ -171,7 +171,7 @@ export function ListView({
       return next;
     });
   return (
-    <div className="luna-creator__list" aria-label={t("creator.boardLabel")}>
+    <div className="luna-creator__list" data-drop-scope aria-label={t("creator.boardLabel")}>
       {columns.map((column) => {
         const open = !collapsed.has(column.stage);
         const groupId = `luna-creator-group-${column.stage}`;

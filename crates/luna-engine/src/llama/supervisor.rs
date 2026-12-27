@@ -63,12 +63,12 @@ pub enum EngineState {
     Tripped,
 }
 
-/// 状态快照：状态 + 最近一次故障的类别（不含原始日志）。
+/// 状态快照：状态 + 还没恢复的最近一次故障的类别（不含原始日志）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineStatus {
     /// 当前状态。
     pub state: EngineState,
-    /// 最近一次故障类别。
+    /// 最近一次故障类别；引擎又就绪就清掉。
     pub last_failure: Option<Failure>,
 }
 
@@ -674,10 +674,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn set_state(shared: &Shared, state: EngineState, failure: Option<Failure>) {
     shared.status.send_modify(|status| {
-        status.state = state;
-        if failure.is_some() {
+        // 又就绪了，上一次的故障就过去了：留着它，界面会一直说「引擎无法启动」。
+        if failure.is_some() || matches!(state, EngineState::Ready { .. }) {
             status.last_failure = failure;
         }
+        status.state = state;
     });
 }
 
@@ -695,6 +696,21 @@ mod tests {
         ]});
         assert_eq!(loaded_models(&body), ["chat"]);
         assert!(loaded_models(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_failure_stays_until_the_engine_is_ready_again() {
+        let supervisor = LlamaServerSupervisor::new();
+        let failure = Failure::StartTimeout;
+        set_state(
+            &supervisor.shared,
+            EngineState::Tripped,
+            Some(failure.clone()),
+        );
+        set_state(&supervisor.shared, EngineState::Starting, None);
+        assert_eq!(supervisor.status().last_failure, Some(failure), "还没起来");
+        set_state(&supervisor.shared, EngineState::Ready { port: 1 }, None);
+        assert_eq!(supervisor.status().last_failure, None);
     }
 
     #[tokio::test]

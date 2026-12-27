@@ -26,7 +26,10 @@ import {
 import { useVaultReload } from "../../hooks/use-vault-reload";
 import { noteStem } from "../../lib/note-path";
 import { vaultErrorText } from "../../lib/vault-error";
-import { PageLoading } from "./CreatorPage";
+import { Loading } from "../../components/ui/Loading";
+import { AiGate } from "../../components/AiGate";
+import { useAiGap } from "../../hooks/use-ai-gap";
+import { ChannelPicker } from "./ChannelPicker";
 import { ExtraRequestField, extraRequest } from "./ExtraRequestField";
 import { channelNameById, useChannels } from "./use-channels";
 
@@ -54,6 +57,7 @@ export function DistributeView({ home, onOpenNote, onGoToPublish }: DistributeVi
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ target: string; text: string } | null>(null);
   const catalog = useChannels();
+  const gap = useAiGap();
   const [extra, setExtra] = useState("");
   const requestRef = useRef(0);
 
@@ -62,7 +66,7 @@ export function DistributeView({ home, onOpenNote, onGoToPublish }: DistributeVi
     void Promise.all([commands.creatorDistribution(home), commands.creatorPublishSources(home)]).then(
       ([distribution, cuts]) => {
         if (request !== requestRef.current) return;
-        setData(distribution.status === "ok" ? distribution.data : { script: null, targets: [], outputs: [] });
+        setData(distribution.status === "ok" ? distribution.data : { script: null, channels: [], targets: [], outputs: [] });
         setSources(cuts.status === "ok" ? cuts.data : []);
       },
     );
@@ -71,7 +75,7 @@ export function DistributeView({ home, onOpenNote, onGoToPublish }: DistributeVi
   // 生成完一份、成片转写好了、脚本被删了：重取。
   useVaultReload(load);
 
-  if (data === null || sources === null) return <PageLoading />;
+  if (data === null || sources === null) return <Loading />;
 
   // 默认从脚本改写；没有脚本就用最新的那篇成片。
   const options = [...(data.script ? [SCRIPT_SOURCE] : []), ...sources.map((source) => source.path)];
@@ -155,30 +159,41 @@ export function DistributeView({ home, onOpenNote, onGoToPublish }: DistributeVi
             </span>
           ) : null}
         </div>
-        <button
-          type="button"
-          className="luna-btn luna-btn--secondary luna-btn--sm"
-          disabled={from === null || busy !== null}
-          onClick={() => from !== null && void generate(target, from)}
-        >
-          {t(busy === key ? "creator.distribute.generating" : "creator.distribute.generate")}
-        </button>
+        {from === null || gap ? null : (
+          <button
+            type="button"
+            className="luna-btn luna-btn--secondary luna-btn--sm"
+            disabled={busy !== null}
+            onClick={() => void generate(target, from)}
+          >
+            {t(busy === key ? "creator.distribute.generating" : "creator.distribute.generate")}
+          </button>
+        )}
       </li>
     );
   };
+
+  /** 还没有原稿可用时只留已经生成过的那几份，点不动的「生成」不摆。 */
+  const offered = (targets: DistributionTargetDto[], from: string | null) =>
+    from === null ? targets.filter((target) => existing(target) !== null) : targets;
 
   const rewrites = data.targets.filter((target) => target.kind !== "shorts");
   const shorts = data.targets.filter((target) => target.kind === "shorts");
 
   return (
     <div className="luna-creator-page__body">
-      <ExtraRequestField value={extra} onChange={setExtra} />
+      {data.channels.length > 0 ? <ChannelPicker home={home} channels={data.channels} onChanged={load} /> : null}
+      {options.length === 0 ? null : gap ? (
+        <AiGate gap={gap} what={t("creator.distribute.rewrite")} />
+      ) : (
+        <ExtraRequestField value={extra} onChange={setExtra} />
+      )}
       <section className="luna-creator-page__section" aria-labelledby="distribute-rewrite">
         <h2 id="distribute-rewrite">{t("creator.distribute.rewrite")}</h2>
-        <p className="luna-creator-page__hint">{t("creator.distribute.rewriteHint")}</p>
-        {options.length === 0 ? (
-          <p className="luna-creator-page__hint">{t("creator.distribute.noSource")}</p>
-        ) : (
+        <p className="luna-creator-page__hint">
+          {t(options.length === 0 ? "creator.distribute.noSource" : "creator.distribute.rewriteHint")}
+        </p>
+        {options.length === 0 ? null : (
           <div className="luna-creator-page__row">
             <span className="luna-creator-page__label">{t("creator.distribute.from")}</span>
             <div className="luna-segmented-control" role="radiogroup" aria-label={t("creator.distribute.from")}>
@@ -198,12 +213,11 @@ export function DistributeView({ home, onOpenNote, onGoToPublish }: DistributeVi
             </div>
           </div>
         )}
-        <ul className="luna-distribute__rows">{rewrites.map((target) => row(target, source))}</ul>
+        <ul className="luna-distribute__rows">{offered(rewrites, source).map((target) => row(target, source))}</ul>
       </section>
 
       <section className="luna-creator-page__section" aria-labelledby="distribute-shorts">
         <h2 id="distribute-shorts">{t("creator.distribute.shorts")}</h2>
-        <p className="luna-creator-page__hint">{t("creator.distribute.shortsHint")}</p>
         {cut === null ? (
           <div className="luna-creator-page__row" role="note">
             <span className="luna-creator-page__hint">{t("creator.distribute.needsCut")}</span>
@@ -214,7 +228,7 @@ export function DistributeView({ home, onOpenNote, onGoToPublish }: DistributeVi
         ) : (
           <p className="luna-creator-page__hint">{t("creator.distribute.shortsFrom", { title: noteStem(cut) })}</p>
         )}
-        <ul className="luna-distribute__rows">{shorts.map((target) => row(target, cut))}</ul>
+        <ul className="luna-distribute__rows">{offered(shorts, cut).map((target) => row(target, cut))}</ul>
       </section>
     </div>
   );

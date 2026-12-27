@@ -17,7 +17,7 @@ export function presetLabel(preset: PresetInfo, t: Translate): string {
 /**
  * 结果摘要行「翻译 → 中文 · 通用翻译」（PRD-01-029）。
  *
- * - 目标语走 `common:lang.<code>` 的语言显示名（与字幕语言流条同一来源），集外语码回落裸码；
+ * - 目标语走 `editor-core:lang.<code>` 的语言显示名（与字幕语言流条同一来源），集外语码回落裸码；
  * - 预设按 id 经 [`presetLabel`] 解析；快照里找不到的 id（注册表已换）回落成 id 本身，
  *   而不是让整行消失。
  */
@@ -28,7 +28,7 @@ export function metaLabel(
   tCommon: Translate,
 ): string {
   const mode = meta.mode === "refine" ? t("meta.refine") : t("meta.translate");
-  const target = tCommon(langLabelKey(meta.target).slice("common:".length), {
+  const target = tCommon(langLabelKey(meta.target), {
     defaultValue: meta.target,
   });
   const preset = presets.find((candidate) => candidate.id === meta.preset_id);

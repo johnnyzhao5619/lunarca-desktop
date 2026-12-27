@@ -133,5 +133,124 @@
         "invalid_value": "值的写法不对：数字写成 12 或 1.5，日期写成 2026-10-04"
       }
     }
+  },
+  "floating": {
+    "title": "AI 操作",
+    "ask_label": "AI 指令",
+    "followup_placeholder": "追问：继续调整这个结果…",
+    "truncated": "输入超长，仅处理前 {{count}} 个字符",
+    "group": {
+      "edit": "编辑",
+      "generate": "生成",
+      "understand": "理解",
+      "vault": "本库",
+      "presets": "预设"
+    },
+    "action": {
+      "send": "发送指令",
+      "stop": "停止",
+      "retry": "重试",
+      "reject": "丢弃",
+      "replace": "替换选区",
+      "insert_below": "插入下方",
+      "insert_top": "插入顶部",
+      "insert_end": "插入文末",
+      "insert_cursor": "插入此处",
+      "summarize": "总结",
+      "translate": "翻译",
+      "optimize": "优化",
+      "continue": "续写",
+      "proofread": "修正拼写语法",
+      "tone": "改语气",
+      "close": "关闭",
+      "stop_close": "停止并关闭"
+    },
+    "context": {
+      "on": "附带前后段落",
+      "off": "只发选区",
+      "toggle_title": "改写时是否把选区前后各一段一并发给模型作参考（只改选区，不改前后文）"
+    },
+    "library": {
+      "toggle": "参考笔记",
+      "toggle_title": "打开后，输入的指令会先到笔记库里找相关内容再写；下面列出的动作不受影响"
+    },
+    "no_match": "没有匹配的动作，按 Enter 直接执行这条指令",
+    "back": "返回",
+    "landed": {
+      "replace": "已替换选区",
+      "insert": "已插入",
+      "undo": "撤销"
+    },
+    "status": {
+      "idle": "待处理",
+      "running": "生成中",
+      "done": "已完成",
+      "failed": "生成失败",
+      "cancelled": "已停止",
+      "error": "错误"
+    },
+    "result": {
+      "show_original": "显示原文",
+      "candidates": "候选结果",
+      "candidate": "{{index}} / {{count}}",
+      "prev": "上一版",
+      "next": "下一版"
+    },
+    "diff": {
+      "none": "没有发现需要修正的地方",
+      "count": "{{count}} 处修改，已接受 {{accepted}} 处",
+      "accept_all": "全部接受",
+      "reject_all": "全部拒绝",
+      "toggle_title": "点击切换接受 / 拒绝这一处",
+      "explain": "为什么这样改",
+      "explaining": "正在解释…",
+      "explain_failed": "没能生成解释"
+    },
+    "preflight": {
+      "progress": "正在摘要第 {{done}} / {{total}} 段"
+    },
+    "table": {
+      "fill_progress": "正在填写第 {{done}} / {{total}} 行"
+    },
+    "prompter": {
+      "fit_ok": "约 {{secs}} 秒，在 {{target}} 秒以内",
+      "fit_over": "约 {{secs}} 秒，比 {{target}} 秒多 {{over}} 秒——没有替你硬删，可以再压一次或自己删几句"
+    },
+    "rejected": {
+      "not_a_table": "AI 的回答里没有一张完整的表格，正文没有改动。可以换个说法再试，或用右键「插入 ▸ 将选中文字转为表格」按分隔符转换。",
+      "not_a_table_source": "这里不是一张能逐行填写的表格（至少要有表头和一行正文）。"
+    },
+    "tone": {
+      "formal": "正式",
+      "casual": "轻松",
+      "concise": "简洁"
+    },
+    "summary": {
+      "bullets": "要点",
+      "paragraph": "段落",
+      "one_line": "一句话"
+    },
+    "scope": {
+      "selection": "选中内容",
+      "cursor": "光标处",
+      "doc": "整篇笔记"
+    },
+    "ask_placeholder": "告诉 AI 要做什么…",
+    "hint": "{{toggle}} 打开或关闭 · Esc 停止或关闭 · {{accept}} 接受",
+    "hint_no_toggle": "Esc 停止或关闭 · {{accept}} 接受"
+  },
+  "lang": {
+    "auto": "自动检测",
+    "zh": "中文",
+    "en": "英文",
+    "ja": "日文",
+    "ko": "韩文",
+    "fr": "法文",
+    "de": "德文",
+    "es": "西班牙文",
+    "pt": "葡萄牙文",
+    "ru": "俄文",
+    "it": "意大利文",
+    "autoDetected": "自动检测（{{lang}}）"
   }
 }

@@ -91,6 +91,13 @@ pub struct SwipeGroupDto {
 pub struct SwipeLibraryDto {
     pub groups: Vec<SwipeGroupDto>,
     pub total: u32,
+    /// 还差几条才能「归类套路」（够了为 0）：界面据此把按钮置灰并写明。
+    pub missing_to_group: u32,
+}
+
+/// 有这么多条灵感时，离「归类套路」的下限还差几条。
+fn missing_to_group(total: usize) -> u32 {
+    count_u32(PATTERN_MIN_ENTRIES.saturating_sub(total))
 }
 
 fn count_u32(n: usize) -> u32 {
@@ -160,6 +167,7 @@ pub(crate) fn creator_swipe_library(
     let (entries, _) = load_swipes(&app, window.label())?;
     Ok(SwipeLibraryDto {
         total: count_u32(entries.len()),
+        missing_to_group: missing_to_group(entries.len()),
         groups: group_by_pattern(&entries),
     })
 }
@@ -455,6 +463,11 @@ mod tests {
                 (None, vec!["丙"]),
             ]
         );
+    }
+
+    #[test]
+    fn it_says_how_many_more_swipes_grouping_needs() {
+        assert_eq!([0, 1, 2, 3, 40].map(missing_to_group), [3, 2, 1, 0, 0]);
     }
 
     #[test]

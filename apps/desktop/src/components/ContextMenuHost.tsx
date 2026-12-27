@@ -34,7 +34,7 @@ import {
   separator,
   textFieldMenuItems,
   type ContextMenuItem,
-  type MenuPoint,
+  type MenuAnchor,
 } from "../lib/context-menu";
 import { ContextMenuPanel } from "./ui/ContextMenu";
 
@@ -85,7 +85,7 @@ export function useContextMenu(): ContextMenuApi {
 
 interface MenuState {
   items: ContextMenuItem[];
-  point: MenuPoint;
+  anchor: MenuAnchor;
   label: string;
 }
 
@@ -134,6 +134,8 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const highlightRef = useRef<HTMLElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  /** 点开当前这张菜单的那颗按钮（右键打开的没有）。 */
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   const close = useCallback(() => {
     setMenu(null);
@@ -146,6 +148,7 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
     }
     highlightRef.current?.removeAttribute(ACTIVE_TARGET_ATTR);
     highlightRef.current = null;
+    triggerRef.current = null;
     const restore = restoreFocusRef.current;
     restoreFocusRef.current = null;
     // 只在**没人接手焦点**时才归还：菜单动作可能自己把焦点送去别处（「重命名」会
@@ -239,6 +242,16 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
         return;
       }
       event.preventDefault();
+      const native = "nativeEvent" in event ? event.nativeEvent : event;
+      // 兜底路径由 document 上的监听触发，`currentTarget` 是 document 而非元素——
+      // 拿它去 setAttribute 会当场抛异常，故只认真正的元素。
+      const currentTarget = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+      const trigger = native.type === "click" ? currentTarget : null;
+      if (trigger !== null && trigger === triggerRef.current) {
+        // 再点一次打开它的按钮 = 收起。
+        setMenu(null);
+        return;
+      }
       const target = event.target as HTMLElement | null;
       // 文本输入面上的右键**永远**是编辑菜单：表面自己的背景菜单在此让位，
       // 否则「回收站页的搜索框」会弹出「清空回收站」这种驴唇不对马嘴的菜单。
@@ -256,24 +269,27 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
         setMenu(null);
         return;
       }
-      const native = "nativeEvent" in event ? event.nativeEvent : event;
-      // 兜底路径由 document 上的监听触发，`currentTarget` 是 document 而非元素——
-      // 拿它去 setAttribute 会当场抛异常，故只认真正的元素。
-      const currentTarget = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-      const anchor = currentTarget ?? target;
-      const point = isKeyboardInvocation(native)
-        ? anchorFromElement(target ?? anchor)
-        : { x: native.clientX, y: native.clientY };
+      const owner = currentTarget ?? target;
+      const element = trigger ?? (isKeyboardInvocation(native) ? (target ?? owner) : null);
+      const anchor = element
+        ? anchorFromElement(element)
+        : {
+            left: native.clientX,
+            right: native.clientX,
+            top: native.clientY,
+            bottom: native.clientY,
+          };
 
       highlightRef.current?.removeAttribute(ACTIVE_TARGET_ATTR);
       // 「没传」取 currentTarget，「显式传 null」= 不高亮，二者必须区分开。
-      const highlight = options && "highlight" in options ? options.highlight : anchor;
+      const highlight = options && "highlight" in options ? options.highlight : owner;
       highlight?.setAttribute(ACTIVE_TARGET_ATTR, "true");
       highlightRef.current = highlight ?? null;
       restoreFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-      setMenu({ items: resolved, point, label: options?.label ?? t("menu.contextMenu") });
+      triggerRef.current = trigger;
+      setMenu({ items: resolved, anchor, label: options?.label ?? t("menu.contextMenu") });
     },
     [selectionMenu, t, textFieldMenu],
   );
@@ -302,13 +318,19 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
     const dismiss = () => {
       close();
     };
-    window.addEventListener("mousedown", dismiss);
+    const onPress = (event: MouseEvent) => {
+      // 按在打开它的那颗按钮上：留给随后的 click 收起。这里先关，click 又会把它打开。
+      if (!triggerRef.current?.contains(event.target as Node)) {
+        close();
+      }
+    };
+    window.addEventListener("mousedown", onPress);
     window.addEventListener("blur", dismiss);
     window.addEventListener("resize", dismiss);
     // 捕获阶段：内层滚动容器滚动时菜单会与目标行脱节，一并关闭。
     window.addEventListener("scroll", dismiss, true);
     return () => {
-      window.removeEventListener("mousedown", dismiss);
+      window.removeEventListener("mousedown", onPress);
       window.removeEventListener("blur", dismiss);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("scroll", dismiss, true);
@@ -317,7 +339,7 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
 
   // 落位入参随菜单状态记忆：每次渲染新建对象会让面板的测量 effect 无谓重跑。
   const placement = useMemo(
-    () => (menu ? ({ kind: "anchor", point: menu.point } as const) : null),
+    () => (menu ? ({ kind: "anchor", anchor: menu.anchor } as const) : null),
     [menu],
   );
 
@@ -341,11 +363,16 @@ export function ContextMenuHost({ children }: { children: ReactNode }) {
   );
 }
 
-/** 键盘唤起（`Shift+F10` / 菜单键）时锚到目标元素左下角。 */
-function anchorFromElement(element: HTMLElement | null): MenuPoint {
-  if (!element) {
-    return { x: 0, y: 0 };
-  }
+/** 菜单与它锚住的按钮之间的空隙（px）。 */
+const ANCHOR_GAP = 4;
+
+/** 点按钮打开、键盘唤起（`Shift+F10` / 菜单键）时锚到那个元素：贴着它的下沿，不盖住它。 */
+function anchorFromElement(element: HTMLElement): MenuAnchor {
   const rect = element.getBoundingClientRect();
-  return { x: rect.left, y: rect.bottom };
+  return {
+    left: rect.left,
+    right: rect.right,
+    top: rect.top - ANCHOR_GAP,
+    bottom: rect.bottom + ANCHOR_GAP,
+  };
 }

@@ -471,6 +471,7 @@ async fn claim_rejections_map_to_their_own_codes() {
         (410_u16, r#"{"error":"login_expired"}"#, "expired"),
         (403, r#"{"error":"account_disabled"}"#, "disabled"),
         (403, r#"{"error":"organization_archived"}"#, "archived"),
+        (403, r#"{"error":"enterprise_sign_in_only"}"#, "enterprise"),
     ] {
         let mock = MockServer::start(DEPLOYMENT);
         mock.register(NORMALIZED, "password", PASSWORD);
@@ -488,6 +489,9 @@ async fn claim_rejections_map_to_their_own_codes() {
             CloudError::LoginRejected {
                 reason: LoginRejection::OrganizationArchived,
             } => "archived",
+            CloudError::LoginRejected {
+                reason: LoginRejection::EnterpriseSignInOnly,
+            } => "enterprise",
             other => panic!("{body}: {other:?}"),
         };
         assert_eq!(got, expect);

@@ -14,9 +14,10 @@ import { InfoIcon } from "@lunarca/editor-core/Icon";
 import { formatDateTime } from "../../lib/format-datetime";
 import { noteTypeLabelKey } from "../../lib/note-type";
 import { useNoteFacts } from "./use-note-facts";
+import { Loading } from "../../components/ui/Loading";
 
 interface NoteInfoPanelProps {
-  path: string | null;
+  path: string;
 }
 
 /**
@@ -37,18 +38,10 @@ function useTimeText() {
 export function NoteInfoPanel({ path }: NoteInfoPanelProps) {
   const { t } = useTranslation("workspace");
   const timeText = useTimeText();
-  const { facts, loading, notePath } = useNoteFacts(path);
+  const { facts, loading } = useNoteFacts(path);
 
-  if (!notePath) {
-    return (
-      <EmptyState
-        icon={<InfoIcon size={24} />}
-        title={t("panel.noSelection")}
-      />
-    );
-  }
   if (loading && !facts) {
-    return <p className="luna-empty">{t("common:status.loading")}</p>;
+    return <Loading />;
   }
   if (!facts) {
     return (

@@ -23,6 +23,7 @@ import {
   setCommandReply,
 } from "../../ipc/bindings-test-double";
 import type { CloudVaultDto } from "../../ipc/bindings";
+import { ConfirmHost } from "../../components/ConfirmHost";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
 import { formatDate } from "../../lib/format-datetime";
 import { CloudVaultList } from "./CloudVaultList";
@@ -64,12 +65,13 @@ const DELETED = cloudVault({
 });
 
 function mount() {
-  return render(withI18n(<CloudVaultList refreshKey="" />));
+  return render(withI18n(<ConfirmHost><CloudVaultList refreshKey="" /></ConfirmHost>));
 }
 
 beforeEach(() => {
   resetBindingsDouble();
   setCommandReply("syncCloudVaults", { status: "ok", data: [HERE, AWAY, UNREADABLE, DELETED] });
+  setCommandReply("syncDriveOf", null);
   for (const name of ["syncCloudVaultDelete", "syncCloudVaultRestore"]) {
     setCommandReply(name, { status: "ok", data: null });
   }
@@ -215,7 +217,7 @@ describe("云端库", () => {
       rowOf(view, "工作").querySelector<HTMLButtonElement>(".luna-btn--secondary")!,
     );
     await waitFor(() =>
-      expect(commandMock("syncCloudVaultDownload")).toHaveBeenCalledWith(AWAY.id, "/Users/me/Vault"),
+      expect(commandMock("syncCloudVaultDownload")).toHaveBeenCalledWith(AWAY.id, "/Users/me/Vault", false),
     );
     expect(commandMock("pickFolder")).toHaveBeenCalledWith(
       t("cloud:sync.cloud_vaults.pick_parent", { name: "工作" }),
@@ -233,6 +235,32 @@ describe("云端库", () => {
         t("cloud:sync.cloud_vaults.downloaded", { path: "/Users/me/Downloads/工作" }),
       ),
     ).toBeTruthy();
+  });
+
+  it("选在别的同步盘里：先说明风险，可以当场换一个文件夹，也可以勾选后照样下载", async () => {
+    const picks = ["/Users/me/Dropbox", "/Users/me/Notes", "/Users/me/Dropbox"];
+    setCommandReply("pickFolder", () => ({ status: "ok", data: picks.shift() }));
+    setCommandReply("syncDriveOf", (path: unknown) => (path === "/Users/me/Dropbox" ? "Dropbox" : null));
+    setCommandReply("syncCloudVaultDownload", { status: "ok", data: "/Users/me/Notes/工作" });
+    const risk = (key: string) => t(`cloud:sync.drive_risk.${key}`, { drive: "Dropbox" });
+    const view = mount();
+    await view.findByText("工作");
+    const download = () =>
+      fireEvent.click(rowOf(view, "工作").querySelector<HTMLButtonElement>(".luna-btn--secondary")!);
+
+    download();
+    await view.findByRole("alertdialog", { name: risk("title_folder") });
+    fireEvent.click(view.getByRole("button", { name: risk("change_folder") }));
+    await waitFor(() =>
+      expect(commandMock("syncCloudVaultDownload")).toHaveBeenLastCalledWith(AWAY.id, "/Users/me/Notes", false),
+    );
+
+    download();
+    fireEvent.click(await view.findByLabelText(risk("accept")));
+    fireEvent.click(view.getByRole("button", { name: risk("continue") }));
+    await waitFor(() =>
+      expect(commandMock("syncCloudVaultDownload")).toHaveBeenLastCalledWith(AWAY.id, "/Users/me/Dropbox", true),
+    );
   });
 
   it("取消选文件夹：什么都不发", async () => {

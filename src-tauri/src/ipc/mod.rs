@@ -8,10 +8,9 @@ use luna_config::{
     spec as setting_spec, LoadOutcome, SettingScope, SettingValue, Settings, SETTINGS,
 };
 use luna_core::{
-    builtin_preset, builtin_presets, compose_job_kind, decide_branch, BranchKind, CancelToken,
-    ChatMessage, ChatRole, Detection, Instruction, Job, JobEvent, JobKind, JobOrigin, Lang,
-    LangContext, LanguageDetector, PartialPayload, Priority, ProviderId, ResultPayload,
-    SummaryStyle, TargetLangMode, TextRef,
+    builtin_preset, builtin_presets, BranchKind, CancelToken, ChatMessage, ChatRole, Detection,
+    Instruction, Job, JobEvent, JobKind, JobOrigin, Lang, LangContext, LanguageDetector,
+    PartialPayload, Priority, ProviderId, ResultPayload, SummaryStyle, TargetLangMode, TextRef,
 };
 use luna_engine::{WhisperProvider, WHISPER_BATCH_PROVIDER_ID, WHISPER_PROVIDER_ID};
 use luna_jobqueue::{
@@ -46,7 +45,7 @@ use crate::usage::HistoryCursor;
 use crate::usage::{clear_merged_usage, merged_usage_records, merged_usage_summary, AppUsageSink};
 use crate::voice_input::{
     merge_glossary_entries, parse_glossary_import, GlossaryEntry, LandingMode, RawBytes,
-    VoiceInputController, VoiceInputEvent, VoiceInputMode, VoiceInputOutputKind, VoiceInputSink,
+    VoiceInputController, VoiceInputEvent, VoiceInputOutputKind, VoiceInputSink,
     VoiceInputStartOptions, VoiceInputState, VoiceQuickNoteDraft, VoiceRefineMode,
 };
 use tauri::ipc::Channel;
@@ -83,14 +82,18 @@ use embed::*;
 pub(crate) use embed::{refresh_embed_provider, spawn_auto_backfill};
 mod ingest;
 use ingest::*;
+mod evidence;
 pub(crate) mod knowledge;
+mod quiet;
 use knowledge::*;
 mod knowledge_curation;
 pub(crate) mod memory;
 mod memory_pairs;
 mod memory_write;
+mod upkeep;
 use knowledge_curation::*;
 pub(crate) use memory_pairs::start_memory_pair_watch;
+pub(crate) use upkeep::start_upkeep_watch;
 mod local_engine;
 mod local_notes;
 pub(crate) use local_engine::LocalEngineStatusChanged;
@@ -100,8 +103,8 @@ mod model_import;
 use model_import::*;
 mod playback;
 // 保存对话框的唯一一份实现：云插件的账户数据导出（纵切 3 C6）经装配注入，同样走它。
-pub(crate) use playback::pick_export_destination;
 use playback::*;
+pub(crate) use playback::{media_kind, pick_export_destination};
 mod processing;
 use processing::*;
 mod queue;
@@ -135,12 +138,12 @@ pub(crate) mod models;
 pub(crate) use models::compute_endpoint_source;
 pub(crate) use models::current_chat_compute_location;
 pub(crate) use models::emit_compute_status_changed;
+pub(crate) use models::resume_interrupted_coreml;
 use models::*;
-mod onboarding;
-pub(crate) use onboarding::SetupStatusChanged;
 mod footprint;
 mod model_relocation;
 mod note_export;
+mod onboarding;
 mod quick_note;
 use footprint::*;
 use model_relocation::*;
@@ -159,12 +162,8 @@ use settings::*;
 use themes::*;
 // 启动投影入口给 lib.rs 用（glob 导入是私有的，显式再导一次）。
 pub(crate) use settings::{apply_compute_mode, mirror_login_item};
-mod metrics;
-use metrics::*;
-pub(crate) use metrics::{
-    activate_local_knowledge_metrics, emit_local_knowledge_metrics_availability_changed,
-};
 mod workspace;
+pub(crate) use workspace::open_workspace_route;
 use workspace::*;
 pub(crate) use workspace::{close_vault_window, AppReady};
 mod rail;
@@ -180,16 +179,20 @@ use apps::*;
 mod creator;
 mod creator_channel;
 mod creator_distribute;
-mod creator_publish;
+pub(crate) mod creator_publish;
 mod creator_quote;
 mod creator_research;
 mod creator_sources;
 mod creator_swipe;
+mod creator_youtube;
 mod doc_import;
 mod web_clip;
 use creator_quote::*;
 use creator_swipe::*;
+pub(crate) use creator_youtube::install_youtube;
+use creator_youtube::*;
 use doc_import::*;
+use folder_import::*;
 use web_clip::*;
 mod teleprompter;
 #[cfg(feature = "voice-clone")]
@@ -199,13 +202,19 @@ mod voice_clone_ask;
 #[cfg(feature = "voice-clone")]
 mod voice_clone_bank;
 #[cfg(feature = "voice-clone")]
+mod voice_clone_dubbing;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_phrases;
 #[cfg(feature = "voice-clone")]
 mod voice_clone_preview;
 #[cfg(feature = "voice-clone")]
+mod voice_clone_script_dubbing;
+#[cfg(feature = "voice-clone")]
 mod voice_clone_twin;
 #[cfg(feature = "voice-clone")]
 mod voice_clone_twin_answer;
+#[cfg(feature = "voice-clone")]
+pub(crate) use creator::csv_field;
 use creator::*;
 use creator_channel::*;
 use creator_distribute::*;
@@ -223,8 +232,8 @@ pub(crate) use voice_clone::voice_clone_external_activity;
 use voice_clone::*;
 #[cfg(feature = "voice-clone")]
 pub(crate) use voice_clone::{
-    after_flush as voice_clone_after_flush, recording_step as voice_clone_recording_step,
-    save_error_code as voice_clone_save_error_code,
+    after_flush as voice_clone_after_flush, recheck_recording as voice_clone_recheck_recording,
+    recording_step as voice_clone_recording_step, save_error_code as voice_clone_save_error_code,
 };
 mod glossary;
 use glossary::*;
@@ -247,14 +256,18 @@ mod relocation;
 use relocation::*;
 mod switcher;
 use switcher::*;
+mod spaces;
+use spaces::*;
 mod attachments;
 mod bookmarks;
 pub(crate) mod content_market;
 mod duplicate;
 mod exclusions;
 mod file_import;
+mod folder_import;
 mod interop;
 mod recipes;
+mod reference;
 mod template_insert;
 use recipes::*;
 pub(crate) mod oauth_approval;
@@ -394,25 +407,10 @@ pub enum SettingControlDto {
         max: i32,
         /// 步长。
         step: i32,
-        /// 单位语义（`percent` / `millisecond` / `gibibyte` …）。
+        /// 单位语义（`percent` / `second` …）。
         unit: String,
-        /// 显示比例，原值除以它；不改变写入值、范围与步长。
-        display_divisor: i32,
-        /// 显示单位由 Rust 给出，前端不按 key 或单位猜换算。
-        display_unit: String,
         /// 形态（`slider` / `stepper`）。
         style: String,
-    },
-    /// 小数（字符串存储）。
-    Decimal {
-        /// 下界（含）。
-        min: f64,
-        /// 上界（含）。
-        max: f64,
-        /// 步长。
-        step: f64,
-        /// 单位语义。
-        unit: String,
     },
     /// 自由文本。
     Text {
@@ -432,8 +430,6 @@ pub enum SettingControlDto {
     Shortcut {
         /// 响应方。
         scope: String,
-        /// 触发方式编辑器的显示层级。
-        trigger_mode_visibility: String,
     },
     /// 模型分配（候选、能力和就绪状态由 Rust 分配服务下发）。
     ModelAssignment {
@@ -442,18 +438,6 @@ pub enum SettingControlDto {
     },
     /// 音频输入设备（候选来自系统枚举）。
     AudioInputDevice,
-    /// 有序多选（`string_list`）：有限选项、无重复、顺序有意义（TDD-05 §7.5a）。
-    ///
-    /// **不导出 `require_each_category`**：那是**领域约束**而不是控件形态，导给前端
-    /// 只会诱使它复制一份校验；最终合法性只由 Rust 裁决，前端整数组提交、就地解释拒绝码。
-    OrderedMultiSelect {
-        /// 合法选项全集（与 Rust 校验同源）。
-        options: Vec<String>,
-        /// 至少几项。
-        min: u32,
-        /// 至多几项。
-        max: u32,
-    },
     /// 有序开关列表（`string_list`）：全集有序、每项可开关、锁定项不可关（PRD-07-003 /
     /// TDD-05 §7.5a）。值是 token 列表：`<id>` = 显示，`<hidden_prefix><id>` = 隐藏。
     OrderedToggleList {
@@ -500,20 +484,7 @@ impl From<&luna_config::SettingControl> for SettingControlDto {
                 max: i32::try_from(max).unwrap_or(i32::MAX),
                 step: i32::try_from(step).unwrap_or(1),
                 unit: unit.as_str().to_owned(),
-                display_divisor: unit.display_divisor(),
-                display_unit: unit.display_unit().to_owned(),
                 style: style.as_str().to_owned(),
-            },
-            C::Decimal {
-                min,
-                max,
-                step,
-                unit,
-            } => Self::Decimal {
-                min,
-                max,
-                step,
-                unit: unit.as_str().to_owned(),
             },
             // 文本格式是**取值契约**，不是控件形态：前端渲染的仍是同一个文本框，
             // 合法性由 Rust 在写入时裁决并把归一化后的值回传（`luna_config::normalize`）。
@@ -532,21 +503,11 @@ impl From<&luna_config::SettingControl> for SettingControlDto {
             },
             C::Shortcut { scope } => Self::Shortcut {
                 scope: scope.as_str().to_owned(),
-                trigger_mode_visibility: luna_config::SettingVisibility::Advanced
-                    .as_str()
-                    .to_owned(),
             },
             C::ModelAssignment { slot } => Self::ModelAssignment {
                 slot: slot.as_str().to_owned(),
             },
             C::AudioInputDevice => Self::AudioInputDevice,
-            C::OrderedMultiSelect {
-                options, min, max, ..
-            } => Self::OrderedMultiSelect {
-                options: options.iter().map(|o| (*o).to_owned()).collect(),
-                min: u32::try_from(min).unwrap_or(0),
-                max: u32::try_from(max).unwrap_or(u32::MAX),
-            },
             C::OrderedToggleList {
                 options,
                 hidden_prefix,
@@ -568,38 +529,47 @@ impl From<&luna_config::SettingControl> for SettingControlDto {
     }
 }
 
-/// 一个设置键呈现在哪。
-///
-/// 取代此前的 `hidden_in_list: bool`——那个布尔把两件语义相反的事压成一个值：内部键是
-/// 「界面上根本没有它」，面板承载的键是「看得见、改得了，只是入口在别处」。压平之后
-/// **面板承载的键连搜索都命中不到**：转写同意（一个隐私开关）此前是设置行、搜得到，
-/// 归给算力卡片之后就搜不到了。用户搜「上传」「转写」找不到它，得到的结论是"没这功能"。
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// 一个设置键呈现在哪（`luna_config::SettingSurface` 的投影，ADR-130）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SettingSurfaceDto {
-    /// 普通设置行。
+    /// 设置页上的一行。
     Row,
-    /// 由分组专属面板 / 卡片承载：不渲染成行，但搜索照常命中，命中后走 `route` 深链过去。
+    /// 设置页上由某个面板画出来：搜索照常命中，走 `route` 过去。
     Panel {
-        /// `settings://<分组>/<key>`——切组 + 揭示高级 + 滚动定位到承载它的那一格。
-        /// 由 Rust 拼是因为「哪个分组承载它」是注册表知识；前端拼等于把它抄第二遍。
+        /// `settings://<页>/<key>`：切到那一页、展开它所在的折叠节并滚动定位。
         route: String,
     },
-    /// 内部状态与全局投影控件：界面上没有它的位置，搜索也不该命中。
+    /// 在用它的地方改，设置页没有它的行；搜索命中时指路。
+    InPlace {
+        /// 地点名（文案 `settings:place.<名>`）。
+        place: String,
+        /// 能直接打开的地点给一条路由；要用时才出现的窗口为 `null`。
+        route: Option<String>,
+    },
+    /// 界面上没有它的位置，搜索也不命中。
     Internal,
 }
 
 impl SettingSurfaceDto {
+    /// 设置中心里那一行的深链。
+    fn settings_route(key: &str) -> String {
+        format!(
+            "settings://{}/{key}",
+            luna_config::setting_section(key).map_or("general", |section| section.page.as_str()),
+        )
+    }
+
     fn of(spec: &luna_config::SettingSpec) -> Self {
         match luna_config::setting_surface(spec.key) {
             luna_config::SettingSurface::Row => Self::Row,
             luna_config::SettingSurface::Internal => Self::Internal,
             luna_config::SettingSurface::Panel => Self::Panel {
-                route: format!(
-                    "settings://{}/{}",
-                    luna_config::setting_page(spec.key).as_str(),
-                    spec.key
-                ),
+                route: Self::settings_route(spec.key),
+            },
+            luna_config::SettingSurface::InPlace(place) => Self::InPlace {
+                place: place.as_str().to_owned(),
+                route: place.route().map(str::to_owned),
             },
         }
     }
@@ -613,26 +583,13 @@ pub enum TextPreviewDto {
     ExportFilename,
 }
 
-/// 设置说明的呈现方式（`luna_config::SettingDescPresentation` 的投影）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum SettingDescPresentationDto {
-    /// 常显一句（影响、风险、作用范围）。
-    Inline,
-    /// 按需展开：行内给可聚焦的帮助入口；搜索命中或深链定位时展开。
-    Disclosure,
-    /// 不显示常态说明：标签与控件已说清；说明仍参与搜索。
-    LabelOnly,
-}
-
-impl From<luna_config::SettingDescPresentation> for SettingDescPresentationDto {
-    fn from(value: luna_config::SettingDescPresentation) -> Self {
-        match value {
-            luna_config::SettingDescPresentation::Inline => Self::Inline,
-            luna_config::SettingDescPresentation::Disclosure => Self::Disclosure,
-            luna_config::SettingDescPresentation::LabelOnly => Self::LabelOnly,
-        }
-    }
+/// 与这一项撞键的另一个快捷键。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShortcutConflictDto {
+    /// 那一项的 key，前端翻成名字。
+    pub key: String,
+    /// 去哪儿改它：设置页的那一行，或那个应用的详情页。
+    pub route: Option<String>,
 }
 
 /// 设置规格 DTO：前端只消费注册表投影，不复制业务逻辑。
@@ -640,8 +597,12 @@ impl From<luna_config::SettingDescPresentation> for SettingDescPresentationDto {
 pub struct SettingSpecDto {
     /// 稳定设置 key。
     pub key: String,
-    /// 设置中心一级分组。
-    pub group: String,
+    /// 在设置中心的哪一页（`null` = 不在设置中心）。
+    pub page: Option<String>,
+    /// 页内哪一节；标题文案 `settings:section.<页>.<节>`，渲染顺序即列表顺序。
+    pub section: Option<String>,
+    /// 那一节是否折在页底。
+    pub folded: bool,
     /// 配置归属层。
     pub scope: String,
     /// 注册表默认值。
@@ -656,33 +617,17 @@ pub struct SettingSpecDto {
     pub resettable: bool,
     /// 是否需重启生效。
     pub requires_restart: bool,
-    /// 这一项呈现在哪：设置行 / 由某个面板承载（带深链）/ 内部键。
+    /// 这一项呈现在哪：设置行 / 某个面板 / 某个现场 / 没有。
     pub surface: SettingSurfaceDto,
-    /// 只读显示层级；不反映设置是否运行或是否已修改。
-    pub visibility: String,
-    /// 组内分节 id（`PRD-09-070` ⑦；`None` = 该组不分节）。节标题文案走
-    /// `settings:section.<group>.<id>`，渲染顺序即注册表顺序。
-    pub section: Option<String>,
     /// i18n 标签 key。
     pub i18n_key: String,
-    /// i18n 说明 key（注册表约定派生：标签 key + `_desc`）。
+    /// i18n 说明 key（标签 key + `_desc`）；有这条文案才显示，没有就是标签已经说清。
     pub desc_i18n_key: String,
-    /// 说明默认怎么呈现（常显 / 按需展开 / 不显示）。由注册表逐键声明，前端穷尽消费，
-    /// 不按文案长度或 key 前缀猜；说明资源本身仍参与搜索（2026-10-08 D1）。
-    pub desc_presentation: SettingDescPresentationDto,
     /// 控件契约（怎么编辑 + 合法取值）。
     pub control: SettingControlDto,
-    /// 快捷键项：此刻的键位与哪一项**已经**撞键（那一项的 key；W3b）。改键时的冲突当场拒绝，
+    /// 快捷键项：此刻的键位与哪一项**已经**撞键（W3b）。改键时的冲突当场拒绝，
     /// 这里说的是早已存在的——升级加了新的默认键、或配置是手改的。非快捷键项恒为 `null`。
-    pub shortcut_conflict: Option<String>,
-}
-
-/// 整组恢复的显示范围。Rust 按注册表算实际 key，前端绝不从 DOM 拼列表。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum ResetScope {
-    Standard,
-    All,
+    pub shortcut_conflict: Option<ShortcutConflictDto>,
 }
 
 /// 快捷键运行诊断 DTO（PRD-09-003 ②③）。
@@ -698,6 +643,8 @@ pub struct ShortcutDiagnosticDto {
     /// 绑定需要辅助功能权限，按键观测尚未启动）/ `tap_failed`（已授权但按键观测启动失败）/
     /// `double_tap_unsupported`（本平台尚未接入按键观测）。
     pub code: String,
+    /// 双击手势用不了时自动启用的备用键（只有划词翻译有，PRD-01-002）；没启用为 `null`。
+    pub fallback: Option<String>,
 }
 
 /// 设置变更事件。由 Rust 统一广播给所有 webview，避免多窗口语言/主题状态漂移。
@@ -772,44 +719,6 @@ impl From<NoteTypeDto> for NoteType {
             NoteTypeDto::VideoProject => Self::VideoProject,
             NoteTypeDto::Script => Self::Script,
             NoteTypeDto::Swipe => Self::Swipe,
-        }
-    }
-}
-
-/// Vault delete mode DTO。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeleteModeDto {
-    /// 系统回收站。
-    Trash,
-    /// Vault 内 `.trash/`。
-    VaultTrash,
-    /// 永久删除。
-    Permanent,
-}
-
-impl From<DeleteModeDto> for DeleteMode {
-    fn from(value: DeleteModeDto) -> Self {
-        match value {
-            DeleteModeDto::Trash => Self::Trash,
-            DeleteModeDto::VaultTrash => Self::VaultTrash,
-            DeleteModeDto::Permanent => Self::Permanent,
-        }
-    }
-}
-
-/// 反向投影：**当前生效的删除策略要下发给前端**（`vault_delete_mode`，PRD-06-009）。
-///
-/// 回收站页与八处删除确认卡都得知道"这一刀删到哪里去"——此前它们一概假定"删了能从
-/// 回收站还原"，而默认策略是**系统废纸篓**（库内 `.trash/` 是空的）、`permanent` 策略下
-/// 那句话干脆是错的。判定仍在 Rust（`vault_delete_mode_from_settings` 唯一一处），前端
-/// 只按下发的这一枚值渲染。
-impl From<DeleteMode> for DeleteModeDto {
-    fn from(value: DeleteMode) -> Self {
-        match value {
-            DeleteMode::Trash => Self::Trash,
-            DeleteMode::VaultTrash => Self::VaultTrash,
-            DeleteMode::Permanent => Self::Permanent,
         }
     }
 }
@@ -1182,8 +1091,8 @@ impl From<ListPageDto> for luna_vault::ListPage {
 pub struct SearchQueryDto {
     /// 全文检索词。
     pub text: Option<String>,
-    /// 类型过滤。
-    pub note_type: Option<NoteTypeDto>,
+    /// 类型过滤：命中任一即可，空 = 不限。
+    pub note_types: Vec<NoteTypeDto>,
     /// 标签过滤。
     pub tag: Option<String>,
     /// 路径前缀过滤。
@@ -1211,9 +1120,10 @@ impl From<SearchQueryDto> for Query {
     fn from(value: SearchQueryDto) -> Self {
         Self {
             text: value.text,
-            note_type: value.note_type.map(Into::into),
+            note_types: value.note_types.into_iter().map(Into::into).collect(),
             tag: value.tag,
             path_prefix: value.path_prefix,
+            space: None,
             name_like: value.name_like,
             // 前端不给这一档：排除记录态只服务主题页建议计数（PRD-16-016 修订），
             // 搜索面对记录态**不降权不排除**、只分组（PRD-06-052）。
@@ -1224,6 +1134,28 @@ impl From<SearchQueryDto> for Query {
             // 0 = 交给 `luna_vault` 按语义选默认（页大小 / top-N 各一档，单一定义）。
             limit: value.limit.unwrap_or(0) as usize,
             page: value.page.map(Into::into),
+        }
+    }
+}
+
+/// 文稿状态 DTO；判断在 [`luna_vault::transcript_state`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptStateDto {
+    /// 还没有文稿，也没有完整转写过。
+    Missing,
+    /// 有文稿。
+    Ready,
+    /// 完整转写过，但没有听到说话声。
+    NoSpeech,
+}
+
+impl From<luna_vault::TranscriptState> for TranscriptStateDto {
+    fn from(value: luna_vault::TranscriptState) -> Self {
+        match value {
+            luna_vault::TranscriptState::Missing => Self::Missing,
+            luna_vault::TranscriptState::Ready => Self::Ready,
+            luna_vault::TranscriptState::NoSpeech => Self::NoSpeech,
         }
     }
 }
@@ -1245,8 +1177,8 @@ pub struct SearchHitDto {
     pub duration_ms: f64,
     /// 创建时间（RFC3339 原样；`null` = frontmatter 无该键）。录音行显示「录于何时」（PRD-07-007）。
     pub created: Option<String>,
-    /// 关联媒体是否至少一条已转写。录音行据此挂「未转写」（PRD-07-007）。
-    pub transcribed: bool,
+    /// 文稿状态。录音行据此挂「未转写」或「没有听到说话声」（PRD-07-007）。
+    pub transcript: TranscriptStateDto,
     /// `created` 解析成的 Unix 毫秒；`null` = 无键或解析不了。行显示与「录制时间」排序同一个数。
     pub created_ms: Option<f64>,
     /// 下一页的键集游标，**只挂在本页末行**；`null` = 没有下一页（TDD-07 §4.1a）。
@@ -1268,7 +1200,7 @@ impl From<SearchHit> for SearchHitDto {
             modified_ms: value.modified_ms as f64,
             duration_ms: value.duration_ms as f64,
             created: value.created,
-            transcribed: value.transcribed,
+            transcript: value.transcript.into(),
             created_ms: value.created_ms.map(|ms| ms as f64),
             cursor: value.cursor,
         }
@@ -1478,15 +1410,6 @@ pub struct UsageSummaryDto {
     pub audio_seconds: f64,
     /// 其中触顶收尾的记录数——「我这个月有几篇被截断了」的答案。
     pub truncated: String,
-    /// 「本机省下」估算（USD，展示性、**非计费权威**——计费口径在服务端，ADR-039）。
-    ///
-    /// 在 Rust 侧算好再下发，前端只渲染（ADR-003 前端零业务）。
-    /// `None` = 用户没配参考单价，此时**不展示金额**（PRD-07-051）；单价的唯一事实源是
-    /// `luna_config` 的价格设置（见 [`setting_price_usd`]）。
-    /// 只统计**在本机跑掉的那些**（ADR-126 第 6 条）。
-    pub estimated_savings_usd: Option<f64>,
-    /// 「服务端跑掉的这些大概值多少」——与上一格同一把尺子、方向相反。
-    pub estimated_server_cost_usd: Option<f64>,
     /// 笔记 AI 结果落地回执（PRD-06-021）：进了正文的份数 / 丢弃的份数。
     pub ai_landed: String,
     pub ai_discarded: String,
@@ -1495,12 +1418,7 @@ pub struct UsageSummaryDto {
 }
 
 impl UsageSummaryDto {
-    fn from_summary(
-        summary: UsageSummary,
-        estimated_savings_usd: Option<f64>,
-        estimated_server_cost_usd: Option<f64>,
-        outcomes: luna_vault::AiOutcomeSummary,
-    ) -> Self {
+    fn from_summary(summary: UsageSummary, outcomes: luna_vault::AiOutcomeSummary) -> Self {
         let total = outcomes.landed + outcomes.discarded;
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
         let ai_accept_rate_pct =
@@ -1511,96 +1429,11 @@ impl UsageSummaryDto {
             tokens_out: summary.tokens_out.to_string(),
             audio_seconds: summary.audio_seconds,
             truncated: summary.truncated.to_string(),
-            estimated_savings_usd,
-            estimated_server_cost_usd,
             ai_landed: outcomes.landed.to_string(),
             ai_discarded: outcomes.discarded.to_string(),
             ai_accept_rate_pct,
         }
     }
-}
-
-/// 参考单价（USD）——「本地节省」估算用，**非计费**。
-///
-/// **没配就是没配**（PRD-07-051）：`None` = 用户没在设置里给过参考单价。不编一个厂商
-/// 报价兜底——那会让概览拿一个用户从没设过、也看不到出处的单价算出金额给他看。
-/// 存了但解析不了（手改成非数值）同样按未配置处理：拿坏值算出的数比不显示更坏。
-fn setting_price_usd(settings: &Settings, key: &str) -> Option<f64> {
-    settings.get_str(key).and_then(|raw| {
-        raw.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-    })
-}
-
-/// 「本地节省」估算：这些用量若走云端参考价要花多少钱（USD）。
-///
-/// **展示性、非计费权威**（ADR-039 计费口径在服务端）。用 f64 而非 `luna_core::Money`：
-/// 估算要精到分以下（$0.00x），而 Money 是整数最小货币单位、且那是账本值不是估算值。
-///
-/// 两个单价**都没配** → `None`，消费方据此不展示金额（PRD-07-051）。只配了一个就只算
-/// 那一半：少算是诚实的，编一个价格补上另一半不是。
-/// 按参考单价把「一段音频 + 一批 token」折成钱。两个方向共用它——省下与花掉是同一把尺子
-/// 量出来的两个数，各写一遍必然有一天口径分叉（ADR-126 第 6 条）。
-fn estimate_usd(
-    audio_seconds: f64,
-    tokens: u64,
-    asr_usd_per_min: Option<f64>,
-    llm_usd_per_million: Option<f64>,
-) -> Option<f64> {
-    if asr_usd_per_min.is_none() && llm_usd_per_million.is_none() {
-        return None;
-    }
-    // **这一侧没有任何可计量 → 估不出来，而不是"零"**（真机 2026-09-12）。
-    //
-    // 两者在屏幕上都是 `US$0.00`，而它们说的是完全不同的事：一个是「这段时间本机一个
-    // 任务都没跑」，一个是「跑了但便宜到看不见」。补列之前的历史行没有执行位置、两边
-    // 都不计（ADR-126 第 6 条），于是升级后的第一眼恰恰是前者——用户填了单价却看到
-    // 一个零，只会以为这功能没生效。没有量就不给这一格。
-    if audio_seconds <= 0.0 && tokens == 0 {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    Some(
-        (audio_seconds / 60.0) * asr_usd_per_min.unwrap_or(0.0)
-            + (tokens as f64 / 1_000_000.0) * llm_usd_per_million.unwrap_or(0.0),
-    )
-}
-
-/// 「本机省下多少」——**只算本机跑掉的那些**（ADR-126 第 6 条）。
-///
-/// 此前用的是不分位置的合计，于是服务端跑掉的任务被算进了"为你节省"——把花费说成了
-/// 节省，而这个数字正是本地优先这件事的商业叙事，说反了比不说更糟。位置未知的历史行
-/// 两边都不计（`local_*` 的口径就是如此）：算不出来就不算。
-fn estimate_local_savings_usd(
-    summary: &UsageSummary,
-    asr_usd_per_min: Option<f64>,
-    llm_usd_per_million: Option<f64>,
-) -> Option<f64> {
-    estimate_usd(
-        summary.local_audio_seconds,
-        summary.local_tokens,
-        asr_usd_per_min,
-        llm_usd_per_million,
-    )
-}
-
-/// 「服务端花了多少」——同一把尺子量交给服务端跑掉的那些。
-///
-/// 它**不是账单**（计费口径在服务端，ADR-039），是同一组参考单价下的估算，与上面那个数
-/// 对称：一个回答「没上云省了多少」，一个回答「上云的这些大概值多少」。
-fn estimate_server_cost_usd(
-    summary: &UsageSummary,
-    asr_usd_per_min: Option<f64>,
-    llm_usd_per_million: Option<f64>,
-) -> Option<f64> {
-    estimate_usd(
-        summary.server_audio_seconds,
-        summary.server_tokens,
-        asr_usd_per_min,
-        llm_usd_per_million,
-    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1827,19 +1660,10 @@ fn emit_vault_changes_in_scope(
         return;
     }
     let active = scope.affects_active_vault();
-    if active {
-        let deleted = changes
-            .iter()
-            .filter(|(_, deleted)| *deleted)
-            .map(|(rel_path, _)| rel_path.clone())
-            .collect::<Vec<_>>();
-        if !deleted.is_empty() {
-            if let Some(root) = app
-                .try_state::<AppState>()
-                .and_then(|state| state.vault_root())
-            {
-                record_local_knowledge_metric_deletions(app, &root, deleted);
-            }
+    // 有路径不在了（移动报的也是「旧路径没了」）：向量已跟到新路径或删掉，内存里那份还是旧的。
+    if active && changes.iter().any(|(_, deleted)| *deleted) {
+        if let Some(state) = app.try_state::<AppState>() {
+            embed::invalidate_matrix(&state);
         }
     }
     for (rel_path, deleted) in changes {
@@ -1848,6 +1672,7 @@ fn emit_vault_changes_in_scope(
     if !active {
         return;
     }
+    upkeep::note_change();
     // 本地有改动：官方同步尽快跑一轮（同步自己写入引起的这一次也会唤醒，那一轮无事可做即止）。
     if let Some(sync) = app.try_state::<Arc<crate::sync_service::SyncService>>() {
         sync.nudge();
@@ -1855,16 +1680,14 @@ fn emit_vault_changes_in_scope(
     // 主题页的正文编辑、重命名、移动、删除与外部写回最终都会收敛到同一个 Vault changed
     // 边界；去抖函数只刷新已存在地图，绝不会因普通写入或用户删地图而偷偷新建文件。
     knowledge::schedule_knowledge_map_refresh(app);
-    schedule_local_knowledge_metrics_reconcile(app);
 }
 
-/// 外部编辑先同步 Rust 派生索引，再广播同一条变更边界。手工链接度量、图谱和界面由此
-/// 读取同一拍事实；原生 rename 还会先搬移开放的 24h locator，避免把移动误算成删除。
+/// 外部编辑先同步 Rust 派生索引，再广播同一条变更边界。图谱、标签和界面由此读取同一拍事实。
 fn handle_external_vault_change(app: &tauri::AppHandle, change: luna_vault::VaultChange) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let (root, deleted) = {
+    let deleted = {
         let Ok(guard) = state.vault.lock() else {
             return;
         };
@@ -1888,18 +1711,10 @@ fn handle_external_vault_change(app: &tauri::AppHandle, change: luna_vault::Vaul
             .emit(app);
             return;
         }
-        (
-            vault.root().to_path_buf(),
-            !vault.root().join(&change.rel_path).is_file(),
-        )
+        !vault.root().join(&change.rel_path).is_file()
     };
     if !deleted {
         if let Some(from) = change.moved_from.as_ref() {
-            record_local_knowledge_metric_moves(
-                app,
-                &root,
-                [(from.clone(), change.rel_path.clone())],
-            );
             emit_vault_changed(app, from, true);
         } else {
             // 外部编辑确认正文变了（监听已按内容 hash 去重）；纯移动不算来源新版本。
@@ -1939,6 +1754,8 @@ pub enum TranslateEvent {
     FloatingChunk { done: u32, total: u32 },
     /// 笔记 AI 面板本轮带上的记忆（ADR-185 ⑥，PRD-16-071 透明行）：只有 Ask 会发，先于 token。
     Memory(memory::MemoryInfoDto),
+    /// 笔记 AI 面板本轮从笔记库找到的参考（ADR-026 ⑤）：只有打开了「参考笔记库」的 Ask 会发，先于 token。
+    Library(knowledge::RetrievalInfoDto),
     /// 失败（稳定错误码）。
     Failed(TranslateFailure),
     /// 模型跑完了，但结果不能用（表格 AI 动作，对标方案 T6）：不给落地，面板说明原因。
@@ -2196,26 +2013,62 @@ impl FloatingMenuAction {
         }
     }
 
-    /// 是否是「改这一段」的改写类动作（替换为建议落地；可带上下文）。
+    /// 核心动作（`luna_core::note_ai`，网页版共用）；脚本、提词器、表格动作只在桌面，为 `None`。
+    #[must_use]
+    pub(crate) fn note_action(self) -> Option<luna_core::note_ai::NoteAction> {
+        use luna_core::note_ai::NoteAction;
+        Some(match self {
+            Self::Summarize => NoteAction::Summarize,
+            Self::Translate => NoteAction::Translate,
+            Self::Optimize => NoteAction::Optimize,
+            Self::Proofread => NoteAction::Proofread,
+            Self::ToneFormal => NoteAction::ToneFormal,
+            Self::ToneCasual => NoteAction::ToneCasual,
+            Self::ToneConcise => NoteAction::ToneConcise,
+            Self::Continue => NoteAction::Continue,
+            Self::Ask => NoteAction::Ask,
+            Self::TableFromText
+            | Self::TableExplain
+            | Self::TableFillColumn
+            | Self::ScriptTighten
+            | Self::ScriptHook
+            | Self::ScriptSpoken
+            | Self::ScriptDictation
+            | Self::PrompterSpoken
+            | Self::PrompterFit
+            | Self::PrompterCues => return None,
+        })
+    }
+
+    /// 是否是「改这一段」的改写类动作（替换为建议落地；可带上下文）。核心动作的答案在
+    /// `luna_core::note_ai`，这里只补桌面独有的动作。
     #[must_use]
     pub(crate) fn rewrites_in_place(self) -> bool {
-        matches!(
-            self,
-            Self::Optimize
-                | Self::Ask
-                | Self::Proofread
-                | Self::ToneFormal
-                | Self::ToneCasual
-                | Self::ToneConcise
-                | Self::TableFromText
-                | Self::TableFillColumn
-                | Self::ScriptTighten
-                | Self::ScriptHook
-                | Self::ScriptSpoken
-                | Self::ScriptDictation
-                | Self::PrompterSpoken
-                | Self::PrompterFit
-                | Self::PrompterCues
+        self.note_action().map_or_else(
+            || {
+                matches!(
+                    self,
+                    Self::TableFromText
+                        | Self::TableFillColumn
+                        | Self::ScriptTighten
+                        | Self::ScriptHook
+                        | Self::ScriptSpoken
+                        | Self::ScriptDictation
+                        | Self::PrompterSpoken
+                        | Self::PrompterFit
+                        | Self::PrompterCues
+                )
+            },
+            luna_core::note_ai::NoteAction::rewrites_in_place,
+        )
+    }
+
+    /// 是否带选区前后文：核心动作按 `luna_core::note_ai`（校对除外），桌面独有的改写类动作都带。
+    #[must_use]
+    pub(crate) fn takes_context(self) -> bool {
+        self.note_action().map_or_else(
+            || self.rewrites_in_place(),
+            luna_core::note_ai::NoteAction::takes_context,
         )
     }
 }
@@ -2240,22 +2093,21 @@ impl FloatingSummaryStyle {
         }
     }
 
-    /// 对应的 Job 事实（`SummaryStyle` 的压缩式三档）：账本与服务端读的是 Job 形状，
-    /// 不是指令文本，故三档必须原样带进 Job。
-    #[must_use]
-    pub(crate) fn as_summary_style(self) -> SummaryStyle {
-        match self {
-            Self::Bullets => SummaryStyle::Bullets,
-            Self::Paragraph => SummaryStyle::Paragraph,
-            Self::OneLine => SummaryStyle::OneLine,
+    pub(crate) fn from_setting(value: &str) -> Self {
+        match luna_core::note_ai::NoteSummaryStyle::from_setting(value) {
+            luna_core::note_ai::NoteSummaryStyle::Bullets => Self::Bullets,
+            luna_core::note_ai::NoteSummaryStyle::Paragraph => Self::Paragraph,
+            luna_core::note_ai::NoteSummaryStyle::OneLine => Self::OneLine,
         }
     }
+}
 
-    pub(crate) fn from_setting(value: &str) -> Self {
-        match value {
-            "paragraph" => Self::Paragraph,
-            "one_line" => Self::OneLine,
-            _ => Self::Bullets,
+impl From<FloatingSummaryStyle> for luna_core::note_ai::NoteSummaryStyle {
+    fn from(style: FloatingSummaryStyle) -> Self {
+        match style {
+            FloatingSummaryStyle::Bullets => Self::Bullets,
+            FloatingSummaryStyle::Paragraph => Self::Paragraph,
+            FloatingSummaryStyle::OneLine => Self::OneLine,
         }
     }
 }
@@ -2294,6 +2146,8 @@ pub struct FloatingMenuOptionsDto {
     pub target_seconds: Option<u32>,
     /// 透明行上「这次不用」排除的记忆条目 id（ADR-185 ⑥）；只有 Ask 带记忆，其它动作不读。
     pub excluded_memory: Vec<String>,
+    /// 写之前先到笔记库里找参考（ADR-026 ⑤）；只有 Ask 读它。
+    pub use_library: bool,
 }
 
 /// 笔记 AI 悬浮菜单作用域（PRD-06-020）：选区 / 光标处 / 整篇。
@@ -2309,6 +2163,16 @@ pub enum FloatingMenuScope {
     Cursor,
     /// 整篇笔记（页头入口）。
     Doc,
+}
+
+impl From<FloatingMenuScope> for luna_core::note_ai::NoteScope {
+    fn from(scope: FloatingMenuScope) -> Self {
+        match scope {
+            FloatingMenuScope::Selection => Self::Selection,
+            FloatingMenuScope::Cursor => Self::Cursor,
+            FloatingMenuScope::Doc => Self::Doc,
+        }
+    }
 }
 
 /// AI 结果的落地方式（PRD-06-021）。Rust 按「动作 × 作用域」给出**建议**，前端把它摆成
@@ -2341,6 +2205,19 @@ impl FloatingMenuLanding {
             Self::InsertEnd => "insert_end",
             Self::InsertCursor => "insert_cursor",
             Self::Discard => "discard",
+        }
+    }
+}
+
+impl From<luna_core::note_ai::NoteLanding> for FloatingMenuLanding {
+    fn from(landing: luna_core::note_ai::NoteLanding) -> Self {
+        use luna_core::note_ai::NoteLanding;
+        match landing {
+            NoteLanding::Replace => Self::Replace,
+            NoteLanding::InsertBelow => Self::InsertBelow,
+            NoteLanding::InsertTop => Self::InsertTop,
+            NoteLanding::InsertEnd => Self::InsertEnd,
+            NoteLanding::InsertCursor => Self::InsertCursor,
         }
     }
 }
@@ -2437,6 +2314,8 @@ pub struct PopupSessionState {
     pub draft: Option<String>,
     /// 这一次取选区借用了剪贴板、却没能原样还原（Windows 热键取选区，ADR-163 ②）：弹窗如实提示。
     pub clipboard_not_restored: bool,
+    /// 这一次是截屏翻译缺屏幕录制权限才打开的（PRD-01-007）：窗里给去开权限的按钮。
+    pub screen_permission_missing: bool,
 }
 
 /// 替换原文操作结果（PRD-01-021）：成功注入或已降级复制。
@@ -2531,7 +2410,7 @@ impl luna_core::OutboundGate for PrivacyOutboundGate {
 /// 而重建会把正在录的那个会话的登记表换掉（`StreamId` 登在旧实例里）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StreamAsrShape {
-    /// 主腿是服务端实时通道（`ai.assignment.realtime_asr` = `service:asr`）。
+    /// 主腿是服务端实时通道（转写交给了服务端）。
     pub(crate) to_service: bool,
     /// 本机 whisper 腿的权重路径；`None` = 这一腿不在。
     pub(crate) local: Option<PathBuf>,
@@ -2804,14 +2683,20 @@ pub struct AppState {
     /// 语义检索的**内存向量矩阵**（PRD-16-028 / ADR-027）：懒加载，第一次查询时从
     /// `index.sqlite` 读全部向量建成。
     ///
-    /// **切库 / 换模型 / 建库写入之后必须整体作废**（`embed::invalidate_matrix`，
+    /// **切库 / 正在用的那一套有写入之后必须整体作废**（`embed::invalidate_matrix`，
     /// 逐一登记在 TDD-06 §12 交接表）：矩阵是「派生数据的派生数据」，任何一层变了它就是
     /// 陈旧的——而陈旧的矩阵不会报错，只会安静地按上一个库的内容排序。
     /// `Arc`：查询侧拿一份克隆就走，不在整段余弦计算期间持锁。
-    embed_matrix: Mutex<Option<Arc<luna_vault::VectorMatrix>>>,
-    /// 当前已核实的向量空间身份。digest 是权重文件的 sha256（引擎编排时记下），不能由模型名推断。
-    /// 同步消费面（相关页/体检）只读这份已核实事实；异步入口负责刷新。
-    embed_index_identity: Mutex<Option<luna_vault::EmbeddingIndexIdentity>>,
+    ///
+    /// 只装正在用的那一套，带着它的身份：换过一套之后认得出缓存里的是旧的。
+    embed_matrix: Mutex<
+        Option<(
+            luna_vault::EmbeddingIndexIdentity,
+            Arc<luna_vault::VectorMatrix>,
+        )>,
+    >,
+    /// 服务端嵌入 Provider 装着，但只替正在用的旧索引算提问；新的向量由本机算（ADR-198 ④）。
+    embed_server_answers_only: std::sync::atomic::AtomicBool,
     /// 增量嵌入的 in-flight 登记（同一篇的并发触发只留一个；去抖靠指纹，见 `embed` 模块）。
     embed_inflight: Mutex<std::collections::HashSet<String>>,
     /// 全量建库运行态（单例 + 进度快照，六要素骨架同 `graph_rescan`）。
@@ -3185,9 +3070,10 @@ impl AppState {
 
     #[must_use]
     pub(crate) fn desktop_lens_enabled(&self) -> bool {
-        self.settings_snapshot()
-            .get_bool("labs.translate_space_enabled")
-            .unwrap_or(false)
+        luna_config::apps::is_enabled(
+            &self.settings_snapshot(),
+            luna_config::apps::SCREEN_TRANSLATE_APP.id,
+        )
     }
 
     pub(crate) fn desktop_lens_end(&self) {
@@ -3237,43 +3123,13 @@ impl AppState {
         changed
     }
 
-    /// 随包引擎是否熔断（反复起不来，等用户在本地模型页手动重启）。
+    /// 随包引擎是否熔断（反复起不来，等用户在「设置 › AI」手动重启）。
     #[must_use]
     pub(crate) fn local_engine_tripped(&self) -> bool {
         matches!(
             self.local_engine.status().state,
             luna_engine::llama::EngineState::Tripped
         )
-    }
-
-    /// 本机默认对话档此刻能不能用：槽位解析出的目标是已装、有对话能力的模型库条目，
-    /// 且随包引擎没有熔断。设置引导、知识库推荐、启动核查共用这一个判据（ADR-143）。
-    #[must_use]
-    pub(crate) fn local_chat_ready(&self, app: &tauri::AppHandle) -> bool {
-        let settings = self.settings_snapshot();
-        let store = crate::model_store::ModelStore::load(self.models_root(app));
-        let target = self.effective_assignment(&settings, "default_llm");
-        models::assignment_readiness(&store, "default_llm", target.as_deref(), "chat", &settings)
-            == "ready"
-            && !self.local_engine_tripped()
-    }
-
-    /// 本机此刻能不能翻译：问的是「翻译与实时档」自己（装了专用翻译模型就指向它，否则继承
-    /// 默认对话档），所需能力是 `translate`——**不是**「有没有通用对话模型」。只装了
-    /// Hy-MT2 的机器翻译照常可用，拿 [`Self::local_chat_ready`] 去判会把它说成跑不起来
-    /// （引导「第一个任务」就会把用户引去下 2.5 GB 的对话模型）。
-    pub(crate) fn local_translate_ready(&self, app: &tauri::AppHandle) -> bool {
-        let settings = self.settings_snapshot();
-        let store = crate::model_store::ModelStore::load(self.models_root(app));
-        let target = self.effective_assignment(&settings, "realtime_llm");
-        models::assignment_readiness(
-            &store,
-            "realtime_llm",
-            target.as_deref(),
-            "translate",
-            &settings,
-        ) == "ready"
-            && !self.local_engine_tripped()
     }
 
     /// Provider 侧的引擎地址事实源（每次请求现问监管器）。
@@ -3315,26 +3171,13 @@ impl AppState {
             .unwrap_or_else(|_| std::env::temp_dir().join("luna-models"))
     }
 
-    /// 采集会话用哪个 VAD（ADR-012 / ADR-077）：设置选了 Silero 且权重在场 → Silero 工厂；
-    /// 否则 `None` = 能量 VAD。选了却没权重时打一行日志，不静默。
+    /// 采集会话用哪个 VAD（ADR-012 / ADR-077）：装了 Silero 权重就用它，否则 `None` = 能量 VAD。
     pub(crate) fn vad_factory(&self, app: &tauri::AppHandle) -> Option<luna_audio::VadFactory> {
-        let settings = self.settings_snapshot();
-        if settings.get_str("recording.vad_engine").as_deref() != Some("silero") {
-            return None;
-        }
-        let sensitivity = luna_audio::VadSensitivity::from_setting(
-            &settings
-                .get_str("recording.vad_sensitivity")
-                .unwrap_or_default(),
-        );
-        let root = self.models_root(app);
-        let factory = crate::silero_vad::vad_factory(&root, sensitivity, 2);
-        if factory.is_none() {
-            eprintln!(
-                "[vad] 设置选了 Silero 但权重不在场，本次会话用能量 VAD（去模型页安装 Silero VAD）"
-            );
-        }
-        factory
+        crate::silero_vad::vad_factory(
+            &self.models_root(app),
+            luna_audio::VadSensitivity::default(),
+            2,
+        )
     }
 
     /// 是否处于严格本地模式（拦截联网型动作，AGENTS.md §7）。
@@ -3576,15 +3419,8 @@ impl AppState {
         merged_usage_summary(&self.device_usage, &self.vault)
     }
 
-    /// 用量摘要 DTO：在此把「本地节省」估算算好（前端零业务，ADR-003）。价格取自设置
-    /// （唯一事实源），前端只渲染 `estimated_savings_usd`。
     fn usage_summary_dto(&self) -> UsageSummaryDto {
         let summary = self.usage_summary();
-        let settings = self.settings_snapshot();
-        let asr = setting_price_usd(&settings, "provider.asr_cost_per_min");
-        let llm = setting_price_usd(&settings, "provider.llm_cost_per_million_tokens");
-        let savings = estimate_local_savings_usd(&summary, asr, llm);
-        let server_cost = estimate_server_cost_usd(&summary, asr, llm);
         // 落地回执只在 Vault 级库（与 FloatingMenu 来源的用量记录同库）。
         let outcomes = self
             .vault
@@ -3596,7 +3432,7 @@ impl AppState {
                     .and_then(|vault| vault.usage_store().outcome_summary().ok())
             })
             .unwrap_or_default();
-        UsageSummaryDto::from_summary(summary, savings, server_cost, outcomes)
+        UsageSummaryDto::from_summary(summary, outcomes)
     }
 
     fn clear_usage_records(&self) -> usize {
@@ -3705,39 +3541,12 @@ impl AppState {
 use luna_model_catalog::assignment::DEVICE_POLICY_ASR;
 use luna_model_catalog::assignment::{DEVICE_POLICY_EMBED, SLOTS as MODEL_ASSIGNMENT_SLOTS};
 
-fn assignment_meta(slot: &str) -> Option<(&'static str, Option<&'static str>, &'static str)> {
+fn assignment_meta(slot: &str) -> Option<luna_model_catalog::assignment::SlotMeta> {
     luna_model_catalog::assignment::slot_meta(slot)
 }
 
 fn configured_assignment(settings: &Settings, slot: &str) -> Option<String> {
     luna_model_catalog::assignment::configured(&|key| settings.get_str(key), slot)
-}
-
-/// 用户没有显式选过时，这个槽位默认落在哪。
-///
-/// # 默认值跟着**算力落点**走
-///
-/// 连上服务端之后，用户期望的是「AI 就在服务端跑」，而不是再去五个槽位里逐个挑。
-/// 但这条只对**转写**需要在这里表达——对话与嵌入的落点由端点解析决定
-/// （`compute_endpoint_source` 派出端点即走服务端），槽位存的是发给端点的 model 串，
-/// 值不必变。
-///
-/// 转写的默认值**额外要求一次同意**（`provider.remote_asr_enabled`，ADR-038 ④）：
-/// 连服务端可能只为了对话或同步，而麦克风与会议录音是另一个量级的东西。
-/// 没有那次同意时，默认仍是随包的本机兜底模型。
-/// 对话档**按已装清单挑**（ADR-059/072）：`installed = None` 表示「还没问到过引擎」，
-/// 那时使用推荐目录中的最小档；`Some` 时由 [`luna_model_catalog::assignment::device_policy_llm`] 裁决，
-/// 一台没有任何可用本机对话模型的机器如实得到 `None`（「未配置」是诚实的）。
-fn device_policy_target(
-    settings: &Settings,
-    installed: &[crate::local_engine::EngineModelRef],
-    slot: &str,
-) -> Option<String> {
-    luna_model_catalog::assignment::device_policy_target(
-        installed,
-        server_transcription_allowed(settings),
-        slot,
-    )
 }
 
 /// 解析**不受本机已装清单影响**的槽位（转写两档 + 嵌入）。
@@ -3763,21 +3572,7 @@ pub(crate) fn effective_assignment_target_with(
     installed: &[crate::local_engine::EngineModelRef],
     slot: &str,
 ) -> Option<String> {
-    luna_model_catalog::assignment::effective_target(
-        &|key| settings.get_str(key),
-        installed,
-        server_transcription_allowed(settings),
-        slot,
-    )
-}
-
-/// 这条继承链上（本槽或任一祖先）是否存在显式选择。
-///
-/// 服务端托管（ADR-048）只对「整条链都没有显式立场」的槽位成立：实时 LLM 未配置而
-/// 默认 LLM 显式指向本机时，实时任务继承的是那个本机模型——只看槽位自身的空值就会把它
-/// 标成「服务端托管」，屏幕与字节去向相反。
-pub(crate) fn assignment_chain_configured(settings: &Settings, slot: &str) -> bool {
-    luna_model_catalog::assignment::chain_configured(&|key| settings.get_str(key), slot)
+    luna_model_catalog::assignment::effective_target(&|key| settings.get_str(key), installed, slot)
 }
 
 /// 本机对话目标：随包推理引擎里的一个对话条目 id（= preset 节名，ADR-143）。
@@ -3788,20 +3583,16 @@ pub(crate) fn assignment_chain_configured(settings: &Settings, slot: &str) -> bo
 pub(crate) struct LocalLlm(pub(crate) String);
 
 impl LocalLlm {
-    /// 槽位目标 → 本机对话目标；不是引擎里的对话条目（含 `service:`）为 `None`。
+    /// 槽位目标 → 本机对话目标；不是引擎里的对话条目为 `None`。
     #[must_use]
     pub(crate) fn from_target(
         target: &str,
         engine: &[crate::local_engine::EngineModelRef],
     ) -> Option<Self> {
-        use crate::model_target::ModelTarget;
-        match ModelTarget::parse(target)? {
-            ModelTarget::StoreEntry(id) => engine
-                .iter()
-                .any(|m| m.id == id && m.kind == crate::local_engine::EngineModelKind::Chat)
-                .then(|| Self(id.to_owned())),
-            ModelTarget::Service(_) => None,
-        }
+        engine
+            .iter()
+            .any(|m| m.id == target && m.kind == crate::local_engine::EngineModelKind::Chat)
+            .then(|| Self(target.to_owned()))
     }
 
     /// 装进注册表的 Provider（`realtime` = 实时档，只接显式定向）。
@@ -3866,10 +3657,7 @@ pub(crate) fn local_llm_for_slot(
 
 /// 实时翻译管线需要单独定向注册的目标。`None` = 走默认质量档。
 ///
-/// **「与默认档同名即走默认档」只在默认档确实跑在本机时成立**（ADR-048 之后名字
-/// 不再决定执行位置）：默认档由服务端托管时，`effective_llm_model` 返回的只是设备策略
-/// 的本机名，与用户显式选的实时本机模型撞名就会把这条显式本机选择静默送上服务端——
-/// 屏幕写「这台设备」而字节出网，是最坏的那个方向。故先判执行位置，再谈同名合并。
+/// 默认档在服务端时完全跟随它；在本机时，装了专用翻译模型就定向到它，否则与默认档是同一个。
 #[must_use]
 pub(crate) fn realtime_local_llm(
     settings: &Settings,
@@ -3877,37 +3665,26 @@ pub(crate) fn realtime_local_llm(
     availability: crate::cloud::CloudAvailability,
     server: &crate::cloud::ServerRef,
 ) -> Option<LocalLlm> {
-    let default_on_device =
-        !models::chat_compute_location(settings, availability, server).is_server();
-    // 实时链上没有任何显式选择：默认档在服务端时完全跟随它；在本机时，装了专用翻译模型就
-    // 定向到它（设备策略），否则跟随默认档。
-    if configured_assignment(settings, "realtime_llm").is_none() && !default_on_device {
+    if models::chat_compute_location(availability, server).is_server() {
         return None;
     }
-    let realtime = local_llm_for_slot(settings, installed, "realtime_llm")?;
-    if default_on_device
-        && Some(&realtime) == local_llm_for_slot(settings, installed, "default_llm").as_ref()
-    {
-        return None;
-    }
-    Some(realtime)
+    let default = local_llm_for_slot(settings, installed, "default_llm");
+    local_llm_for_slot(settings, installed, "realtime_llm")
+        .filter(|realtime| Some(realtime) != default.as_ref())
 }
 
 /// **只接先去本机的翻译**的专用翻译模型（ADR-187 ⑥）。`None` = 不单独装配。
 ///
 /// 与 [`realtime_local_llm`] 互补：那一个回答「整个翻译与实时档定向到谁」，默认档由服务端
-/// 执行、又没人显式选过时答 `None`；这一个只在那种情形下补一条**只对先去本机的任务生效**的定向
+/// 执行时答 `None`；这一个只在那种情形下补一条**只对先去本机的任务生效**的定向
 /// （哪些任务是，由路由按运行方式、任务表与额度当场判）。
 #[must_use]
 pub(crate) fn short_task_translator(
-    settings: &Settings,
     installed: &[crate::local_engine::EngineModelRef],
     availability: crate::cloud::CloudAvailability,
     server: &crate::cloud::ServerRef,
 ) -> Option<LocalLlm> {
-    if configured_assignment(settings, "realtime_llm").is_some()
-        || !models::chat_compute_location(settings, availability, server).is_server()
-    {
+    if !models::chat_compute_location(availability, server).is_server() {
         return None;
     }
     let target = crate::model_store::device_policy_translation(installed)?;
@@ -3969,7 +3746,9 @@ fn merge_vault_settings_from_root(state: &AppState, root: &Path) -> Result<Vec<S
         .lock()
         .map_err(|_| "Settings 锁中毒".to_string())?;
     let before = guard.clone();
-    let next = settings_with_vault_scope_from_root(before.clone(), root);
+    let mut next = settings_with_vault_scope_from_root(before.clone(), root);
+    // 补记的这一项由 `bind_vault` 随后写启动指针时一并落盘；启动装载那条路在 `build_state…` 里自己写。
+    let _ = luna_config::keep_semantic_local(&mut next, &vault_settings_path(root));
     let changed = luna_config::SETTINGS
         .iter()
         .filter(|s| s.scope == SettingScope::Vault)
@@ -4044,19 +3823,6 @@ fn snapshot_max_from_settings(settings: &Settings) -> usize {
         .filter(|&n| n > 0)
         .map(|n| n as usize)
         .unwrap_or(luna_vault::DEFAULT_MAX_VERSIONS)
-}
-
-#[must_use]
-fn vault_delete_mode_from_settings(settings: &Settings) -> DeleteMode {
-    match settings
-        .get_str("vault.delete_mode")
-        .unwrap_or_else(|| "trash".into())
-        .as_str()
-    {
-        "vault_trash" | "vault-trash" => DeleteMode::VaultTrash,
-        "permanent" => DeleteMode::Permanent,
-        _ => DeleteMode::Trash,
-    }
 }
 
 /// 各笔记类型的归档目录（Vault 相对路径，设置驱动；PRD-09 §2.6 存储/隐私）。
@@ -4185,22 +3951,14 @@ pub fn builder() -> Builder<tauri::Wry> {
             revalidate_catalogs,
             template_market,
             install_market_template,
-            local_knowledge_metrics_summary,
-            clear_local_knowledge_metrics,
-            retry_local_knowledge_metrics,
-            export_local_knowledge_metrics,
-            knowledge::knowledge_suggestion_shown,
             set_setting,
             reset_setting,
-            reset_setting_group,
-            preview_setting_group_reset,
             shortcut_diagnostics,
             set_shortcut_capture,
             set_native_theme,
             set_backend_language,
             compute_status,
             compute_self_check,
-            models::compute_resolve_handover,
             models::compute_resolve_transcription_offer,
             list_models,
             model_management_snapshot,
@@ -4209,27 +3967,12 @@ pub fn builder() -> Builder<tauri::Wry> {
             plan_install_model,
             start_install_model,
             pause_install_model,
-            install_coreml_encoder,
-            remove_coreml_encoder,
             assign_model,
-            clear_model_assignment,
-            onboarding_state,
-            onboarding_mark_step,
             onboarding_complete,
-            onboarding_set_reminder_dismissed,
-            onboarding_sample_available,
-            onboarding_transcribe_sample,
-            onboarding_transcribe_first,
-            onboarding_set_task_notification,
-            onboarding_funnel_enter,
-            onboarding_funnel,
-            setup_status,
             app_bootstrap,
             startup_mark,
-            startup_diagnostics,
-            hardware_summary,
             default_vault_path,
-            vault_path_in_onedrive,
+            sync_drive_of,
             vault_status,
             select_vault,
             create_vault_root,
@@ -4256,6 +3999,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             create_note,
             vault_tree,
             search,
+            list_recordings,
             list_usage,
             usage_summary,
             clear_usage,
@@ -4273,7 +4017,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             cancel_vault_scan,
             vault_undo_relocation,
             vault_delete,
-            vault_delete_mode,
+            vault_undo_delete,
             snapshots,
             read_snapshot,
             restore_snapshot,
@@ -4301,7 +4045,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             delete_distill_template,
             distill_preflight,
             distill_batch_start,
-            promote_quick_note,
             demote_to_quick_note,
             merge_notes,
             distill_tag_notes,
@@ -4354,12 +4097,12 @@ pub fn builder() -> Builder<tauri::Wry> {
             orphan_assets,
             remove_orphan_assets,
             discard_pasted_assets,
-            excluded_paths,
             set_excluded_path,
             obsidian_suggestion,
             accept_obsidian_suggestion,
             dismiss_obsidian_suggestion,
             duplicate_vault_entry,
+            drop_plan,
             import_files_into_folder,
             spelling_check,
             spelling_suggestions,
@@ -4380,7 +4123,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             creator_add_text_source,
             creator_link_sources,
             creator_unlink_source,
-            confirm_link_import_rights,
             creator_source_guide,
             creator_research_brief,
             creator_brief_topics,
@@ -4396,6 +4138,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             creator_recording_check,
             creator_script_retakes,
             creator_set_stage_visible,
+            creator_move_stage,
             creator_set_board_view,
             script_outline,
             script_move_section,
@@ -4408,12 +4151,26 @@ pub fn builder() -> Builder<tauri::Wry> {
             creator_swipe_library,
             creator_suggest_swipe_patterns,
             creator_apply_swipe_patterns,
+            youtube_status,
+            youtube_connect,
+            youtube_reopen_browser,
+            youtube_cancel_connect,
+            youtube_choose_channel,
+            youtube_refresh,
+            youtube_disconnect,
+            youtube_review_note,
             creator_save_quote,
             creator_project_quotes,
             creator_import_material,
             pick_material_files,
+            material_import_plan,
             import_material_paths,
+            scan_import_folder,
+            import_folder,
+            folder_imports,
+            cancel_folder_import,
             creator_clip_web,
+            import_web_page,
             script_voice_input_start,
             creator_check_chapters,
             creator_publish_checklist,
@@ -4422,6 +4179,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             creator_generate_package,
             creator_save_package,
             creator_generate_chapters,
+            creator_chapters,
             creator_save_chapters,
             teleprompter_open,
             teleprompter_content,
@@ -4439,6 +4197,12 @@ pub fn builder() -> Builder<tauri::Wry> {
             creator_reset_speaking_rate,
             bookmarks,
             set_bookmark,
+            vault_spaces,
+            note_type_dirs_elsewhere,
+            set_vault_space,
+            add_spaces,
+            stop_asking_purpose,
+            set_current_space,
             render_template_for_insert,
             vault_link_pending,
             vault_link_done,
@@ -4459,6 +4223,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::calendar_source_action,
             crate::calendar::calendar_record,
             crate::calendar::calendar_join,
+            crate::calendar::calendar_prepare,
             crate::calendar::schedule::calendar_automation,
             crate::calendar::schedule::countdown::calendar_skip_countdown,
             crate::calendar::calendar_edit,
@@ -4476,8 +4241,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             app_update,
             app_release_check,
             app_release_install,
-            app_release_startup_check_prompt,
-            app_release_answer_startup_check,
             workspace_rail_layout,
             set_workspace_space_visible,
             reorder_workspace_rail,
@@ -4499,6 +4262,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat_regenerate,
             chat_save_to_note,
             chat_prefill_take,
+            chat_ask_about_note,
             chat_history_list,
             chat_open_note,
             list_chat_presets,
@@ -4508,6 +4272,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             vault_asset_path,
             vault_link_note_target,
             vault_link_location,
+            open_linked_document,
             vault_resolve_wikilinks,
             vault_resolve_wikilink,
             vault_wikilink_candidates,
@@ -4550,7 +4315,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             open_external_url,
             open_vault_path,
             reveal_vault_path,
-            open_system_trash,
             open_user_templates_dir,
             check_permission,
             request_permission,
@@ -4624,6 +4388,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             recording_set_microphone_muted,
             recording_set_transcribe,
             recording_set_translate,
+            recording_retry_translate,
             recording_set_translate_target,
             recording_set_transcribe_lang,
             list_audio_input_devices,
@@ -4684,8 +4449,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             topic_reading_summary,
             topic_claims,
             open_topic_citation,
-            knowledge_recent_activity,
-            record_knowledge_visit,
             decide_sealed_ingest_plan,
             topic_upgrade_candidates,
             preview_topic_upgrade,
@@ -4702,22 +4465,11 @@ pub fn builder() -> Builder<tauri::Wry> {
             topic_state,
             topic_fork_note,
             topic_review_discard,
-            knowledge_pulse,
-            knowledge_next_action,
             create_action_states,
-            record_workspace_metric,
-            local_workspace_metrics_summary,
-            export_local_workspace_metrics,
-            clear_local_workspace_metrics,
-            knowledge_map_create,
-            knowledge_overview,
             knowledge_product_paths,
             knowledge_map_entry,
-            knowledge_map_apply_review,
-            knowledge_map_resolve_conflict,
             mention_candidates,
             embed_preflight,
-            embed_switch_impact,
             embed_rebuild_start,
             embed_switch_to_local,
             embed_rebuild_cancel,
@@ -4731,10 +4483,12 @@ pub fn builder() -> Builder<tauri::Wry> {
             prepare_topic_draft,
             ignore_topic_suggestion,
             chat_set_grounding,
+            chat_set_space,
             chat_set_retrieval_overrides,
             chat_save_message_to_note,
             memory_preview_remember,
             memory_remember_apply,
+            memory_open_page,
             memory_preview_forget,
             memory_forget_apply,
             memory_restore,
@@ -4754,6 +4508,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             sync_restore_point,
             sync_restore_to_folder,
             sync_now,
+            sync_large_files_anyway,
             sync_materialize,
             sync_evict,
             sync_set_vault_paused,
@@ -4779,9 +4534,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             ChatTurnEnded,
             ChatPrefillReady,
             VaultChanged,
-            onboarding::SetupStatusChanged,
             local_engine::LocalEngineStatusChanged,
-            models::CoremlPhase,
             NoteWritten,
             GraphRescanProgress,
             VaultSwitched,
@@ -4799,8 +4552,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             OAuthApprovalReceived,
             AccountChanged,
             ComputeStatusChanged,
-            KnowledgeMetricsAvailabilityChanged,
-            WorkspaceMetricsAvailabilityChanged,
             SettingsChanged,
             crate::calendar::CalendarChanged,
             crate::calendar::MeetingRecordingRequested,
@@ -4812,7 +4563,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             DesktopLensChanged,
             CreateActionStatesChanged,
             VoiceInputHudOpened,
-            crate::resource_monitor::ResourceUsage,
             crate::processing_queue::ProcessingQueueEvent,
             crate::tts::TtsStateChanged
         ])
@@ -5029,187 +4779,6 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::tempdir;
 
-    /// **缺陷 D 会红守护**：「本地节省」估算的公式钉在 Rust（前端零业务，ADR-003）。
-    ///
-    /// 反向验证：把 `estimate_local_savings_usd` 的公式改一处（如把 `/ 60.0` 去掉），这条当场红。
-    #[test]
-    fn local_savings_estimate_follows_the_reference_prices() {
-        let summary = UsageSummary {
-            records: 3,
-            tokens_in: 1_000_000,
-            tokens_out: 1_000_000,
-            audio_seconds: 120.0, // 2 分钟
-            est_cost_minor: 0,
-            // 本机跑掉的那一半才进"省下"（ADR-126 第 6 条）；服务端那一半在下一条用例里。
-            local_audio_seconds: 120.0,
-            local_tokens: 2_000_000,
-            server_audio_seconds: 0.0,
-            server_tokens: 0,
-            truncated: 0,
-        };
-        // 120 秒 = 2 分钟 × 0.006 = 0.012；2,000,000 token = 2 × 1.0 = 2.0 → 合计 2.012。
-        let savings = estimate_local_savings_usd(&summary, Some(0.006), Some(1.0)).unwrap();
-        assert!(
-            (savings - 2.012).abs() < 1e-9,
-            "本地节省估算公式变了：{savings}"
-        );
-        // **空用量 = 估不出来，而不是零**（ADR-126 第 6 条真机补充）：`US$0.00` 会被读成
-        // 「跑了，但便宜到看不见」，而这里的事实是「这一侧一个任务都没有」。
-        assert_eq!(
-            estimate_local_savings_usd(&UsageSummary::default(), Some(0.006), Some(1.0)),
-            None
-        );
-        // 反过来，有量就必须给数——哪怕小到四舍五入之后是 0.00。
-        let tiny = UsageSummary {
-            local_tokens: 1,
-            ..UsageSummary::default()
-        };
-        assert_eq!(
-            estimate_local_savings_usd(&tiny, None, Some(1.0)),
-            Some(1.0 / 1_000_000.0)
-        );
-        // 只配了一个单价 → 只算那一半（少算是诚实的，补一个编出来的价格不是）。
-        let asr_only = estimate_local_savings_usd(&summary, Some(0.006), None).unwrap();
-        assert!(
-            (asr_only - 0.012).abs() < 1e-9,
-            "只配 ASR 时不该算上 LLM 那半"
-        );
-        // 一个都没配 → 不给数（PRD-07-051：未配置参考单价时不显示金额）。
-        assert_eq!(estimate_local_savings_usd(&summary, None, None), None);
-    }
-
-    /// **参考单价没配就是没配**（PRD-07-051）：不回落任何厂商报价。
-    ///
-    /// 反向验证：把注册表默认改回 `"0.006"`，这条当场红。
-    #[test]
-    fn setting_price_is_none_until_the_user_configures_it() {
-        let settings = Settings::with_defaults();
-        assert_eq!(
-            setting_price_usd(&settings, "provider.asr_cost_per_min"),
-            None
-        );
-        assert_eq!(
-            setting_price_usd(&settings, "provider.llm_cost_per_million_tokens"),
-            None
-        );
-        // 配了就用配的那个。
-        let mut configured = Settings::with_defaults();
-        configured.set(
-            "provider.asr_cost_per_min",
-            SettingValue::Str("0.01".into()),
-        );
-        assert_eq!(
-            setting_price_usd(&configured, "provider.asr_cost_per_min"),
-            Some(0.01)
-        );
-        // 存了非数值（用户手改坏）→ 按未配置处理，不拿坏值算出一个数。
-        let mut garbage = Settings::with_defaults();
-        garbage.set(
-            "provider.asr_cost_per_min",
-            SettingValue::Str("not-a-number".into()),
-        );
-        assert_eq!(
-            setting_price_usd(&garbage, "provider.asr_cost_per_min"),
-            None
-        );
-        // 负价同样不算数，不产生负的「节省」。
-        let mut negative = Settings::with_defaults();
-        negative.set("provider.asr_cost_per_min", SettingValue::Str("-1".into()));
-        assert_eq!(
-            setting_price_usd(&negative, "provider.asr_cost_per_min"),
-            None
-        );
-    }
-
-    /// 保留目标 id 不得与任何模型 id 撞车。
-    ///
-    /// 撞车的后果是：用户装了一个恰好叫这个名字的模型，选它却被路由到服务端——
-    /// 音频出了设备而界面显示的是本地模型名。前缀 `service:` 与既有命名空间
-    /// （目录条目 id / `whisper-*`）不重叠正是为了这个。
-    #[test]
-    fn remote_asr_target_uses_a_reserved_namespace() {
-        assert_eq!(REMOTE_ASR_TARGET, "service:asr");
-        assert!(is_remote_asr_target(REMOTE_ASR_TARGET));
-        for model_like in [
-            "qwen3.5-2b-q8_0-gguf",
-            "whisper-large-v3",
-            "whisper-tiny-bundled",
-            "bge-m3-q8_0-gguf",
-            "asr",
-            "service",
-        ] {
-            assert!(
-                !is_remote_asr_target(model_like),
-                "`{model_like}` 被误判成服务端目标"
-            );
-        }
-    }
-
-    /// 开关关掉后，仍指向服务端的槽位必须报 `missing`，**不得悄悄回落本地**。
-    ///
-    /// 悄悄回落的后果是用户以为音频没出设备（或出了），取决于我们悄悄选了谁——
-    /// 而界面上毫无差别。如实说「你选了服务端但它没开」才是可执行的。
-    #[test]
-    fn remote_target_reports_missing_when_switch_is_off() {
-        let temp = tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let mut on = Settings::with_defaults();
-        on.set("provider.remote_asr_enabled", SettingValue::Bool(true));
-        assert_eq!(
-            assignment_readiness(
-                &store,
-                "batch_asr",
-                Some(REMOTE_ASR_TARGET),
-                "transcribe",
-                &on
-            ),
-            "ready"
-        );
-
-        let off = Settings::with_defaults();
-        assert_eq!(
-            assignment_readiness(
-                &store,
-                "batch_asr",
-                Some(REMOTE_ASR_TARGET),
-                "transcribe",
-                &off
-            ),
-            "missing",
-            "开关关着却报 ready，用户会以为服务端在跑，而实际什么都没有"
-        );
-    }
-
-    /// **只有两个转写槽位能用服务端目标**——LLM/嵌入槽位指向它必须报 `incompatible`。
-    ///
-    /// 不限槽位时它们会报 `ready`：界面说"就绪"、一用就失败，用户以为配好了，
-    /// 直到真正要用的那一刻才发现没有。候选表不给这个选项是第一道；这条拦的是
-    /// 手工改配置绕过第一道的情形。
-    #[test]
-    fn only_transcribe_slots_accept_the_service_target() {
-        let temp = tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let mut on = Settings::with_defaults();
-        on.set("provider.remote_asr_enabled", SettingValue::Bool(true));
-
-        // 实时（ADR-038 双向流式）与离线（ADR-036 上传+任务）是两条不同的服务端通道，
-        // 但对用户是同一个选择——"这件事交给服务端做"。
-        for slot in ["realtime_asr", "batch_asr"] {
-            assert_eq!(
-                assignment_readiness(&store, slot, Some(REMOTE_ASR_TARGET), "transcribe", &on),
-                "ready",
-                "转写槽位 {slot} 拒绝了服务端目标"
-            );
-        }
-        for slot in ["default_llm", "realtime_llm", "default_embedding"] {
-            assert_eq!(
-                assignment_readiness(&store, slot, Some(REMOTE_ASR_TARGET), "transcribe", &on),
-                "incompatible",
-                "槽位 {slot} 接受了服务端转写目标——那条路不存在"
-            );
-        }
-    }
-
     /// 外发闸必须**当场**跟着隐私档翻转。
     ///
     /// 装配时不构造云腿只管**新**会话；一场一小时的会议中途按下「仅本地」时，正在跑的
@@ -5264,47 +4833,6 @@ mod tests {
         }
     }
 
-    /// 转写的默认落点跟着算力位置走，**但仍卡在一次同意后面**。
-    ///
-    /// 用户连上服务端后期望「AI 就在服务端跑」，不该再去五个槽位逐个挑——这是这次
-    /// 重设计的核心。但转写是例外：连服务端可能只为了对话或同步，而麦克风与会议录音
-    /// 是另一个量级的东西（ADR-038 ④「默认档不得是云」）。故默认值只在**开了那次同意
-    /// 之后**才变，且严格本地下永不变。
-    ///
-    /// 对话与嵌入不在这里表达——它们的落点由端点解析决定（`compute_endpoint_source`
-    /// 非空即走服务端），槽位存的是发给端点的 model 串，值不必变。
-    #[test]
-    fn transcription_follows_the_server_only_after_its_own_consent() {
-        let bare = Settings::with_defaults();
-        assert_eq!(
-            effective_assignment_target(&bare, "realtime_asr").as_deref(),
-            Some(DEVICE_POLICY_ASR),
-            "什么都没配时必须是本机兜底——ADR-037 的默认态"
-        );
-
-        let mut consented = Settings::with_defaults();
-        consented.set("provider.remote_asr_enabled", SettingValue::Bool(true));
-        assert_eq!(
-            effective_assignment_target(&consented, "realtime_asr").as_deref(),
-            Some(REMOTE_ASR_TARGET),
-            "开了同意之后就该自动跟随服务端，不必再去槽位里手选"
-        );
-        // 离线槽位空值时继承实时档 —— 一次同意覆盖两条通道。
-        assert_eq!(
-            effective_assignment_target(&consented, "batch_asr").as_deref(),
-            Some(REMOTE_ASR_TARGET)
-        );
-
-        // 严格本地压倒同意：开关值还留着，但它此刻不生效。
-        let mut strict = consented.clone();
-        strict.set("privacy.strict_local", SettingValue::Bool(true));
-        assert_eq!(
-            effective_assignment_target(&strict, "realtime_asr").as_deref(),
-            Some(DEVICE_POLICY_ASR),
-            "严格本地下默认值仍指向服务端 = 隐私档形同虚设"
-        );
-    }
-
     /// 中层 crate **不得依赖 `luna-cloud`**（TDD-00 §3 依赖方向）。
     ///
     /// 这条撑着的是 ADR-037 的替代护栏——「未登录时，客户端不自发产生任何
@@ -5350,10 +4878,6 @@ mod tests {
                 "luna-config",
                 include_str!("../../../crates/luna-config/Cargo.toml"),
             ),
-            (
-                "luna-metrics",
-                include_str!("../../../crates/luna-metrics/Cargo.toml"),
-            ),
         ];
         for (name, manifest) in middle_layers {
             assert!(
@@ -5364,95 +4888,32 @@ mod tests {
         }
     }
 
-    /// 面板承载的键必须带着**指向自己那一组、自己那一个 key** 的深链。
-    ///
-    /// 拼错的表现是"搜到了、点了、跳到别的组"或"跳过去停在页面顶端"——两者都不会让任何
-    /// 测试变红，而它正是这条机制存在的全部意义（搜得到 ≠ 去得了）。
+    /// 面板承载的键必须带着**指向自己那一页、自己那一个 key** 的深链：拼错的表现是「搜到了、点了、
+    /// 停在别的页」，不会让任何别的测试变红。
     #[test]
-    fn panel_hits_carry_a_deep_link_to_their_own_group() {
+    fn panel_hits_carry_a_deep_link_to_their_own_page() {
         let mut seen = 0;
         for spec in luna_config::SETTINGS {
             let SettingSurfaceDto::Panel { route } = SettingSurfaceDto::of(spec) else {
                 continue;
             };
             seen += 1;
-            assert_eq!(
-                route,
-                format!(
-                    "settings://{}/{}",
-                    luna_config::setting_page(spec.key).as_str(),
-                    spec.key
-                ),
-                "{} 的深链指错了地方",
-                spec.key
-            );
+            let page = luna_config::setting_section(spec.key)
+                .unwrap_or_else(|| panic!("{} 由面板承载却不在版面表里", spec.key))
+                .page
+                .as_str();
+            assert_eq!(route, format!("settings://{page}/{}", spec.key));
         }
         assert!(seen > 0, "一个面板承载的键都没有——这条断言等于没跑");
     }
 
-    /// 「算力在哪」必须在**普通模式**下可达。
-    ///
-    /// 此前这一段整个是 `advanced`，于是关掉「显示完整设置」的用户撞上死锁：云相关项
-    /// 全部消失 → 服务端转写开关看不见 → 模型分配下拉里的「服务端转写」候选压根不出现
-    /// → 他**无法开启**这条能力，甚至不知道它存在。
-    ///
-    /// 「可达」不等于「摆一行设置出来」：服务器地址是私有化部署方给的实现细节，同类产品
-    /// 里根本没有这个概念（用户看到的是「登录」）。故承载点是**算力状态卡片**——转写同意
-    /// 归它（`is_panel_owned`），地址留在高级设置供部署方与排障直接改值。
-    /// 这条用例守的是这个分工，不是某一项的具体可见性。
+    /// 转写同意（ADR-038 ④「显式、可见、可关」）在 AI 页上、不折进「高级」。
     #[test]
-    fn choosing_where_compute_runs_is_not_buried_in_advanced() {
-        let specs = luna_config::SETTINGS;
-        let spec = |key: &str| {
-            specs
-                .iter()
-                .find(|s| s.key == key)
-                .unwrap_or_else(|| panic!("设置项 {key} 不见了"))
-        };
-
-        // 转写同意（ADR-038 ④「显式、可见、可关」）由卡片承载：它既不渲染成设置行，
-        // 也**不得**因此变成只有高级模式才够得着的东西。
-        let consent = spec("provider.remote_asr_enabled");
-        assert_eq!(
-            luna_config::setting_surface(consent.key),
-            luna_config::SettingSurface::Panel,
-            "转写同意不再由卡片承载 = ADR-038 ④ 的同意点回到了设置第八项"
-        );
-        assert_eq!(
-            consent.visibility(),
-            luna_config::SettingVisibility::Standard,
-            "转写同意被标成 advanced——卡片在普通模式下也要能开关它"
-        );
-
-        // 反过来：成本估算**不该**占普通用户的首屏。
-        assert_eq!(
-            spec("provider.asr_cost_per_min").visibility(),
-            luna_config::SettingVisibility::Advanced,
-            "成本估算是实现细节，不该占普通用户的首屏"
-        );
-    }
-
-    /// ADR-038 ④：严格本地与「交给服务端做」直接矛盾，必须报 `incompatible`，
-    /// 且候选表里连这个选项都不给。
-    ///
-    /// 悄悄按本地跑是更坏的选项：设置页会一直显示「服务端转写」，而设备上从来没走过
-    /// 那条路——用户以为自己在用服务端算力，实际在用本机 CPU 慢慢磨。
-    #[test]
-    fn strict_local_blocks_the_service_target_in_both_transcribe_slots() {
-        let temp = tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let mut strict = Settings::with_defaults();
-        strict.set("provider.remote_asr_enabled", SettingValue::Bool(true));
-        strict.set("privacy.strict_local", SettingValue::Bool(true));
-        assert!(strict.strict_local(), "测试前提：这份设置是严格本地");
-
-        for slot in ["realtime_asr", "batch_asr"] {
-            assert_eq!(
-                assignment_readiness(&store, slot, Some(REMOTE_ASR_TARGET), "transcribe", &strict),
-                "incompatible",
-                "严格本地下槽位 {slot} 仍接受服务端目标"
-            );
-        }
+    fn the_transcription_consent_is_in_plain_sight() {
+        let section = luna_config::setting_section("provider.remote_asr_enabled")
+            .expect("转写同意不在设置里了");
+        assert_eq!(section.page, luna_config::SettingPage::Ai);
+        assert!(!section.folded, "转写同意被折进了「高级」");
     }
 
     /// ADR-038 ④：**默认档不得是云**。
@@ -5464,104 +4925,13 @@ mod tests {
         let fresh = Settings::with_defaults();
         assert!(
             !remote_asr_available(&fresh),
-            "「服务端转写」开关的默认值是开——默认档成了云"
+            "「录音也用云端转写」开关的默认值是开——默认档成了云"
         );
-        for slot in ["realtime_asr", "batch_asr"] {
-            assert_ne!(
-                effective_assignment_target(&fresh, slot).as_deref(),
-                Some(REMOTE_ASR_TARGET),
-                "槽位 {slot} 的默认分配指向了服务端"
-            );
-        }
+        assert!(!server_transcription_allowed(&fresh));
         assert_eq!(
             effective_assignment_target(&fresh, "realtime_asr").as_deref(),
             Some(DEVICE_POLICY_ASR),
             "实时转写的默认档不是随包本机模型"
-        );
-    }
-
-    /// **一个端点声明「接管了什么」，必须与它真的接管了什么一致**——两个方向都错过。
-    ///
-    /// Lunarca 服务端的嵌入确实由 `CloudEmbedProvider` 接管，不算进去的话模型页写着
-    /// 「只接管四项」，而 `bge-m3` 其实早已不在执行路径上——「屏幕说的 ≠ 实际」。
-    ///
-    /// **`transcribe` 任何一档都不在其列**：它由槽位接管，且本机 whisper 恒为断线
-    /// 兜底（ADR-038 ⑤）。
-    ///
-    /// > 历史：这里曾另有一条**逐模型**的隐藏规则（`only_serves`：只服务被接管能力的
-    /// > 模型不再列入本地目录）。ADR-048 之后标准投影的粒度变粗了——连上服务端即整块
-    /// > 不列本机目录（前端 `viewsFor` 落地），逐模型那条因此再无生产调用方，只剩用例
-    /// > 在用。已随本次清理删除；它守的事实（服务端接管嵌入）由下面对 `taken_over_capabilities` 的断言直接守住，而那才是真正驱动界面的东西。
-    #[test]
-    fn what_an_endpoint_claims_to_take_over_matches_what_it_actually_does() {
-        use crate::cloud::ComputeEndpoint;
-        let lunarca = ComputeEndpoint::LunarcaServer("http://org:8090".into());
-        let settings = Settings::with_defaults();
-
-        let taken = taken_over_capabilities(&settings, &lunarca);
-        assert!(
-            taken.contains(&"chat"),
-            "服务端接管对话，却没这么说：{taken:?}"
-        );
-        assert!(
-            !taken.contains(&"transcribe"),
-            "宣称接管转写等于把断线兜底的本机 whisper 说成不在了（ADR-038 ⑤）：{taken:?}"
-        );
-
-        assert!(
-            taken_over_capabilities(&settings, &lunarca).contains(&"embed"),
-            "嵌入已由服务端接管，模型页却写着「只接管四项」"
-        );
-
-        assert!(
-            taken_over_capabilities(&settings, &ComputeEndpoint::OnDevice).is_empty(),
-            "全在本机时什么都没被接管——`remote_compute` 整块不该出现"
-        );
-
-        let mut explicit_local = Settings::with_defaults();
-        explicit_local.set("ai.assignment.default_llm", "qwen3.5-2b-q8_0-gguf");
-        explicit_local.set("ai.assignment.default_embedding", "bge-m3-q8_0-gguf");
-        assert!(
-            taken_over_capabilities(&explicit_local, &lunarca).is_empty(),
-            "用户显式选择的本机 LLM/嵌入被服务端连接覆盖，模型页与真实字节去向都会说谎"
-        );
-    }
-
-    /// 连接状态不是能力落点。用户显式选择本机 LLM 后，模型推荐、上下文窗和启动提醒
-    /// 都必须继续按本机事实工作，不能因为控制面在线而整片切成服务端语义。
-    ///
-    /// **`service:<model>` 是旧目标，不再被解释成「跑在组织服务端」**（ADR-048：
-    /// 原生服务端不再接受客户端逐模型路由）。它在就绪判定里被标为 `incompatible`
-    /// （`models.rs` 的 `is_remote_asr_target` 分支：只有两个转写槽位收服务端目标），
-    /// 用户清掉之后才回到服务端托管策略。
-    ///
-    /// > 本条此前断言 `service:chat-default` → `Organization`，即改版**之前**的语义；
-    /// > 改版落地后它一直是红的（本次清理时坐实：在 pin 上就红）。留着一条与实现相反的
-    /// > 断言比没有断言更坏——它让整条 `cargo test` 变红，于是真正的新失败没人分得出来。
-    #[test]
-    fn explicit_local_chat_assignment_keeps_chat_compute_location_on_device() {
-        let org = crate::cloud::ServerRef::of("http://org:8090");
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.default_llm", "qwen3.5-2b-q8_0-gguf");
-        assert_eq!(
-            chat_compute_location(&settings, crate::cloud::CloudAvailability::Allowed, &org),
-            crate::cloud::ComputeLocation::OnDevice
-        );
-
-        settings.set("ai.assignment.default_llm", "service:chat-default");
-        assert_eq!(
-            chat_compute_location(&settings, crate::cloud::CloudAvailability::Allowed, &org),
-            crate::cloud::ComputeLocation::OnDevice,
-            "旧的 service: 目标不再解释成组织服务端——把它读成 Organization 会让\
-             首屏写着「在服务端跑」，而那个分配其实是不兼容的、一用就失败"
-        );
-
-        // 清掉显式分配 → 回到 ADR-037 的默认「连上服务端即用服务端算力」。
-        settings.set("ai.assignment.default_llm", "");
-        assert_eq!(
-            chat_compute_location(&settings, crate::cloud::CloudAvailability::Allowed, &org),
-            crate::cloud::ComputeLocation::Organization,
-            "没有显式分配时必须回到服务端托管，否则登录了也永远显示本机"
         );
     }
 
@@ -5629,7 +4999,7 @@ mod tests {
     #[test]
     fn workspace_route_whitelist_covers_navigate_handler_schemes() {
         for scheme in [
-            "settings://ai_services",
+            "settings://ai",
             "queue://current",
             "workspace://current",
             "notifications://",
@@ -5951,19 +5321,10 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_completed_steps_parse_trims_and_drops_empty() {
-        assert_eq!(
-            parse_completed_steps(" welcome , ,vault, "),
-            vec!["welcome".to_owned(), "vault".to_owned()]
-        );
-        assert!(parse_completed_steps("").is_empty());
-    }
-
-    #[test]
     fn whisper_model_path_uses_realtime_asr_assignment() {
         let mut settings = Settings::new();
         settings.set(
-            "ai.assignment.realtime_asr",
+            "ai.local_model.transcription",
             crate::model_store::WHISPER_BASE_REMOTE_ID,
         );
         let root = temp_settings_path("whisper_model_assignment")
@@ -5994,330 +5355,6 @@ mod tests {
             whisper_model_path_from_settings_and_root(&settings, &root),
             None
         );
-    }
-
-    #[test]
-    fn model_assignments_filter_capabilities_and_preserve_inheritance() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = ModelStore::for_test_root(temp.path());
-        store.add_downloaded_fixture("whisper-test").unwrap();
-        store.add_engine_fixture("bge-m3-q8_0-gguf");
-        store.add_engine_fixture("qwen3-embedding-0.6b-q8_0-gguf");
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_asr", "whisper-test");
-
-        let assignments = model_assignment_dtos(
-            &settings,
-            &store,
-            &[],
-            false,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        );
-        let realtime = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "realtime_asr")
-            .unwrap();
-        let batch = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "batch_asr")
-            .unwrap();
-        assert_eq!(realtime.effective_target.as_deref(), Some("whisper-test"));
-        assert_eq!(batch.effective_target.as_deref(), Some("whisper-test"));
-        assert_eq!(batch.source, "inherited");
-        assert!(realtime
-            .candidates
-            .iter()
-            .all(|candidate| candidate.target_id != "bge-m3-q8_0-gguf"));
-
-        let embedding = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "default_embedding")
-            .unwrap();
-        assert!(embedding
-            .candidates
-            .iter()
-            .any(|candidate| candidate.target_id == "bge-m3-q8_0-gguf"));
-        // 分块基准未过的 Qwen3-Embedding 装着也不进候选。
-        assert!(!embedding
-            .candidates
-            .iter()
-            .any(|candidate| candidate.target_id == "qwen3-embedding-0.6b-q8_0-gguf"));
-    }
-
-    #[test]
-    fn native_cloud_projects_managed_text_and_embedding_without_server_model_candidates() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = ModelStore::for_test_root(temp.path());
-        store.add_engine_fixture("qwen3.5-2b-q8_0-gguf");
-        let assignments = model_assignment_dtos(
-            &Settings::with_defaults(),
-            &store,
-            &[],
-            true,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        );
-        let default_llm = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "default_llm")
-            .unwrap();
-        assert_eq!(default_llm.selection_mode, ModelSelectionMode::Managed);
-        assert_eq!(default_llm.readiness, "ready");
-        assert_eq!(default_llm.effective_target, None);
-        assert!(default_llm
-            .candidates
-            .iter()
-            .all(|candidate| candidate.location == ModelExecutionLocation::Device));
-        let embedding = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "default_embedding")
-            .unwrap();
-        assert_eq!(embedding.selection_mode, ModelSelectionMode::Profile);
-        assert_eq!(embedding.readiness, "ready");
-    }
-
-    /// 托管嵌入档的就绪**问注册表事实，不是无条件 `ready`**（真机第八轮）：装配没装上
-    /// 云端嵌入时任务必然失败——就绪必须与执行同源，否则设置页写「可用」而每个任务都以
-    /// `unresolved` 收场。
-    #[test]
-    fn server_managed_embedding_is_not_ready_when_assembly_left_no_provider() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let assignments = model_assignment_dtos(
-            &Settings::with_defaults(),
-            &store,
-            &[],
-            true,
-            crate::ipc::models::ServerManagedFacts {
-                cloud_embed_registered: false,
-            },
-        );
-        let readiness = |slot: &str| {
-            assignments
-                .iter()
-                .find(|a| a.slot == slot)
-                .unwrap()
-                .readiness
-                .clone()
-        };
-        assert_eq!(readiness("default_embedding"), "incompatible");
-        assert_eq!(readiness("default_llm"), "ready");
-    }
-
-    /// 实时 LLM 的「服务端托管」判的是**整条继承链**：默认 LLM 显式指向本机时，
-    /// 未配置的实时槽继承的是那个本机模型——把它标成托管，就是屏幕说服务端、字节走本机。
-    #[test]
-    fn realtime_slot_inheriting_explicit_device_override_is_not_reported_as_managed() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = ModelStore::for_test_root(temp.path());
-        store.add_engine_fixture("qwen3.5-2b-q8_0-gguf");
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.default_llm", "qwen3.5-2b-q8_0-gguf");
-
-        let assignments = model_assignment_dtos(
-            &settings,
-            &store,
-            &[],
-            true,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        );
-        let realtime = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "realtime_llm")
-            .unwrap();
-        assert_eq!(realtime.selection_mode, ModelSelectionMode::Model);
-        assert_eq!(realtime.source, "inherited");
-        assert_eq!(
-            realtime.effective_target.as_deref(),
-            Some("qwen3.5-2b-q8_0-gguf")
-        );
-
-        // 默认 LLM 自己也如实回到显式本机档，而不是托管。
-        let default_llm = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "default_llm")
-            .unwrap();
-        assert_eq!(default_llm.selection_mode, ModelSelectionMode::Model);
-    }
-
-    /// **显式钉了本机模型后，用户仍要能把对话/嵌入切回「服务端托管」**（ADR-037 连上
-    /// 服务端即用它、ADR-048 服务端托管）。真机现象：连着组织服务端、服务端能跑 chat/embed，
-    /// 而对话/嵌入卡显示「这台设备」，且下拉里**没有**对应转写那档「服务端转写」的
-    /// 「服务端托管」——唯一的切回路径（清掉分配 = 下拉空选项「跟随」）在有本机 pin 时
-    /// 被泛化地标成「跟随设备策略」，没人看得出它其实是「交回服务端」。
-    ///
-    /// `follow_is_server_managed` 是那个空选项该不该标成「服务端托管」的**唯一判据**：
-    /// = 端点原生托管 且 清掉本槽后继承链不再有本机显式立场。前端据此如实标注。
-    /// 反向验证：把这个字段恒置 false（或去掉 native 判定），本用例当场变红。
-    #[test]
-    fn pinned_device_chat_and_embed_still_expose_server_managed_switch_back() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = ModelStore::for_test_root(temp.path());
-        store.add_engine_fixture("qwen3.5-2b-q8_0-gguf");
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.default_llm", "qwen3.5-2b-q8_0-gguf");
-        settings.set("ai.assignment.default_embedding", "bge-m3-q8_0-gguf");
-
-        let managed = model_assignment_dtos(
-            &settings,
-            &store,
-            &[],
-            true,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        );
-        let slot = |name: &str| managed.iter().find(|a| a.slot == name).unwrap();
-
-        // 对话/嵌入：显式本机 pin 被尊重（selection_mode = Model），但清掉它就落到服务端——
-        // 那个空选项因此必须标成「服务端托管」，这正是缺失的那一档。
-        assert!(
-            slot("default_llm").follow_is_server_managed,
-            "对话槽钉了本机后，切回服务端的路径在界面上没了名字"
-        );
-        assert!(
-            slot("default_embedding").follow_is_server_managed,
-            "嵌入槽同理——用户找不到把语义索引交回服务端的入口"
-        );
-        // 实时 LLM 继承的是本机的默认档：清掉它落到本机默认，而不是服务端——不得误标托管。
-        assert!(
-            !slot("realtime_llm").follow_is_server_managed,
-            "实时槽清掉后继承的是本机默认档，标成服务端托管就是屏幕与字节去向相反"
-        );
-        // 转写还没同意交给服务端：清掉落到本机兜底，不得标成服务端托管。
-        assert!(!slot("realtime_asr").follow_is_server_managed);
-        assert!(!slot("batch_asr").follow_is_server_managed);
-
-        // 未连服务端（非原生托管）时，「跟随」落到本机默认档，绝不能标成服务端托管。
-        let offline = model_assignment_dtos(
-            &settings,
-            &store,
-            &[],
-            false,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        );
-        assert!(
-            !offline
-                .iter()
-                .find(|a| a.slot == "default_llm")
-                .unwrap()
-                .follow_is_server_managed,
-            "没连服务端却把「跟随」标成服务端托管，是承诺一个不存在的落点"
-        );
-    }
-
-    /// 同意把转写交给服务端之后，转写两槽的空选项也叫「服务端托管」（ADR-059 ④）：此前它仍写
-    /// 「自动选择」，而同一行的「当前生效」已是「服务端托管」。判的是清掉本槽后**真正**落到
-    /// 哪里——实时档钉了本机，离线档清掉继承的就是那台本机模型，不得标托管。
-    #[test]
-    fn transcription_follow_is_named_server_managed_only_when_it_lands_on_the_server_channel() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let mut settings = Settings::with_defaults();
-        settings.set("provider.remote_asr_enabled", true);
-        let follow = |settings: &Settings, name: &str| {
-            model_assignment_dtos(
-                settings,
-                &store,
-                &[],
-                true,
-                crate::ipc::models::ServerManagedFacts::all_clear(),
-            )
-            .into_iter()
-            .find(|a| a.slot == name)
-            .unwrap()
-            .follow_is_server_managed
-        };
-        assert!(
-            follow(&settings, "realtime_asr"),
-            "同意后实时转写自动走服务端，空选项却没叫服务端托管"
-        );
-        assert!(
-            follow(&settings, "batch_asr"),
-            "离线转写继承实时档的服务端通道，空选项同理"
-        );
-
-        settings.set("ai.assignment.realtime_asr", DEVICE_POLICY_ASR);
-        assert!(
-            follow(&settings, "realtime_asr"),
-            "实时档自己清掉后仍落到服务端"
-        );
-        assert!(
-            !follow(&settings, "batch_asr"),
-            "实时档钉了本机，离线档清掉继承的是本机模型，标成服务端托管就是屏幕与字节去向相反"
-        );
-
-        settings.set("ai.compute_mode", "local");
-        assert!(
-            !follow(&settings, "realtime_asr"),
-            "「本机」档时清掉也落在本机"
-        );
-    }
-
-    /// 转写槽位下拉为什么没有「服务端托管」：与算力卡同一份阻断原因，另加「还没同意」。
-    /// 没有服务端可言时不说话。
-    #[test]
-    fn asr_server_gate_reports_the_first_closed_gate() {
-        use crate::ipc::models::{asr_server_gate, AsrServerGate, TranscriptionServerBlocker};
-        let mut settings = Settings::with_defaults();
-        assert_eq!(
-            asr_server_gate(None, &settings),
-            Some(AsrServerGate::ConsentOff),
-            "连着能转写的服务端、只差同意时，要说出差的是同意"
-        );
-        assert_eq!(
-            asr_server_gate(Some(TranscriptionServerBlocker::NoServer), &settings),
-            None
-        );
-        assert_eq!(
-            asr_server_gate(Some(TranscriptionServerBlocker::LocalMode), &settings),
-            Some(AsrServerGate::Blocked {
-                blocker: TranscriptionServerBlocker::LocalMode
-            }),
-            "同意项勾不动时照搬算力卡的原因，而不是叫用户去勾一个勾不动的开关"
-        );
-        settings.set("provider.remote_asr_enabled", true);
-        assert_eq!(asr_server_gate(None, &settings), None);
-    }
-
-    /// 模型分配 DTO 里**一个字的界面文案都不许由 Rust 拼**（ADR-059 ④、TDD-15 i18n）。
-    ///
-    /// 此前 `service:asr` 那一档的候选名与有效名是写死的中文「服务端转写」：英文界面照样
-    /// 显示中文，而且它是「服务端在替你跑」这同一个状态的**第四个名字**——同屏还有
-    /// 「服务端托管（推荐）」「服务端托管（自动选择）」「服务端稳定向量档」。名字归 i18n
-    /// 之后，术语才可能只有一个。
-    ///
-    /// 判据是「非 ASCII 字符」而不是"别写这四个字"：换一句中文照样红。本机模型的名字
-    /// 不受影响——那是**数据**（目录 / 导入条目名），本来就该原样透出。
-    #[test]
-    fn assignment_dto_ships_no_ui_copy_for_server_hosted_targets() {
-        let mut settings = Settings::with_defaults();
-        settings.set("provider.remote_asr_enabled", true);
-        let store = ModelStore::for_test();
-        for dto in model_assignment_dtos(
-            &settings,
-            &store,
-            &[],
-            true,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        ) {
-            for candidate in &dto.candidates {
-                if candidate.location == models::ModelExecutionLocation::Server {
-                    assert!(
-                        candidate.name.is_empty(),
-                        "槽位 {} 的服务端候选带了展示名 {:?}——服务端托管的目标没有\
-                         客户端知道的模型名（ADR-048），名字必须由前端按术语取 i18n",
-                        dto.slot,
-                        candidate.name
-                    );
-                }
-            }
-            if let Some(name) = &dto.effective_name {
-                assert!(
-                    name.is_ascii(),
-                    "槽位 {} 的 effective_name 里出现了非 ASCII 文案 {name:?}——\
-                     Rust 不产界面文案",
-                    dto.slot
-                );
-            }
-        }
     }
 
     /// 设备策略档此刻会挑中的本机模型（ADR-059 之后它不再是常量，测试必须自带清单，
@@ -6398,38 +5435,10 @@ mod tests {
         std::fs::write(dir.join(crate::model_store::LUNA_MANAGED_GGUF_FILE), b"x").unwrap();
         let store = ModelStore::load(root.path().to_path_buf());
         let readiness = |slot, capability| {
-            models::assignment_readiness(
-                &store,
-                slot,
-                Some("hy-mt2-1.8b-q8_0-gguf"),
-                capability,
-                &settings,
-            )
+            models::assignment_readiness(&store, slot, Some("hy-mt2-1.8b-q8_0-gguf"), capability)
         };
         assert_eq!(readiness("realtime_llm", "translate"), "ready");
         assert_eq!(readiness("default_llm", "chat"), "incompatible");
-    }
-
-    /// 显式本机实时档与设备策略默认名撞名时，托管默认档不得把它送上服务端
-    /// （ADR-048 之后名字不再决定执行位置，「同名即走默认档」只对本机默认档成立）。
-    #[test]
-    fn explicit_device_realtime_stays_targeted_when_default_is_server_managed() {
-        let (installed, policy_target) = device_policy_fixture();
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_llm", policy_target.as_str());
-        assert_eq!(
-            realtime_local_llm(
-                &settings,
-                &installed,
-                crate::cloud::CloudAvailability::Allowed,
-                &crate::cloud::ServerRef::of("http://10.0.0.62:8090"),
-            )
-            .map(|llm| llm.realtime_provider_id()),
-            Some(luna_core::ProviderId::from(
-                luna_provider::LOCAL_LLM_REALTIME_PROVIDER_ID
-            )),
-            "显式本机实时档必须保持定向注册，否则实时任务随默认档上服务端"
-        );
     }
 
     /// 本机默认档下，与默认档同名的实时档仍合并进默认档（无谓多注册一份）。
@@ -6437,7 +5446,7 @@ mod tests {
     fn same_name_realtime_still_merges_into_on_device_default() {
         let (installed, policy_target) = device_policy_fixture();
         let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_llm", policy_target.as_str());
+        settings.set("ai.local_model.chat", policy_target.as_str());
         assert_eq!(
             realtime_local_llm(
                 &settings,
@@ -6465,7 +5474,7 @@ mod tests {
     }
 
     /// 默认档在服务端（ADR-187 ⑥）：整槽不定向（实时转译与二次翻译走服务端），但为先去本机的短翻译
-    /// 单独装配专用翻译模型；用户显式选过实时档时不装。
+    /// 单独装配专用翻译模型。
     #[test]
     fn the_translator_is_assembled_for_short_tasks_only() {
         use crate::local_engine::{EngineModelKind, EngineModelRef};
@@ -6478,8 +5487,8 @@ mod tests {
         }];
         let server = crate::cloud::ServerRef::of("http://10.0.0.62:8090");
         let allowed = crate::cloud::CloudAvailability::Allowed;
-        let short = |settings: &Settings, installed: &[EngineModelRef], availability| {
-            short_task_translator(settings, installed, availability, &server)
+        let short = |installed: &[EngineModelRef], availability| {
+            short_task_translator(installed, availability, &server)
         };
 
         let settings = Settings::with_defaults();
@@ -6488,111 +5497,14 @@ mod tests {
             None
         );
         assert_eq!(
-            short(&settings, &installed, allowed),
+            short(&installed, allowed),
             Some(LocalLlm("hy-mt2-1.8b-q8_0-gguf".into()))
         );
-        assert_eq!(short(&settings, &[], allowed), None, "没装专用翻译模型");
+        assert_eq!(short(&[], allowed), None, "没装专用翻译模型");
         // 没连服务端：整槽定向已由 `realtime_local_llm` 给出，不重复装配。
         assert_eq!(
-            short(
-                &settings,
-                &installed,
-                crate::cloud::CloudAvailability::SignedOut
-            ),
+            short(&installed, crate::cloud::CloudAvailability::SignedOut),
             None
-        );
-
-        let mut explicit = Settings::with_defaults();
-        explicit.set("ai.assignment.realtime_llm", "hy-mt2-1.8b-q8_0-gguf");
-        assert_eq!(
-            short(&explicit, &installed, allowed),
-            None,
-            "显式选过的走整槽定向"
-        );
-    }
-
-    #[test]
-    fn legacy_service_model_target_is_rejected_without_migration_or_fallback() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let settings = Settings::with_defaults();
-        assert_eq!(
-            assignment_readiness(
-                &store,
-                "default_llm",
-                Some("service:qwen3:32b"),
-                "chat",
-                &settings,
-            ),
-            "incompatible"
-        );
-    }
-
-    /// 展示名必须随 DTO 下发，且**未就绪的目标同样要有名字**。
-    ///
-    /// 前端曾从 `candidates` 反查它，而候选表只含已就绪的模型 → "有效目标尚未就绪"这一档
-    /// 必然落空，界面把 `whisper-tiny-bundled` / `bge-m3-q8_0-gguf` 这类机器串直接摆给用户
-    /// （真机坐实）。目录里根本没有该目标时才是 `None`（前端呈现"未解析"）。
-    #[test]
-    fn assignment_carries_display_name_even_when_target_is_not_ready() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = ModelStore::for_test_root(temp.path());
-        let settings = Settings::with_defaults();
-
-        let assignments = model_assignment_dtos(
-            &settings,
-            &store,
-            &[],
-            false,
-            crate::ipc::models::ServerManagedFacts::all_clear(),
-        );
-        let realtime = assignments
-            .iter()
-            .find(|assignment| assignment.slot == "realtime_asr")
-            .unwrap();
-        // 设备策略指向随包 whisper：此刻**未安装**，故它不在候选里。
-        assert_eq!(realtime.readiness, "missing");
-        assert!(realtime.candidates.is_empty());
-        assert_eq!(
-            realtime.effective_target.as_deref(),
-            Some(crate::model_store::BUNDLED_WHISPER_ID)
-        );
-        let name = realtime
-            .effective_name
-            .as_deref()
-            .expect("未就绪也要有展示名");
-        assert_ne!(
-            name,
-            crate::model_store::BUNDLED_WHISPER_ID,
-            "展示名不能是 target_id 本身"
-        );
-        // 展示名取自目录项本身，用例里不抄第二份——抄了的话换一档随包模型就会红，
-        // 而红的原因与这条用例要证明的事（未就绪也得有展示名）毫无关系。
-        assert_eq!(
-            name,
-            crate::model_store::remote_model_spec(crate::model_store::BUNDLED_WHISPER_ID)
-                .expect("随包档必有目录项")
-                .name
-        );
-    }
-
-    #[test]
-    fn delete_plan_blocks_direct_and_inherited_assignments() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = ModelStore::for_test_root(temp.path());
-        store.add_downloaded_fixture("whisper-test").unwrap();
-        let mut settings = Settings::with_defaults();
-        settings.set("ai.assignment.realtime_asr", "whisper-test");
-
-        let plan = delete_plan_for(&store, &settings, &[], "whisper-test").unwrap();
-        assert!(!plan.can_delete);
-        assert_eq!(
-            plan.blocking_reason.as_deref(),
-            Some("MODEL_DELETE_BLOCKED_ASSIGNMENT")
-        );
-        assert_eq!(
-            plan.blocking_slots,
-            vec!["realtime_asr".to_owned(), "batch_asr".to_owned()]
         );
     }
 
@@ -6681,22 +5593,6 @@ mod tests {
     }
 
     #[test]
-    fn vault_delete_mode_uses_registry_default() {
-        let settings = Settings::with_defaults();
-        assert_eq!(
-            vault_delete_mode_from_settings(&settings),
-            DeleteMode::Trash
-        );
-
-        let mut settings = Settings::new();
-        settings.set("vault.delete_mode", "vault_trash");
-        assert_eq!(
-            vault_delete_mode_from_settings(&settings),
-            DeleteMode::VaultTrash
-        );
-    }
-
-    #[test]
     fn floating_menu_job_maps_actions_to_job_backbone() {
         let mut settings = Settings::with_defaults();
         settings.set("popup_translate.native_lang", "zh");
@@ -6781,57 +5677,6 @@ mod tests {
         }
     }
 
-    /// 建议落地方式按「动作 × 作用域」定（PRD-06-021）：改这一段的替换、要留原文的插入
-    /// 下方、整篇总结插顶部、光标处一律插此处。
-    #[test]
-    fn floating_menu_suggested_landing_follows_action_and_scope() {
-        use FloatingMenuAction as A;
-        use FloatingMenuLanding as L;
-        use FloatingMenuScope as S;
-        assert_eq!(suggested_landing(A::Optimize, S::Selection), L::Replace);
-        assert_eq!(suggested_landing(A::Ask, S::Selection), L::Replace);
-        assert_eq!(
-            suggested_landing(A::Translate, S::Selection),
-            L::InsertBelow
-        );
-        assert_eq!(
-            suggested_landing(A::Summarize, S::Selection),
-            L::InsertBelow
-        );
-        assert_eq!(suggested_landing(A::Summarize, S::Doc), L::InsertTop);
-        assert_eq!(suggested_landing(A::Ask, S::Doc), L::InsertEnd);
-        for action in [A::Continue, A::Ask, A::Summarize] {
-            assert_eq!(suggested_landing(action, S::Cursor), L::InsertCursor);
-        }
-    }
-
-    /// 上下文每侧封顶：前文取尾部、后文取头部；空白只算空。
-    #[test]
-    fn floating_menu_context_is_clamped_per_side() {
-        let long: String = "a".repeat(FLOATING_MENU_CONTEXT_MAX_CHARS + 50);
-        let before = format!("HEAD{long}");
-        let after = format!("{long}TAIL");
-        let context = FloatingMenuContext::clamped(Some(&before), Some(&after));
-        assert_eq!(
-            context.before.chars().count(),
-            FLOATING_MENU_CONTEXT_MAX_CHARS
-        );
-        assert!(
-            !context.before.starts_with("HEAD"),
-            "前文应保留离选区最近的尾部"
-        );
-        assert_eq!(
-            context.after.chars().count(),
-            FLOATING_MENU_CONTEXT_MAX_CHARS
-        );
-        assert!(
-            !context.after.ends_with("TAIL"),
-            "后文应保留离选区最近的头部"
-        );
-        assert_eq!(context.chars(), FLOATING_MENU_CONTEXT_MAX_CHARS * 2);
-        assert!(FloatingMenuContext::clamped(Some("  "), None).is_empty());
-    }
-
     /// 带上下文的优化 / 自定义指令把前后文以「仅供参考」条款拼进指令，且明确不许输出它。
     #[test]
     fn floating_menu_context_is_appended_as_reference_only() {
@@ -6873,7 +5718,7 @@ mod tests {
     #[test]
     fn floating_menu_strategy_by_length_scope_and_action() {
         use FloatingMenuStrategy as S;
-        let limit = FLOATING_MENU_INPUT_MAX_CHARS;
+        let limit = luna_core::note_ai::INPUT_MAX_CHARS;
         let over = limit * 3 + 1;
         assert_eq!(
             floating_menu_strategy(10, FloatingMenuScope::Doc, None, limit),
@@ -6926,13 +5771,16 @@ mod tests {
     /// 静默截断，面板上却没有任何截断提示。
     #[test]
     fn floating_input_limit_follows_the_probed_context_window() {
-        assert_eq!(floating_input_limit(0), FLOATING_MENU_INPUT_MAX_CHARS);
+        assert_eq!(floating_input_limit(0), luna_core::note_ai::INPUT_MAX_CHARS);
         assert_eq!(floating_input_limit(4_096), 3_072);
         assert_eq!(floating_input_limit(8_192), 6_144);
-        assert_eq!(floating_input_limit(16_384), FLOATING_MENU_INPUT_MAX_CHARS);
+        assert_eq!(
+            floating_input_limit(16_384),
+            luna_core::note_ai::INPUT_MAX_CHARS
+        );
         assert_eq!(
             floating_input_limit(1_000_000),
-            FLOATING_MENU_INPUT_MAX_CHARS
+            luna_core::note_ai::INPUT_MAX_CHARS
         );
         // 预检与提交同一判据：按收窄后的上限，8k 字符的整篇在 4k 窗上必须分段。
         assert!(matches!(
@@ -6959,22 +5807,6 @@ mod tests {
         assert!(inserted.contains("same language as the sentence"));
         let removed = explain_change_instruction("合", "", &Detection::unknown());
         assert!(removed.contains("removing \"合\""));
-    }
-
-    /// 光标处定稿整理：输出开头重复了输入尾行（标题 / 上一行）时剥掉；不重复则原样。
-    #[test]
-    fn strip_leading_overlap_drops_echoed_tail_lines_only() {
-        let input = "前文。\n\n## 高级技巧与扩展";
-        assert_eq!(
-            strip_leading_overlap(input, "## 高级技巧与扩展\n\n- 动态斜率切换"),
-            "- 动态斜率切换"
-        );
-        assert_eq!(
-            strip_leading_overlap(input, "前文。\n## 高级技巧与扩展\n正文"),
-            "正文"
-        );
-        assert_eq!(strip_leading_overlap(input, "全新的一段。"), "全新的一段。");
-        assert_eq!(strip_leading_overlap("", "任何输出"), "任何输出");
     }
 
     /// 校对 → Refine：只改错不改写、语言锁定、只输出改正稿；改语气三档同样锁语言；
@@ -7073,6 +5905,7 @@ mod tests {
                     table_column: None,
                     target_seconds: None,
                     excluded_memory: Vec::new(),
+                    use_library: false,
                 },
             ),
             &settings,
@@ -7093,6 +5926,7 @@ mod tests {
                     table_column: None,
                     target_seconds: None,
                     excluded_memory: Vec::new(),
+                    use_library: false,
                 },
             ),
             &settings,
@@ -7261,39 +6095,6 @@ mod tests {
     }
 
     #[test]
-    fn optimize_instruction_pins_detected_language_across_scripts_and_forbids_translation() {
-        // 通用适配：任一检测语言都点名其英文全称（非只中英，避免硬编码），并保持字形变体。
-        for (code, name) in [
-            ("zh", "Chinese"),
-            ("en", "English"),
-            ("fr", "French"),
-            ("ja", "Japanese"),
-            ("ko", "Korean"),
-            ("de", "German"),
-            ("ru", "Russian"),
-        ] {
-            let instruction = optimize_instruction(
-                &Detection::confident(Lang::from(code)),
-                &FloatingMenuContext::default(),
-            );
-            assert!(
-                instruction.contains(&format!("must stay in {name}")),
-                "{code} 应点名 {name}"
-            );
-            // 每种语言都强制字形变体保持（覆盖繁简中文等）+ 禁翻译。
-            assert!(instruction.contains("same script and character variant"));
-            assert!(instruction.contains("never translate"));
-            assert!(instruction.contains("Output only"));
-        }
-
-        // 检测不可靠 → 回退「与输入同语言」通用措辞，仍保字形 + 禁翻译。
-        let unknown = optimize_instruction(&Detection::unknown(), &FloatingMenuContext::default());
-        assert!(unknown.contains("must stay in the same language as the input"));
-        assert!(unknown.contains("same script and character variant"));
-        assert!(unknown.contains("never translate"));
-    }
-
-    #[test]
     fn floating_menu_optimize_pins_language_via_detector() {
         let settings = Settings::with_defaults();
         let detector = LinguaDetector::new();
@@ -7343,36 +6144,9 @@ mod tests {
     }
 
     #[test]
-    fn optimize_instruction_preserves_traditional_chinese_script() {
-        // 繁简同为 ISO 639-1 `zh`，检测层无从区分；靠 prompt 的字形保持约束（举繁简为例）
-        // 交 LLM 保持繁体，不在 Rust 端引入繁简字符表（避免硬编码/新依赖）。
-        let zh = optimize_instruction(
-            &Detection::confident(Lang::from("zh")),
-            &FloatingMenuContext::default(),
-        );
-        assert!(zh.contains("Traditional Chinese"));
-        assert!(zh.contains("same script and character variant"));
-    }
-
-    #[test]
-    fn floating_input_truncates_over_limit_at_char_boundary() {
-        let short = "短文本".to_owned();
-        assert_eq!(
-            truncate_floating_input(short.clone(), FLOATING_MENU_INPUT_MAX_CHARS),
-            (short, None)
-        );
-
-        let long: String = "语".repeat(FLOATING_MENU_INPUT_MAX_CHARS + 5);
-        let (kept, notice) = truncate_floating_input(long, FLOATING_MENU_INPUT_MAX_CHARS);
-        assert_eq!(kept.chars().count(), FLOATING_MENU_INPUT_MAX_CHARS);
-        assert_eq!(notice, Some(FLOATING_MENU_INPUT_MAX_CHARS as u32));
-    }
-
-    #[test]
-    fn floating_menu_summary_language_defaults_to_native_and_can_be_configured() {
+    fn floating_menu_summaries_are_written_in_the_native_language() {
         let mut settings = Settings::with_defaults();
         settings.set("popup_translate.native_lang", "zh");
-        settings.set("editor.floating_summary_lang", "native");
         let detector = LinguaDetector::new();
 
         let native_summary = floating_menu_job(
@@ -7404,34 +6178,6 @@ mod tests {
                     instruction.contains("in Chinese"),
                     "语言用全称点名（TDD-03 §3.3）：`zh` 对小模型几乎不起作用"
                 );
-            }
-            _ => panic!("expected summarize job"),
-        }
-
-        settings.set("editor.floating_summary_lang", "en");
-        let english_summary = floating_menu_job(
-            None,
-            FloatingMenuRequest {
-                text: "selected".into(),
-                action: FloatingMenuAction::Summarize,
-                scope: FloatingMenuScope::Selection,
-                instruction: None,
-                context: FloatingMenuContext::default(),
-                options: FloatingMenuOptionsDto::default(),
-                local_only: false,
-                meeting_minutes: false,
-                glossary: &[],
-                speaking_rate: None,
-            },
-            &settings,
-            &detector,
-        )
-        .expect("summary job");
-        match english_summary.kind {
-            JobKind::Summarize { instruction, .. } => {
-                let instruction = instruction.expect("summary instruction");
-                assert!(instruction.contains("bullet points"));
-                assert!(instruction.contains("in English"));
             }
             _ => panic!("expected summarize job"),
         }
@@ -7919,7 +6665,7 @@ mod tests {
             .find(|dto| dto.key == "appearance.theme")
             .unwrap();
 
-        assert_eq!(dto.group, "appearance");
+        assert_eq!(dto.page.as_deref(), Some("general"));
         assert_eq!(dto.scope, "device");
         assert_eq!(dto.default_value, SettingValueDto::Str("system".into()));
         assert_eq!(dto.current_value, SettingValueDto::Str("dark".into()));
@@ -8002,8 +6748,8 @@ mod tests {
             None,
             &settings,
             &persistence,
-            "caption.max_lines",
-            SettingValueDto::Int(99),
+            "speech.rate",
+            SettingValueDto::Int(999),
         )
         .unwrap_err();
         assert!(err.starts_with("SETTING_RANGE"), "{err}");
@@ -8030,7 +6776,7 @@ mod tests {
 
         // 值全部保持默认（被拒的写入不得留下半个状态）。
         let guard = settings.lock().unwrap();
-        assert_eq!(guard.get_int("caption.max_lines"), Some(3));
+        assert_eq!(guard.get_int("speech.rate"), Some(100));
         assert_eq!(guard.get_str("appearance.theme").as_deref(), Some("system"));
         assert_eq!(guard.get_str("vault.notes_dir").as_deref(), Some("Notes"));
     }
@@ -8071,47 +6817,6 @@ mod tests {
         );
     }
 
-    /// 整组恢复：一次落盘、只动目标项（PRD-09-052）。
-    #[test]
-    fn settings_group_reset_restores_only_targeted_keys() {
-        let settings = Mutex::new(Settings::new());
-        let path = temp_settings_path("settings_group_reset");
-        let persistence = SettingsPersistence::Writable(path.clone());
-
-        for (key, value) in [
-            ("caption.font_size", SettingValueDto::Str("small".into())),
-            ("appearance.theme", SettingValueDto::Str("dark".into())),
-        ] {
-            set_setting_value(None, &settings, &persistence, key, value).unwrap();
-        }
-        set_setting_value(
-            None,
-            &settings,
-            &persistence,
-            "caption.max_lines",
-            SettingValueDto::Int(6),
-        )
-        .unwrap();
-
-        reset_setting_values(
-            &settings,
-            &persistence,
-            &["caption.font_size", "caption.max_lines"],
-        )
-        .unwrap();
-
-        let guard = settings.lock().unwrap();
-        assert_eq!(guard.get_str("caption.font_size").as_deref(), Some("large"));
-        assert_eq!(guard.get_int("caption.max_lines"), Some(3));
-        // 别组的改动不受影响。
-        assert_eq!(guard.get_str("appearance.theme").as_deref(), Some("dark"));
-        drop(guard);
-
-        let toml = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(toml.contains("appearance.theme"));
-        assert!(!toml.contains("caption.font_size"));
-    }
-
     #[test]
     fn settings_mutation_applies_vault_scope_without_device_toml_persistence() {
         let settings = Mutex::new(Settings::new());
@@ -8122,29 +6827,29 @@ mod tests {
             None,
             &settings,
             &persistence,
-            "vault.delete_mode",
-            SettingValueDto::Str("permanent".into()),
+            "vault.trash_retention_days",
+            SettingValueDto::Str("never".into()),
         )
         .unwrap();
         assert_eq!(
             settings
                 .lock()
                 .unwrap()
-                .get_str("vault.delete_mode")
+                .get_str("vault.trash_retention_days")
                 .as_deref(),
-            Some("permanent")
+            Some("never")
         );
         let toml = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(!toml.contains("vault.delete_mode"));
+        assert!(!toml.contains("vault.trash_retention_days"));
 
-        reset_setting_value(None, &settings, &persistence, "vault.delete_mode").unwrap();
+        reset_setting_value(None, &settings, &persistence, "vault.trash_retention_days").unwrap();
         assert_eq!(
             settings
                 .lock()
                 .unwrap()
-                .get_str("vault.delete_mode")
+                .get_str("vault.trash_retention_days")
                 .as_deref(),
-            Some("trash")
+            Some("30")
         );
     }
 
@@ -8282,8 +6987,8 @@ mod tests {
                 "{command} 又回到逐条广播了：每一条都会唤起一轮全库遍历，并全部排在这次批量的锁后面"
             );
             assert!(
-                body.contains("let (root, ") || body.contains("let root = {"),
-                "{command} 的锁作用域被摊平了——广播与度量落库必须在锁外"
+                body.contains("let (root, changes) = {") || body.contains("let research_links = {"),
+                "{command} 的锁作用域被摊平了——广播必须在锁外"
             );
         }
     }
@@ -8347,7 +7052,7 @@ mod tests {
     }
 
     #[test]
-    fn secondary_vault_changes_never_mutate_active_vault_metrics() {
+    fn secondary_vault_changes_never_touch_the_active_vault() {
         assert!(VaultChangeScope::for_window("main").affects_active_vault());
         assert!(VaultChangeScope::for_window("note-editor-3").affects_active_vault());
         assert!(!VaultChangeScope::for_window("vault-window-0").affects_active_vault());
@@ -8446,7 +7151,7 @@ mod tests {
         assert!(new_note
             .rel_path
             .starts_with(&format!("{}/", note_type_dir(&settings, NoteType::Note))));
-        // 空白新建（侧栏「新建笔记」/ 快速开始）缺省同为 `NoteType::Note`。
+        // 空白新建（侧栏「新建笔记」/「新建」菜单）缺省同为 `NoteType::Note`。
         let create_note_src = source_without_tests(include_str!("notes.rs"));
         let create_note = create_note_src
             .split("pub(crate) fn create_note(")
@@ -8457,7 +7162,8 @@ mod tests {
             .expect("create_note 边界变了");
         assert!(
             create_note.contains("note_type.map(Into::into).unwrap_or(NoteType::Note)")
-                && create_note.contains("note_type_dir(&state.settings_snapshot(), n_type)"),
+                && create_note
+                    .contains("note_type_dir(&state.landing_settings(window.label()), n_type)"),
             "新建笔记的类型缺省或落点目录变了"
         );
 
@@ -8620,34 +7326,16 @@ mod tests {
         );
     }
 
-    /// `ChatHistoryDto.total` 是权威计数，不是这一页的长度（PRD-03-013 / PRD-07-071 ⑦）。
-    ///
-    /// 与上一条同形：判据本身由 `luna-vault` 的
-    /// `chat_history_count_is_not_truncated_and_the_cursor_reaches_the_tail` 锁住，这一条
-    /// 锁的是 **IPC 投影**。把它改回 `entries.len()` 不会让那一条红，而侧栏徽标从此在满页
-    /// 时停在页大小上——那正是这条命令此前的原形（写死 100 的 top-N）。
+    /// 对话历史的列表语义是「全部会话」（PRD-03-013）：游标必须收发，否则就退回写死上限的 top-N。
     #[test]
-    fn chat_history_dto_total_is_the_authoritative_count_not_the_page_length() {
-        let projection_src = source_without_tests(include_str!("chat.rs"));
-        let projection = projection_src
+    fn chat_history_list_passes_the_cursor_through() {
+        let source = source_without_tests(include_str!("chat.rs"));
+        let projection = source
             .split("pub(crate) fn chat_history_list(")
             .nth(1)
-            .expect("找不到 chat_history_list")
-            .split("\n/// 载入一条历史会话")
-            .next()
-            .expect("chat_history_list 边界变了");
-        assert!(
-            projection.contains("count_notes_of_type(NoteType::Chat)"),
-            "总数必须是独立的 COUNT(*)，不能由这一页的长度推导"
-        );
-        assert!(
-            !projection.contains("entries.len()") && !projection.contains(".len() as u32"),
-            "`total` 绝不由列表长度推导"
-        );
-        assert!(
-            projection.contains("cursor.as_deref()") && projection.contains("next_cursor"),
-            "列表语义是「全部会话」：游标必须收发，否则又回到写死上限的 top-N"
-        );
+            .and_then(|rest| rest.split("\n/// 载入一条历史会话").next())
+            .expect("找不到 chat_history_list");
+        assert!(projection.contains("cursor.as_deref()") && projection.contains("next_cursor"));
     }
 
     fn temp_settings_path(tag: &str) -> PathBuf {
@@ -8658,5 +7346,119 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("config.toml")
+    }
+
+    /// 桌面悬浮菜单与网页版发出的请求体逐字节一致（TDD-17 §5.8）：夹具的每条输入按桌面的路子走一遍
+    /// ——设置、本机检测结果、`submit_floating_menu` 的前后文取舍、`floating_menu_job`、队列定任务类、
+    /// 云端 Provider 的请求体——必须得到夹具里的那串字节（网页版由 `luna-web` 的 WASM 测试核同一份）。
+    #[test]
+    fn floating_menu_sends_the_same_bytes_as_the_web_fixture() {
+        use luna_core::note_ai::NoteAiInput;
+        struct Fixed(Option<Lang>);
+        impl LanguageDetector for Fixed {
+            fn detect(&self, _text: &str) -> Detection {
+                self.0
+                    .clone()
+                    .map_or_else(Detection::unknown, Detection::confident)
+            }
+        }
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/luna-core/tests/fixtures/note-ai-v1.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let Some(expected) = case.get("expected") else {
+                continue;
+            };
+            let name = case["name"].as_str().unwrap();
+            let input: NoteAiInput = serde_json::from_value(case["input"].clone()).unwrap();
+            // 桌面的总结一律用母语；另外两档只有网页与服务端共用的线格式里有。
+            if input.prefs.summary_lang != "native" {
+                continue;
+            }
+            let action =
+                FloatingMenuAction::from_tag(case["input"]["action"].as_str().unwrap()).unwrap();
+            let scope: FloatingMenuScope =
+                serde_json::from_value(case["input"]["scope"].clone()).unwrap();
+            let prefs = &input.prefs;
+            let mut settings = Settings::with_defaults();
+            settings.set("popup_translate.native_lang", prefs.native_lang.as_str());
+            settings.set(
+                "popup_translate.default_foreign",
+                prefs.default_foreign.as_str(),
+            );
+            settings.set(
+                "editor.floating_summary_style",
+                serde_json::to_value(prefs.summary_style)
+                    .unwrap()
+                    .as_str()
+                    .unwrap(),
+            );
+            settings.set("editor.floating_context", prefs.context_enabled);
+            // 与 `submit_floating_menu` 同一取舍。
+            let context = luna_core::note_ai::effective_context(
+                settings.get_bool("editor.floating_context").unwrap_or(true),
+                scope.into(),
+                action.takes_context(),
+                input.context.as_ref(),
+            );
+            let mut job = floating_menu_job(
+                None,
+                FloatingMenuRequest {
+                    text: input.text.clone(),
+                    action,
+                    scope,
+                    instruction: input.instruction.as_deref(),
+                    context,
+                    options: FloatingMenuOptionsDto {
+                        target_lang: input.target_lang.clone(),
+                        summary_style: serde_json::from_value(
+                            case["input"]["summary_style"].clone(),
+                        )
+                        .unwrap_or(None),
+                        ..FloatingMenuOptionsDto::default()
+                    },
+                    local_only: false,
+                    meeting_minutes: false,
+                    glossary: &[],
+                    speaking_rate: None,
+                },
+                &settings,
+                // 网页版没有检测器，夹具里的检测结果由它补（桌面由本机检测器给出同一个结果）。
+                &Fixed(luna_core::note_ai::web_detected_lang(
+                    input.action,
+                    input.target_lang.as_deref(),
+                    &input.text,
+                    prefs,
+                )),
+            )
+            .expect(name);
+            // 队列派发时按账户任务表定任务类（`Router::task_of`）；表与桌面取权益时同一回落（`luna-cloud`）。
+            let table: luna_core::TaskTable = input
+                .compute_policy
+                .clone()
+                .and_then(|policy| serde_json::from_value(policy).ok())
+                .unwrap_or_default();
+            job.routing.task = Some(luna_core::ComputeTask::of(
+                job.kind.capability(),
+                job.origin,
+                job.input_chars(),
+                table.quick_max_chars as usize,
+            ));
+            let body = luna_core::JobRequestBody::new(
+                &job,
+                luna_core::build_chat_messages(luna_core::prompt::registry(), &job),
+            );
+            assert_eq!(
+                Some(serde_json::to_string(&body).unwrap().as_str()),
+                expected["body"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                serde_json::to_value(suggested_landing(action, scope)).unwrap(),
+                expected["landing"],
+                "{name}"
+            );
+        }
     }
 }

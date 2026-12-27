@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fuzzyMatch } from "../command/fuzzy";
+import { fuzzyMatch } from "@lunarca/editor-core/fuzzy";
 import { notificationSearchText } from "./notification-search";
 
 const identity = { i18n_key: "notifications:recording_disk_low", target: "settings://notes" };

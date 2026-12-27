@@ -27,7 +27,7 @@ import type { JobErrorCodeDto } from "../ipc/bindings";
  *   `common:failure.*`。ADR-109 ④「判据从 VoiceInputHud 的 switch 现读」随之退役：
  *   那条判据守的失败模式是「switch 少接一个码 → 中性兜底」，而 switch 已被通用映射取代
  *   （`errors:<code>` → `failureMessage`），少接一个码这件事在结构上不可能发生了。
- * - 转写族三条通道原样保留：`transcribe`（批式）与 `recording` / `recording-translate`
+ * - 转写族三条通道原样保留：`transcribe`（批式）与 `recording` / `recording`
  *   （流式掉线横幅）说的是「非阻断降级 + 后果」，与「这一轮没开始」语义确实不同。
  *
  * **共享键面的死文案判据**：`llm` 与 `voice-input` 共用 `common:failure.*`，故某码的
@@ -38,7 +38,7 @@ import type { JobErrorCodeDto } from "../ipc/bindings";
  * → 红；从 `HOME` 里删掉一个码 → typecheck 与 vitest 都红。
  */
 
-type ChannelName = "llm" | "transcribe" | "recording" | "recording-translate" | "voice-input";
+type ChannelName = "llm" | "transcribe" | "recording" | "recording" | "voice-input";
 
 type Bundle = Record<string, unknown>;
 
@@ -65,61 +65,61 @@ const ASR_ONLY_CODES = {
 /**
  * 逐码归属表。`Record<JobErrorCodeDto, …>`：后端删码 → 多余键红；后端加码 → 缺键红。
  *
- * - `recording`（实时字幕 HUD 的 `transcribe_stopped.<code>`）只收流式 ASR 会掉线的那些码，
- *   其余码那一面走 `transcribe_stopped.generic`——「实时字幕已停，录音继续」对它们已足够。
+ * - `recording`（录音窗与字幕窗横幅里点开的「原因」，`banner.reason.<code>`）只收会让实时字幕
+ *   或实时译文整条停下来的那些码；其余码走 `banner.reason.generic`。
  * - `transcribe`（队列面板 / 回放的 `taskFailureText`）只收批式转写路径上**需要用户自己
  *   决定下一步**的码；其余码那一面走 `common:failure.generic`。
  * - `voice-input`：语音 HUD 能收到的码（Rust `voice_error_message_key` 只在语音 Job 的
  *   失败路径上发）。它的存在证成 `LOCAL_SESSION_BUSY` 在注册表里的那句文案。
  */
 const HOME: Record<JobErrorCodeDto, readonly ChannelName[]> = {
-  MODEL_MISSING: ["llm", "recording", "recording-translate", "voice-input"],
-  PERMISSION_DENIED: ["llm", "recording-translate"],
+  MODEL_MISSING: ["llm", "recording", "voice-input"],
+  PERMISSION_DENIED: ["llm", "recording"],
   // 账户会话被拒（TDD-01 §2.4）：云端对话、两条转写腿与实时转译都用同一份会话。
-  SIGN_IN_REQUIRED: ["llm", "recording", "recording-translate"],
+  SIGN_IN_REQUIRED: ["llm", "recording"],
   PROVIDER_NOT_CONFIGURED: ["llm"],
-  // 本机模型因内存没被引擎收进去（ADR-143 ④）：结构性，故登记 `recording-translate`。
-  RESOURCE_EXHAUSTED: ["llm", "recording-translate"],
-  QUOTA_EXHAUSTED: ["llm", "recording", "recording-translate"],
+  // 本机模型因内存没被引擎收进去（ADR-143 ④）：结构性，故登记 `recording`。
+  RESOURCE_EXHAUSTED: ["llm", "recording"],
+  QUOTA_EXHAUSTED: ["llm", "recording"],
   // 组织没开放（R4b）：有本机腿时路由已回落，只有一条本机腿都没有的对话 / 实时转译会见到它；
   // 实时转写恒有随包 whisper 接手（`asr_failover`），故不登记 `recording`。
-  CAPABILITY_NOT_ALLOWED: ["llm", "recording-translate"],
+  CAPABILITY_NOT_ALLOWED: ["llm", "recording"],
   // 账户被冻结（纵切 3 C3）：对话、两条转写腿与实时转译共用同一个账户；结构性，故登记
-  // `recording-translate`；实时转写不回落本机（同额度用尽），故登记 `recording`。
-  ACCOUNT_FROZEN: ["llm", "recording", "recording-translate"],
-  ACCOUNT_ERASING: ["llm", "recording", "recording-translate"],
-  // 撞上自设的本月预付上限（纵切 3 C4）：同账户、同处置——结构性，故登记 `recording-translate`；
+  // `recording`；实时转写不回落本机（同额度用尽），故登记 `recording`。
+  ACCOUNT_FROZEN: ["llm", "recording"],
+  ACCOUNT_ERASING: ["llm", "recording"],
+  // 撞上自设的本月预付上限（纵切 3 C4）：同账户、同处置——结构性，故登记 `recording`；
   // 实时转写在下一个计量窗口撞上它时停云腿、不回落本机（同额度用尽），故登记 `recording`。
-  SPEND_CAP_REACHED: ["llm", "recording", "recording-translate"],
-  // 领不到免费额度（纵切 3 C5）：同账户、同处置——结构性，故登记 `recording-translate`；实时转写的
+  SPEND_CAP_REACHED: ["llm", "recording"],
+  // 领不到免费额度（纵切 3 C5）：同账户、同处置——结构性，故登记 `recording`；实时转写的
   // 握手 402 / 错误帧停云腿、不回落本机（同额度用尽），故登记 `recording`。
-  FREE_QUOTA_WITHHELD: ["llm", "recording", "recording-translate"],
+  FREE_QUOTA_WITHHELD: ["llm", "recording"],
   RATE_LIMITED: ["llm", "recording", "voice-input"],
   ALREADY_PROCESSED: ["llm"],
   PROVIDER_UNAVAILABLE: ["llm", "recording", "voice-input"],
   QUEUE_EXPIRED: ["transcribe"],
   RESULT_UNAVAILABLE: ["transcribe"],
-  STRICT_LOCAL_BLOCKED: ["llm", "recording", "transcribe", "recording-translate"],
+  STRICT_LOCAL_BLOCKED: ["llm", "recording", "transcribe"],
   // **不含 `recording` / `transcribe`**：服务端只对**模型形**泳道（chat / translate /
   // summarize / refine / embed）回这个码；两条转写通道结构性为空时仍回 `upstream_unavailable`
   // （服务端 `EmptyChain::into_error` 里那两支各有自己的 注释说明为什么本批不动它）。
-  ROUTE_LANE_EMPTY: ["llm", "recording-translate"],
+  ROUTE_LANE_EMPTY: ["llm", "recording"],
   LOCAL_SESSION_BUSY: ["recording", "voice-input"],
   TIMEOUT: ["llm", "recording", "voice-input"],
   CANCELLED: ["llm"],
   INVALID_INPUT: ["llm", "voice-input"],
   // 服务端背后那一层出了问题（`upstream_unavailable` / `internal`，ADR-097）。
-  // **非结构性**（上游会恢复）→ 逐句消费者继续下一句，故不登记 `recording-translate`。
+  // **非结构性**（上游会恢复）→ 逐句消费者继续下一句，故不登记 `recording`。
   SERVER_SIDE_FAILURE: ["llm"],
   // 服务端这台部署配错了（`egress_blocked` / `upstream_protocol`）。**结构性**：
   // 换下一句也一样，实时转译腿据此一次性升格为会话级横幅而不是逐句失败一百次。
-  SERVER_MISCONFIGURED: ["llm", "recording-translate"],
+  SERVER_MISCONFIGURED: ["llm", "recording"],
   // 服务端选中的模型只吐推理、正文为空（ADR-102）。**非结构性**——每次受理都重新挑
-  // 一次上游，下一句未必空——故不登记 `recording-translate`。队列面板扫的就是
+  // 一次上游，下一句未必空——故不登记 `recording`。队列面板扫的就是
   // `common:failure.*`，即 llm 通道这条。
   EMPTY_AFTER_THINKING: ["llm"],
   // 本机推理引擎如实拒绝超窗输入（ADR-143）。**非结构性**——下一句未必这么长——
-  // 故不登记 `recording-translate`；实时转译的一句话也远到不了窗口。
+  // 故不登记 `recording`；实时转译的一句话也远到不了窗口。
   INPUT_TOO_LONG: ["llm"],
   UPSTREAM: ["llm", "voice-input"],
   COMMAND_FAILED: ["llm"],
@@ -144,19 +144,9 @@ const CHANNELS: Record<ChannelName, Channel> = {
   },
   recording: {
     surface:
-      "features/recording/RecordingHud.tsx · features/caption/CaptionPanel.tsx（`transcribe_stopped.${code.toLowerCase()}`）",
+      "features/recording/RecordingHud.tsx · features/caption/CaptionPanel.tsx（共用 `RecordingBannerBar` 的「原因」）",
     // 组件里是模板串，没法 import；这里复述那条公式，两边都改才对得上（`generic` 是兜底）。
-    keyFor: (code) => `recording:transcribe_stopped.${code.toLowerCase()}`,
-    bundles: { zh: zhRecording, en: enRecording },
-    registry: "own",
-  },
-  // 与 `recording` 分成两条通道，不是同一条（ADR-083 ⑧）：转写腿停了与转译腿停了是
-  // 两句不同的话（「字幕不出字」vs「原文照常上屏、只是没有译文」），下一步动作也不同。
-  // 归属的码 = `JobError::is_structural()` 为真的那些。
-  "recording-translate": {
-    surface:
-      "features/recording/RecordingHud.tsx · features/caption/CaptionPanel.tsx（`translate_stopped.${code.toLowerCase()}`）",
-    keyFor: (code) => `recording:translate_stopped.${code.toLowerCase()}`,
+    keyFor: (code) => `recording:banner.reason.${code.toLowerCase()}`,
     bundles: { zh: zhRecording, en: enRecording },
     registry: "own",
   },

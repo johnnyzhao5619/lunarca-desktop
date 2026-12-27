@@ -161,16 +161,18 @@ impl Vault {
         Ok(artifact.draft)
     }
 
-    /// 这个标签此刻**仍可直接发布**的那份封存初稿（后台起草，PRD-16-060）：库身份对得上、
-    /// 目标页还不存在、每条证据的来源正文仍是生成时那一版；有几份取最新的（操作 ID 按时间有序）。
+    /// 一个空间里这个标签此刻**仍可直接发布**的那份封存初稿（后台起草，PRD-16-060）：库身份对得上、
+    /// 目标页还不存在、每条证据的来源仍与目标同在一处且正文仍是生成时那一版；有几份取最新的（操作 ID 按时间有序）。
     /// 不成立的初稿不在这里删——发布与放弃各有自己的清理口径。
     #[must_use]
-    pub fn ready_topic_draft_for(&self, tag: &str) -> Option<TopicDraft> {
+    pub fn ready_topic_draft_for(&self, tag: &str, space: Option<&str>) -> Option<TopicDraft> {
+        let spaces = self.spaces().ok()?;
         let mut drafts: Vec<TopicDraft> = self
             .topic_draft_ids()
             .into_iter()
             .filter_map(|id| self.load_topic_draft(id).ok())
             .filter(|draft| draft.topic_src.eq_ignore_ascii_case(tag))
+            .filter(|draft| draft_space(&spaces, draft) == Some(space))
             .filter(|draft| matches!(self.read(&draft.target_path), Err(VaultError::NotFound(_))))
             .filter(|draft| {
                 draft.evidence.iter().all(|item| {
@@ -183,13 +185,17 @@ impl Vault {
         drafts.pop()
     }
 
-    /// 丢弃这个标签的全部封存初稿（用户忽略了这条主题建议，或来源已变、后台要重备）。
-    pub fn discard_topic_drafts_for(&self, tag: &str) {
+    /// 丢弃一个空间里这个标签的全部封存初稿（用户忽略了这条主题建议，或来源已变、后台要重备）；
+    /// 目标与来源已经分到两处的那些再也用不上，一并丢掉。
+    pub fn discard_topic_drafts_for(&self, tag: &str, space: Option<&str>) {
+        let Ok(spaces) = self.spaces() else {
+            return;
+        };
         for id in self.topic_draft_ids() {
-            if self
-                .load_topic_draft(id)
-                .is_ok_and(|draft| draft.topic_src.eq_ignore_ascii_case(tag))
-            {
+            if self.load_topic_draft(id).is_ok_and(|draft| {
+                draft.topic_src.eq_ignore_ascii_case(tag)
+                    && draft_space(&spaces, &draft).is_none_or(|home| home == space)
+            }) {
                 let _ = self.discard_topic_draft(id);
             }
         }
@@ -242,6 +248,12 @@ impl Vault {
                 },
                 Ok(_) => return Err(PlanRejection::TargetChanged),
                 Err(VaultError::NotFound(_)) => {
+                    let spaces = self
+                        .spaces()
+                        .map_err(|error| PlanRejection::VaultRead(error.to_string()))?;
+                    if draft_space(&spaces, &draft).is_none() {
+                        return Err(PlanRejection::ScopeChanged);
+                    }
                     for item in &draft.evidence {
                         match self.body_fingerprint(&item.source_path) {
                             Some(hash) if hash == item.source_hash => {}
@@ -271,6 +283,16 @@ impl Vault {
         let _ = self.discard_topic_draft(operation_id);
         Ok(published)
     }
+}
+
+/// 初稿属于哪个空间（内层 `None` = 不在任何空间）；目标与来源不在同一处时没有答案。
+fn draft_space<'a>(spaces: &'a [String], draft: &TopicDraft) -> Option<Option<&'a str>> {
+    let home = crate::space_of(spaces, &draft.target_path);
+    draft
+        .evidence
+        .iter()
+        .all(|item| crate::space_of(spaces, &item.source_path) == home)
+        .then_some(home)
 }
 
 #[cfg(test)]
@@ -345,22 +367,64 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(dir.path()).unwrap();
         let draft = sealed(&vault);
-        assert_eq!(vault.ready_topic_draft_for("项目"), Some(draft.clone()));
-        assert_eq!(vault.ready_topic_draft_for("项目/别的"), None);
+        assert_eq!(
+            vault.ready_topic_draft_for("项目", None),
+            Some(draft.clone())
+        );
+        assert_eq!(vault.ready_topic_draft_for("项目/别的", None), None);
         vault
             .write(SOURCE, "---\ntags: [项目]\n---\n# 周会\n\n原型推迟。\n")
             .unwrap();
         assert_eq!(
-            vault.ready_topic_draft_for("项目"),
+            vault.ready_topic_draft_for("项目", None),
             None,
             "来源改了就不算备好"
         );
         let again = sealed(&vault);
-        assert_eq!(vault.ready_topic_draft_for("项目"), Some(again.clone()));
-        vault.discard_topic_drafts_for("项目");
-        assert_eq!(vault.ready_topic_draft_for("项目"), None);
+        assert_eq!(
+            vault.ready_topic_draft_for("项目", None),
+            Some(again.clone())
+        );
+        vault.discard_topic_drafts_for("项目", None);
+        assert_eq!(vault.ready_topic_draft_for("项目", None), None);
         assert!(vault.load_topic_draft(again.operation_id).is_err());
         assert!(vault.load_topic_draft(draft.operation_id).is_err());
+    }
+
+    /// 初稿也按空间认：在哪个空间备的只在那里算数，目标与来源分到两处就作废（ADR-195 ⑧）。
+    #[test]
+    fn a_ready_draft_belongs_to_the_space_it_was_made_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let ready = |space| vault.ready_topic_draft_for("项目", space).is_some();
+        let draft = sealed(&vault);
+        vault.set_space("Notes", true).unwrap();
+        assert!(
+            !ready(None) && !ready(Some("Notes")),
+            "目标在库顶层、来源在空间里"
+        );
+        assert_eq!(
+            vault.publish_topic_draft(draft.operation_id, &draft.result_hash),
+            Err(PlanRejection::ScopeChanged),
+            "已经打开的预览也不能再确认"
+        );
+        vault.write("Knowledge/占位.md", "正文\n").unwrap();
+        vault.set_space("Knowledge", true).unwrap();
+        assert!(!ready(Some("Knowledge")) && !ready(Some("Notes")));
+        vault.discard_topic_drafts_for("项目", Some("Notes"));
+        assert_eq!(vault.topic_draft_ids().len(), 0, "分到两处的旧稿一并清掉");
+
+        vault.set_space("Notes", false).unwrap();
+        vault.set_space("Knowledge", false).unwrap();
+        sealed(&vault);
+        assert!(ready(None));
+        vault.write("个人/a.md", "正文\n").unwrap();
+        vault.set_space("个人", true).unwrap();
+        assert!(ready(None) && !ready(Some("个人")));
+        vault.discard_topic_drafts_for("项目", Some("个人"));
+        assert!(ready(None), "别的空间不采用，不动这里备好的");
+        vault.discard_topic_drafts_for("项目", None);
+        assert!(!ready(None));
     }
 
     #[test]

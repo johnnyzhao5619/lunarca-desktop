@@ -1,8 +1,9 @@
 // 笔记主区标签条（PRD-07-035/036，Obsidian/VS Code 对标）：
 // 每个分屏 pane 一条：标签切换/关闭（含中键）/拖拽重排与跨 pane 移动/新建标签/
-// 分屏/关闭分屏。纯呈现组件——布局变换全部回调到 `note-panes.ts` 状态机。
+// 关闭分屏；右端留一格给编辑器的动作（`editor-tab-slot.tsx`）。纯呈现组件——布局变换全部
+// 回调到 `note-panes.ts` 状态机。
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useTablistNavigation } from "../../hooks/use-tablist-navigation";
 import { useInlineOverflow } from "../../hooks/use-resize-observer";
@@ -13,6 +14,7 @@ import {
   CloseIcon,
   ExternalWindowIcon,
   FileIcon,
+  PencilIcon,
   PinFilledIcon,
   PinIcon,
   PlusIcon,
@@ -25,9 +27,10 @@ import {
   type NotePane,
   type TabAddress,
 } from "./note-panes";
-import { usePointerDrag } from "../../lib/pointer-drag";
+import { usePointerDrag } from "@lunarca/editor-core/pointer-drag";
 import { useContextMenu } from "../../components/ContextMenuHost";
-import { buildMenu, separator } from "../../lib/context-menu";
+import { useEditorTabSlot } from "../editor/editor-tab-slot";
+import { buildMenu, separator, type ContextMenuEntry } from "../../lib/context-menu";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 function tabLabelOf(path: string | null, emptyLabel: string): string {
@@ -88,15 +91,44 @@ export function NoteTabsBar({
   onPopOut,
   onMoveTab,
 }: NoteTabsBarProps) {
-  const { t } = useTranslation("workspace");
+  const { t } = useTranslation(["workspace", "common"]);
   const contextMenu = useContextMenu();
+  const slot = useEditorTabSlot();
+  /** 对整格分屏做的事：标签右键与编辑器的「⋯」列的是同一份。 */
+  const paneMenu = (): ContextMenuEntry[] => [
+    ...(canSplit
+      ? [
+          {
+            kind: "action" as const,
+            id: "splitRight",
+            label: t("tabsbar.splitRight"),
+            icon: <SplitIcon size={13} />,
+            onSelect: onSplit,
+          },
+        ]
+      : []),
+    ...(canPopOut
+      ? [
+          {
+            kind: "action" as const,
+            id: "popOut",
+            label: t("tabsbar.popOut"),
+            icon: <ExternalWindowIcon size={13} />,
+            onSelect: onPopOut,
+          },
+        ]
+      : []),
+  ];
+  useEffect(() => {
+    if (slot) slot.paneMenu.current = paneMenu;
+  });
   // 标签区横向溢出时给「列出所有标签页」菜单（VS Code 标签栏尾部的 ⌄ 同心智）：被滚出
   // 视野的标签否则只能靠拖滚动条找。溢出与否既随盒子宽度变、也随标签数变，故内容键传标签数。
   const tabsRef = useRef<HTMLDivElement | null>(null);
   const tabsOverflow = useInlineOverflow(tabsRef, pane.tabs.length);
 
   // 标签重排走**指针事件**（与文件树同一基元）：HTML5 DnD 与 Tauri 的 OS 文件拖放
-  // 互斥，改用指针事件后二者兼得（见 `lib/pointer-drag.ts`）。
+  // 互斥，改用指针事件后二者兼得（见 `@lunarca/editor-core/pointer-drag`）。
   const drag = usePointerDrag<TabAddress>((from, dropId) => {
     const index = Number(dropId);
     if (!Number.isInteger(index)) {
@@ -116,8 +148,8 @@ export function NoteTabsBar({
   return (
     <div
       className="luna-tabbar"
-      role="tablist"
       data-pane-active={paneActive || undefined}
+      data-drop-scope
       data-drop-id={pane.tabs.length}
     >
       {/* 后退/前进排在标签**之前**——浏览器与 IDE 都在这个位置，而位置本身就是它的说明。
@@ -136,7 +168,7 @@ export function NoteTabsBar({
           onClick={onGoForward}
         />
       </div>
-      <div className="luna-tabbar__tabs" ref={tabsRef}>
+      <div className="luna-tabbar__tabs" role="tablist" ref={tabsRef}>
         {pane.tabs.map((tab, index) => {
           const active = tab.id === pane.activeTabId;
           const dirty = active && activeTabDirty;
@@ -208,18 +240,19 @@ export function NoteTabsBar({
                           },
                         ]
                       : []),
-                    ...(tab.path && canPopOut
+                    separator("pane"),
+                    ...(slot && tab.path?.endsWith(".md")
                       ? [
-                          separator("popOut"),
                           {
                             kind: "action" as const,
-                            id: "popOut",
-                            label: t("tabsbar.popOut"),
-                            icon: <ExternalWindowIcon size={13} />,
-                            onSelect: onPopOut,
+                            id: "rename",
+                            label: t("common:menu.rename"),
+                            icon: <PencilIcon size={13} />,
+                            onSelect: () => slot.setRenaming(true),
                           },
                         ]
                       : []),
+                    ...paneMenu(),
                   ]),
                 );
               }}
@@ -231,23 +264,32 @@ export function NoteTabsBar({
                 }
               }}
             >
-              <button
-                ref={tabs.register(String(tab.id))}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                tabIndex={tabs.tabIndexOf(String(tab.id))}
-                className="luna-tabbar__tab-trigger"
-                title={tab.path ?? t("tabsbar.emptyTab")}
-                onClick={() => onActivateTab(tab.id)}
-                onDoubleClick={() => onKeepTab?.(tab.id)}
-                onKeyDown={tabs.onKeyDown}
-              >
-                <FileIcon size={12} className="luna-tabbar__tab-icon" />
-                <span className="luna-tabbar__tab-label">
-                  {tabLabelOf(tab.path, t("tabsbar.emptyTab"))}
-                </span>
-              </button>
+              {active && slot?.renaming ? (
+                <span
+                  className="luna-tabbar__tab-rename"
+                  ref={slot.setTitle}
+                  // 在输入框里拖选文字不是在拖标签。
+                  onPointerDown={(event) => event.stopPropagation()}
+                />
+              ) : (
+                <button
+                  ref={tabs.register(String(tab.id))}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={tabs.tabIndexOf(String(tab.id))}
+                  className="luna-tabbar__tab-trigger"
+                  title={tab.path ?? t("tabsbar.emptyTab")}
+                  onClick={() => onActivateTab(tab.id)}
+                  onDoubleClick={() => onKeepTab?.(tab.id)}
+                  onKeyDown={tabs.onKeyDown}
+                >
+                  <FileIcon size={12} className="luna-tabbar__tab-icon" />
+                  <span className="luna-tabbar__tab-label">
+                    {tabLabelOf(tab.path, t("tabsbar.emptyTab"))}
+                  </span>
+                </button>
+              )}
               {/* 固定标签的这一格是图钉而不是关闭钮（VS Code 心智）：点它取消固定，
                   免得顺手一点把特意留着的标签关掉。脏点规则两者相同。 */}
               <button
@@ -308,20 +350,7 @@ export function NoteTabsBar({
             }}
           />
         ) : null}
-        {canPopOut ? (
-          <IconButton
-            label={t("tabsbar.popOut")}
-            icon={<ExternalWindowIcon size={13} />}
-            onClick={onPopOut}
-          />
-        ) : null}
-        {canSplit ? (
-          <IconButton
-            label={t("tabsbar.splitRight")}
-            icon={<SplitIcon size={13} />}
-            onClick={onSplit}
-          />
-        ) : null}
+        <span className="luna-editor__actions-slot" ref={slot?.setActions} />
         {canClosePane ? (
           <IconButton
             label={t("tabsbar.closePane")}

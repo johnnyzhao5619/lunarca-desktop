@@ -204,11 +204,10 @@ fn tap_event_body(
                     // 其它手势的半程一律作废：⌘C、⌘V、⌘C 不是一次双击 ⌘C。
                     detectors.retain(|other, _| *other == id);
                     let now_ms = base.elapsed().as_millis() as u64;
-                    if detectors
-                        .entry(id)
-                        .or_default()
-                        .record(now_ms, config.window_ms())
-                    {
+                    if detectors.entry(id).or_default().record(
+                        now_ms,
+                        crate::platform::DOUBLE_TAP_WINDOW.as_millis() as u64,
+                    ) {
                         on_event(TapEvent::DoubleTap(id));
                     }
                 }

@@ -28,7 +28,7 @@ export function parseShortcutValue(value: string): ShortcutValue {
 export const keyDisplayMap: Record<string, string> = {
   cmd_or_ctrl: isMacPlatform ? "⌘" : "Ctrl",
   cmd: "⌘",
-  ctrl: "Ctrl",
+  ctrl: isMacPlatform ? "⌃" : "Ctrl",
   shift: "⇧",
   alt: "⌥",
   option: "⌥",

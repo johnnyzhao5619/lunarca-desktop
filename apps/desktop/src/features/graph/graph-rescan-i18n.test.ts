@@ -15,10 +15,8 @@ import { comparableLocaleKeys, type LocaleDict } from "@lunarca/lint-config/loca
 /**
  * 全库重扫（PRD-06-035 全库重扫入口）的 i18n 守护。
  *
- * ① 通知 kind 是 **Rust 侧字符串**（`graph.rs` 的 `notify_rescan_outcome` 发
- * `graph_tags_rescanned` / `graph_tags_rescan_halted`），前端按
- * `notifications:<kind>.{title,body}` 动态查表——静态扫描 `t("…")` 的正则看不到，
- * 漏写文案时通知中心显示的是通用兜底而非这件事本身，且全部门禁皆绿。
+ * ① 后台任务中途停下的通知按落点取文案（`notifications:background_halted.body_<落点>`），
+ * 静态扫描看不到；通知种类本身的名单由 Rust `notifications.rs` 的用例锁定。
  * ② `graph.*` 键集中英必须一致——重扫文案是本批次新增的一整片，漏一边就是裸 key。
  */
 
@@ -32,16 +30,6 @@ function lookup(bundle: Dict, path: string): string | undefined {
 }
 
 describe("全库重扫的动态文案（PRD-06-035）", () => {
-  it("Rust 发出的两个通知 kind 在中英通知文案里都在场", () => {
-    // kind 是 Rust `notify_rescan_outcome` 的镜像；改动一侧另一侧必须跟上。
-    for (const kind of ["graph_tags_rescanned", "graph_tags_rescan_halted"]) {
-      for (const bundle of [zhNotifications, enNotifications] as unknown as Dict[]) {
-        expect(lookup(bundle, `${kind}.title`), `缺 ${kind}.title`).toBeTruthy();
-        expect(lookup(bundle, `${kind}.body`), `缺 ${kind}.body`).toBeTruthy();
-      }
-    }
-  });
-
   /**
    * 批处理中止的文案必须**跟着真实落点走**，不得写死某个引擎（ADR-059 ③）。
    *
@@ -54,73 +42,30 @@ describe("全库重扫的动态文案（PRD-06-035）", () => {
    * `body`——那正是「文案没写」最难被发现的形态，故这里逐条钉死。
    */
   it("批处理中止文案按真实落点分档，且不写死引擎名（ADR-059）", () => {
-    const HALT_KINDS = [
-      "graph_tags_rescan_halted",
-      "knowledge_checkup_halted",
-      "semantic_index_halted",
-    ];
     // 与 Rust `ComputeLocation::name()` 逐字一致；那边加一种落点、这边即红。
     const LOCATIONS = ["strict_local", "on_device", "official_cloud", "organization"];
     // 本机两档文案指认本机引擎用的字眼；服务端两档与兜底出现它就是把用户支错了地方。
     const LOCAL_ENGINE = /AI 引擎|AI engine/i;
-    for (const kind of HALT_KINDS) {
-      for (const bundle of [zhNotifications, enNotifications] as unknown as Dict[]) {
-        for (const location of LOCATIONS) {
-          expect(
-            lookup(bundle, `${kind}.body_${location}`),
-            `缺 ${kind}.body_${location}——该落点下会退回通用文案，说不出为什么失败`,
-          ).toBeTruthy();
-        }
-        // 服务端两档绝不能提本机引擎：那是把用户支向另一台机器。
-        for (const location of ["official_cloud", "organization"]) {
-          expect(
-            lookup(bundle, `${kind}.body_${location}`),
-            `${kind}.body_${location} 提到了本机引擎`,
-          ).not.toMatch(LOCAL_ENGINE);
-        }
-        // 落点未知时的通用兜底同样不得指认任何一方。
+    const kind = "background_halted";
+    for (const bundle of [zhNotifications, enNotifications] as unknown as Dict[]) {
+      for (const location of LOCATIONS) {
         expect(
-          lookup(bundle, `${kind}.body`),
-          `${kind}.body 是落点未知时的兜底，不该指认某个引擎`,
+          lookup(bundle, `${kind}.body_${location}`),
+          `缺 ${kind}.body_${location}——该落点下会退回通用文案，说不出为什么失败`,
+        ).toBeTruthy();
+      }
+      // 服务端两档绝不能提本机引擎：那是把用户支向另一台机器。
+      for (const location of ["official_cloud", "organization"]) {
+        expect(
+          lookup(bundle, `${kind}.body_${location}`),
+          `${kind}.body_${location} 提到了本机引擎`,
         ).not.toMatch(LOCAL_ENGINE);
       }
-    }
-  });
-
-  it("蒸馏提示通知的 kind 在中英文案里都在场（ADR-024）", () => {
-    // kind 由 Rust `notify_processing_done` 在「完成后提示」档换出（`*_distill`），
-    // 前端按 `notifications:<kind>.{title,body}` 动态查表——漏写文案时通知里
-    // 显示的是兜底而非"可生成知识笔记"这件事，且全部门禁皆绿。
-    // 注：曾有 `distill_batch_done` / `distill_batch_halted` 两个 kind，随批量自建 runner
-    // 并入统一处理队列（PRD-06-051 ⑩）一起退场——守护一个不存在的发出方是死断言。
-    for (const kind of [
-      "recording_retranscribed_distill",
-      "transcribe_fetched_distill",
-      "chat_ended_distill",
-      // 旧版「主题页已合成」：发出方已随入队合成一起退役（新建主题页改为先预览、确认后
-      // 发布），但通知历史里的旧行仍按这个 kind 查文案。
-      "topic_composed",
-      // Auto 档归入完成（PRD-16-004/024）。发出方是 `ingest.rs::run_ingest` **自己**，
-      // 不在 `notify_processing_done` 的 tag 表里——只有它知道「这一轮到底写没写进去」，
-      // 而「算完发现无页可归」绝不该弹一条「知识库已更新」。
-      "knowledge_ingested",
-      // 语义索引全量建库的终局（PRD-16-028，`embed.rs::notify_outcome` 的两个分支）。
-      // 建库是十分钟级的后台任务（S16：万片约 40 分钟），终局必须能把用户带回来。
-      "semantic_index_built",
-      "semantic_index_halted",
-      // 嵌入在服务端跑时，向量补建只问一次（`embed.rs::ask_server_backfill_once`）。
-      "semantic_server_backfill",
-      // 知识体检（PRD-16-031/032）：深度体检的两个终局分支（`checkup.rs::notify_outcome`）
-      // 与周期提醒（`maybe_remind`）。提醒那条尤其容易漏——它默认关，开发期几乎不会自然
-      // 触发一次，于是"文案没写"要等到某个真实用户开了开关两周后才暴露。
-      "knowledge_checkup_done",
-      "knowledge_checkup_halted",
-      "knowledge_checkup_due",
-    ]) {
-      for (const bundle of [zhNotifications, enNotifications] as unknown as Dict[]) {
-        expect(lookup(bundle, `${kind}.title`), `缺 ${kind}.title`).toBeTruthy();
-        expect(lookup(bundle, `${kind}.body`), `缺 ${kind}.body`).toBeTruthy();
-      }
+      // 落点未知时的通用兜底同样不得指认任何一方。
+      expect(
+        lookup(bundle, `${kind}.body`),
+        `${kind}.body 是落点未知时的兜底，不该指认某个引擎`,
+      ).not.toMatch(LOCAL_ENGINE);
     }
   });
 
@@ -148,7 +93,7 @@ describe("全库重扫的动态文案（PRD-06-035）", () => {
         expect(lookup(bundle, `graph.${group.label}`), `缺 graph.${group.label}`).toBeTruthy();
       }
     }
-    // 类型译名落在中性的 `noteType.*`（不带 `graph.` 前缀）：右侧上下文面板的
+    // 类型译名落在中性的 `noteType.*`（不带 `graph.` 前缀）：右侧信息面板的
     // 「笔记信息」说的是同一句话，而在一个与图谱无关的面板里写 `t("graph.typeQuickNote")`
     // 只会诱导下一个人另抄一份译名。故这里直接按**完整 key** 判，不再假设前缀。
     for (const entry of NOTE_TYPE_FILTERS) {

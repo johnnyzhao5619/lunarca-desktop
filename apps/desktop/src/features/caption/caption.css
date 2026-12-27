@@ -347,29 +347,6 @@ body:has(.luna-caption),
 }
 
 /* 药丸里的分段（显示方式）与外观面板里的分段同一套皮：暗衬上的一排胶囊。 */
-.luna-caption-preview__windows {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.luna-caption-preview__window {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.luna-caption-preview__sample {
-  border: var(--border-width-thin) solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  background: rgb(0 0 0 / var(--caption-frame-alpha, 0));
-}
-
-.luna-caption-preview__sample .luna-subtitle[data-variant="caption"] {
-  block-size: auto;
-  max-block-size: none;
-  overflow: visible;
-  padding: var(--space-4);
-}
-
 .luna-caption__segmented {
   display: inline-flex;
   flex-shrink: 0;
@@ -480,19 +457,6 @@ body:has(.luna-caption),
   opacity: 0.7;
 }
 
-.luna-caption__appearance-more {
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  color: var(--caption-immersive-text);
-  background: transparent;
-  font: inherit;
-  font-size: var(--font-size-xs);
-  opacity: 0.8;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
 .luna-caption__toolbar .luna-hud-title,
 .luna-caption__toolbar .luna-icon-btn,
 .luna-caption__toolbar .luna-subtitle-langflow__arrow {
@@ -525,11 +489,27 @@ body:has(.luna-caption),
   flex-shrink: 0;
 }
 
-/* 回执线在字幕之上也要可读（与药丸同一枚暗衬）。 */
-.luna-caption .luna-hud-receipt {
+/* 回执线与权限恢复卡在字幕之上也要可读（与药丸同一枚暗衬）。 */
+.luna-caption .luna-hud-receipt,
+.luna-caption .luna-permission-recovery {
   align-self: center;
+  max-inline-size: var(--size-full);
   color: var(--caption-immersive-text);
   background: var(--caption-immersive-scrim-strong);
+}
+
+.luna-caption .luna-permission-recovery {
+  justify-items: center;
+  border-color: var(--caption-immersive-hairline);
+}
+
+/* 没开成的原因要读得全：窗口窄就折行，不截断；动作在暗衬上用亮字。 */
+.luna-caption .luna-hud-receipt__message {
+  white-space: normal;
+}
+
+.luna-caption .luna-hud-receipt__action {
+  color: var(--caption-immersive-text);
 }
 
 .luna-caption__language-controls {

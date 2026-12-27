@@ -11,6 +11,7 @@ vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
 
 import { commandMock, resetBindingsDouble, setCommandReply } from "../../ipc/bindings-test-double";
 import { t, withI18n } from "../../i18n/i18n-test-fixture";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { TeleprompterHome } from "./TeleprompterHome";
 
 afterEach(cleanup);
@@ -41,7 +42,6 @@ describe("提词器首页", () => {
     await waitFor(() => expect(commandMock("teleprompterOpen")).toHaveBeenCalledWith("Notes/口播.md", false));
     fireEvent.click(screen.getAllByRole("button", { name: t("workspace:teleprompter.home.open") })[1]);
     await waitFor(() => expect(commandMock("teleprompterOpen")).toHaveBeenCalledWith("Teleprompter/提词稿.md", false));
-    expect(screen.getByText(t("workspace:teleprompter.home.draftHint", { dir: "Teleprompter" }))).toBeTruthy();
   });
 
   it("跟读开关默认关；打开即写设置", async () => {
@@ -65,17 +65,35 @@ describe("提词器首页", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
   });
 
-  it("还没提词过：空态说明从哪里开始，主按钮不可点", async () => {
+  it("写出此刻真正的按键；没设的那一样不提", async () => {
+    const key = (id: string, value: string) => ({ key: `shortcuts.teleprompter_${id}`, current_value: { kind: "str", value }, control: { kind: "shortcut" } });
+    setCommandReply("listSettings", {
+      status: "ok",
+      data: [key("send", "ctrl+alt+p"), key("play", "f8"), key("top", ""), key("close", "ctrl+alt+esc")],
+    });
+    render(withI18n(createElement(TeleprompterHome)));
+    const hint = await screen.findByText(new RegExp(t("workspace:teleprompter.home.keys.play", { key: "F8" })));
+    expect(hint.textContent).toBe(
+      [
+        t("workspace:teleprompter.home.keys.send", { key: formatShortcut("ctrl+alt+p") }),
+        t("workspace:teleprompter.home.keys.play", { key: "F8" }),
+        t("workspace:teleprompter.home.keys.close", { key: formatShortcut("ctrl+alt+esc") }),
+      ].join(" · "),
+    );
+  });
+
+  it("还没提词过：空态给出从哪里开始，不摆点不动的「开始提词」", async () => {
     setCommandReply("teleprompterHome", { status: "ok", data: { current: null, recent: [], draft_dir: "Teleprompter" } });
     render(withI18n(createElement(TeleprompterHome)));
     expect(await screen.findByText(t("workspace:teleprompter.home.recentEmpty"))).toBeTruthy();
-    expect((screen.getByRole("button", { name: t("workspace:teleprompter.home.start") }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: t("workspace:teleprompter.home.start") })).toBeNull();
+    expect(screen.getAllByRole("button", { name: t("workspace:teleprompter.home.fromClipboard") })).toHaveLength(1);
   });
 
   it("首页上 ⌘V：粘贴的文字存成提词稿；粘进输入框的不接", async () => {
     setCommandReply("teleprompterNewDraft", { status: "ok", data: "Teleprompter/大家好.md" });
     render(withI18n(createElement(TeleprompterHome)));
-    await screen.findByText(t("workspace:teleprompter.home.sendHint"));
+    await screen.findByText("口播");
     const paste = (target: EventTarget, text: string) => {
       const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
       Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
@@ -95,7 +113,7 @@ describe("提词器首页", () => {
   it("文件拖到首页：交给 Rust 转成提词稿", async () => {
     setCommandReply("teleprompterImportFiles", { status: "ok", data: ["Teleprompter/稿子.md"] });
     const { container } = render(withI18n(createElement(TeleprompterHome)));
-    await screen.findByText(t("workspace:teleprompter.home.sendHint"));
+    await screen.findByText("口播");
     const section = container.querySelector("[data-teleprompter-drop]")!;
     section.dispatchEvent(new CustomEvent("luna:teleprompter-file-drop", { detail: { paths: ["/tmp/稿子.docx"] } }));
     await waitFor(() => expect(commandMock("teleprompterImportFiles")).toHaveBeenCalledWith(["/tmp/稿子.docx"]));

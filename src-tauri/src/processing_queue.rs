@@ -24,6 +24,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
 
+use crate::folder_import::{
+    self, FolderFile, FolderImport, FolderImportDto, Outcome, ReasonGroupDto,
+};
+
 /// 续跑档文件名。**随库**存放于 `<Vault>/.luna/`（ADR-025 / TDD-01 §5.4 修订）——
 /// 任务载荷里的 `note_rel` 是**库相对路径**，续跑档若存设备级，切库后会把它解析到新库，
 /// 新库存在同名路径时二次转写/翻译会改写**另一个库**的同名笔记。任务的归属 = 它的落点库。
@@ -111,12 +115,6 @@ pub enum ProcTaskKind {
     /// 导入本地音/视频文件（解码 → 建笔记 → 转写 →（可选）转译）。
     Import {
         path: PathBuf,
-        /// 首次任务显式选择本机。任务续跑时继续使用选择的算力。
-        #[serde(default)]
-        local_only: bool,
-        /// 仅首屏长任务。任务结束后的系统通道仍服从全局偏好。
-        #[serde(default)]
-        notify_in_background: bool,
         /// 转写笔记建在哪个文件夹（库相对路径）；`None` = 转写笔记的默认文件夹。创作者发布包页
         /// 「导入成片」用它把成片直接建进项目文件夹（ADR-162 ⑪）。
         folder: Option<String>,
@@ -185,7 +183,14 @@ pub enum ProcTaskKind {
         target_lang: String,
     },
     /// 对已归档录音说话人细分（本地 diarization → 权威写回标签）。
-    Diarize { note_rel: String },
+    ///
+    /// `download_models` = 用户点过「下载并区分」：缺的模型先下好再分（重启、重试都接着下）。
+    /// 没写就是没同意过，不替人联网。
+    Diarize {
+        note_rel: String,
+        #[serde(default)]
+        download_models: bool,
+    },
     /// 笔记 AI 的**整篇**动作转入后台（PRD-06-021）。
     ///
     /// **只收整篇作用域**，两条理由缺一不可：① 载荷只带笔记路径，正文执行时重读——
@@ -257,7 +262,25 @@ pub enum ProcTaskKind {
     },
     /// 后台为一条已成簇、还没有主题页的标签起草新主题初稿（PRD-16-060）：只封存初稿、
     /// 不建页，用户点「创建主题页」时直接看到备好的那份。会调用模型，故在任务面板可见可取消。
-    PrepareTopicDraft { tag: String, vault_generation: u64 },
+    /// `space`：在哪个空间里起草；`None` = 不在任何空间的那一组（ADR-195 ⑧）。
+    PrepareTopicDraft {
+        tag: String,
+        space: Option<String>,
+        vault_generation: u64,
+    },
+}
+
+impl ProcTaskKind {
+    /// 任务里写死的目标文件夹（导入、抓取与剪藏才有）。
+    fn folder_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Import { folder, .. }
+            | Self::ImportDocument { folder, .. }
+            | Self::Fetch { folder, .. } => folder.as_mut(),
+            Self::ClipWeb { folder, .. } => Some(folder),
+            _ => None,
+        }
+    }
 }
 
 /// 一次汇总的**候选集来源**——三个入口共用一个内核，真正不同的只有这一点（TDD-07 §2.1）。
@@ -367,7 +390,7 @@ impl ProcTaskKind {
             Self::Fetch { into_note, .. } => into_note.as_deref(),
             Self::Retranscribe { note_rel, .. }
             | Self::Translate { note_rel, .. }
-            | Self::Diarize { note_rel }
+            | Self::Diarize { note_rel, .. }
             | Self::NoteAi { note_rel, .. }
             | Self::Distill { note_rel, .. }
             | Self::KnowledgeLifecycle { note_rel, .. } => Some(note_rel),
@@ -380,12 +403,10 @@ impl ProcTaskKind {
         }
     }
 
-    /// 它要用的那类算力此刻做不了就先不领。只在本机做的（首屏导入、说话人细分、写回计划）不受影响。
+    /// 它要用的那类算力此刻做不了就先不领。只在本机做的（说话人细分、写回计划）不受影响。
     pub(crate) fn hold(&self, facts: &HoldFacts) -> Option<HoldReason> {
         match self {
-            Self::Import {
-                local_only: false, ..
-            }
+            Self::Import { .. }
             | Self::Fetch {
                 into_note: None, ..
             }
@@ -441,6 +462,8 @@ pub enum ProcPhase {
     Fetching,
     /// 解码媒体音轨。
     Decoding,
+    /// 识别 PDF 扫描页上的文字（按页计数，ADR-164 ⑬）。
+    Recognizing,
     /// 把文档转成 Markdown（ADR-164）。
     Converting,
     /// 媒体落库（视频拷原容器 / 音频编 WAV；大文件拷贝可观耗时，故独立成阶段，PRD-04-058）。
@@ -585,6 +608,9 @@ pub struct ProcTaskDto {
     pub label: String,
     /// 归属笔记相对路径（导入完成后为其建的笔记；供内联状态按笔记过滤）。
     pub note_rel: Option<String>,
+    /// 这件音视频导入指定的文件夹（库相对路径）；没指定、或不是音视频导入为 `None`。笔记还没建出来时，
+    /// 发布页靠它认出「正在转写的是这个项目的成片」。
+    pub folder: Option<String>,
     /// 当前状态。
     pub status: ProcStatus,
     /// **实际执行者**（PRD-17-033）：`None` = 本机跑的。
@@ -603,10 +629,10 @@ pub struct ProcTaskDto {
     pub held: Option<HoldReason>,
     /// 来自上次会话的历史（PRD-04-062）：没有载荷，不可重试，只供回看原因与移除。
     pub restored: bool,
-    /// 首屏任务自己的完成提醒，其他任务由通知策略统一处理。
-    pub notify_in_background: Option<bool>,
     /// 这件导入选的模型已被卸载、改按设置转写了（PRD-05-003）。
     pub asr_model_fallback: bool,
+    /// 属于哪一次文件夹导入（`FolderImportDto::id`）；`None` = 单独导入的。
+    pub folder_import: Option<u32>,
 }
 
 /// 服务端排位的展示投影。
@@ -719,20 +745,24 @@ struct ProcTask {
     /// 这件导入选的模型已被卸载、改按设置转写（PRD-05-003）。本次运行的事实，不进续跑档。
     #[serde(skip)]
     asr_model_fallback: bool,
+    /// 属于哪一次文件夹导入的第几份（ADR-164 ⑭）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from_folder: Option<(u32, usize)>,
+    /// 这份文件之前就导入过，没有新建笔记。
+    #[serde(skip)]
+    already_imported: bool,
 }
 
 impl ProcTask {
-    fn background_notification(&self) -> Option<bool> {
-        match &self.kind {
-            ProcTaskKind::Import {
-                local_only: true,
-                notify_in_background,
-                ..
-            } => Some(*notify_in_background),
-            _ => None,
+    fn folder_outcome(&self) -> Outcome {
+        match &self.status {
+            ProcStatus::Done { .. } if self.already_imported => Outcome::Existing,
+            ProcStatus::Done { .. } => Outcome::Imported,
+            ProcStatus::Failed { code, .. } => Outcome::Failed(code.clone()),
+            ProcStatus::Cancelled => Outcome::Cancelled,
+            _ => Outcome::Pending,
         }
     }
-
     fn is_hidden(&self) -> bool {
         matches!(
             self.kind,
@@ -750,13 +780,17 @@ impl ProcTask {
             kind: self.kind.tag().to_string(),
             label: self.label.clone(),
             note_rel,
+            folder: match &self.kind {
+                ProcTaskKind::Import { folder, .. } => folder.clone(),
+                _ => None,
+            },
             status: self.status.clone(),
             executed_by: self.executed_by.clone(),
             queue: self.queue.clone(),
             held: self.held.filter(|_| self.status.is_queued()),
             restored: matches!(self.kind, ProcTaskKind::History { .. }),
-            notify_in_background: self.background_notification(),
             asr_model_fallback: self.asr_model_fallback,
+            folder_import: self.from_folder.map(|(id, _)| id),
         }
     }
 }
@@ -776,6 +810,10 @@ struct Inner {
     /// 续跑档落点（`None` = 不持久化：未打开库、或测试）。**随库**，切库经
     /// [`ProcessingQueue::rebind`] 交接，故与队列内容同处一个临界区。
     persist_path: Option<PathBuf>,
+    /// 每次文件夹导入的账，先开始的在前（ADR-164 ⑭）；与续跑档同处落盘、一起换库。
+    folder_imports: Vec<FolderImport>,
+    /// 账变了还没落盘。
+    folder_imports_dirty: bool,
     /// 交接暂停（ADR-025 / TDD-06 §12）：切库期间 worker **不得领取新任务**——
     /// 取消只针对运行中那一件，旧 worker 在它落定后会立刻去领下一件旧库任务，
     /// 那件任务的写盘会撞上换根。由 [`ProcessingQueue::begin_handover`] 置位、
@@ -786,7 +824,79 @@ struct Inner {
 impl Inner {
     fn touch(&mut self) {
         self.structural_rev += 1;
+        self.settle_folder_imports();
     }
+
+    /// 领一个新 id 造一件排队任务，还没放进队列。
+    fn new_task(&mut self, kind: ProcTaskKind, label: String) -> ProcTask {
+        let id = self.next_id;
+        self.next_id += 1;
+        ProcTask {
+            id,
+            kind,
+            label,
+            status: ProcStatus::Queued,
+            executed_by: None,
+            queue: None,
+            held: None,
+            busy_since: None,
+            skip_busy: false,
+            history_id: None,
+            asr_model_fallback: false,
+            from_folder: None,
+            already_imported: false,
+        }
+    }
+
+    /// 每件任务此刻的状态记回它那次文件夹导入的账。
+    fn settle_folder_imports(&mut self) {
+        if self.folder_imports.is_empty() {
+            return;
+        }
+        let live = self
+            .items
+            .iter()
+            .filter_map(|task| Some((task.from_folder?, task.folder_outcome())))
+            .collect();
+        self.folder_imports_dirty |= folder_import::settle(&mut self.folder_imports, &live);
+    }
+
+    /// 把未完成项写进 `path`，账写在它旁边。**先账后任务**：崩在中间时任务会重跑（文档按内容
+    /// 去重）；反过来的话，已经做完的那几份在账上就没有下落了。
+    fn save(&mut self, path: &Path) -> std::io::Result<()> {
+        if self.folder_imports_dirty {
+            folder_import::save(&ledger_path(path), &self.folder_imports)?;
+            self.folder_imports_dirty = false;
+        }
+        let pending: Vec<ProcTask> = self
+            .items
+            .iter()
+            .filter(|it| !it.status.is_terminal())
+            .cloned()
+            .collect();
+        save_state_checked(path, &pending)?;
+        self.persisted_rev = self.structural_rev;
+        Ok(())
+    }
+
+    /// 换上 `path` 这个库的账，并与刚恢复的任务对一遍：不在队列里的「未完成」记成取消。
+    fn load_folder_imports(&mut self, path: Option<&Path>) {
+        self.folder_imports = path
+            .map(|path| folder_import::load(&ledger_path(path)))
+            .unwrap_or_default();
+        self.folder_imports_dirty = false;
+        // 账丢了，编号会从头发：任务身上的旧编号不能留着，否则会算进后来的那一次。
+        for task in &mut self.items {
+            task.from_folder = task
+                .from_folder
+                .filter(|(id, _)| self.folder_imports.iter().any(|import| import.id == *id));
+        }
+        self.settle_folder_imports();
+    }
+}
+
+fn ledger_path(queue_state: &Path) -> PathBuf {
+    queue_state.with_file_name(folder_import::LEDGER_FILENAME)
 }
 
 fn rebase_knowledge_tasks(tasks: &mut [ProcTask], generation: u64) {
@@ -847,17 +957,22 @@ impl ProcessingQueue {
         // durable 意图定基到新进程的初始代际，才能真正续跑；正文指纹仍是第二道门。
         rebase_knowledge_tasks(&mut restored, 0);
         let next_id = restored.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        let mut inner = Inner {
+            items: restored.into(),
+            next_id,
+            worker_running: false,
+            running: None,
+            structural_rev: 0,
+            persisted_rev: 0,
+            persist_path,
+            folder_imports: Vec::new(),
+            folder_imports_dirty: false,
+            handover: false,
+        };
+        let path = inner.persist_path.clone();
+        inner.load_folder_imports(path.as_deref());
         Self {
-            inner: Mutex::new(Inner {
-                items: restored.into(),
-                next_id,
-                worker_running: false,
-                running: None,
-                structural_rev: 0,
-                persisted_rev: 0,
-                persist_path,
-                handover: false,
-            }),
+            inner: Mutex::new(inner),
             settled: Condvar::new(),
         }
     }
@@ -875,14 +990,8 @@ impl ProcessingQueue {
     ) -> std::io::Result<()> {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
         if let Some(old) = inner.persist_path.clone() {
-            let pending: Vec<ProcTask> = inner
-                .items
-                .iter()
-                .filter(|it| !it.status.is_terminal())
-                .cloned()
-                .collect();
             // 切库前必须确认旧库续跑档已落盘；失败时保持内存、路径和 handover 状态原样。
-            save_state_checked(&old, &pending)?;
+            inner.save(&old)?;
         }
         let next_path = new_root.map(queue_state_path);
         let mut restored = next_path.as_deref().map(load_state).unwrap_or_default();
@@ -896,6 +1005,7 @@ impl ProcessingQueue {
         // 版本号归零对齐：新库刚恢复的内容即"已落盘"状态，不该立刻被重写一遍。
         inner.structural_rev = 0;
         inner.persisted_rev = 0;
+        inner.load_folder_imports(next_path.as_deref());
         inner.persist_path = next_path;
         // 交接完成：恢复领取（新库的续跑任务由切库编排在 `bind_vault` 里拉起 worker）。
         inner.handover = false;
@@ -952,20 +1062,13 @@ impl ProcessingQueue {
         let Some(path) = inner.persist_path.clone() else {
             return;
         };
-        if inner.persisted_rev == inner.structural_rev {
+        if inner.persisted_rev == inner.structural_rev && !inner.folder_imports_dirty {
             return;
         }
         // 与结构变更共用同一把锁：不能让较旧的快照在较新的快照之后落盘。
         // 写失败时保留脏版本，下一次广播即重试，而非错误宣称已经持久化。
-        let pending = inner
-            .items
-            .iter()
-            .filter(|it| !it.status.is_terminal())
-            .cloned()
-            .collect::<Vec<_>>();
-        match save_state_checked(&path, &pending) {
-            Ok(()) => inner.persisted_rev = inner.structural_rev,
-            Err(error) => eprintln!("[queue] 续跑档写入失败（仅内存生效）：{error}"),
+        if let Err(error) = inner.save(&path) {
+            eprintln!("[queue] 续跑档写入失败（仅内存生效）：{error}");
         }
     }
 
@@ -979,18 +1082,10 @@ impl ProcessingQueue {
             .persist_path
             .clone()
             .ok_or_else(|| std::io::Error::other("processing queue has no vault"))?;
-        if inner.persisted_rev == inner.structural_rev {
+        if inner.persisted_rev == inner.structural_rev && !inner.folder_imports_dirty {
             return Ok(());
         }
-        let pending = inner
-            .items
-            .iter()
-            .filter(|it| !it.status.is_terminal())
-            .cloned()
-            .collect::<Vec<_>>();
-        save_state_checked(&path, &pending)?;
-        inner.persisted_rev = inner.structural_rev;
-        Ok(())
+        inner.save(&path)
     }
 
     /// 先持久化预期指纹，崩溃恢复时可区分写回前、写回后与人工修改。
@@ -1036,33 +1131,14 @@ impl ProcessingQueue {
         let Some(path) = inner.persist_path.clone() else {
             return Err("KNOWLEDGE_APPLY_NO_VAULT".to_owned());
         };
-        let id = inner.next_id;
-        inner.next_id += 1;
-        inner.items.push_back(ProcTask {
-            id,
-            kind,
-            label,
-            status: ProcStatus::Queued,
-            executed_by: None,
-            queue: None,
-            held: None,
-            busy_since: None,
-            skip_busy: false,
-            history_id: None,
-            asr_model_fallback: false,
-        });
+        let task = inner.new_task(kind, label);
+        let id = task.id;
+        inner.items.push_back(task);
         inner.touch();
-        let pending = inner
-            .items
-            .iter()
-            .filter(|it| !it.status.is_terminal())
-            .cloned()
-            .collect::<Vec<_>>();
-        if let Err(error) = save_state_checked(&path, &pending) {
+        if let Err(error) = inner.save(&path) {
             inner.items.retain(|task| task.id != id);
             return Err(format!("KNOWLEDGE_APPLY_PERSIST_FAILED: {error}"));
         }
-        inner.persisted_rev = inner.structural_rev;
         Ok(id)
     }
 
@@ -1104,42 +1180,95 @@ impl ProcessingQueue {
         Self::enqueue_locked(&mut inner, kind, label)
     }
 
-    /// 确认队列仍属于提交时选定的库，检查与入队使用同一把锁。
-    pub(crate) fn enqueue_for_vault(
-        &self,
-        root: &Path,
-        kind: ProcTaskKind,
-        label: String,
-    ) -> Result<u64, String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "ONBOARDING_QUEUE_UNAVAILABLE")?;
-        if inner.handover || inner.persist_path.as_deref() != Some(queue_state_path(root).as_path())
-        {
-            return Err("ONBOARDING_VAULT_CHANGED".to_owned());
-        }
-        Ok(Self::enqueue_locked(&mut inner, kind, label))
-    }
-
     fn enqueue_locked(inner: &mut Inner, kind: ProcTaskKind, label: String) -> u64 {
-        let id = inner.next_id;
-        inner.next_id += 1;
-        inner.items.push_back(ProcTask {
-            id,
-            kind,
-            label,
-            status: ProcStatus::Queued,
-            executed_by: None,
-            queue: None,
-            held: None,
-            busy_since: None,
-            skip_busy: false,
-            history_id: None,
-            asr_model_fallback: false,
-        });
+        let task = inner.new_task(kind, label);
+        let id = task.id;
+        inner.items.push_back(task);
         inner.touch();
         id
+    }
+
+    /// 一个文件夹里的文件各排成一件，同时记一本账（ADR-164 ⑭）。`tasks` 带相对于
+    /// 所选文件夹的路径；`folder` = 落点里那个文件夹。
+    pub fn enqueue_folder(
+        &self,
+        name: String,
+        folder: String,
+        tasks: Vec<(ProcTaskKind, String)>,
+        skipped: Vec<ReasonGroupDto>,
+    ) -> FolderImportDto {
+        let files = tasks
+            .iter()
+            .map(|(_, path)| FolderFile {
+                path: path.clone(),
+                outcome: Outcome::Pending,
+            })
+            .collect();
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let import = folder_import::open(&mut inner.folder_imports, name, folder, files, skipped);
+        inner.folder_imports_dirty = true;
+        for (index, (kind, path)) in tasks.into_iter().enumerate() {
+            let label = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let mut task = inner.new_task(kind, label);
+            task.from_folder = Some((import, index));
+            inner.items.push_back(task);
+        }
+        inner.touch();
+        FolderImportDto::from(inner.folder_imports.last().expect("刚登记的那一次"))
+    }
+
+    /// 每次文件夹导入的进度或结果，最近的在前。
+    #[must_use]
+    pub fn folder_imports(&self) -> Vec<FolderImportDto> {
+        let inner = self.inner.lock().expect("processing queue poisoned");
+        inner.folder_imports.iter().rev().map(Into::into).collect()
+    }
+
+    /// 刚结束、还没通知过的文件夹导入；取走就算通知过。
+    pub fn take_finished_folder_imports(&self) -> Vec<FolderImportDto> {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let ended: Vec<FolderImportDto> = inner
+            .folder_imports
+            .iter_mut()
+            .filter(|import| import.finished() && !import.reported)
+            .map(|import| {
+                import.reported = true;
+                FolderImportDto::from(&*import)
+            })
+            .collect();
+        inner.folder_imports_dirty |= !ended.is_empty();
+        ended
+    }
+
+    /// 停下一次文件夹导入：排着的移走，正在做的那份取消。返回有没有东西可停。
+    pub fn cancel_folder_import(&self, id: u32) -> bool {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let mine = |task: &ProcTask| task.from_folder.is_some_and(|(import, _)| import == id);
+        let before = inner.items.len();
+        inner
+            .items
+            .retain(|task| !(mine(task) && task.status.is_queued()));
+        let mut stopped = inner.items.len() < before;
+        if let Some((running, cancel)) = &inner.running {
+            if inner
+                .items
+                .iter()
+                .any(|task| task.id == *running && mine(task))
+            {
+                cancel.cancel();
+                stopped = true;
+            }
+        }
+        inner.touch();
+        stopped
+    }
+
+    /// 这份文件之前就导入过，没有新建笔记。
+    pub fn mark_already_imported(&self, id: u64) {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        if let Some(it) = inner.items.iter_mut().find(|it| it.id == id) {
+            it.already_imported = true;
+        }
     }
 
     /// 写盘前持久化知识意图。持久化失败会回滚内存项并返回错误，调用方不得继续写文件。
@@ -1193,37 +1322,19 @@ impl ProcessingQueue {
                 return Err("CALENDAR_CHANGED".into());
             }
         }
-        let id = inner.next_id;
-        inner.next_id += 1;
-        inner.items.push_back(ProcTask {
-            id,
-            kind,
-            label,
-            status: ProcStatus::Prepared,
-            executed_by: None,
-            queue: None,
-            held: None,
-            busy_since: None,
-            skip_busy: false,
-            history_id: None,
-            asr_model_fallback: false,
-        });
+        let mut task = inner.new_task(kind, label);
+        task.status = ProcStatus::Prepared;
+        let id = task.id;
+        inner.items.push_back(task);
         inner.touch();
-        let pending = inner
-            .items
-            .iter()
-            .filter(|it| !it.status.is_terminal())
-            .cloned()
-            .collect::<Vec<_>>();
         let Some(path) = inner.persist_path.clone() else {
             inner.items.pop_back();
             return Err("KNOWLEDGE_INTENT_NO_VAULT".to_owned());
         };
-        if let Err(error) = save_state_checked(&path, &pending) {
+        if let Err(error) = inner.save(&path) {
             inner.items.retain(|task| task.id != id);
             return Err(format!("KNOWLEDGE_INTENT_PERSIST_FAILED: {error}"));
         }
-        inner.persisted_rev = inner.structural_rev;
         Ok(id)
     }
 
@@ -1239,23 +1350,14 @@ impl ProcessingQueue {
         };
         task.status = ProcStatus::Queued;
         inner.touch();
-        let pending = inner
-            .items
-            .iter()
-            .filter(|it| !it.status.is_terminal())
-            .cloned()
-            .collect::<Vec<_>>();
         let path = inner
             .persist_path
             .clone()
             .ok_or_else(|| "KNOWLEDGE_INTENT_NO_VAULT".to_owned())?;
-        match save_state_checked(&path, &pending) {
-            Ok(()) => inner.persisted_rev = inner.structural_rev,
-            Err(error) => {
-                // 文件已写成功；旧续跑档仍是 Prepared，重启会按文件指纹恢复，本进程则按
-                // Queued 继续。此刻向用户报“保存失败”会与磁盘事实相反。
-                eprintln!("[processing] 提交态持久化失败，将以内存队列继续：{error}");
-            }
+        if let Err(error) = inner.save(&path) {
+            // 文件已写成功；旧续跑档仍是 Prepared，重启会按文件指纹恢复，本进程则按
+            // Queued 继续。此刻向用户报“保存失败”会与磁盘事实相反。
+            eprintln!("[processing] 提交态持久化失败，将以内存队列继续：{error}");
         }
         Ok(())
     }
@@ -1272,16 +1374,9 @@ impl ProcessingQueue {
             return;
         }
         inner.touch();
-        let pending = inner
-            .items
-            .iter()
-            .filter(|task| !task.status.is_terminal())
-            .cloned()
-            .collect::<Vec<_>>();
         if let Some(path) = inner.persist_path.clone() {
-            if save_state_checked(&path, &pending).is_ok() {
-                inner.persisted_rev = inner.structural_rev;
-            }
+            // 写不进去就留着脏版本，下一次广播再写。
+            let _ = inner.save(&path);
         }
     }
 
@@ -1323,8 +1418,6 @@ impl ProcessingQueue {
             .items
             .retain(|it| !matches!(it.kind, ProcTaskKind::History { .. }));
         for record in records {
-            let id = inner.next_id;
-            inner.next_id += 1;
             let status = match record.code {
                 Some(code) => ProcStatus::Failed {
                     code,
@@ -1333,22 +1426,14 @@ impl ProcessingQueue {
                 },
                 None => ProcStatus::Cancelled,
             };
-            inner.items.push_back(ProcTask {
-                id,
-                kind: ProcTaskKind::History {
-                    tag: record.tag,
-                    note_rel: record.note_rel,
-                },
-                label: record.label,
-                status,
-                executed_by: None,
-                queue: None,
-                held: None,
-                busy_since: None,
-                skip_busy: false,
-                history_id: Some(record.history_id),
-                asr_model_fallback: false,
-            });
+            let kind = ProcTaskKind::History {
+                tag: record.tag,
+                note_rel: record.note_rel,
+            };
+            let mut task = inner.new_task(kind, record.label);
+            task.status = status;
+            task.history_id = Some(record.history_id);
+            inner.items.push_back(task);
         }
         inner.touch();
     }
@@ -1374,14 +1459,14 @@ impl ProcessingQueue {
         })
     }
 
-    /// 这条标签的新主题初稿是否已在排队（尚未开始）。
+    /// 一个空间里这条标签的新主题初稿是否已在排队（尚未开始）。
     #[must_use]
-    pub fn has_queued_topic_draft(&self, tag: &str) -> bool {
+    pub fn has_queued_topic_draft(&self, tag: &str, space: Option<&str>) -> bool {
         let inner = self.inner.lock().expect("processing queue poisoned");
         inner.items.iter().any(|it| {
             it.status.is_queued()
-                && matches!(&it.kind, ProcTaskKind::PrepareTopicDraft { tag: queued, .. }
-                    if queued.eq_ignore_ascii_case(tag))
+                && matches!(&it.kind, ProcTaskKind::PrepareTopicDraft { tag: queued, space: within, .. }
+                    if queued.eq_ignore_ascii_case(tag) && within.as_deref() == space)
         })
     }
 
@@ -1571,9 +1656,35 @@ impl ProcessingQueue {
         };
         task.status = ProcStatus::Queued;
         task.asr_model_fallback = false;
+        task.already_imported = false;
         inner.items.push_back(task);
         inner.touch();
         true
+    }
+
+    /// 文件夹改名、移动之后，还没做完的任务里写死的目标文件夹跟着改（ADR-195 ④）。
+    pub fn follow_moved_folders(&self, moved: impl Fn(&str) -> String) {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        for folder in inner
+            .items
+            .iter_mut()
+            .filter_map(|task| task.kind.folder_mut())
+        {
+            *folder = moved(folder);
+        }
+        for import in &mut inner.folder_imports {
+            import.folder = moved(&import.folder);
+        }
+        inner.folder_imports_dirty |= !inner.folder_imports.is_empty();
+        inner.touch();
+    }
+
+    /// 这件任务此刻要把笔记建进哪个文件夹；`None` = 按设置里的默认文件夹。
+    #[must_use]
+    pub fn folder_of(&self, id: u64) -> Option<String> {
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let task = inner.items.iter_mut().find(|task| task.id == id)?;
+        task.kind.folder_mut().cloned()
     }
 
     /// 更新某项运行进度（阶段 + 计数）。仅在该项仍处运行态时生效。
@@ -1632,51 +1743,18 @@ impl ProcessingQueue {
         inner.touch();
     }
 
-    /// 切换指定库的首屏未完成任务提醒。
-    pub(crate) fn set_first_task_notification(&self, root: &Path, id: u64, enabled: bool) -> bool {
+    /// 置某项终态。
+    pub fn set_status(&self, id: u64, status: ProcStatus) {
         let mut inner = self.inner.lock().expect("processing queue poisoned");
-        if inner.handover || inner.persist_path.as_deref() != Some(queue_state_path(root).as_path())
-        {
-            return false;
+        if let Some(it) = inner.items.iter_mut().find(|it| it.id == id) {
+            it.status = status;
         }
-        let Some(task) = inner
-            .items
-            .iter_mut()
-            .find(|task| task.id == id && !task.status.is_terminal())
-        else {
-            return false;
-        };
-        let ProcTaskKind::Import {
-            local_only: true,
-            notify_in_background,
-            ..
-        } = &mut task.kind
-        else {
-            return false;
-        };
-        *notify_in_background = enabled;
-        inner.touch();
-        true
-    }
-
-    /// 置某项终态并在同一临界区取出完成时的提醒选择。
-    pub fn set_status(&self, id: u64, status: ProcStatus) -> Option<bool> {
-        let mut inner = self.inner.lock().expect("processing queue poisoned");
-        let preference = inner
-            .items
-            .iter_mut()
-            .find(|it| it.id == id)
-            .and_then(|it| {
-                it.status = status;
-                it.background_notification()
-            });
         if inner.running.as_ref().is_some_and(|(rid, _)| *rid == id) {
             inner.running = None;
             // 运行项落定：唤醒可能正在定界等待的切库交接。
             self.settled.notify_all();
         }
         inner.touch();
-        preference
     }
 
     /// 开始交接（ADR-025 / TDD-06 §12）：此后 worker 不再领取新任务。
@@ -1860,8 +1938,6 @@ mod tests {
 
     fn import(name: &str) -> ProcTaskKind {
         ProcTaskKind::Import {
-            local_only: false,
-            notify_in_background: false,
             path: PathBuf::from(format!("/src/{name}")),
             folder: None,
             link_from: None,
@@ -2359,47 +2435,11 @@ mod tests {
     }
 
     #[test]
-    fn first_task_enqueue_rejects_wrong_vault_and_handover() {
-        let vault = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let queue = ProcessingQueue::new(Some(queue_state_path(vault.path())));
-        let task = || ProcTaskKind::Import {
-            path: PathBuf::from("sample.wav"),
-            local_only: true,
-            notify_in_background: false,
-            folder: None,
-            link_from: None,
-            lang: None,
-            translate_to: None,
-            asr_model: None,
-        };
-        assert!(queue
-            .enqueue_for_vault(other.path(), task(), "other".into())
-            .is_err());
-        queue.begin_handover();
-        assert!(queue
-            .enqueue_for_vault(vault.path(), task(), "paused".into())
-            .is_err());
-        queue.end_handover();
-        let id = queue
-            .enqueue_for_vault(vault.path(), task(), "sample".into())
-            .unwrap();
-        assert_eq!(queue.snapshot().len(), 1);
-        assert!(!queue.set_first_task_notification(other.path(), id, true));
-        assert!(queue.set_first_task_notification(vault.path(), id, true));
-        assert_eq!(queue.snapshot()[0].notify_in_background, Some(true));
-        assert_eq!(queue.set_status(id, ProcStatus::Cancelled), Some(true));
-        assert!(!queue.set_first_task_notification(vault.path(), id, false));
-    }
-
-    #[test]
     fn an_import_task_without_a_folder_reads_back_with_the_default_folder() {
         let kind: ProcTaskKind =
             serde_json::from_str(r#"{"kind":"import","path":"/src/a.mp4"}"#).unwrap();
         assert!(matches!(kind, ProcTaskKind::Import { folder: None, .. }));
         let into_project = ProcTaskKind::Import {
-            local_only: false,
-            notify_in_background: false,
             path: PathBuf::from("/src/a.mp4"),
             folder: Some("Creator/第一期".into()),
             link_from: Some("Creator/第一期/第一期-研究.md".into()),
@@ -2408,12 +2448,34 @@ mod tests {
             asr_model: Some("whisper-small".into()),
         };
         let json = serde_json::to_string(&into_project).unwrap();
+        let q = ProcessingQueue::default();
+        q.enqueue(into_project, "a.mp4".into());
+        q.enqueue(kind, "b.mp4".into());
+        let folders: Vec<_> = q.snapshot().into_iter().map(|it| it.folder).collect();
+        assert_eq!(folders, [Some("Creator/第一期".into()), None]);
         let back: ProcTaskKind = serde_json::from_str(&json).unwrap();
         assert!(matches!(
             back,
             ProcTaskKind::Import { folder: Some(folder), lang: Some(lang), translate_to: Some(to), asr_model: Some(model), .. }
                 if folder == "Creator/第一期" && lang == "ja" && to == "zh" && model == "whisper-small"
         ));
+    }
+
+    /// 点过「下载并区分」的，重启后接着下；续跑档里没写的按没同意过，不替人联网。
+    #[test]
+    fn a_diarize_task_downloads_only_with_the_consent_it_was_queued_with() {
+        let consent = |json: &str| match serde_json::from_str(json).unwrap() {
+            ProcTaskKind::Diarize {
+                download_models, ..
+            } => download_models,
+            other => panic!("{other:?}"),
+        };
+        assert!(!consent(r#"{"kind":"diarize","note_rel":"a.md"}"#));
+        let confirmed = ProcTaskKind::Diarize {
+            note_rel: "a.md".into(),
+            download_models: true,
+        };
+        assert!(consent(&serde_json::to_string(&confirmed).unwrap()));
     }
 
     /// 「静着」= 没有运行项也没有排队项：排队、运行中都不算；落定之后才算（终态项不挡）。
@@ -2771,6 +2833,277 @@ mod tests {
         assert!(restored.enqueue(import("new"), "new".into()) > running);
     }
 
+    fn document(name: &str) -> (ProcTaskKind, String) {
+        let kind = ProcTaskKind::ImportDocument {
+            path: PathBuf::from(format!("/src/资料/{name}")),
+            folder: Some("工作/Documents/资料".into()),
+            link_from: None,
+        };
+        (kind, name.to_owned())
+    }
+
+    fn import_folder(q: &ProcessingQueue, names: &[&str]) -> FolderImportDto {
+        q.enqueue_folder(
+            "资料".into(),
+            "工作/Documents/资料".into(),
+            names.iter().map(|name| document(name)).collect(),
+            vec![ReasonGroupDto {
+                reason: "X: 不支持".into(),
+                files: vec!["图.png".into()],
+            }],
+        )
+    }
+
+    fn finish(q: &ProcessingQueue, id: u64, status: ProcStatus) {
+        q.set_running(id, ProcPhase::Converting, 0, 0);
+        q.set_status(id, status);
+    }
+
+    fn done() -> ProcStatus {
+        ProcStatus::Done {
+            note_rel: Some("a.md".into()),
+            awaiting_review: 0,
+        }
+    }
+
+    fn failed() -> ProcStatus {
+        ProcStatus::Failed {
+            code: "DOC_CORRUPT: 打不开".into(),
+            retryable: true,
+            retry_charges_again: false,
+        }
+    }
+
+    #[test]
+    fn a_folder_import_keeps_count_of_every_file() {
+        let q = ProcessingQueue::new(None);
+        q.enqueue(import("别的.mp3"), "别的.mp3".into());
+        let import = import_folder(&q, &["a.pdf", "子/b.pdf", "c.pdf", "d.pdf"]);
+        assert_eq!((import.pending, import.skipped.len()), (4, 1));
+        assert_eq!(q.folder_imports(), std::slice::from_ref(&import));
+
+        let rows = q.snapshot();
+        assert_eq!(rows[0].folder_import, None);
+        assert!(rows[1..]
+            .iter()
+            .all(|row| row.folder_import == Some(import.id)));
+        assert_eq!(rows[2].label, "b.pdf", "任务面板照旧只显示文件名");
+        let ids: Vec<u64> = rows.iter().map(|row| row.id.parse().unwrap()).collect();
+
+        finish(&q, ids[1], done());
+        q.mark_already_imported(ids[2]);
+        finish(&q, ids[2], done());
+        finish(&q, ids[3], failed());
+        assert!(
+            q.take_finished_folder_imports().is_empty(),
+            "还有一份没做完"
+        );
+        assert!(q.remove(ids[4]));
+
+        let ended = q.take_finished_folder_imports();
+        assert_eq!(ended.len(), 1);
+        let ended = &ended[0];
+        assert_eq!(
+            (
+                ended.pending,
+                ended.imported,
+                ended.existing,
+                ended.cancelled
+            ),
+            (0, 1, 1, 1)
+        );
+        assert_eq!(ended.failed[0].reason, "DOC_CORRUPT: 打不开");
+        assert_eq!(ended.failed[0].files, ["c.pdf"]);
+        assert!(q.take_finished_folder_imports().is_empty(), "只报一次");
+
+        // 清掉列表不影响结果；重试成功了结果跟着变，再报一次。
+        q.clear_done();
+        assert_eq!(q.folder_imports()[0], *ended);
+        assert!(q.retry(ids[3]));
+        assert_eq!(q.folder_imports()[0].pending, 1);
+        finish(&q, ids[3], done());
+        let again = q.take_finished_folder_imports();
+        assert_eq!((again[0].imported, again[0].failed.len()), (2, 0));
+    }
+
+    #[test]
+    fn stopping_a_folder_import_leaves_other_work_alone() {
+        let q = ProcessingQueue::new(None);
+        let other = q.enqueue(import("别的.mp3"), "别的.mp3".into());
+        let first = import_folder(&q, &["a.pdf", "b.pdf"]);
+        let second = import_folder(&q, &["c.pdf"]);
+        assert_ne!(first.id, second.id);
+        q.remove(other);
+        let other = q.enqueue(import("别的.mp3"), "别的.mp3".into());
+        assert!(q.try_claim_worker());
+        let (running, _, cancel) = q.next_or_release(&HoldFacts::default()).unwrap();
+
+        assert!(q.cancel_folder_import(first.id));
+        assert!(cancel.is_cancelled(), "正在做的那份也要停");
+        q.set_status(running, ProcStatus::Cancelled);
+        let imports = q.folder_imports();
+        assert_eq!((imports[1].id, imports[1].cancelled), (first.id, 2));
+        assert_eq!((imports[0].id, imports[0].pending), (second.id, 1));
+        assert!(q
+            .snapshot()
+            .iter()
+            .any(|row| row.id == other.to_string() && row.status == ProcStatus::Queued));
+        assert!(!q.cancel_folder_import(first.id), "已经没有可停的了");
+    }
+
+    #[test]
+    fn a_folder_import_goes_on_after_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_STATE_FILENAME);
+        let q = ProcessingQueue::new(Some(path.clone()));
+        import_folder(&q, &["a.pdf", "b.pdf"]);
+        let first: u64 = q.snapshot()[0].id.parse().unwrap();
+        finish(&q, first, done());
+        q.follow_moved_folders(|folder| folder.replace("工作/", "公司/"));
+        q.persist_if_changed();
+
+        let q = ProcessingQueue::new(Some(path.clone()));
+        let import = &q.folder_imports()[0];
+        assert_eq!((import.imported, import.pending), (1, 1));
+        assert_eq!(import.folder, "公司/Documents/资料");
+        assert_eq!(q.snapshot()[0].folder_import, Some(import.id));
+        finish(&q, q.snapshot()[0].id.parse().unwrap(), done());
+        assert_eq!(q.take_finished_folder_imports().len(), 1);
+        q.persist_if_changed();
+
+        // 做完的结果留得住，通知不再重复。
+        let q = ProcessingQueue::new(Some(path.clone()));
+        assert_eq!(q.folder_imports()[0].imported, 2);
+        assert!(q.take_finished_folder_imports().is_empty());
+
+        // 续跑档丢了：没做完的不能永远挂在「进行中」。
+        import_folder(&q, &["c.pdf"]);
+        q.persist_if_changed();
+        std::fs::remove_file(&path).unwrap();
+        let q = ProcessingQueue::new(Some(path));
+        assert_eq!(q.folder_imports()[0].cancelled, 1);
+    }
+
+    #[test]
+    fn a_lost_ledger_never_mixes_into_a_new_import() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_STATE_FILENAME);
+        let q = ProcessingQueue::new(Some(path.clone()));
+        import_folder(&q, &["旧.pdf"]);
+        q.persist_if_changed();
+        std::fs::write(dir.path().join(folder_import::LEDGER_FILENAME), "坏了").unwrap();
+
+        let q = ProcessingQueue::new(Some(path));
+        let old: u64 = q.snapshot()[0].id.parse().unwrap();
+        assert_eq!(
+            q.snapshot()[0].folder_import,
+            None,
+            "任务照做，只是不再算进哪一次"
+        );
+        import_folder(&q, &["新.pdf"]);
+        finish(&q, old, failed());
+        assert_eq!(q.folder_imports()[0].pending, 1);
+    }
+
+    #[test]
+    fn the_ledger_belongs_to_its_library_and_is_saved_before_the_queue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (a, b) = (dir.path().join("甲"), dir.path().join("乙"));
+        let q = ProcessingQueue::new(Some(queue_state_path(&a)));
+        import_folder(&q, &["a.pdf"]);
+        q.rebind(Some(&b), 1).unwrap();
+        assert!(q.folder_imports().is_empty(), "甲库的账不能出现在乙库");
+        q.rebind(Some(&a), 2).unwrap();
+        assert_eq!(q.folder_imports()[0].pending, 1);
+
+        // 账写不进去时续跑档也不动：先少了任务、后少了账，那几份就没有下落了。
+        let before = std::fs::read(queue_state_path(&a)).unwrap();
+        let ledger = queue_state_path(&a).with_file_name(folder_import::LEDGER_FILENAME);
+        std::fs::remove_file(&ledger).unwrap();
+        std::fs::create_dir(&ledger).unwrap();
+        finish(&q, q.snapshot()[0].id.parse().unwrap(), done());
+        assert!(q.persist_checked().is_err());
+        assert_eq!(std::fs::read(queue_state_path(&a)).unwrap(), before);
+        std::fs::remove_dir(&ledger).unwrap();
+        q.persist_checked().unwrap();
+        assert!(!queue_state_path(&a).exists() && ledger.exists());
+    }
+
+    /// 排队时写死的文件夹：改名后跟到新名字，重启后仍是它；没写死的照旧由设置定。
+    #[test]
+    fn queued_destinations_follow_a_renamed_folder_across_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_STATE_FILENAME);
+        let q = ProcessingQueue::new(Some(path.clone()));
+        let into = |folder: Option<&str>| {
+            let folder = folder.map(str::to_owned);
+            [
+                ProcTaskKind::Import {
+                    path: "/src/a.mp3".into(),
+                    folder: folder.clone(),
+                    link_from: None,
+                    lang: None,
+                    translate_to: None,
+                    asr_model: None,
+                },
+                ProcTaskKind::ImportDocument {
+                    path: "/src/a.pdf".into(),
+                    folder: folder.clone(),
+                    link_from: None,
+                },
+                ProcTaskKind::Fetch {
+                    url: "https://a.com/v".into(),
+                    title: "v".into(),
+                    media: luna_fetch::FetchMediaKind::Audio,
+                    into_note: None,
+                    folder,
+                    link_from: None,
+                },
+            ]
+        };
+        let ids: Vec<u64> = into(Some("工作/Transcripts"))
+            .into_iter()
+            .chain([ProcTaskKind::ClipWeb {
+                url: "https://a.com".into(),
+                folder: "工作/Transcripts".into(),
+                link_from: None,
+            }])
+            .chain(into(Some("工作2/Transcripts")))
+            .chain(into(None))
+            .map(|kind| q.enqueue(kind, "x".into()))
+            .collect();
+        q.persist_if_changed();
+        q.follow_moved_folders(|folder| match folder.strip_prefix("工作/") {
+            Some(rest) => format!("公司/{rest}"),
+            None => folder.to_owned(),
+        });
+        q.persist_if_changed();
+
+        let folders = |q: &ProcessingQueue| -> Vec<Option<String>> {
+            q.inner
+                .lock()
+                .unwrap()
+                .items
+                .iter()
+                .map(|task| q_folder(&task.kind))
+                .collect()
+        };
+        fn q_folder(kind: &ProcTaskKind) -> Option<String> {
+            let mut kind = kind.clone();
+            kind.folder_mut().cloned()
+        }
+        let expected: Vec<Option<String>> = [
+            vec![Some("公司/Transcripts".to_owned()); 4],
+            vec![Some("工作2/Transcripts".to_owned()); 3],
+            vec![None; 3],
+        ]
+        .concat();
+        assert_eq!(folders(&q), expected);
+        assert_eq!(q.folder_of(ids[0]).as_deref(), Some("公司/Transcripts"));
+        assert_eq!(q.folder_of(ids[9]), None);
+        assert_eq!(folders(&ProcessingQueue::new(Some(path))), expected);
+    }
+
     #[test]
     fn failed_persistence_retries_without_another_queue_change() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2923,6 +3256,28 @@ mod tests {
             "执行中的读的是旧现场，不吞之后的新触发"
         );
         assert!(restored.has_active("Knowledge/项目.md", "topic_prepare"));
+    }
+
+    /// 同一标签在两个空间是两件事，各排各的（ADR-195 ⑧）；没写空间的旧续跑档照读。
+    #[test]
+    fn topic_drafts_are_deduplicated_per_space() {
+        let q = ProcessingQueue::new(None);
+        q.enqueue(
+            ProcTaskKind::PrepareTopicDraft {
+                tag: "Topic".into(),
+                space: Some("工作".into()),
+                vault_generation: 1,
+            },
+            "#Topic".into(),
+        );
+        assert!(q.has_queued_topic_draft("topic", Some("工作")));
+        assert!(!q.has_queued_topic_draft("topic", Some("个人")));
+        assert!(!q.has_queued_topic_draft("topic", None));
+        let old = serde_json::json!({ "kind": "prepare_topic_draft", "tag": "项目", "vault_generation": 1 });
+        assert!(matches!(
+            serde_json::from_value(old).unwrap(),
+            ProcTaskKind::PrepareTopicDraft { space: None, .. }
+        ));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * 「从链接导入」组件面板的内容分层（原设置「外部工具」页，ADR-167 ⑤ 起住在应用详情页）：可用的
+ * 「从链接导入」组件面板的内容分层：可用的
  * 工具不说缺失；检测证实缺失才给影响与安装入口；检测失败不下缺失结论、不按未知计划安装。
  */
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -24,7 +24,7 @@ async function tools(reply: unknown) {
   setCommandReply("fetchInstallPlan", { components: [], install_dir: "/tools" });
   setCommandReply("listSettings", ok([]));
   setCommandReply("externalToolGuides", [{ tool: "yt_dlp", manager: "Homebrew", command: "brew install yt-dlp", docs_url: "https://github.com/yt-dlp/yt-dlp#installation" }]);
-  render(withI18n(<LinkImportComponents advancedMode={false} />));
+  render(withI18n(<LinkImportComponents />));
   await act(async () => {});
 }
 

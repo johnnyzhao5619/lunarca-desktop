@@ -157,6 +157,18 @@ impl VaultView {
         self.files.get(file_id)
     }
 
+    /// 全部文件，含隐藏路径下的机器文件。
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&Uuid, &FileHead)> {
+        self.files.iter()
+    }
+
+    /// 看得见的文件各在哪。
+    pub(crate) fn visible_paths(&self) -> Vec<String> {
+        self.visible()
+            .map(|(_, head)| head.entry.path.clone())
+            .collect()
+    }
+
     /// 用户看得见的文件（隐藏路径与桌面同一口径：任一段以 `.` 开头的不是用户内容）。
     fn visible(&self) -> impl Iterator<Item = (&Uuid, &FileHead)> {
         self.files
@@ -311,7 +323,7 @@ impl VaultView {
             .map(|(id, head)| Self::summary(id, head))
     }
 
-    fn note_rows(&self) -> Vec<(String, String)> {
+    pub(crate) fn note_rows(&self) -> Vec<(String, String)> {
         self.visible()
             .filter(|(_, head)| is_note(&head.entry.path))
             .map(|(_, head)| (head.entry.path.clone(), title_of(&head.entry.path)))

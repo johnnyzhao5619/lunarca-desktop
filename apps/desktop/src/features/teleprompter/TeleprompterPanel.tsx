@@ -31,17 +31,35 @@ import {
   type TeleprompterDto,
 } from "../../ipc/bindings";
 import { CloseIcon, MicIcon, MinusIcon, PauseIcon, PlayIcon, PlusIcon } from "@lunarca/editor-core/Icon";
+import { formatShortcut } from "@lunarca/editor-core/shortcut-display";
 import { HudActionMenu, type HudActionMenuItem } from "../../components/ui/HudActionMenu";
 import { IconButton } from "../../components/ui/IconButton";
+import { useShortcutBindings } from "../../hooks/use-shortcut-bindings";
 import { useWindowDrag } from "../../hooks/use-window-drag";
 import { cssVariables } from "../../lib/css-variables";
 import { formatClock } from "../../lib/format-duration";
-import { vaultErrorText } from "../../lib/vault-error";
+import { goTo } from "../../lib/navigate";
+import { vaultErrorCode, vaultErrorText } from "../../lib/vault-error";
 import { importTeleprompterFiles } from "./teleprompter-actions";
 import { useTeleprompterPrefs, type NumberPref, type TeleprompterNumberKey } from "./use-teleprompter-prefs";
 
 /** 阅读线：阅读面上方三分之一处（跟读把当前行带到这里，没跟读时标记取这里的那一行）。 */
 const READING_LINE = 1 / 3;
+
+/** 按钮上停一下要写出来的那几个键（装了「提词器」才归它，ADR-176 ⑥）。 */
+const PANEL_SHORTCUTS = [
+  "shortcuts.teleprompter_play",
+  "shortcuts.teleprompter_faster",
+  "shortcuts.teleprompter_slower",
+  "shortcuts.teleprompter_top",
+  "shortcuts.teleprompter_close",
+] as const;
+
+/** 面板上那一行提示；`fix` = 能当场做的下一步。 */
+interface PanelNotice {
+  text: string;
+  fix?: { label: string; run: () => void };
+}
 
 /** 跟读位置（段、行；与 `content.blocks` / `lines` 的下标同一套）。 */
 interface ReadAt {
@@ -159,7 +177,9 @@ export function TeleprompterPanel() {
   /** 跟读：关 / 正在开 / 开着。 */
   const [follow, setFollow] = useState<"off" | "starting" | "on">("off");
   const [readAt, setReadAt] = useState<ReadAt | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNoticeState] = useState<PanelNotice | null>(null);
+  const setNotice = useCallback((text: string | null) => setNoticeState(text === null ? null : { text }), []);
+  const bindings = useShortcutBindings(PANEL_SHORTCUTS);
   /** 攒着、还没写回脚本的录制标记次数。 */
   const [pendingMarks, setPendingMarks] = useState(0);
   const followSessionRef = useRef<string | null>(null);
@@ -336,6 +356,31 @@ export function TeleprompterPanel() {
     if (session) await commands.recordingStop(session);
   }, []);
 
+  /** 跟读没开起来：说原因，给能修它的那一步。 */
+  const followFailed = (error: string) => {
+    setFollow("off");
+    const code = vaultErrorCode(error);
+    setNoticeState(
+      code === "MICROPHONE_PERMISSION_REQUIRED"
+        ? {
+            text: t("teleprompter.panel.followNeedsMic"),
+            fix: {
+              label: t("onboarding:permission_recovery.microphone.settings"),
+              run: () => void commands.openPermissionSettings("microphone"),
+            },
+          }
+        : code === "MODEL_MISSING"
+          ? {
+              text: t("teleprompter.panel.followNeedsModel"),
+              fix: { label: t("recording:banner.recovery.download_model"), run: () => goTo("settings://ai/models") },
+            }
+          : {
+              text: vaultErrorText(error),
+              fix: { label: t("common:action.retry"), run: () => void startFollowRef.current() },
+            },
+    );
+  };
+
   const startFollow = async () => {
     setPlaying(false);
     setNotice(null);
@@ -345,9 +390,8 @@ export function TeleprompterPanel() {
     sessionEvents.onmessage = (event) => {
       // 会话自己结束了（出错、麦克风没了）：开关跟着复位，说清原因。
       if (event.kind === "failed") {
-        setNotice(vaultErrorText(event.data.code));
         followSessionRef.current = null;
-        setFollow("off");
+        followFailed(event.data.code);
       } else if (event.kind === "state" && event.data.status === "idle") {
         followSessionRef.current = null;
         setFollow("off");
@@ -364,14 +408,12 @@ export function TeleprompterPanel() {
       positions as unknown as Channel<RawBytes>,
     );
     if (reply.status !== "ok") {
-      setFollow("off");
-      setNotice(vaultErrorText(reply.error));
+      followFailed(reply.error);
       return;
     }
     // 麦克风被录音 / 字幕 / 语音输入占着时，命令照样返回，但状态不是「录音中」：没开起来。
     if (reply.data.status !== "recording") {
-      setFollow("off");
-      setNotice(t(reply.data.message_key ?? "teleprompter.panel.followFailed"));
+      followFailed(t(reply.data.message_key ?? "teleprompter.panel.followFailed"));
       return;
     }
     followSessionRef.current = session;
@@ -552,11 +594,22 @@ export function TeleprompterPanel() {
     navRef.current = null;
   }, [content?.path]);
 
-  const stepper = (key: TeleprompterNumberKey, label: string, pref: NumberPref) => (
+  /** 名字后面跟着此刻的按键；这一样没设按键、或按键不归提词器时就是名字本身。 */
+  const withKey = (label: string, id: "play" | "faster" | "slower" | "top" | "close") => {
+    const keys = extended ? formatShortcut(bindings[`shortcuts.teleprompter_${id}`] ?? "") : "";
+    return keys ? `${label} ${keys}` : label;
+  };
+
+  const stepper = (
+    key: TeleprompterNumberKey,
+    label: string,
+    pref: NumberPref,
+    named: (text: string, step: 1 | -1) => string = (text) => text,
+  ) => (
     <div className="luna-teleprompter__stepper" role="group" aria-label={label}>
       <IconButton
         density="sm"
-        label={t("teleprompter.panel.less", { what: label })}
+        label={named(t("teleprompter.panel.less", { what: label }), -1)}
         icon={<MinusIcon size={12} />}
         disabled={pref.value <= pref.min}
         onClick={() => prefs.stepNumber(key, -1)}
@@ -564,7 +617,7 @@ export function TeleprompterPanel() {
       <span className="luna-teleprompter__value">{label} {pref.value}</span>
       <IconButton
         density="sm"
-        label={t("teleprompter.panel.more", { what: label })}
+        label={named(t("teleprompter.panel.more", { what: label }), 1)}
         icon={<PlusIcon size={12} />}
         disabled={pref.value >= pref.max}
         onClick={() => prefs.stepNumber(key, 1)}
@@ -656,6 +709,7 @@ export function TeleprompterPanel() {
         <button
           type="button"
           className="luna-btn luna-btn--primary luna-btn--sm"
+          title={withKey(t(playing || countdown ? "teleprompter.panel.pause" : "teleprompter.panel.play"), "play")}
           disabled={!content?.path || follow !== "off"}
           onClick={togglePlay}
         >
@@ -671,7 +725,9 @@ export function TeleprompterPanel() {
         >
           {t("teleprompter.panel.mark")}
         </button>
-        {stepper("teleprompter.speed", t("teleprompter.panel.speed"), prefs.speed)}
+        {stepper("teleprompter.speed", t("teleprompter.panel.speed"), prefs.speed, (text, step) =>
+          withKey(text, step === 1 ? "faster" : "slower"),
+        )}
         {stepper("teleprompter.font_size", t("teleprompter.panel.fontSize"), prefs.fontSize)}
         {stepper("teleprompter.line_width", t("teleprompter.panel.lineWidth"), prefs.lineWidth)}
         <button
@@ -685,6 +741,7 @@ export function TeleprompterPanel() {
         <button
           type="button"
           className="luna-btn luna-btn--secondary luna-btn--sm"
+          title={withKey(t("teleprompter.panel.top"), "top")}
           onClick={goTop}
         >
           {t("teleprompter.panel.top")}
@@ -702,7 +759,7 @@ export function TeleprompterPanel() {
         ) : null}
         <HudActionMenu label={t("teleprompter.panel.more_menu")} items={menuItems} align="end" side="bottom" density="sm" />
         <IconButton
-          label={t("teleprompter.panel.close")}
+          label={withKey(t("teleprompter.panel.close"), "close")}
           icon={<CloseIcon size={14} />}
           onClick={closePanel}
         />
@@ -722,9 +779,14 @@ export function TeleprompterPanel() {
           </p>
         ) : null}
         {notice || pendingMarks > 0 ? (
-          <p className="luna-teleprompter__notice" role="status">
-            {notice ?? t("teleprompter.panel.markPending", { count: pendingMarks })}
-          </p>
+          <div className="luna-teleprompter__notice" role="status">
+            <span>{notice?.text ?? t("teleprompter.panel.markPending", { count: pendingMarks })}</span>
+            {notice?.fix ? (
+              <button type="button" className="luna-btn luna-btn--secondary luna-btn--sm" onClick={notice.fix.run}>
+                {notice.fix.label}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {error ? (
           <p className="luna-teleprompter__empty" role="status">

@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { Loading } from "../../components/ui/Loading";
 import { commands } from "../../ipc/bindings";
 import { cssVariables } from "../../lib/css-variables";
 import { ReadingView } from "./ReadingView";
@@ -268,10 +269,10 @@ export function LinkPreviewPopover({
             <ReadingView content={state.content} notePath={state.path} onOpenPath={open} />
           </div>
         </>
+      ) : state.status === "loading" ? (
+        <Loading />
       ) : (
-        <p className="luna-link-preview__status">
-          {state.status === "loading" ? t("linkPreview.loading") : t("linkPreview.missing")}
-        </p>
+        <p className="luna-link-preview__status">{t("linkPreview.missing")}</p>
       )}
     </div>,
     document.body,

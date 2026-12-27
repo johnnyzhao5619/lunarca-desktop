@@ -183,7 +183,7 @@ describe("ChatMemoryCard", () => {
 
   it("临时对话拦下记忆指令：说明没有记下、不出任何写入按钮", () => {
     mount({ kind: "refused", reason: "temporary" });
-    expect(screen.getByText(/临时对话不读也不写记忆/)).toBeTruthy();
+    expect(screen.getByText(/临时对话不读写记忆/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "记住" })).toBeNull();
     expect(screen.getByRole("button", { name: "关闭" })).toBeTruthy();
   });
@@ -198,7 +198,7 @@ describe("ChatMemoryCard", () => {
     const people = [item("a", "苏蔓负责北极星", "people"), item("b", "苏蔓周三休假", "people")];
     const handlers = mount({
       kind: "split",
-      preview: { name: "苏蔓", items: people, target_path: null, fingerprint: "f" },
+      preview: { name: "苏蔓", space: null, items: people, target_path: null, fingerprint: "f" },
     });
     expect(screen.getByText("把这些条目拆成「苏蔓」一页？")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: /苏蔓周三休假/ }));
@@ -208,15 +208,24 @@ describe("ChatMemoryCard", () => {
 
     mount({
       kind: "split",
-      preview: { name: "苏蔓", items: people, target_path: "Knowledge/苏蔓.md", fingerprint: "f" },
+      preview: { name: "苏蔓", space: null, items: people, target_path: "Knowledge/苏蔓.md", fingerprint: "f" },
     });
     expect(screen.getByText("追加到「苏蔓」这一页？")).toBeTruthy();
     expect(screen.getByRole("button", { name: "追加到这一页" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "拆成一页" })).toBeNull();
+    expect(screen.queryByText("工作")).toBeNull();
+    cleanup();
+
+    // 页面会建在哪个空间，确认之前就看得见。
+    mount({
+      kind: "split",
+      preview: { name: "苏蔓", space: "工作", items: people, target_path: null, fingerprint: "f" },
+    });
+    expect(screen.getByText("工作")).toBeTruthy();
   });
 
   it("拆页没有匹配就如实说；回执打开的是拆出的那一页", () => {
-    mount({ kind: "split", preview: { name: "老周", items: [], target_path: null, fingerprint: "f" } });
+    mount({ kind: "split", preview: { name: "老周", space: null, items: [], target_path: null, fingerprint: "f" } });
     expect(screen.getByText("「人与项目」里没有提到「老周」的记忆。")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "拆成一页" })).toBeNull();
     cleanup();

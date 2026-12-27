@@ -11,7 +11,7 @@ import { useMediaImportOptions } from "./media-import-options";
  * 这一 UI 态，在选与入队之间过一道任务前预估（PRD-13-040 ②：服务端转写时不够就当场说清、不入队），
  * 并把结果回流给调用方。
  *
- * `enqueue` 决定选好的文件排进哪里：缺省是「转写」页那条（转写笔记建在默认的转写文件夹）；
+ * `enqueue` 决定选好的文件排进哪里：缺省是「录音」页那条（转写笔记建在默认的转写文件夹）；
  * 创作者发布包页传 `creatorImportFinalCut`，转写笔记直接建进项目文件夹（ADR-162 ⑪）。
  * `pick` 决定选择框认哪些文件：缺省只认音视频；项目概览「导入素材…」传 `pickMaterialFiles`，
  * 音视频与文档都能选（ADR-164 ③，分流在 Rust）。

@@ -1,15 +1,14 @@
-//! 本机保险箱的装配（TDD-12 §2）：一个进程一份 [`SecretVault`]，云端凭据、同步库主密钥缓存与
-//! 本地度量钥匙都是它里面的逻辑条目；系统钥匙串里只有那一条主密钥。
+//! 本机保险箱的装配（TDD-12 §2）：一个进程一份 [`SecretVault`]，云端凭据与同步库主密钥
+//! 缓存都是它里面的逻辑条目；系统钥匙串里只有那一条主密钥。
 //!
 //! 逻辑条目名（与此前的钥匙串条目一一对应，独立清除、最小读取的语义不变）：
 //! - `cloud/<服务端桶>/access-token`、`…/refresh-token`、`…/profile`（`luna_cloud::store`），
 //!   `cloud/<服务端桶>/write-probe`（领取一次性凭据前的试写，写完即删）；
 //! - `cloud/sync-cmk/<远端库 id>`（`luna_sync::keystore`，经 `cloud_sync::CredentialCmkStore`）；
-//! - `knowledge-metrics.v1/device_metrics_key`（`metrics`）；
 //! - `meta/legacy-keychain-cleared`（旧钥匙串条目已清理的标记，不是秘密）。
 //!
 //! 旧条目硬切、不迁移（用户裁决 2026-10-16）：升级后重新登录一次，同步库主密钥从账户托管信封
-//! 重取，度量钥匙换新。旧条目在**用户于新版本登录之后**静默删除一次（[`spawn_legacy_cleanup`]），
+//! 重取。旧条目在**用户于新版本登录之后**静默删除一次（[`spawn_legacy_cleanup`]），
 //! 只删不读——读旧条目正是那一串授权框的来源。
 
 use std::path::Path;
@@ -25,8 +24,9 @@ use crate::cloud_sync::CredentialCmkStore;
 
 /// 云端凭据（会话三条 + 同步库主密钥缓存）的命名空间。
 pub(crate) const CLOUD_NAMESPACE: &str = "cloud";
-/// 本地度量钥匙的命名空间（沿用此前钥匙串 service 的后缀，带版本）。
-pub(crate) const METRICS_NAMESPACE: &str = "knowledge-metrics.v1";
+/// 退役的本机使用统计：数据目录名，与它在保险箱里的那把钥匙。
+const RETIRED_METRICS_DIR: &str = "metrics";
+const RETIRED_METRICS_KEY: &str = "knowledge-metrics.v1/device_metrics_key";
 /// 旧钥匙串条目已清理的标记。
 const LEGACY_CLEANUP_MARKER: &str = "meta/legacy-keychain-cleared";
 
@@ -105,6 +105,23 @@ impl CredentialStore for VaultCredentialStore {
 
     fn delete(&self, key: &str) -> Result<(), CloudError> {
         self.vault()?.delete(&cloud_name(key)).map_err(unavailable)
+    }
+}
+
+/// 删掉旧版本记下的本机使用统计（两套度量已退役）。删目录即可，不碰钥匙串。
+///
+/// 目录在才动保险箱：钥匙只为解读那份数据而存在，先删钥匙再删目录，中途失败下次启动接着删。
+pub(crate) fn remove_retired_metrics(app_data_dir: &Path, vault: &SecretVault) {
+    let dir = app_data_dir.join(RETIRED_METRICS_DIR);
+    if !dir.is_dir() {
+        return;
+    }
+    if let Err(err) = vault.delete(RETIRED_METRICS_KEY) {
+        eprintln!("[secrets] could not remove retired metrics key: {err}");
+        return;
+    }
+    if let Err(err) = std::fs::remove_dir_all(&dir) {
+        eprintln!("[secrets] could not remove retired metrics data: {err}");
     }
 }
 
@@ -288,6 +305,24 @@ mod tests {
         assert_eq!(store.get(&key(KEY_PROFILE)).unwrap().as_deref(), Some("{}"));
         // 别的服务端桶互不可见。
         assert_eq!(store.get(&format!("other/{KEY_ACCESS}")).unwrap(), None);
+    }
+
+    #[test]
+    fn retired_metrics_leave_nothing_behind_and_touch_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(dir.path(), &Arc::new(MemoryKeyring::new()));
+        v.set(RETIRED_METRICS_KEY, "k").unwrap();
+        v.set("cloud/a/profile", "p").unwrap();
+        std::fs::create_dir_all(dir.path().join("metrics")).unwrap();
+        std::fs::write(dir.path().join("metrics/knowledge.sqlite"), b"x").unwrap();
+        std::fs::write(dir.path().join("usage.sqlite"), b"x").unwrap();
+
+        remove_retired_metrics(dir.path(), &v);
+
+        assert!(!dir.path().join("metrics").exists());
+        assert!(dir.path().join("usage.sqlite").exists());
+        assert!(!v.contains(RETIRED_METRICS_KEY).unwrap());
+        assert!(v.contains("cloud/a/profile").unwrap());
     }
 
     #[test]

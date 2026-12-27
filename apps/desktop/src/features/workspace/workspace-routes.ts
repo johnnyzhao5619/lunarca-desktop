@@ -1,7 +1,7 @@
 /**
  * 深链 → **落点**（ADR-087 ② / ADR-088 / PRD-15-040）：一份纯函数解析器。
  *
- * 深链是"从通知、编辑器、图谱、标签、队列、启动概览到具体目标"的唯一通道，而重组导航时
+ * 深链是"从通知、编辑器、图谱、标签、队列到具体目标"的唯一通道，而重组导航时
  * 「某个分支连同它的落点一起消失」是**静默**的：typecheck / lint / 既有用例一个都不会红，
  * 用户看到的只是「点了没反应」。
  *
@@ -15,7 +15,8 @@
  * 只在特定跳转顺序下才复现的状态。
  */
 
-import { parseNoteRoute } from "../../lib/note-path";
+import { parseNoteRoute, type NoteRouteTarget } from "../../lib/note-path";
+import { toolOfRoute, type ToolId } from "../../lib/tool-routes";
 import { locationFor, type WorkspaceLocation } from "./workspace-ia";
 
 /** 项目工作区的页签（ADR-165 ⑥）。录制与分发随后续批次加入。 */
@@ -27,6 +28,7 @@ export const CREATOR_TABS: readonly CreatorTab[] = ["overview", "research", "scr
 export type CreatorTarget =
   | { view: "board" }
   | { view: "swipes" }
+  | { view: "channel" }
   | { view: "project"; home: string; tab: CreatorTab };
 
 /** 创作深链的唯一写法（与 [`parseWorkspaceRoute`] 互逆）。 */
@@ -36,6 +38,8 @@ export function creatorRoute(target: CreatorTarget): string {
       return "creator://";
     case "swipes":
       return "creator://swipes";
+    case "channel":
+      return "creator://channel";
     case "project":
       return `creator://project/${target.home}#${target.tab}`;
   }
@@ -45,6 +49,7 @@ export function creatorRoute(target: CreatorTarget): string {
 function creatorTargetOf(route: string): CreatorTarget {
   const rest = route.slice("creator://".length);
   if (rest === "swipes") return { view: "swipes" };
+  if (rest === "channel") return { view: "channel" };
   if (rest.startsWith("project/")) {
     const body = rest.slice("project/".length);
     const hash = body.lastIndexOf("#");
@@ -58,12 +63,14 @@ function creatorTargetOf(route: string): CreatorTarget {
 
 /** 一条深链要求应用做的事。`location` = 这条深链的落点（没有落点的用 `null`）。 */
 export type WorkspaceRouteIntent =
-  /** 设置深链：`settings://<大类|分组>[/<键|分节>]` 原样交给设置目的地的唯一解析器。 */
+  /** 设置深链：`settings://<页>[/<键|分节>]` 原样交给设置目的地的唯一解析器。 */
   | { kind: "settings"; route: string; location: null }
   /** 知识体检报告（常驻宿主的浮层，不切目的地）。 */
   | { kind: "checkup"; location: null }
-  /** 顶栏处理队列面板（同上，不切目的地）。 */
-  | { kind: "queue"; location: null }
+  /** 状态栏处理队列面板（同上，不切目的地）；`queue://history` 打开它的「历史」一面。 */
+  | { kind: "queue"; view: "now" | "history"; location: null }
+  /** 不是设置、也不常用的几件事（`lib/tool-routes`）：各开一个弹窗，不切目的地。 */
+  | { kind: "tool"; tool: ToolId; location: null }
   /** 纯目的地跳转。 */
   | { kind: "goto"; location: WorkspaceLocation }
   /** 标签：落「知识库 → 标签」，带标签时顺带选中它。 */
@@ -78,7 +85,8 @@ export type WorkspaceRouteIntent =
    * 而调用方以为自己送用户去看某一篇。带不带对象是两种意图，解析器得能表达。
    */
   | { kind: "recording"; path: string | null; location: WorkspaceLocation }
-  | { kind: "transcript"; path: string | null; location: WorkspaceLocation }
+  /** 「从链接导入」：落录音空间并打开贴链接的框（应用列表与详情页的「粘贴链接」）。 */
+  | { kind: "link_import"; location: WorkspaceLocation }
   /** 速记：落「速记」，带路径时顺带选中它（语音速记 HUD 存完后的「打开速记」，PRD-02-020）。 */
   | { kind: "quick_note"; path: string | null; location: WorkspaceLocation }
   /** 对话：落主工作区「对话」，带路径时载入快捷面板移交的同一场会话。 */
@@ -92,7 +100,7 @@ export type WorkspaceRouteIntent =
   /** 应用（ADR-165 ⑤）：不带 id 落列表，带 id 落那个应用的详情页。 */
   | { kind: "apps"; appId: string | null; location: WorkspaceLocation }
   /** 笔记：落「笔记」，`target` 为空表示这条 `notes://` 解析不出对象。 */
-  | { kind: "note"; target: { path: string; line: number | null } | null; location: WorkspaceLocation }
+  | { kind: "note"; target: NoteRouteTarget | null; location: WorkspaceLocation }
   /**
    * 知识产物：落「知识库 → 主题页」，带路径时顺带选中那一页（ADR-096 ③——主题页/
    * 知识地图归知识库空间，合成完成通知与产物深链都走这条）。路径裸传，与 `notes://`
@@ -140,8 +148,12 @@ export function parseWorkspaceRoute(route: string): WorkspaceRouteIntent | null 
   if (route.startsWith("checkup://")) {
     return { kind: "checkup", location: null };
   }
+  if (route.startsWith("tools://")) {
+    const tool = toolOfRoute(route);
+    return tool === null ? null : { kind: "tool", tool, location: null };
+  }
   if (route.startsWith("queue://")) {
-    return { kind: "queue", location: null };
+    return { kind: "queue", view: route === "queue://history" ? "history" : "now", location: null };
   }
   // **笔记路径一律裸传，不 `decodeURIComponent`**——与 `notes://` 同口径（两者都是
   // Rust 发出的笔记相对路径）。`graph://` / `tags://` 那两条是编码的，但它们传的是标签名
@@ -155,10 +167,13 @@ export function parseWorkspaceRoute(route: string): WorkspaceRouteIntent | null 
   }
   if (route.startsWith("transcribe://")) {
     return {
-      kind: "transcript",
+      kind: "recording",
       path: objectPathOf(route, "transcribe://"),
-      location: locationFor("transcripts"),
+      location: locationFor("recordings"),
     };
+  }
+  if (route === "link-import://") {
+    return { kind: "link_import", location: locationFor("recordings") };
   }
   if (route.startsWith("quick-notes://")) {
     return {
@@ -206,6 +221,9 @@ export function parseWorkspaceRoute(route: string): WorkspaceRouteIntent | null 
   if (route.startsWith("graph://")) {
     const path = decodeURIComponent(route.slice("graph://".length));
     return { kind: "graph", path: path || null, location: locationFor("knowledge", "network") };
+  }
+  if (route.startsWith("trash://")) {
+    return { kind: "goto", location: locationFor("trash") };
   }
   if (route.startsWith("notes://")) {
     // 行锚（`#L12`）由问答出处跳转带来（PRD-16-012）：解析不出对象时仍然落到编辑面

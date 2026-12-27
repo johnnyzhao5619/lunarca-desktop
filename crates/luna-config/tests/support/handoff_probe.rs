@@ -16,7 +16,7 @@ mod probe {
     use std::sync::Arc;
 
     use luna_config::handoff::{self, Handoff, ADOPT_ARG};
-    use luna_config::secret::SecretError;
+    use luna_config::vault::SecretError;
     use luna_config::{KeyringBackend, SecretVault, SystemKeyring};
     use security_framework::os::macos::keychain::SecKeychain;
 

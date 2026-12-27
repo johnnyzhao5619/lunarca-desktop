@@ -87,3 +87,23 @@ pub fn key_of(text: &str) -> Option<(&str, usize)> {
     })?;
     Some((text[..colon].trim_end(), colon + 1))
 }
+/// 正文（frontmatter 之后；无 frontmatter 则全文）：区段定位与写入器同一口径。
+#[must_use]
+pub fn body_of(content: &str) -> &str {
+    find_frontmatter(content).map_or(content, |span| &content[span.body_start..])
+}
+
+/// 正文第一行**在整篇文件里**的 0-based 行号（= frontmatter 占掉的行数）。
+///
+/// 一切"行号"对外都是相对整篇文件的（引用跳转、搜索命中、体检卡片跳行），而算行号的地方
+/// 拿到的多半是 [`body_of`] 之后的正文——差着 frontmatter 这段高度。收敛成一个函数是因为
+/// 它已有五个调用面（摘录锚点 / 锚点解析 / 未链接提及 / 体检声明…），各写一遍 `filter(=='\n')`
+/// 必然有一处忘了 `+1`，而那种偏差表现为「跳过去差几行」，没有任何报错。
+#[must_use]
+pub fn body_base_line(content: &str) -> usize {
+    let body = body_of(content);
+    content[..content.len() - body.len()]
+        .bytes()
+        .filter(|b| *b == b'\n')
+        .count()
+}

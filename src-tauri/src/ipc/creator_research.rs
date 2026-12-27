@@ -268,6 +268,13 @@ pub struct TopicIdeaDto {
     pub angle: String,
 }
 
+/// 一轮选题，以及它参考了库里哪几篇笔记（`None` = 没找）。
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct TopicIdeasDto {
+    pub topics: Vec<TopicIdeaDto>,
+    pub library: Option<super::knowledge::RetrievalInfoDto>,
+}
+
 /// 「用简报提选题」：读最新一份研究简报，提三个一句话选题（ADR-167 ⑥）。
 ///
 /// # Errors
@@ -279,11 +286,16 @@ pub(crate) async fn creator_brief_topics(
     app: tauri::AppHandle,
     window: tauri::Window,
     home: String,
-) -> Result<Vec<TopicIdeaDto>, String> {
+) -> Result<TopicIdeasDto, String> {
     let state = app.state::<AppState>();
     super::require_app(&app, &state, luna_config::apps::CREATOR_APP.id)?;
     let (brief_rel, brief) = latest_brief(&app, &window, &state, &home)?;
-    let text = source_text(&brief, input_limit(&app).await);
+    let limit = input_limit(&app).await;
+    let brief = source_text(&brief, limit);
+    // 从项目名和简报开头找这位创作者写过的相关笔记：做过的选题、上次的经验（PRD-19-046）。
+    let query = super::reference::reference_query("", &note_stem_of(&home), &brief);
+    let (text, library) =
+        with_library(&app, &window, &query, (&home, &brief_rel), brief, limit).await;
     let output = super::creator_publish::run_summarize_job(
         &app,
         "creator.research.topics",
@@ -294,13 +306,56 @@ pub(crate) async fn creator_brief_topics(
     .await?;
     let topics = parse_topics(&output)
         .ok_or_else(|| coded_error(&app, "CREATOR_PUBLISH_PARSE", "creator-publish-parse"))?;
-    Ok(topics
-        .into_iter()
-        .map(|topic| TopicIdeaDto {
-            title: topic.title,
-            angle: topic.angle,
-        })
-        .collect())
+    Ok(TopicIdeasDto {
+        topics: topics
+            .into_iter()
+            .map(|topic| TopicIdeaDto {
+                title: topic.title,
+                angle: topic.angle,
+            })
+            .collect(),
+        library,
+    })
+}
+
+/// 在给模型的正文前面放上从笔记库找到的参考（ADR-026 ⑤）；副库窗口不找。
+///
+/// 项目自己的文件不算参考：来源已经浓缩进简报，旧脚本放进去模型会逐句照抄，起草不出新的一版。
+async fn with_library(
+    app: &tauri::AppHandle,
+    window: &tauri::Window,
+    query: &str,
+    (home, brief): (&str, &str),
+    text: String,
+    limit: usize,
+) -> (String, Option<super::knowledge::RetrievalInfoDto>) {
+    let state = app.state::<AppState>();
+    if AppState::is_secondary_window(window.label()) {
+        return (text, None);
+    }
+    let notes = [home, brief];
+    let own = state
+        .with_vault("main", |vault| vault.project_notes(home).map_err(vault_err))
+        .unwrap_or_default();
+    let found = super::reference::library_reference(
+        app,
+        &state,
+        query,
+        &notes,
+        own,
+        limit.saturating_sub(text.chars().count()),
+        // 选题与脚本是给观众看的，不带「关于我」。
+        super::memory::MemoryPurpose::TemporaryChat,
+        routed_locally_in(&state, window.label(), &notes),
+    )
+    .await;
+    match found {
+        Some(found) if !found.excerpts.is_empty() => (
+            super::reference::before_text(&found.excerpts, &text),
+            Some(found.info),
+        ),
+        found => (text, found.map(|found| found.info)),
+    }
 }
 
 /// 把选定的选题写进项目主页的「选题」一节（整节换成这一句；其余各节不动）。
@@ -358,6 +413,8 @@ pub struct ScriptDraftDto {
     pub path: String,
     /// 写进了项目脚本（它原本还是空骨架）；否则是另起的一篇「脚本初稿」。
     pub into_script: bool,
+    /// 参考了库里哪几篇笔记；`None` = 没找。
+    pub library: Option<super::knowledge::RetrievalInfoDto>,
 }
 
 /// 「用简报起草脚本」：以主页的选题与最新一份研究简报为依据起草一版口播脚本（ADR-167 ⑥）。
@@ -385,6 +442,8 @@ pub(crate) async fn creator_draft_script(
         "Topic: {topic}\n\nResearch brief:\n{}",
         source_text(&brief, limit)
     );
+    let (text, library) =
+        with_library(&app, &window, &topic, (&home, &brief_rel), text, limit).await;
     let hook = backend_text_with(copy, "creator-script-hook", "开头");
     let beat = copy
         .and_then(|i18n| i18n.translate_args("creator-script-beat", &[("n", "1".to_owned())]))
@@ -457,7 +516,11 @@ pub(crate) async fn creator_draft_script(
     } else {
         emit_vault_changed(&app, &path, false);
     }
-    Ok(ScriptDraftDto { path, into_script })
+    Ok(ScriptDraftDto {
+        path,
+        into_script,
+        library,
+    })
 }
 
 #[cfg(test)]
