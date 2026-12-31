@@ -130,6 +130,45 @@ it("Esc 从表单退回所选日", async () => {
   expect(document.activeElement).toBe(view.getByText("31"));
 });
 
+it("日期格里的 Esc 只退出这一格、不丢改动，再按一次才关表单", async () => {
+  const view = render(withI18n(<CalendarWindow />));
+  fireEvent.click(await view.findByText(t("workspace:calendar.add")));
+  fireEvent.change(view.getByLabelText(t("workspace:calendar.eventTitle")), { target: { value: "Meeting" } });
+  const start = view.getByLabelText(t("workspace:calendar.start"));
+  start.focus();
+  fireEvent.keyDown(start, { key: "Escape" });
+  expect(view.getByDisplayValue("Meeting")).toBeTruthy();
+  expect(document.activeElement).not.toBe(start);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(view.queryByDisplayValue("Meeting")).toBeNull();
+});
+
+it("开始挪到结束之后，结束跟着挪、时长不变；没越过就不动", async () => {
+  const view = render(withI18n(<CalendarWindow />));
+  fireEvent.click(await view.findByText(t("workspace:calendar.add")));
+  const value = (key: string) => (view.getByLabelText(t(`workspace:calendar.${key}`)) as HTMLInputElement).value;
+  const field = () => view.getByLabelText(t("workspace:calendar.start"));
+  const start = (next: string) => fireEvent.change(field(), { target: { value: next } });
+  field().focus();
+  start("2026-12-31T15:00");
+  expect(value("end")).toBe("2026-12-31T15:30");
+  start("2027-01-02T23:45");
+  expect(value("end")).toBe("2027-01-03T00:45");
+  // 键盘一位一位改月份：打到一半是一月，打完才是十二月。
+  start("2026-01-02T23:45");
+  start("2027-12-02T23:45");
+  expect(value("end")).toBe("2027-12-03T00:45");
+  start("");
+  field().blur();
+  field().focus();
+  start("2027-12-05T09:00");
+  expect(value("end"), "进来时是空的，时长量不出").toBe("2027-12-05T10:00");
+  fireEvent.click(view.getByRole("checkbox"));
+  field().focus();
+  start("2027-12-08");
+  expect(value("end")).toBe("2027-12-08");
+});
+
 it("单场预约展示声源和截止后需主动确认，取消不调度", async () => {
   const fields = { ...snapshot.draft, title: "Review" };
   const entry = {
@@ -644,6 +683,13 @@ it("拖动重复日程的一次照表单问「仅本次 / 整个系列」，陈�
   expect(commandMock("calendarEdit")).not.toHaveBeenCalled();
   expect(await view.findByText(t("workspace:calendar.changed"))).toBeTruthy();
   await waitFor(() => expect(commandMock("calendarSnapshot").mock.calls.length).toBeGreaterThan(reads));
+  // 拖不动时说清是哪一种，不只说「请检查」。
+  for (const [error, copy] of [["CALENDAR_RULE", "ruleStuck"], ["CALENDAR_RECORDED", "recordedStay"]] as const) {
+    setCommandReply("calendarMove", { status: "error", error });
+    dragTo(block, 870, slot(today), 930);
+    fireEvent.click(view.getByRole("button", { name: t("workspace:calendar.series") }));
+    expect(await view.findByText(t(`workspace:calendar.${copy}`))).toBeTruthy();
+  }
 });
 
 it("外部日程只读：拖不动、没有拉伸把手，点开回到日视图看详情", async () => {

@@ -1045,6 +1045,35 @@ fn missing_notes(
     Ok((scan.pending, scan.fresh))
 }
 
+/// 在服务端建完这个库还缺的索引，约要多少输入 token（任务前预估，PRD-13-040 ②）。算过的段落
+/// 沿用旧向量、不再发，不计在内。不由服务端建、或此刻建不了 = `None`。
+pub(super) fn rebuild_tokens(state: &AppState) -> Option<u64> {
+    let space = writing_space(state).ok()?;
+    if !space.off_device() || server_blocked(state) {
+        return None;
+    }
+    let policy = embed_model(state)
+        .as_deref()
+        .and_then(embedding_profile)?
+        .chunk_policy?;
+    let (pending, _) = missing_notes(state, &space, false).ok()?;
+    let mut tokens = 0;
+    for rel in &pending {
+        // 一篇一锁：大库读完要好几秒，不能让保存与打开笔记跟着等。
+        let guard = state.vault.lock().ok()?;
+        let vault = guard.as_ref()?;
+        let known = vault.reusable_vectors(rel, &space).unwrap_or_default();
+        tokens += vault
+            .chunks_of(rel, policy)
+            .unwrap_or_default()
+            .iter()
+            .filter(|chunk| !known.contains_key(&luna_vault::chunk_fingerprint(&chunk.text)))
+            .map(|chunk| super::distill::rough_tokens(&chunk.text))
+            .sum::<u64>();
+    }
+    Some(tokens)
+}
+
 /// 建库预检（确认卡 + 设置页状态行共用的唯一取数口）。只读、不跑模型。
 #[tauri::command]
 #[specta::specta]
@@ -2358,6 +2387,36 @@ mod tests {
                 "{mode}"
             );
         }
+    }
+
+    /// 建云端索引之前报的用量：只数还要发出去的段落；不由云端建、或云端那一套用不上，就没有这笔。
+    #[tokio::test]
+    async fn the_quota_notice_counts_only_what_would_be_sent() {
+        let rig = Rig::new(&["甲", "乙"]);
+        rig.build(&rig.server(), &["甲"]);
+        let first = rebuild_tokens(&rig.state).unwrap();
+        assert!(first > 0);
+
+        // 标题随这一段一起发出去：五个汉字，加上两个换行。
+        rig.edit("乙", "# 乙\n\n四个字啊\n");
+        assert_eq!(rebuild_tokens(&rig.state), Some(6));
+        rig.build(&rig.server(), &["乙"]);
+        assert_eq!(rebuild_tokens(&rig.state), Some(0));
+
+        // 长笔记只改后半：前半的段落沿用旧向量，不再发，也不计。
+        let long = |tail: &str| format!("# 乙\n\n{}\n\n{}\n", "前".repeat(1200), tail.repeat(1200));
+        rig.edit("乙", &long("后"));
+        let whole = rebuild_tokens(&rig.state).unwrap();
+        rig.build(&rig.server(), &["乙"]);
+        rig.edit("乙", &long("改"));
+        let changed = rebuild_tokens(&rig.state).unwrap();
+        assert!(0 < changed && changed < whole, "{changed} / {whole}");
+
+        rig.mode("local");
+        assert_eq!(rebuild_tokens(&rig.state), None, "云端那一套用不上");
+        let local = Rig::new(&["甲", "乙"]);
+        local.build(&local.local(), &["甲"]);
+        assert_eq!(rebuild_tokens(&local.state), None, "在本机建不花额度");
     }
 
     /// 保存只写正在用的和正在建的：没开始建过的服务端那一套不因为存了一篇就冒出来，旧的服务端

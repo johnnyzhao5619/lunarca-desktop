@@ -188,14 +188,14 @@ pub(crate) fn accepts_new_editor_windows() -> bool {
 const MENU_BACKUP: &str = "menu_backup";
 
 #[cfg(target_os = "macos")]
-pub(crate) fn install_menu(app: &tauri::App) -> tauri::Result<()> {
+fn app_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
-    let handle = app.handle();
     let menu = Menu::default(handle)?;
     let quit = MenuItem::with_id(
         handle,
         "editor_quit",
-        app.state::<std::sync::Arc<crate::i18n::BackendI18n>>()
+        handle
+            .state::<std::sync::Arc<crate::i18n::BackendI18n>>()
             .translate("tray:quit")
             .unwrap_or_else(|| "Quit Lunarca".into()),
         true,
@@ -226,7 +226,7 @@ pub(crate) fn install_menu(app: &tauri::App) -> tauri::Result<()> {
             &quit,
         ],
     )?;
-    let i18n = app.state::<std::sync::Arc<crate::i18n::BackendI18n>>();
+    let i18n = handle.state::<std::sync::Arc<crate::i18n::BackendI18n>>();
     let route_item = |id: &str, key: &str, fallback: &str| {
         let label = i18n.translate(key).unwrap_or_else(|| fallback.into());
         MenuItem::with_id(handle, id, label, true, None::<&str>)
@@ -244,7 +244,23 @@ pub(crate) fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     // Tauri 默认应用菜单位于首项；原生 quit 直接调用 NSApp terminate，绕过退出回执。
     menu.remove_at(0)?;
     menu.insert(&application, 0)?;
-    app.set_menu(menu)?;
+    Ok(menu)
+}
+
+/// 换了界面语言：应用菜单里我们自己的那几条跟着换。
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_menu(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Ok(menu) = app_menu(&handle) {
+            let _ = handle.set_menu(menu);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn install_menu(app: &tauri::App) -> tauri::Result<()> {
+    app.set_menu(app_menu(app.handle())?)?;
     app.on_menu_event(|app, event| {
         let route = match event.id.as_ref() {
             "editor_quit" => return app.exit(0),

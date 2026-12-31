@@ -30,6 +30,8 @@ members = [
     "crates/luna-content",
     # 模型工件下载与识别（多来源 / 续传 / 流式 sha256 / 跳转白名单 / GGUF 头，ADR-144），与 luna-core 同层。
     "crates/luna-model-fetch",
+    # 应用更新的差量补丁（TDD-13 §5）：发版脚本与客户端共用的叶子，不依赖任何 luna crate。
+    "crates/luna-delta",
     # 云客户端（账户/会话/Lease/目录/制品下载）——ADR-037 后为普通成员，无 feature 门；
     # 未登录且未配置计算服务时零云网络行为，由 src-tauri 的机器断言保护。
     "crates/luna-cloud",
@@ -47,7 +49,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.10.0"
+version = "1.10.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/johnnyzhao5619/lunarca-desktop"

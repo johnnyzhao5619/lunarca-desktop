@@ -26,6 +26,8 @@ const ALLOWED_NAMES: &[&str] = &[
     "bookmarks",
     // 用户指定为空间的顶层文件夹（`crate::spaces`，ADR-195 ②）：同书签，随库走。
     "spaces",
+    // 其中只照资料答的那几个（`crate::spaces`，ADR-199 ①）。
+    "strict_spaces",
     "distill_templates",
     // 用户对主题页建议按下的「不用了」（PRD-16-016）。**权威数据**，故归 meta store 而非
     // 可重建的 index.sqlite——若随索引重建而复活，就是「我明明关掉了它又回来了」这个真 bug。

@@ -395,6 +395,14 @@ pub async fn sync_evict(app: tauri::AppHandle, path: String) -> Result<OnDemandD
         .map(Into::into)
 }
 
+/// 撤回打开的库里的一次自动合并：本机那份回到原处，另一台设备那份存成冲突副本（ADR-148 ②）。
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_undo_merge(app: tauri::AppHandle, file_id: String) -> Result<(), String> {
+    let file_id = Uuid::parse_str(&file_id).map_err(|_| "invalid_input".to_owned())?;
+    service(&app)?.undo_merge(&app, file_id).await
+}
+
 /// 单库暂停 / 继续（ADR-151 ③；跨重启保持）。
 #[tauri::command]
 #[specta::specta]

@@ -549,20 +549,6 @@ pub(crate) async fn translate_and_write<T: Send + 'static>(
     Ok((outcome, receipt))
 }
 
-/// 把一次批量转译的结局折成任务终态：`Stopped` → 带稳定码的失败，其余 → 成功。
-///
-/// **调用点必须先把「转写已经落定」的后续都做完再折**（刷新关系标签 / 语义索引 /
-/// 通知前端刷新…）：那些跟着的是**转写**的落定，与译文出没出来无关，用一个 `?` 顺手跳过
-/// 它们，表现是笔记正文更新了而界面不知道、索引也不跟。
-pub(crate) fn translate_outcome_into_result(outcome: &BatchTranslateOutcome) -> Result<(), String> {
-    match outcome {
-        BatchTranslateOutcome::Stopped { code } => Err(format!(
-            "{code}: 转写已写回，但本批转译因该错误整批停止（已译出的部分已保留）。"
-        )),
-        BatchTranslateOutcome::Completed | BatchTranslateOutcome::Cancelled => Ok(()),
-    }
-}
-
 /// 逐分片解码+转写并偏移累积到会话绝对时钟（`on_progress` 每分片回调一次 `(done, total)`）。
 /// 统一处理队列 worker 的二次转写任务据此投影分片进度（[`crate::processing_queue`]）。
 #[allow(clippy::too_many_arguments)]

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /** 使用现场改设置（`InPlaceSetting`）与 `tools://` 弹窗：写回哪个键、写不进去怎么说、打开的是哪一件。 */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("../../ipc/bindings", () => import("../../ipc/bindings-test-double"));
@@ -75,6 +75,8 @@ const PREFLIGHT: EmbedPreflightDto = {
 };
 
 describe("tools:// 弹窗", () => {
+  beforeEach(() => setCommandReply("taskEstimate", null));
+
   it("每一件的路由都认得回来，别的路由不认", () => {
     for (const tool of TOOLS) expect(toolOfRoute(toolRoute(tool))).toBe(tool);
     expect(toolOfRoute("tools://nope")).toBeNull();
@@ -93,6 +95,20 @@ describe("tools:// 弹窗", () => {
     fireEvent.click(screen.getByRole("button", { name: t("settings:semantic.build", { count: 12 }) }));
     await flush();
     expect(commandMock("embedRebuildStart")).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ state: "subscription" }, () => t("cloud:estimate.from_subscription")],
+    [{ state: "insufficient", reason: "quota", on_device: false }, () => t("cloud:estimate.short.quota.title")],
+  ] as const)("语义索引：在云端建之前写明约要多少额度（%o）", async (outcome, said) => {
+    setCommandReply("embedPreflight", ok(PREFLIGHT));
+    setCommandReply("embedRebuildStatus", ok(null));
+    setCommandReply("taskEstimate", { amounts: [{ unit: "dimension", dimension: "tokens_in", amount: 15000 }], outcome });
+    render(withI18n(<ConfirmHost><ToolDialog tool="semantic" onClose={() => {}} /></ConfirmHost>));
+    await flush();
+    expect(commandMock("taskEstimate")).toHaveBeenCalledWith({ kind: "build_index" });
+    expect(document.body.textContent).toContain("15,000");
+    expect(document.body.textContent).toContain(said());
   });
 
   it.each([0, 12])("语义索引：选了「本机」而索引在云端（还缺 %i 篇），只给「改用本机并重建」并说明原因", async (pending) => {

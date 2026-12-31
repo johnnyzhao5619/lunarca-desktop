@@ -121,6 +121,34 @@ impl Recurrence {
         })
     }
 
+    /// 平移后（本规则，首次为 `start`）原来 `key` 那一次落在哪天；`from` 是平移前的首次。
+    /// 每月的规则各月平移的天数不同，按月对；新规则里没有那一次时，周、日的由调用方按规则丢弃。
+    pub(super) fn follow(
+        &self,
+        from: NaiveDate,
+        start: NaiveDate,
+        key: NaiveDate,
+    ) -> Option<NaiveDate> {
+        if self.frequency != Frequency::Monthly {
+            return key.checked_add_signed(start - from);
+        }
+        let months = |d: NaiveDate| d.year() * 12 + d.month0() as i32;
+        let month = months(key) + months(start) - months(from);
+        self.in_month(start, month.div_euclid(12), month.rem_euclid(12) as u32 + 1)
+    }
+
+    /// 自 `from` 起剩下的部分：新的首次，与扣掉之前次数的规则。一次都不剩为空。
+    pub(super) fn rest(&self, start: NaiveDate, from: NaiveDate) -> Option<(NaiveDate, Self)> {
+        let (before, first) = self.dates(start).enumerate().find(|(_, d)| *d >= from)?;
+        Some((
+            first,
+            Self {
+                count: self.count.map(|n| n - before as u16),
+                ..self.clone()
+            },
+        ))
+    }
+
     /// 该日是否为一次发生（不看单次例外）。
     pub(super) fn occurs(&self, start: NaiveDate, date: NaiveDate) -> bool {
         if !self.matches(start, date) {

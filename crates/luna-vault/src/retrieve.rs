@@ -26,7 +26,7 @@
 //! 例外是**至多 [`MAX_BIGRAM_PROBES`] 个二字探测词**：中文实词多为两字（预算、合同、上线），
 //! 只靠三字窗时，原文里没有恰好连着的那三个字就一篇都找不到（评审 2026-12-08 复现：
 //! 「预算是多少」对「项目预算最终定为…」零召回）。二字词走 `LIKE` 兜底，代价是全表扫描，
-//! 故只给极少几个，且只取不含功能字的二字窗。
+//! 故只给极少几个，且只取不含功能字的二字窗；句首那一个例外（「年会在哪儿办」），那里必是词的开头。
 
 use crate::frontmatter::{body_of, NoteStage, NoteType};
 use luna_sync_core::scaffold::timecode_spans;
@@ -35,7 +35,7 @@ use luna_sync_core::search::SearchableLine;
 /// 送进 SQL 粗筛的探测词上限（每个词一次索引查询，故这是扫库次数的天花板）。
 pub const MAX_PROBE_TERMS: usize = 8;
 /// 其中二字探测词的上限（走 `LIKE` 全表扫描，见模块文档）。
-pub const MAX_BIGRAM_PROBES: usize = 2;
+pub const MAX_BIGRAM_PROBES: usize = 3;
 /// 读文件后用于计分的词上限（内存匹配，可比探测词细）。
 pub const MAX_SCORE_TERMS: usize = 32;
 /// 单个探测词取回的候选上限。
@@ -113,7 +113,7 @@ const MAX_WHOLE_CHUNK_CHARS: usize = 8;
 /// [`CJK_FUNCTION_CHARS`] 的纪律说明）。
 ///
 /// 探测词的取舍次序（截断时从尾部丢）：整块（长者先）→ 二字词（至多
-/// [`MAX_BIGRAM_PROBES`] 个，按出现顺序）→ 三字窗（含功能字越少越先，同档按出现顺序）。
+/// [`MAX_BIGRAM_PROBES`] 个，按出现顺序，最后一个名额留给句首含功能字的）→ 三字窗（含功能字越少越先，同档按出现顺序）。
 /// 此前三字窗按码点排序后截断，与语义无关：长句里留下「三讨论」「周和张」这类跨词窗，
 /// 丢掉「项目预」，于是零召回（评审 2026-12-08 复现）。
 #[must_use]
@@ -121,6 +121,7 @@ pub fn question_terms(question: &str) -> QueryTerms {
     let mut score: Vec<String> = Vec::new();
     let mut whole: Vec<String> = Vec::new();
     let mut bigrams: Vec<String> = Vec::new();
+    let mut leading: Option<String> = None;
     let mut windows: Vec<String> = Vec::new();
 
     for chunk in split_chunks(question) {
@@ -135,11 +136,13 @@ pub fn question_terms(question: &str) -> QueryTerms {
                 }
             }
             // 二字窗给计分（细）；不含功能字的二字窗另作二字探测词候选。
-            for window in chars.windows(2) {
+            for (at, window) in chars.windows(2).enumerate() {
                 let term: String = window.iter().collect();
                 if !is_all_function(&term) {
                     if function_chars(&term) == 0 {
                         push_unique(&mut bigrams, term.clone());
+                    } else if at == 0 {
+                        leading.get_or_insert_with(|| term.clone());
                     }
                     push_unique(&mut score, term);
                 }
@@ -159,6 +162,8 @@ pub fn question_terms(question: &str) -> QueryTerms {
             push_unique(&mut score, lowered.clone());
             if lowered.chars().count() >= 3 {
                 push_unique(&mut whole, lowered);
+            } else {
+                push_unique(&mut bigrams, lowered);
             }
         }
     }
@@ -172,7 +177,8 @@ pub fn question_terms(question: &str) -> QueryTerms {
     let mut probe: Vec<String> = Vec::new();
     for term in whole
         .into_iter()
-        .chain(bigrams.into_iter().take(MAX_BIGRAM_PROBES))
+        .chain(bigrams.into_iter().take(MAX_BIGRAM_PROBES - 1))
+        .chain(leading)
         .chain(windows)
     {
         push_unique(&mut probe, term);
@@ -198,6 +204,31 @@ pub(crate) fn content_terms(text: &str) -> Vec<String> {
             })
     });
     terms
+}
+
+/// 只含一个功能字的二字词：「年会」「上海」照样是名字。里面也有「的预」这样的碎片，不算实词，只拿去对
+/// 篇名的开头：「会议上定了什么」不是在问《客户会议》。
+pub(crate) fn name_terms(text: &str) -> Vec<String> {
+    let mut terms = question_terms(text).score;
+    terms.retain(|term| {
+        term.chars().count() == 2
+            && term
+                .chars()
+                .all(|c| is_cjk(c) && !CJK_MEASURE_CHARS.contains(c))
+            && function_chars(term) == 1
+    });
+    terms
+}
+
+/// `names`（[`name_terms`]）里有没有这一篇的名字。
+pub(crate) fn named_by(names: &[String], title: &str) -> bool {
+    names.iter().any(|name| title.starts_with(name.as_str()))
+}
+
+/// 问题里有这一篇的名字，而 [`has_content_words`] 看不出来（「年会呢？」）。
+#[must_use]
+pub fn names_note(question: &str, title: &str) -> bool {
+    named_by(&name_terms(question), title)
 }
 
 /// 这句话里有没有实词。
@@ -270,14 +301,18 @@ pub(crate) fn named_places(text: &str, paths: &[&str]) -> Vec<RetrieveScope> {
     }
     let by_folder = !places.is_empty();
     let words = if by_folder { &matched } else { &terms };
+    let names = if by_folder {
+        Vec::new()
+    } else {
+        name_terms(text)
+    };
     let titled: Vec<(usize, &str)> = paths
         .iter()
         .filter(|path| !by_folder || !in_scope(path, &[], &places))
         .map(|path| {
-            (
-                words_in(words, &luna_sync_core::links::title_of(path)),
-                *path,
-            )
+            let title = luna_sync_core::links::title_of(path);
+            let hits = words_in(words, &title) + usize::from(named_by(&names, &title));
+            (hits, *path)
         })
         .collect();
     let most = titled.iter().map(|(hits, _)| *hits).max().unwrap_or(0);
@@ -1547,6 +1582,23 @@ mod tests {
         // 单独一个两字词也能探测（此前探测词为空）。
         let terms = question_terms("合同");
         assert_eq!(terms.probe, vec!["合同".to_string()]);
+    }
+
+    /// 「年会」含功能字、「P2」不到三个字符：没有语义检索时，靠它们才找得到那一篇。
+    #[test]
+    fn short_words_are_probed_even_with_a_function_char_or_in_latin() {
+        for (question, word) in [
+            ("年会在哪儿办？", "年会"),
+            ("上线要谁批准？", "上线"),
+            ("P2 故障要在多久之内响应？", "p2"),
+        ] {
+            let probe = question_terms(question).probe;
+            assert!(probe.iter().any(|t| t == word), "{question} {probe:?}");
+            assert!(probe.iter().filter(|t| t.chars().count() < 3).count() <= MAX_BIGRAM_PROBES);
+        }
+        // 句子中间跨词的窗（「么时」）不占名额。
+        let probe = question_terms("那它什么时候上线").probe;
+        assert!(!probe.iter().any(|t| t == "么时"), "{probe:?}");
     }
 
     /// 评审 2026-12-08 复现：长句截断按码点排序，留下跨词窗、丢掉实词窗。

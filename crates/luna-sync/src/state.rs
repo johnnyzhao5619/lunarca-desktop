@@ -114,6 +114,23 @@ pub struct Activity {
 /// 活动记录只留最近这么多条。
 pub const ACTIVITY_KEPT: i64 = 500;
 
+/// 一次自动合并：合并前两边的原文都在快照库里钉着，撤回时取回（ADR-148 ②）。同一篇只记最近一次。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoMerge {
+    pub file_id: Uuid,
+    pub at_ms: i64,
+    /// 合并写下时的库相对路径。
+    pub path: String,
+    /// 本机那份与另一台设备那份的指纹（快照库的钉住）。
+    pub ours: String,
+    pub theirs: String,
+    /// 合并结果的内容哈希：笔记此刻还是它，才谈得上撤回。
+    pub merged: String,
+}
+
+/// 可撤回的自动合并只留最近这么多篇；更早的仍在版本历史里。
+pub const MERGES_KEPT: i64 = 20;
+
 pub struct SyncState {
     conn: Connection,
 }
@@ -290,6 +307,16 @@ impl SyncState {
             SCHEMA_VERSION => {}
             other => return Err(StateError::Schema(other)),
         }
+        conn.execute_batch(
+            "create table if not exists merges (
+                 file_id text primary key,
+                 at_ms integer not null,
+                 path text not null,
+                 ours text not null,
+                 theirs text not null,
+                 merged text not null
+             );",
+        )?;
         Ok(Self { conn })
     }
 
@@ -302,6 +329,7 @@ impl SyncState {
         let tx = self.conn.transaction()?;
         tx.execute("delete from binding", [])?;
         tx.execute("delete from files", [])?;
+        tx.execute("delete from merges", [])?;
         tx.execute(
             "insert into binding (id, remote_vault_id, server_origin, local_vault_id, created_ms, \
              owner_bucket, owner_account_id, owner_label) values (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -438,6 +466,77 @@ impl SyncState {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// 记一次自动合并（同一篇覆盖上一次，超出 [`MERGES_KEPT`] 的丢掉最早的）。返回被挤掉的那些
+    /// 指纹，调用方据此解开钉住。
+    pub fn record_merge(&self, merge: &AutoMerge) -> Result<Vec<String>, StateError> {
+        let before = self.merges()?;
+        self.conn.execute(
+            "insert or replace into merges (file_id, at_ms, path, ours, theirs, merged) \
+             values (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                merge.file_id.to_string(),
+                merge.at_ms,
+                merge.path,
+                merge.ours,
+                merge.theirs,
+                merge.merged
+            ],
+        )?;
+        self.conn.execute(
+            "delete from merges where file_id not in \
+             (select file_id from merges order by at_ms desc, rowid desc limit ?1)",
+            params![MERGES_KEPT],
+        )?;
+        let kept = self.merges()?;
+        Ok(before
+            .into_iter()
+            .filter(|old| !kept.contains(old))
+            .flat_map(|old| [old.ours, old.theirs])
+            .collect())
+    }
+
+    pub fn forget_merge(&self, file_id: Uuid) -> Result<(), StateError> {
+        self.conn.execute(
+            "delete from merges where file_id = ?1",
+            params![file_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// 记着的自动合并（新的在前）。
+    pub fn merges(&self) -> Result<Vec<AutoMerge>, StateError> {
+        let mut stmt = self.conn.prepare(
+            "select file_id, at_ms, path, ours, theirs, merged from merges \
+             order by at_ms desc, rowid desc",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                AutoMerge {
+                    file_id: Uuid::nil(),
+                    at_ms: row.get(1)?,
+                    path: row.get(2)?,
+                    ours: row.get(3)?,
+                    theirs: row.get(4)?,
+                    merged: row.get(5)?,
+                },
+            ))
+        })?;
+        rows.map(|row| {
+            let (file_id, merge) = row?;
+            let file_id = Uuid::parse_str(&file_id).map_err(|_| StateError::Malformed)?;
+            Ok(AutoMerge { file_id, ..merge })
+        })
+        .collect()
+    }
+
+    /// 还有基线或自动合并在用的钉住：别的才能解开。
+    pub fn pins_in_use(&self) -> Result<std::collections::HashSet<String>, StateError> {
+        let bases = self.bases()?.into_iter().filter_map(|base| base.pin);
+        let merges = self.merges()?.into_iter().flat_map(|m| [m.ours, m.theirs]);
+        Ok(bases.chain(merges).collect())
     }
 
     pub fn record_activity(&self, activity: &Activity) -> Result<(), StateError> {
@@ -846,6 +945,37 @@ mod tests {
             .map(|b| (b.file_id.as_u128(), b.path))
             .collect();
         assert_eq!(paths, vec![(3, "a.md".into()), (1, "b.md".into())]);
+    }
+
+    #[test]
+    fn only_the_latest_merges_are_kept_and_the_rest_release_their_versions() {
+        let state = SyncState::in_memory().unwrap();
+        let merge = |file_id, at_ms: i64| AutoMerge {
+            file_id,
+            at_ms,
+            path: "a.md".into(),
+            ours: format!("ours-{at_ms}"),
+            theirs: format!("theirs-{at_ms}"),
+            merged: format!("merged-{at_ms}"),
+        };
+        let first = Uuid::now_v7();
+        assert!(state.record_merge(&merge(first, 1)).unwrap().is_empty());
+        // 同一篇又合并一次：只记最近那次。
+        let freed = state.record_merge(&merge(first, 2)).unwrap();
+        assert_eq!(freed, ["ours-1", "theirs-1"]);
+        for at in 3..3 + MERGES_KEPT - 1 {
+            assert!(state
+                .record_merge(&merge(Uuid::now_v7(), at))
+                .unwrap()
+                .is_empty());
+        }
+        let freed = state.record_merge(&merge(Uuid::now_v7(), 100)).unwrap();
+        assert_eq!(freed, ["ours-2", "theirs-2"]);
+        let kept = state.merges().unwrap();
+        assert_eq!(kept.len() as i64, MERGES_KEPT);
+        assert_eq!(kept[0].at_ms, 100);
+        assert!(!state.pins_in_use().unwrap().contains("ours-2"));
+        assert!(state.pins_in_use().unwrap().contains("theirs-100"));
     }
 
     #[test]

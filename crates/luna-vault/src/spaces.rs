@@ -10,6 +10,8 @@ use crate::vault::Vault;
 use crate::{Result, VaultError};
 
 pub(crate) const SPACES_META: &str = "spaces";
+/// 只照资料答的空间（ADR-199）；同一种名单，只认此刻还是空间的。
+pub(crate) const STRICT_META: &str = "strict_spaces";
 
 /// `rel` 属于哪个空间：第一级文件夹整段相等才算（`工作2/` 不属于「工作」）。
 #[must_use]
@@ -84,12 +86,48 @@ impl Vault {
         }
         let mut spaces = self.spaces()?;
         if !on {
+            self.set_strict_space(&folder, false)?;
             spaces.retain(|space| space != &folder);
         } else if !spaces.contains(&folder) {
             spaces.push(folder);
         }
         crate::meta::write_meta(self.root(), SPACES_META, &spaces)?;
         Ok(spaces)
+    }
+
+    /// 只照资料答的空间（ADR-199）。
+    ///
+    /// # Errors
+    /// 名单文件损坏或读不了。
+    pub fn strict_spaces(&self) -> Result<Vec<String>> {
+        let listed: Vec<String> = crate::meta::read_meta(self.root(), STRICT_META)?;
+        if listed.is_empty() {
+            return Ok(listed);
+        }
+        let mut spaces = self.spaces()?;
+        spaces.retain(|space| listed.iter().any(|strict| nfc(strict) == nfc(space)));
+        Ok(spaces)
+    }
+
+    /// 打开 / 关掉一个空间的「只照资料答」。
+    ///
+    /// # Errors
+    /// 要打开的不是空间，或写入失败。
+    pub fn set_strict_space(&self, space: &str, on: bool) -> Result<()> {
+        if on && !self.spaces()?.iter().any(|existing| existing == space) {
+            return Err(VaultError::NotFound(space.into()));
+        }
+        let mut strict = self.strict_spaces()?;
+        let had = strict.iter().any(|existing| existing == space);
+        if had == on {
+            return Ok(());
+        }
+        if on {
+            strict.push(space.to_owned());
+        } else {
+            strict.retain(|existing| existing != space);
+        }
+        crate::meta::write_meta(self.root(), STRICT_META, &strict)
     }
 
     /// 库里一个看得见的文件都没有（空文件夹、隐藏文件不算）；碰到第一个就停。
@@ -481,6 +519,33 @@ mod tests {
         }
         let found = ask(&vault, "正文", within(&vault.spaces().unwrap()[0]));
         assert_eq!(found.passages.len(), 1);
+    }
+
+    /// 「只照资料答」是空间的属性：跟着文件夹改名，取消空间就一并去掉，不是空间的设不上。
+    #[test]
+    fn a_strict_space_follows_its_folder_and_ends_with_the_space() {
+        let (_dir, vault) = vault_with(&["工作", "个人"]);
+        vault.set_space("工作", true).unwrap();
+        vault.set_space("个人", true).unwrap();
+        assert!(vault.strict_spaces().unwrap().is_empty());
+        assert!(vault.set_strict_space("没有这个", true).is_err());
+        vault.set_strict_space("工作", true).unwrap();
+        vault.set_strict_space("工作", true).unwrap();
+        assert_eq!(vault.strict_spaces().unwrap(), ["工作"]);
+
+        vault.move_("工作", "公司").unwrap();
+        assert_eq!(vault.strict_spaces().unwrap(), ["公司"]);
+
+        vault.set_space("公司", false).unwrap();
+        vault.set_space("公司", true).unwrap();
+        assert!(
+            vault.strict_spaces().unwrap().is_empty(),
+            "重新设为空间不会自己打开"
+        );
+
+        vault.set_strict_space("个人", true).unwrap();
+        vault.set_strict_space("个人", false).unwrap();
+        assert!(vault.strict_spaces().unwrap().is_empty());
     }
 
     fn tagged(vault: &Vault, folder: &str, tag: &str, count: usize) {

@@ -110,6 +110,8 @@ struct Session {
     last_report: Option<RoundReport>,
     last_synced_ms: Option<i64>,
     last_error: Option<String>,
+    conflict_copies: Vec<String>,
+    auto_merges: Vec<AutoMergeDto>,
     /// 用户确认过下一轮的批量删除。
     allow_bulk_delete: bool,
     /// 上一轮扫到的本地同步范围总字节。
@@ -196,6 +198,16 @@ pub struct SyncDownloadProgress {
     pub total: f64,
 }
 
+/// 一次还撤得回的自动合并。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
+pub struct AutoMergeDto {
+    pub file_id: String,
+    /// 笔记现在的库相对路径。
+    pub path: String,
+    /// 合并的时刻（Unix 毫秒）。
+    pub at_ms: f64,
+}
+
 /// 一个已知库的同步状态（账户页每行一个）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
 pub struct VaultSyncDto {
@@ -214,8 +226,10 @@ pub struct VaultSyncDto {
     pub last_synced_ms: Option<f64>,
     /// 上一轮失败的稳定码。
     pub last_error: Option<String>,
-    /// 上一轮生成的冲突副本数。
-    pub conflict_copies: u32,
+    /// 还没处理的冲突副本（官方同步留下的，库相对路径）：每轮照磁盘上的现状重数，处理掉才消失。
+    pub conflict_copies: Vec<String>,
+    /// 还撤得回的自动合并（新的在前，ADR-148 ②）。
+    pub auto_merges: Vec<AutoMergeDto>,
     /// 被批量删除熔断拦下、等用户确认的文件数。
     pub held_deletions: u32,
     /// 上一轮因为太大没有上传的文件（库相对路径）；其余文件照常同步（ADR-156）。
@@ -1291,6 +1305,50 @@ impl SyncService {
         outcome.map_err(|err| abort_code(&err).1)
     }
 
+    /// 撤回打开的库里的一次自动合并（ADR-148 ②）。与同步轮互斥（同一把会话锁）。
+    ///
+    /// # Errors
+    /// 稳定码：`sync_not_enabled`、`sync_running`（正在同步：点撤回时编辑器停着，不等一整轮）、
+    /// `sync_merge_changed`（合并之后又改过）、本地失败的码。
+    pub async fn undo_merge(&self, app: &tauri::AppHandle, file_id: Uuid) -> Result<(), String> {
+        let state = app
+            .try_state::<crate::ipc::AppState>()
+            .ok_or_else(|| "no_state".to_owned())?;
+        let (open_id, generation) = state
+            .sync_vault_identity()
+            .ok_or_else(|| "sync_not_enabled".to_owned())?;
+        let mut sessions = self
+            .sessions
+            .try_lock()
+            .map_err(|_| "sync_running".to_owned())?;
+        let session = sessions
+            .live
+            .get_mut(&open_id)
+            .ok_or_else(|| "sync_not_enabled".to_owned())?;
+        session.handle = Some(Handle::Open { generation });
+        let local = vault_local(&state, session).ok_or_else(|| "sync_not_enabled".to_owned())?;
+        let outcome = luna_sync::undo::undo_merge(
+            &local,
+            &session.state,
+            file_id,
+            &conflict_label(&state),
+            &crate::ipc::civil_now().date(),
+        );
+        refresh_conflicts(session, &local);
+        let touched = local.take_touched();
+        let overview = self.overview_with(app, &sessions);
+        drop(sessions);
+        self.publish(app, overview);
+        if !touched.is_empty() {
+            crate::ipc::emit_vault_changes(app, touched);
+            self.nudge();
+        }
+        match outcome.map_err(|err| abort_code(&err).1)? {
+            luna_sync::engine::OnDemand::Done => Ok(()),
+            _ => Err("sync_merge_changed".to_owned()),
+        }
+    }
+
     /// 下一轮放行这个库的批量删除（用户在界面上确认过）。
     pub async fn confirm_bulk_delete(&self, local_vault_id: &str) {
         if let Some(session) = self.sessions.lock().await.live.get_mut(local_vault_id) {
@@ -1554,6 +1612,8 @@ fn new_session(
         last_report: None,
         last_synced_ms: None,
         last_error: None,
+        conflict_copies: Vec::new(),
+        auto_merges: Vec::new(),
         allow_bulk_delete: false,
         local_bytes: None,
         hints: None,
@@ -1739,6 +1799,14 @@ fn vault_local(state: &crate::ipc::AppState, session: &Session) -> Option<VaultL
     })
 }
 
+/// 冲突副本文件名里的说明（跟界面语言）。
+fn conflict_label(state: &crate::ipc::AppState) -> String {
+    state
+        .backend_copy_arc()
+        .and_then(|i18n| i18n.translate("sync:conflict_copy_label"))
+        .unwrap_or_else(|| "conflict copy".to_owned())
+}
+
 /// 一轮（或一次按需下载 / 释放）的引擎参数：设备级偏好此刻的值。
 fn engine_config(
     state: &crate::ipc::AppState,
@@ -1747,10 +1815,7 @@ fn engine_config(
 ) -> EngineConfig {
     let settings = state.settings_snapshot();
     EngineConfig {
-        conflict_label: state
-            .backend_copy_arc()
-            .and_then(|i18n| i18n.translate("sync:conflict_copy_label"))
-            .unwrap_or_else(|| "conflict copy".to_owned()),
+        conflict_label: conflict_label(state),
         today: crate::ipc::civil_now().date(),
         allow_bulk_delete,
         now_ms: now_ms(),
@@ -1817,7 +1882,30 @@ async fn run_round(
         }
     }
     local.refresh_cloud_only(&session.state);
+    refresh_conflicts(session, &local);
     local.take_touched()
+}
+
+/// 冲突清单照磁盘上的现状重算；读不了（库刚切走、盘拔了）就沿用上一份。
+fn refresh_conflicts(session: &mut Session, local: &VaultLocal) {
+    // 库锁里只取库根，遍历在锁外（同 [`VaultLocal::list`]）。
+    let root = local.with("conflict_copies", |v| Ok(v.root().to_path_buf()));
+    if let Some(copies) = root
+        .ok()
+        .and_then(|root| luna_vault::own_conflict_copies(&root).ok())
+    {
+        session.conflict_copies = copies;
+    }
+    if let Ok(merges) = luna_sync::undo::undoable_merges(local, &session.state) {
+        session.auto_merges = merges
+            .into_iter()
+            .map(|merge| AutoMergeDto {
+                file_id: merge.file_id.to_string(),
+                path: merge.path,
+                at_ms: merge.at_ms as f64,
+            })
+            .collect();
+    }
 }
 
 /// 按库清单排出总览：每个已知库一行，选中的带上会话状态；附上体积与账户容量（ADR-152）。
@@ -1861,7 +1949,8 @@ fn build_overview(
                 remote_vault_id: session.map(|s| s.remote_vault_id.to_string()),
                 last_synced_ms: session.and_then(|s| s.last_synced_ms).map(|ms| ms as f64),
                 last_error: session.and_then(|s| s.last_error.clone()),
-                conflict_copies: report.map_or(0, |r| r.conflict_copies as u32),
+                conflict_copies: session.map_or_else(Vec::new, |s| s.conflict_copies.clone()),
+                auto_merges: session.map_or_else(Vec::new, |s| s.auto_merges.clone()),
                 held_deletions: report.map_or(0, |r| r.held_deletions.len() as u32),
                 too_large: report.map_or_else(Vec::new, |r| r.too_large.clone()),
                 local_bytes: local_bytes.map(|b| b as f64),
@@ -2351,7 +2440,8 @@ mod tests {
             remote_vault_id: Some("r".into()),
             last_synced_ms: Some(1.0),
             last_error: None,
-            conflict_copies: 0,
+            conflict_copies: Vec::new(),
+            auto_merges: Vec::new(),
             held_deletions: 0,
             too_large: Vec::new(),
             local_bytes: Some(42.0),
@@ -2413,6 +2503,58 @@ mod tests {
             },
             generation,
         )
+    }
+
+    /// 真库上的冲突清单：冲突数照磁盘上还在的副本数，不随下一轮清零；撤回自动合并后，另一台
+    /// 那份出现在清单里，合并那条随之消失。
+    #[test]
+    fn conflicts_are_listed_from_disk_and_an_undone_merge_joins_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (local, _) = local(dir.path());
+        let mut session = new_session(
+            "local",
+            dir.path().to_path_buf(),
+            dir.path().join(".test-sync"),
+            Uuid::from_u128(1),
+            SyncState::in_memory().unwrap(),
+            None,
+        );
+        let write = |path: &str, body: &[u8]| {
+            local.write_if(path, body, &Expect::Absent).unwrap();
+        };
+        write("a.md", b"merged");
+        write("b.md", b"ours");
+        write("b (冲突副本 2026-10-09).md", b"theirs");
+        write("b (Pat's conflicted copy 2026-10-09).md", b"dropbox");
+        write("c.png", b"ours");
+        write("c (冲突副本 2026-10-09).png", b"theirs");
+        let file_id = Uuid::from_u128(7);
+        session
+            .state
+            .record_merge(&luna_sync::state::AutoMerge {
+                file_id,
+                at_ms: 5,
+                path: "a.md".into(),
+                ours: local.pin(b"a ours").unwrap(),
+                theirs: local.pin(b"a theirs").unwrap(),
+                merged: content_hash(b"merged"),
+            })
+            .unwrap();
+        refresh_conflicts(&mut session, &local);
+        let copies = ["b (冲突副本 2026-10-09).md", "c (冲突副本 2026-10-09).png"];
+        assert_eq!(session.conflict_copies, copies);
+        assert_eq!(session.auto_merges[0].path, "a.md");
+
+        let undone =
+            luna_sync::undo::undo_merge(&local, &session.state, file_id, "冲突副本", "2026-10-09");
+        assert_eq!(undone.unwrap(), luna_sync::engine::OnDemand::Done);
+        refresh_conflicts(&mut session, &local);
+        let copy = "a (冲突副本 2026-10-09).md";
+        assert_eq!(session.conflict_copies, [copy, copies[0], copies[1]]);
+        assert!(session.auto_merges.is_empty());
+        let read = |path: &str| std::fs::read(dir.path().join(path)).unwrap();
+        assert_eq!(read("a.md"), b"a ours");
+        assert_eq!(read(copy), b"a theirs");
     }
 
     /// 大文件的本机一侧（B1）：拼好的暂存按现状核对后换上、用掉；丢弃不留残留；块缓存跨轮可取、

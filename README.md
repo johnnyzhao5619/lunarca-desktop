@@ -83,6 +83,7 @@ Lunarca/
 │   ├── luna-export/     # 导出管线
 │   ├── luna-model-catalog/ # 本地模型目录
 │   ├── luna-model-fetch/   # 模型下载与校验
+│   ├── luna-delta/      # 应用更新的差量补丁
 │   ├── luna-content-schema/ # 主题包与模板包的公共契约
 │   ├── luna-content/    # 主题与模板的存储与安装
 │   ├── luna-cloud/      # 账户、凭据与云端接入

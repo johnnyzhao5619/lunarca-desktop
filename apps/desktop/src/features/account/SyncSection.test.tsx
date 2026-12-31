@@ -43,7 +43,8 @@ function vault(overrides: Partial<VaultSyncDto> = {}): VaultSyncDto {
     remote_vault_id: null,
     last_synced_ms: null,
     last_error: null,
-    conflict_copies: 0,
+    conflict_copies: [],
+    auto_merges: [],
     held_deletions: 0,
     too_large: [],
     display_path: "~/v/work",
@@ -596,5 +597,46 @@ describe("云同步一节", () => {
     );
     expect(view.getByText(t("cloud:sync.error.other"))).toBeTruthy();
     expect(view.queryByText("brand_new_code")).toBeNull();
+  });
+});
+
+describe("冲突清单（PRD-13-046）", () => {
+  const COPY = "项目/周报 (冲突副本 2026-10-09).md";
+  const MERGE = { file_id: "f1", path: "日记.md", at_ms: Date.UTC(2026, 9, 9, 21, 22, 0) };
+  const conflicted = { ...SYNCED, conflict_copies: [COPY], auto_merges: [MERGE] };
+  const show = async (row: VaultSyncDto) => {
+    setCommandReply("syncOverview", { status: "ok", data: overview([row]) });
+    const view = mount();
+    await view.findByText(t("cloud:sync.conflict_copies", { count: 1 }));
+    return view;
+  };
+
+  it("打开的库逐篇列出：副本能打开，自动合并能撤回，撤不了时说明原因", async () => {
+    const view = await show({ ...conflicted, is_open: true });
+    const routes: string[] = [];
+    const heard = (event: Event) => routes.push((event as CustomEvent<string>).detail);
+    window.addEventListener(NAVIGATE_EVENT, heard);
+    fireEvent.click(view.getAllByRole("button", { name: t("common:action.open") })[0]!);
+    window.removeEventListener(NAVIGATE_EVENT, heard);
+    expect(routes).toEqual([`notes://${COPY}`]);
+
+    setCommandReply("syncUndoMerge", { status: "error", error: "sync_merge_changed" });
+    fireEvent.click(view.getByText(t("cloud:sync.auto_merged", { count: 1 })));
+    fireEvent.click(view.getByRole("button", { name: t("cloud:sync.undo_merge") }));
+    expect(await view.findByText(t("cloud:sync.error.sync_merge_changed"))).toBeTruthy();
+    expect(commandMock("syncUndoMerge")).toHaveBeenCalledWith("f1");
+  });
+
+  it("附件的副本用默认应用打开", async () => {
+    const copy = "图 (冲突副本 2026-10-09).png";
+    const view = await show({ ...SYNCED, conflict_copies: [copy], is_open: true });
+    fireEvent.click(view.getByRole("button", { name: t("common:action.open") }));
+    expect(commandMock("openVaultPath")).toHaveBeenCalledWith(copy);
+  });
+
+  it("没打开的库只说有几个", async () => {
+    const view = await show(conflicted);
+    expect(view.queryByRole("button", { name: t("common:action.open") })).toBeNull();
+    expect(view.queryByText(t("cloud:sync.auto_merged", { count: 1 }))).toBeNull();
   });
 });

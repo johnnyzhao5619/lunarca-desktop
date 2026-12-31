@@ -46,7 +46,7 @@
   },
   "flag": {
     "truncated": "Context was too long; earlier messages were truncated",
-    "stopped": "Stopped — partial reply kept"
+    "stopped": "Stopped"
   },
   "notice": {
     "copied": "Copied",
@@ -101,7 +101,6 @@
     "marker": "Source {{index}}: {{title}}",
     "markerDraft": "Source {{index}}: {{title}}, unsorted",
     "excludeDrafts": "Use finalized notes only this time",
-    "excludeDraftsHint": "Applies to this question only; no settings change.",
     "openOutcome": {
       "moved": "The quoted sentence in “{{title}}” moved; Lunarca opened its new exact location.",
       "heading_only": "The quote in “{{title}}” changed; Lunarca opened the section where it originally appeared.",
@@ -183,5 +182,18 @@
     "heading": "Search in",
     "all": "Entire vault",
     "searchAll": "Search the entire vault"
+  },
+  "strict": {
+    "label": "Answer only from the material",
+    "outside": "What you named is outside this space, so it was not used",
+    "trimmed": "Parts without a source were removed",
+    "unsure": "Not found in the cited material, please check: {{items}}",
+    "english": "English",
+    "englishFailed": "English version failed, retry",
+    "learn": "Got the answer",
+    "question": "Question",
+    "answer": "The answer you got",
+    "toldBy": "Who said it (optional)",
+    "save": "Save to vault"
   }
 }

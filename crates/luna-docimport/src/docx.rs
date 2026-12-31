@@ -11,7 +11,7 @@ use quick_xml::events::BytesStart;
 
 use crate::ooxml::{
     attr, escape_attr, escape_text, for_each_node, image_tag, local, render, to_markdown, Block,
-    ImageSink, Node, Package, Para, Rel,
+    ImageSink, Node, Package, Para, Rel, BULLETED, ORDERED,
 };
 use crate::{push_warning, Converted, DocImportError, DocWarning};
 
@@ -36,12 +36,12 @@ pub(crate) fn convert(
         .text("docProps/core.xml")?
         .and_then(|xml| parse_title(&xml));
 
-    let mut walker = Walker::new(&rels);
+    let mut walker = Walker::new(&rels, &styles);
     walker.run(&document)?;
     let html = render(
         &walker.blocks,
         |style| heading_level(&styles, style),
-        |num_id, level| numbering.ordered(num_id, level),
+        |list, level| list == ORDERED || numbering.ordered(list, level),
     );
     let mut warnings = walker.warnings;
     let mut images = ImageSink::default();
@@ -77,6 +77,9 @@ struct Style {
     name: Option<String>,
     based_on: Option<String>,
     outline: Option<u8>,
+    /// 样式自带的编号与级别（Word 自带的「列表」样式就写在这里）。
+    num_id: Option<String>,
+    level: u8,
 }
 
 fn parse_styles(xml: &str) -> HashMap<String, Style> {
@@ -103,6 +106,16 @@ fn parse_styles(xml: &str) -> HashMap<String, Style> {
             b"w:outlineLvl" => {
                 if let Some((_, style)) = &mut current {
                     style.outline = attr(&e, b"val").and_then(|v| v.parse().ok());
+                }
+            }
+            b"w:numId" => {
+                if let Some((_, style)) = &mut current {
+                    style.num_id = attr(&e, b"val");
+                }
+            }
+            b"w:ilvl" => {
+                if let Some((_, style)) = &mut current {
+                    style.level = attr(&e, b"val").and_then(|v| v.parse().ok()).unwrap_or(0);
                 }
             }
             _ => {}
@@ -133,6 +146,36 @@ fn heading_level(styles: &HashMap<String, Style>, style_id: &str) -> Option<u8> 
         id = style.based_on.clone()?;
     }
     None
+}
+
+/// 段落的编号与级别：段落上没写就看它的样式，沿 `basedOn` 往上找；编号 0 = 明确不编号。
+fn para_list(styles: &HashMap<String, Style>, para: &Para) -> Option<(String, u8)> {
+    let chain = || {
+        let parent = |id: &Option<String>| id.as_ref().and_then(|id| styles.get(id));
+        std::iter::successors(parent(&para.style), move |style| parent(&style.based_on)).take(8)
+    };
+    let (num_id, level) = para
+        .num_id
+        .clone()
+        .map(|id| (id, para.level))
+        .or_else(|| chain().find_map(|style| Some((style.num_id.clone()?, style.level))))
+        .filter(|(id, _)| id != "0")?;
+    chain()
+        .find_map(list_by_name)
+        .filter(|_| level == 0)
+        .or(Some((num_id, level)))
+}
+
+/// 「List Bullet 2」「List Number 3」这类自带样式各用一套单级编号，第几级只写在名字里
+/// （Word 各语言版存的都是英文名）。
+fn list_by_name(style: &Style) -> Option<(String, u8)> {
+    let name = style.name.as_deref()?.to_lowercase();
+    let (kind, level) = match name.strip_prefix("list number ") {
+        Some(level) => (ORDERED, level),
+        None => (BULLETED, name.strip_prefix("list bullet ")?),
+    };
+    let level: u8 = level.parse().ok().filter(|n| (2..=5).contains(n))?;
+    Some((kind.to_owned(), level - 1))
 }
 
 fn level_from_name(name: &str) -> Option<u8> {
@@ -229,6 +272,7 @@ struct Run {
 
 struct Walker<'r> {
     rels: &'r HashMap<String, Rel>,
+    styles: &'r HashMap<String, Style>,
     blocks: Vec<Block>,
     warnings: Vec<DocWarning>,
     /// 出现过的图片关系 id（序号即占位号）。
@@ -252,9 +296,10 @@ struct Walker<'r> {
 }
 
 impl<'r> Walker<'r> {
-    fn new(rels: &'r HashMap<String, Rel>) -> Self {
+    fn new(rels: &'r HashMap<String, Rel>, styles: &'r HashMap<String, Style>) -> Self {
         Self {
             rels,
+            styles,
             blocks: Vec::new(),
             warnings: Vec::new(),
             image_rels: Vec::new(),
@@ -352,7 +397,7 @@ impl<'r> Walker<'r> {
             }
             b"w:numId" if self.in_ppr => {
                 if let Some(para) = &mut self.para {
-                    para.num_id = attr(e, b"val").filter(|v| v != "0");
+                    para.num_id = attr(e, b"val");
                 }
             }
             b"w:sectPr" => self.skip(empty),
@@ -532,8 +577,8 @@ impl<'r> Walker<'r> {
             return;
         }
         self.blocks.push(Block::Para {
+            list: para_list(self.styles, &para),
             style: para.style,
-            list: para.num_id.map(|id| (id, para.level)),
             html,
         });
     }
@@ -561,13 +606,19 @@ mod tests {
         <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style>
         <w:style w:type="paragraph" w:styleId="Subtitle2"><w:name w:val="My Sub"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="Derived"><w:name w:val="Derived"/><w:basedOn w:val="1"/></w:style>
+        <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="ListNumber2"><w:name w:val="List Number 2"/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Steps"><w:name w:val="Steps 2"/><w:basedOn w:val="ListNumber"/></w:style>
         </w:styles>"#;
 
     const NUMBERING: &str = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
         <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
         <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+        <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
         <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
         <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
         </w:numbering>"#;
 
     fn para(style: Option<&str>, num: Option<(u8, u8)>, runs: &str) -> String {
@@ -655,8 +706,51 @@ mod tests {
         ]
         .concat();
         let md = convert_body(&body).markdown;
-        // 有序列表每项都写成 `1.`（Markdown 渲染时自动编号），子项缩进在上一项之下。
-        assert_eq!(md, "1. 一\n\n    - 子项\n1. 二\n\n隔开\n\n- 要点");
+        // 编号按顺序写，子项缩进在上一项之下。
+        assert_eq!(md, "1. 一\n\n    - 子项\n2. 二\n\n隔开\n\n- 要点");
+    }
+
+    /// 圆点列表后面紧跟编号列表（或反过来）：各是各的列表，不接在前一个后面跟着它的样子。
+    #[test]
+    fn a_list_of_the_other_kind_right_after_starts_its_own() {
+        let body = [
+            para(None, Some((2, 0)), &run("要点", false, false)),
+            para(None, Some((1, 0)), &run("第一步", false, false)),
+            para(None, Some((1, 0)), &run("第二步", false, false)),
+            para(None, Some((2, 0)), &run("再一条", false, false)),
+        ]
+        .concat();
+        assert_eq!(
+            convert_body(&body).markdown,
+            "- 要点\n\n1. 第一步\n2. 第二步\n\n- 再一条"
+        );
+    }
+
+    /// Word 自带的「列表项目符号 / 列表编号」样式：编号写在样式里，段落上没有；第几级只写在样式名里。
+    #[test]
+    fn lists_made_with_list_styles_are_lists_too() {
+        let body = [
+            para(Some("ListBullet"), None, &run("要点", false, false)),
+            para(Some("ListNumber"), None, &run("第一步", false, false)),
+            para(Some("ListNumber2"), None, &run("分两次", false, false)),
+            // 同一样式另起编号，或由 LibreOffice 存过：段落上直接写了编号，级别仍是 0。
+            para(
+                Some("ListNumber2"),
+                Some((3, 0)),
+                &run("再试一次", false, false),
+            ),
+            para(Some("Steps"), None, &run("第二步", false, false)),
+            para(
+                Some("ListNumber"),
+                Some((0, 0)),
+                &run("去掉了编号", false, false),
+            ),
+        ]
+        .concat();
+        assert_eq!(
+            convert_body(&body).markdown,
+            "- 要点\n\n1. 第一步\n\n    1. 分两次\n    2. 再试一次\n2. 第二步\n\n去掉了编号"
+        );
     }
 
     #[test]

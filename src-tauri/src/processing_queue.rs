@@ -1655,11 +1655,40 @@ impl ProcessingQueue {
             return false;
         };
         task.status = ProcStatus::Queued;
+        task.history_id = None;
         task.asr_model_fallback = false;
         task.already_imported = false;
         inner.items.push_back(task);
         inner.touch();
         true
+    }
+
+    /// 这一遍做成了：同一篇笔记上它替掉的那几件未成功的（含上次会话的）一起清走，返回它们的历史
+    /// 行，由调用方从库里删。只认再来一遍就是重做同一件事的那几类。
+    pub fn clear_superseded(&self, id: u64) -> Vec<i64> {
+        const REDONE_WHOLE: [&str; 4] = ["retranscribe", "translate", "diarize", "distill"];
+        let mut inner = self.inner.lock().expect("processing queue poisoned");
+        let Some((tag, note)) = inner
+            .items
+            .iter()
+            .find(|it| it.id == id)
+            .and_then(|it| Some((it.kind.tag(), it.kind.note_rel()?.to_owned())))
+            .filter(|(tag, _)| REDONE_WHOLE.contains(tag))
+        else {
+            return Vec::new();
+        };
+        let mut history = Vec::new();
+        inner.items.retain(|it| {
+            let superseded = it.status.is_unsuccessful()
+                && it.kind.tag() == tag
+                && it.kind.note_rel() == Some(note.as_str());
+            if superseded {
+                history.extend(it.history_id);
+            }
+            !superseded
+        });
+        inner.touch();
+        history
     }
 
     /// 文件夹改名、移动之后，还没做完的任务里写死的目标文件夹跟着改（ADR-195 ④）。
@@ -1944,6 +1973,13 @@ mod tests {
             lang: None,
             translate_to: None,
             asr_model: None,
+        }
+    }
+
+    fn translate(note: &str) -> ProcTaskKind {
+        ProcTaskKind::Translate {
+            note_rel: note.into(),
+            target_lang: "en".into(),
         }
     }
 
@@ -2780,6 +2816,59 @@ mod tests {
             },
         );
         assert!(!q.retry(b), "已完成不重复做");
+    }
+
+    /// 重排之后它不再是「未成功」：旧的历史行归调用方删，下一次失败会另记一行。
+    #[test]
+    fn a_retried_task_lets_go_of_its_old_failure() {
+        let q = ProcessingQueue::default();
+        let a = q.enqueue(translate("Notes/a.md"), "a".into());
+        q.set_status(a, ProcStatus::Cancelled);
+        q.attach_history_id(a, 7);
+        assert!(q.retry(a));
+        assert_eq!(q.history_id_of(a), None);
+    }
+
+    /// 从菜单重新翻一遍做成了：同一篇上次没成的那件（含上次会话的）跟着清走；别的笔记、别的
+    /// 种类、还在排的都不动。
+    #[test]
+    fn a_finished_pass_clears_the_failures_it_makes_up_for() {
+        let q = ProcessingQueue::default();
+        let restored = |history_id: i64, tag: &str| RestoredOutcome {
+            history_id,
+            tag: tag.into(),
+            label: format!("上次会话的 {tag}"),
+            note_rel: Some("Notes/a.md".into()),
+            code: Some("X".into()),
+        };
+        q.restore_history(vec![restored(1, "translate"), restored(2, "note_ai")]);
+        let failed = q.enqueue(translate("Notes/a.md"), "这次没成的".into());
+        q.set_status(failed, ProcStatus::Cancelled);
+        q.attach_history_id(failed, 3);
+        let elsewhere = q.enqueue(translate("Notes/b.md"), "别的笔记".into());
+        q.set_status(elsewhere, ProcStatus::Cancelled);
+        q.enqueue(translate("Notes/a.md"), "还在排".into());
+        let done = q.enqueue(translate("Notes/a.md"), "做成的".into());
+        let finished = ProcStatus::Done {
+            awaiting_review: 0,
+            note_rel: Some("Notes/a.md".into()),
+        };
+        q.set_status(done, finished.clone());
+
+        assert_eq!(q.clear_superseded(done), [1, 3]);
+        let left: Vec<String> = q.snapshot().into_iter().map(|task| task.label).collect();
+        assert_eq!(left, ["上次会话的 note_ai", "别的笔记", "还在排", "做成的"]);
+
+        // 同一篇上的两次「笔记 AI」可能是两件不同的事，谁也不替谁。
+        let other = q.enqueue(
+            ProcTaskKind::History {
+                tag: "note_ai".into(),
+                note_rel: Some("Notes/a.md".into()),
+            },
+            "a".into(),
+        );
+        q.set_status(other, finished);
+        assert!(q.clear_superseded(other).is_empty());
     }
 
     /// 选的模型被卸载、按设置转写了：这件任务的结果如实标出；重试时重新判定，标记清掉。

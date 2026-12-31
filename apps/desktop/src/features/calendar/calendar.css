@@ -15,6 +15,11 @@
   font-size: var(--font-size-sm);
 }
 
+/* 只在日期格里按 Esc 时接住焦点，自己不可操作，不画焦点圈。 */
+.luna-calendar:focus-visible {
+  outline: none;
+}
+
 .luna-calendar__heading,
 .luna-calendar__actions {
   display: flex;

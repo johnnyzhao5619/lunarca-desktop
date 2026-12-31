@@ -7,7 +7,9 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { InlineDetails } from "../../components/ui/InlineDetails";
 import { commands, type AppReleaseDto } from "../../ipc/bindings";
+import { formatDate } from "../../lib/format-datetime";
 import { ActionRow } from "./ActionRow";
 import { RESTART_BLOCK_CODES } from "./restart-block-codes";
 
@@ -38,8 +40,21 @@ export function releaseErrorCode(raw: unknown): ReleaseErrorCode {
     : "unknown";
 }
 
+/** 说明先露几条：发布者把最要紧的写在最前。 */
+const LEAD_NOTES = 3;
+
+function Notes({ items }: { items: string[] }) {
+  return (
+    <ul className="luna-settings-about__notes">
+      {items.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
+}
+
 export function AppReleasePanel() {
-  const { t } = useTranslation("settings");
+  const { t, i18n } = useTranslation("settings");
   const [version, setVersion] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   useEffect(() => {
@@ -52,6 +67,15 @@ export function AppReleasePanel() {
       .catch(() => {
         // 应用正在退出时 IPC 可能已不可用；只读信息取不到就不显示版本号。
       });
+    // 启动时查到的那一版直接显示：从「有新版本」的通知点进来，不用再点一次检查。
+    void commands
+      .appReleasePending()
+      .then((release) => {
+        if (!disposed && release !== null) {
+          setPhase((now) => (now.kind === "idle" ? { kind: "available", release } : now));
+        }
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
     };
@@ -113,15 +137,10 @@ export function AppReleasePanel() {
               </p>
             ) : null}
             {release !== null ? (
-              <div className="luna-settings-field__desc">
-                <p>{t("app_release.available", { version: release.version })}</p>
-                {(release.notes ?? "")
-                  .split("\n")
-                  .filter((line) => line.trim() !== "")
-                  .map((line, index) => (
-                    <p key={index}>{line}</p>
-                  ))}
-              </div>
+              <p className="luna-settings-field__desc">
+                <span>{t("app_release.available", { version: release.version })}</span>
+                {release.published_ms !== null ? ` · ${formatDate(release.published_ms, i18n.language)}` : null}
+              </p>
             ) : null}
           </>
         }
@@ -146,6 +165,16 @@ export function AppReleasePanel() {
           </button>
         )}
       </ActionRow>
+      {release !== null && release.notes.length > 0 ? (
+        <li className="luna-settings-about__release">
+          <Notes items={release.notes.slice(0, LEAD_NOTES)} />
+          {release.notes.length > LEAD_NOTES ? (
+            <InlineDetails summary={t("app_release.more_notes", { count: release.notes.length - LEAD_NOTES })}>
+              <Notes items={release.notes.slice(LEAD_NOTES)} />
+            </InlineDetails>
+          ) : null}
+        </li>
+      ) : null}
     </ul>
   );
 }

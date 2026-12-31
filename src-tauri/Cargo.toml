@@ -42,6 +42,8 @@ luna-model-catalog = { path = "../crates/luna-model-catalog" }
 luna-content-schema = { path = "../crates/luna-content-schema" }
 luna-content = { path = "../crates/luna-content" }
 luna-model-fetch = { path = "../crates/luna-model-fetch" }
+# 应用更新只下载变化的部分：用装着的应用加补丁还原出新版更新包（TDD-13 §5）。
+luna-delta = { path = "../crates/luna-delta" }
 # 网络媒体抓取（yt-dlp 进程外编排，ADR-023）：与 luna-engine 同层，独立成 crate 是为了不让
 # 纯逻辑的抓取模块被 whisper-rs 的 FFI 构建拖慢测试迭代。
 luna-fetch = { path = "../crates/luna-fetch" }

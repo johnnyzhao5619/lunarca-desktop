@@ -79,7 +79,12 @@ pub(crate) fn processing_queue_retry(
     id: String,
 ) {
     if let Ok(id) = id.parse::<u64>() {
+        let history_id = state.processing.history_id_of(id);
         if state.processing.retry(id) {
+            // 历史行留着的话，这一遍做成了，重启后它仍以「上次会话」的失败项回来。
+            if history_id.is_some() {
+                super::processing::forget_queue_history(&app, history_id);
+            }
             emit_processing_queue(&app);
             start_processing_worker_if_idle(&app);
         }

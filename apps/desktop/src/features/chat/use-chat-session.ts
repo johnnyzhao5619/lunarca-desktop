@@ -111,6 +111,10 @@ export interface ChatSessionActions {
   sendWithScope: (message: string, mentions: MentionScopeDto[]) => Promise<void>;
   /** 把某条回答存成知识笔记（洞见回流，PRD-16-010）；成功返回笔记路径。 */
   saveMessageToNote: (messageIndex: number) => Promise<string | null>;
+  /** 一条回答的英文（PRD-16-080）；译不成返回 `null`。 */
+  answerInEnglish: (messageIndex: number) => Promise<string | null>;
+  /** 把问回来的答案存进这段对话所在的空间（PRD-16-081）；成功返回笔记路径。 */
+  saveLearned: (question: string, answer: string, toldBy: string) => Promise<string | null>;
   send: (message: string) => Promise<void>;
   regenerate: () => Promise<void>;
   stop: () => Promise<void>;
@@ -381,6 +385,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
       retrieval: undefined,
       memory: undefined,
       sources: undefined,
+      answerMeta: undefined,
     });
     await runTurn(last.id, (channel) => commands.chatRegenerate(scope, channel));
   };
@@ -468,8 +473,25 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     await send(message);
   };
 
+  /** 界面第几条 → 会话第几条：没答出来的（失败，或停在第一个字之前）只在界面上，会话里没有。 */
+  const sessionIndex = (messageIndex: number) =>
+    snapshot.messages
+      .slice(0, messageIndex)
+      .filter((message) => message.role === "user" || (message.status !== "failed" && message.content !== ""))
+      .length;
+
   const saveMessageToNote = async (messageIndex: number) => {
-    const result = await commands.chatSaveMessageToNote(scope, messageIndex);
+    const result = await commands.chatSaveMessageToNote(scope, sessionIndex(messageIndex));
+    return result.status === "ok" ? result.data.path : null;
+  };
+
+  const answerInEnglish = async (messageIndex: number) => {
+    const result = await commands.chatAnswerInEnglish(scope, sessionIndex(messageIndex));
+    return result.status === "ok" ? result.data : null;
+  };
+
+  const saveLearned = async (question: string, answer: string, toldBy: string) => {
+    const result = await commands.chatSaveLearned(scope, question, answer, toldBy);
     return result.status === "ok" ? result.data.path : null;
   };
 
@@ -484,7 +506,7 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
   };
 
   const rememberMessage = async (messageIndex: number) => {
-    const result = await commands.memoryPreviewRemember(scope, messageIndex);
+    const result = await commands.memoryPreviewRemember(scope, sessionIndex(messageIndex));
     if (result.status === "ok") {
       patch({ memoryCard: { kind: "remember", preview: result.data } });
     }
@@ -543,6 +565,8 @@ export function createChatSessionStore(scope: ChatScope): ChatSessionStore {
     reask,
     sendWithScope,
     saveMessageToNote,
+    answerInEnglish,
+    saveLearned,
     rememberMessage,
     forgetMemory,
     confirmRemember,

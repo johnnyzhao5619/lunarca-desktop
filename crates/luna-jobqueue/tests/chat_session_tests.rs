@@ -548,6 +548,7 @@ async fn memory_sits_between_preset_and_rules_and_never_enters_history() {
         memory: Some("- 回复用中文"),
         instructions: Some("依据摘录回答"),
         materials: &[],
+        steady: false,
     };
     session
         .send("新的问题", transient, &queue)
@@ -581,5 +582,55 @@ async fn memory_sits_between_preset_and_rules_and_never_enters_history() {
             .iter()
             .any(|m| m.content.contains("回复用中文")),
         "记忆不进会话历史"
+    );
+}
+
+/// 「只照资料答」的一问不随机采样；普通对话仍由引擎自己定（ADR-199）。
+#[tokio::test]
+async fn a_steady_turn_is_answered_without_random_sampling() {
+    struct Noting(JobQueue, Mutex<Vec<Option<f32>>>);
+    impl luna_jobqueue::JobSink for Noting {
+        fn submit(&self, job: Job) -> luna_jobqueue::JobHandle {
+            self.1.lock().unwrap().push(job.options.temperature);
+            self.0.submit(job)
+        }
+    }
+    let provider = RecordingChatProvider::text(Arc::default(), "ok");
+    let sink = Noting(queue_with(provider), Mutex::default());
+    let mut session = session_with_budget(80, 10);
+    for steady in [true, false] {
+        let transient = TransientContext {
+            steady,
+            ..TransientContext::default()
+        };
+        session.send("问题", transient, &sink).expect("send");
+    }
+    assert_eq!(*sink.1.lock().unwrap(), [Some(0.0), None]);
+}
+
+#[test]
+fn a_turn_can_be_recorded_without_asking_the_model() {
+    let mut session = ChatSession::new(ChatSessionConfig::default(), Arc::new(CharTokenCounter));
+    let mut answer = |question: Option<&str>, text: &str| {
+        session.skip_model(question.map(str::to_owned));
+        session.absorb(&luna_jobqueue::ChatTurnOutcome {
+            assistant: text.into(),
+            ..Default::default()
+        });
+    };
+    answer(Some("门店几点开门？"), "没有写");
+    // 重答：换掉那条回答，问题不重复。
+    answer(None, "还是没有");
+    let said: Vec<_> = session
+        .messages()
+        .iter()
+        .map(|m| (m.role, m.content.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (ChatRole::User, "门店几点开门？"),
+            (ChatRole::Assistant, "还是没有")
+        ]
     );
 }

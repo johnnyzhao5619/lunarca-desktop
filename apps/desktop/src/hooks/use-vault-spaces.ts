@@ -9,12 +9,14 @@ import { useCallback, useEffect, useState } from "react";
 import { commands, events, type VaultSpacesDto } from "../ipc/bindings";
 import { useVaultReload } from "./use-vault-reload";
 
-const NO_SPACES: VaultSpacesDto = { spaces: [], current: null, ask_purpose: false };
+const NO_SPACES: VaultSpacesDto = { spaces: [], strict: [], current: null, ask_purpose: false };
 
 export interface VaultSpaces {
   state: VaultSpacesDto;
   /** 指定或取消一个空间；失败返回错误码串（成功返回 `null`）。 */
   setSpace: (path: string, on: boolean) => Promise<string | null>;
+  /** 打开或关掉一个空间的「只照资料答」（ADR-199）；失败返回错误码串（成功返回 `null`）。 */
+  setStrict: (space: string, on: boolean) => Promise<string | null>;
   /** 加几个空间，`enter` = 把第一个设为当前空间；失败返回错误码串（成功返回 `null`）。 */
   add: (names: string[], enter: boolean) => Promise<string | null>;
   /** 不再问这个库用来放什么；失败返回错误码串（成功返回 `null`）。 */
@@ -53,6 +55,7 @@ export function useVaultSpaces(): VaultSpaces {
   return {
     state,
     setSpace: useCallback(async (path, on) => settle(await commands.setVaultSpace(path, on)), [settle]),
+    setStrict: useCallback(async (space, on) => settle(await commands.setStrictSpace(space, on)), [settle]),
     add: useCallback(async (names, enter) => settle(await commands.addSpaces(names, enter)), [settle]),
     stopAsking: useCallback(async () => settle(await commands.stopAskingPurpose()), [settle]),
     setCurrent: useCallback(async (space) => settle(await commands.setCurrentSpace(space)), [settle]),

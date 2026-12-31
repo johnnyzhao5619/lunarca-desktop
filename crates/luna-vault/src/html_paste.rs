@@ -60,6 +60,64 @@ fn warn(warnings: &mut Vec<PasteWarning>, warning: PasteWarning) {
     }
 }
 
+/// 给每个编号项开头打上「记号 + 序号 + E」。序列化器每项都写死 `1. `，而编辑器照原文显示编号，
+/// 不改就会显示成 1、1、1；转成 Markdown 后由 [`number_list_items`] 换成真实编号。
+fn mark_list_items(doc: &Document, mark: &str) {
+    for list in doc.select("ol").nodes() {
+        let start = list
+            .attr("start")
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .unwrap_or(1);
+        let items = list.children().into_iter().filter(|item| item.is("li"));
+        for (number, item) in (u64::from(start)..).zip(items) {
+            // 开头就是内层列表或表格的项不打：记号会落进里面那一层。
+            let holder = item
+                .descendants_it()
+                .find(|node| node.is_text() && !node.text().trim().is_empty())
+                .and_then(|text| text.parent())
+                .filter(|parent| {
+                    parent.id == item.id
+                        || parent
+                            .ancestors_it(None)
+                            .find(|node| node.is("li, table"))
+                            .is_some_and(|node| node.id == item.id)
+                });
+            if let Some(holder) = holder {
+                holder.prepend_html(format!("{mark}{number}E"));
+            }
+        }
+    }
+}
+
+/// 把 [`mark_list_items`] 的记号换成真实编号。编号变宽几格，这一项后面的段落与内层列表就跟着
+/// 多缩进几格，否则会掉出列表。
+fn number_list_items(markdown: &str, mark: &str) -> String {
+    let mut wider: Vec<(usize, usize)> = Vec::new();
+    let mut lines = Vec::new();
+    for source in markdown.lines() {
+        let mut line = source.to_owned();
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if !line.trim().is_empty() {
+            wider.retain(|(at, _)| *at < indent);
+            let pad: usize = wider.iter().map(|(_, extra)| extra).sum();
+            line.insert_str(0, &" ".repeat(pad));
+        }
+        while let Some((before, rest)) = line.split_once(mark) {
+            let (number, after) = rest.split_once('E').unwrap_or(("", rest));
+            line = match before.trim_start().strip_prefix("1. ") {
+                Some(inline) => {
+                    wider.push((indent, number.len().saturating_sub(1)));
+                    let spaces = &before[..before.len() - before.trim_start().len()];
+                    format!("{spaces}{number}. {inline}{}", after.trim_start())
+                }
+                None => format!("{before}{after}"),
+            };
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 pub fn convert_html(html: &str) -> HtmlPaste {
     convert_html_with(html, false)
 }
@@ -120,6 +178,11 @@ pub fn convert_html_with(html: &str, keep_relative_images: bool) -> HtmlPaste {
     let block = !doc
         .select("h1, h2, h3, h4, h5, h6, p, ul, ol, table, pre, blockquote")
         .is_empty();
+    let mut mark = "LunarcaItem".to_owned();
+    while html.contains(&mark) {
+        mark.push('X');
+    }
+    mark_list_items(&doc, &mark);
     let mut tables = Vec::new();
     for table in doc.select("table").nodes() {
         if table.is("table table") {
@@ -139,7 +202,7 @@ pub fn convert_html_with(html: &str, keep_relative_images: bool) -> HtmlPaste {
                     .into_iter()
                     .filter(|cell| cell.is("th, td"))
                     .map(|cell| {
-                        cell.md(None)
+                        number_list_items(&cell.md(None), &mark)
                             .trim()
                             .lines()
                             .map(str::trim_end)
@@ -173,7 +236,7 @@ pub fn convert_html_with(html: &str, keep_relative_images: bool) -> HtmlPaste {
         table.replace_with_html(format!("<p>{marker}</p>"));
         tables.push((marker, default_table, header_table, rows));
     }
-    let mut markdown = doc.md(None).trim().to_string();
+    let mut markdown = number_list_items(doc.md(None).trim(), &mark);
     let table_cells = if tables.len() == 1 && markdown == tables[0].0 {
         Some(tables[0].3.clone())
     } else {
@@ -398,6 +461,51 @@ mod tests {
         assert!(paste.markdown.contains("- 一"));
         assert!(paste.markdown.contains("```"));
         assert!(!paste.markdown.contains("secret"));
+    }
+    /// 编辑器照原文显示编号，每项都写成 `1.` 就会显示成 1、1、1（真机 2026-12-30，导入 Word）。
+    #[test]
+    fn ordered_list_items_are_numbered_in_sequence() {
+        let md = |html: &str| convert_html(html).markdown;
+        assert_eq!(
+            md("<ol><li>一</li><li><b>二</b></li><li><p>三</p></li></ol>"),
+            "1. 一\n2. **二**\n3. 三"
+        );
+        assert_eq!(
+            md("<ol start='4'><li>四</li><li>五</li></ol>"),
+            "4. 四\n5. 五"
+        );
+        assert_eq!(
+            md("<ol><li>一<ol><li>甲</li><li>乙</li></ol></li><li>二</li></ol>"),
+            "1. 一\n\n    1. 甲\n    2. 乙\n2. 二"
+        );
+        // 两位数的编号更宽：这一项的后续段落要跟着多缩进一格，否则会掉出列表。
+        let ten = format!(
+            "<ol>{}<li><p>十</p><p>还是十</p></li><li>十一</li></ol>",
+            "<li>项</li>".repeat(9)
+        );
+        assert!(
+            md(&ten).ends_with("9. 项\n10. 十\n\n    还是十\n\n11. 十一"),
+            "{}",
+            md(&ten)
+        );
+        // 表格里的编号也按顺序；开头是表格、代码块或内层列表的项不漏出记号。
+        let cell = md("<table><tr><th>步骤</th></tr><tr><td><ol><li>开门</li><li>开机</li></ol></td></tr></table>");
+        assert!(cell.contains("1. 开门<br>2. 开机"), "{cell}");
+        for first in [
+            "<table><tr><th>甲</th></tr><tr><td>1</td></tr></table>",
+            "<pre><code>x</code></pre>",
+            "<ol><li>内</li></ol>",
+            "<a href='https://example.com'>链接</a>",
+        ] {
+            let paste = convert_html(&format!("<ol><li>{first}</li><li>后</li></ol>"));
+            assert!(!format!("{paste:?}").contains("LunarcaItem"), "{paste:?}");
+            assert!(paste.markdown.ends_with("2. 后"), "{paste:?}");
+        }
+        // 正文与代码里自己写的「1. 」不动。
+        assert_eq!(
+            md("<ol><li>甲</li><li>乙</li></ol><pre><code>1. x\n1. y</code></pre>"),
+            "1. 甲\n2. 乙\n\n```\n1. x\n1. y\n```"
+        );
     }
     #[test]
     fn rectangular_table_preserves_empty_cells_pipes_and_inline_format() {

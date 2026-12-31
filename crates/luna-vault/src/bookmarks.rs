@@ -69,6 +69,7 @@ impl Vault {
     pub(crate) fn remap_path_lists(&self, from: &str, to: &str) -> Result<()> {
         self.remap_path_list(BOOKMARKS_META, from, to)?;
         self.remap_path_list(crate::spaces::SPACES_META, from, to)?;
+        self.remap_path_list(crate::spaces::STRICT_META, from, to)?;
         self.remap_path_list(TOPIC_IGNORES_META, from, to)
     }
 

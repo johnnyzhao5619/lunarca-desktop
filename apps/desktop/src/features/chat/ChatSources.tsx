@@ -118,6 +118,8 @@ export function ChatSources({ retrieval, cited, onReask, canSearchAll, onOpen, b
     failed,
     withheld_local_only: withheldLocalOnly,
     space,
+    strict,
+    outside,
     entire_library: entireLibrary,
   } = retrieval;
   const semanticNotice = semanticNoticeKey(semantic);
@@ -145,7 +147,7 @@ export function ChatSources({ retrieval, cited, onReask, canSearchAll, onOpen, b
           </span>
           <ChevronDownIcon size={12} data-open={expanded || undefined} />
         </button>
-        {nothingFound && space !== null && canSearchAll ? (
+        {nothingFound && space !== null && !strict && canSearchAll ? (
           <button
             type="button"
             className="luna-chat-sources__flag luna-chat-sources__flag-action"
@@ -159,6 +161,7 @@ export function ChatSources({ retrieval, cited, onReask, canSearchAll, onOpen, b
           <span className="luna-chat-sources__flag">{t("sources.truncated")}</span>
         ) : null}
         {failed ? <span className="luna-chat-sources__flag">{t("sources.failed")}</span> : null}
+        {outside ? <span className="luna-chat-sources__flag">{t("strict.outside")}</span> : null}
         {withheldLocalOnly ? (
           <span className="luna-chat-sources__flag">{t("sources.localOnly")}</span>
         ) : null}
@@ -178,7 +181,7 @@ export function ChatSources({ retrieval, cited, onReask, canSearchAll, onOpen, b
       {expanded ? (
         <div className="luna-chat-sources__panel">
           {empty ? (
-            <p className="luna-empty">{t("sources.emptyHint")}</p>
+            strict ? null : <p className="luna-empty">{t("sources.emptyHint")}</p>
           ) : (
             <ul className="luna-chat-sources__candidates">
               {onePerNote(sources).map((source) => (
@@ -235,7 +238,6 @@ export function ChatSources({ retrieval, cited, onReask, canSearchAll, onOpen, b
             />
             <span>{t("sources.excludeDrafts")}</span>
           </label>
-          <p className="luna-chat-sources__hint">{t("sources.excludeDraftsHint")}</p>
         </div>
       ) : null}
 

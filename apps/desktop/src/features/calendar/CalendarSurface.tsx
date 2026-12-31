@@ -26,6 +26,8 @@ function calendarError(t: CalendarCopy, code: string) {
     : code === "CALENDAR_CAPTURE_UNAVAILABLE" ? "calendar.captureUnavailable"
     : code === "CALENDAR_AUDIO_CHECK" ? "calendar.audioCheck"
     : code === "CALENDAR_STRICT_LOCAL" ? "calendar.localOnly"
+    : code === "CALENDAR_RULE" ? "calendar.ruleStuck"
+    : code === "CALENDAR_RECORDED" ? "calendar.recordedStay"
     : code === "CALENDAR_INVALID" ? "calendar.invalid" : "calendar.unavailable");
 }
 
@@ -64,6 +66,15 @@ function shiftDay(value: string, by: number) {
   const date = new Date(value + "T00:00:00Z");
   date.setUTCDate(date.getUTCDate() + by);
   return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 10);
+}
+
+const eventTime = (value: string, allDay: boolean) => Date.parse(allDay ? value : value + "Z");
+
+/** 开始挪到结束或更晚时，结束跟着挪、时长（毫秒）不变；时长量不出就按一天或一小时。 */
+function endFollowing(start: string, { end, all_day }: EventFields, length: number) {
+  if (!start || !end || start < end) return end;
+  const next = new Date(eventTime(start, all_day) + (length > 0 ? length : (all_day ? 24 : 1) * 3_600_000));
+  return Number.isNaN(next.getTime()) ? end : next.toISOString().slice(0, all_day ? 10 : 16);
 }
 
 export function CalendarWindow() {
@@ -323,11 +334,13 @@ function CalendarSurface({ initialDate }: { initialDate: string | null }) {
   const step = (by: number) => view === "week" ? shiftDay(snapshot.selected_date, 7 * by)
     : by < 0 ? snapshot.previous_month : snapshot.next_month;
   if (editing) return (
-    <div className="luna-calendar" ref={editor} onKeyDown={(event) => {
-      if (event.key === "Escape" && !isImeKeyEvent(event.nativeEvent)) {
-        event.stopPropagation();
-        finished();
-      }
+    <div className="luna-calendar" ref={editor} tabIndex={-1} onKeyDown={(event) => {
+      if (event.key !== "Escape" || isImeKeyEvent(event.nativeEvent)) return;
+      event.stopPropagation();
+      // 收起系统小日历的那一下 Esc 也会传到这里，页面看不出它开着：在日期格里只退出这一格。
+      const { target } = event;
+      if (target instanceof HTMLInputElement && target.type.startsWith("date")) editor.current?.focus();
+      else finished();
     }}>
       {error && <p role="alert">{error}</p>}
       {change
@@ -578,6 +591,8 @@ function EventEditor({ value, revision, close, onError }: {
   const [fields, setFields] = useState(value.fields);
   const [custom, setCustom] = useState(() => repeatChoice(value.fields.repeat) === "custom");
   const times = useRef({ start: "09:00", end: "10:00", midnight: false });
+  // 点进开始那一格时的时长。键盘一位一位改月份、年份会经过半截的日期，按那时量就全错了。
+  const length = useRef(0);
   const [deleting, setDeleting] = useState(false);
   const [expectedRevision] = useState(revision);
   const [busy, setBusy] = useState(false);
@@ -626,7 +641,12 @@ function EventEditor({ value, revision, close, onError }: {
         }
       }} />{t("calendar.allDay")}</label>
       <label>{t("calendar.start")}<input className="luna-input" required type={fields.all_day ? "date" : "datetime-local"}
-        value={fields.start} onChange={(event) => patch({ start: event.currentTarget.value })} /></label>
+        value={fields.start} onChange={(event) => {
+          const start = event.currentTarget.value;
+          patch({ start, end: endFollowing(start, fields, length.current) });
+        }} onFocus={() => {
+          length.current = eventTime(fields.end, fields.all_day) - eventTime(fields.start, fields.all_day);
+        }} /></label>
       <label>{t("calendar.end")}<input className="luna-input" required type={fields.all_day ? "date" : "datetime-local"}
         value={fields.all_day ? shiftDay(fields.end, -1) : fields.end} onChange={(event) => {
           const end = event.currentTarget.value;

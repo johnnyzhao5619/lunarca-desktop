@@ -379,6 +379,10 @@ pub(crate) fn apply_setting_side_effects(app: &tauri::AppHandle, state: &AppStat
             }
         }
         apply_compute_mode(state);
+        #[cfg(feature = "voice-clone")]
+        if key == "ai.compute_mode" {
+            crate::voice_clone::local_switch::mode_changed(app);
+        }
         super::embed::refresh_embed_provider_for_vault(app);
         super::chat::spawn_chat_context_window_refresh(app);
     }
@@ -626,9 +630,16 @@ pub(crate) fn set_backend_language(app: tauri::AppHandle, language: String) -> R
             "backend-i18n-unavailable",
         ));
     };
+    let before = i18n.language();
     i18n.set_language(language);
     // 已存在的 HUD 窗口标题随语言换（E3）。
     crate::retitle_hud_windows(&app);
+    // 原生菜单的文案建好就定了，要重建才换；每个窗口打开都会同步一次语言，没变就不动。
+    if i18n.language() != before {
+        crate::refresh_tray_menu(&app);
+        #[cfg(target_os = "macos")]
+        crate::editor_exit::refresh_menu(&app);
+    }
     // 能力提示词的 locale 变体与灰度受众跟着界面语言走（ADR-050）：注册表只认这一个
     // 事实源，而已缓存的目录要按新受众**重选一次**变体——不联网，只对本地副本重跑选择。
     let resolved = i18n.language();
@@ -642,6 +653,24 @@ pub(crate) fn set_backend_language(app: tauri::AppHandle, language: String) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 原生菜单不会自己换语言：同步语言的这条命令必须把托盘菜单与应用菜单都重建一遍。
+    #[test]
+    fn switching_the_language_rebuilds_the_native_menus() {
+        let source = include_str!("settings.rs");
+        let body = source
+            .split("fn set_backend_language(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap();
+        let switched = body.find("set_language(language)").unwrap();
+        for rebuild in ["refresh_tray_menu(&app)", "editor_exit::refresh_menu(&app)"] {
+            assert!(
+                body.find(rebuild).is_some_and(|at| at > switched),
+                "{rebuild}"
+            );
+        }
+    }
 
     /// 系统说不清（从未登记、裸进程）时不动设置；说得清且不一致才写回系统实况。
     #[test]

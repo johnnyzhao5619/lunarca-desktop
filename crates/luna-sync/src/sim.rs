@@ -222,6 +222,7 @@ impl Sim {
             76..=79 if self.devices[device].mode == RecordingsMode::OnDemand => {
                 self.on_demand(device);
             }
+            76..=79 => self.undo(device),
             _ => {
                 let allow = self.rng.chance(50);
                 self.sync(device, allow);
@@ -244,6 +245,31 @@ impl Sim {
                 recordings: self.devices[device].mode,
                 defer_large: false,
             },
+        }
+    }
+
+    /// 撤回一次自动合并：原处是本机那份，另一台那份多出一个副本，别的文件一个不动。
+    fn undo(&mut self, device: usize) {
+        let Device { vault, state, .. } = &self.devices[device];
+        let merges = crate::undo::undoable_merges(vault, state).unwrap();
+        let Some(merge) = self.rng.pick(&merges).cloned() else {
+            return;
+        };
+        let mut expected = vault.snapshot();
+        let read = |pin: &str| {
+            crate::ports::LocalVault::read_pinned(vault, pin).expect("both originals stay pinned")
+        };
+        let (ours, theirs) = (read(&merge.ours), read(&merge.theirs));
+        let undone = crate::undo::undo_merge(vault, state, merge.file_id, "冲突副本", "2026-10-09");
+        if undone.unwrap() != crate::engine::OnDemand::Done {
+            self.fail("an undoable merge was not undone");
+        }
+        let mut after = vault.snapshot();
+        let added = after.keys().find(|path| !expected.contains_key(*path));
+        let copy = added.cloned().and_then(|path| after.remove(&path));
+        expected.insert(merge.path, ours);
+        if copy != Some(theirs) || after != expected {
+            self.fail("undoing a merge touched something else");
         }
     }
 

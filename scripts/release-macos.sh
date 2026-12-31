@@ -12,6 +12,7 @@ set -euo pipefail
 #   <输出>/latest.json                              更新清单（应用检查更新时读它）
 #   <输出>/<版本>/Lunarca_<版本>_aarch64.dmg          首次安装用（另传到 GitHub Release，官网下载页链到那里）
 #   <输出>/<版本>/Lunarca_<版本>_aarch64.app.tar.gz   自动更新包（.sig 是它的 minisign 签名）
+#   <输出>/<版本>/Lunarca_<旧版本>_to_<版本>_aarch64.patch   差量补丁（给了 --delta-from 才有）
 #   <输出>/<版本>/SHA256SUMS                         校验值（同样另传到 GitHub Release）
 #
 # 两种用法：
@@ -19,6 +20,8 @@ set -euo pipefail
 #       正式发布。要求：已提交的干净工作树、tauri.conf.json 里是真公钥、签名私钥在
 #       ${LUNARCA_UPDATER_KEY:-~/.tauri/lunarca-updater.key}（口令取 TAURI_SIGNING_PRIVATE_KEY_PASSWORD，
 #       没设就在这里问一次）。输出到 target/release-dist/。
+#       --delta-from <旧版 .app.tar.gz>（可重复）：给装着那一版的人出差量补丁，应用内更新只下载变化的部分；
+#       没有对应补丁的旧版照旧下载完整包。旧包必须是当时发布的那一份。
 #   scripts/release-macos.sh --rehearsal --notes <发布说明.txt> [--version 1.1.1] [--port 8765]
 #       演练：一次性密钥（target/release-rehearsal/updater.key，跨次复用，两次演练之间才升得上去）、
 #       清单地址指向 http://127.0.0.1:<端口>，可覆盖版本号。不碰真密钥、不要求工作树干净，
@@ -32,7 +35,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/macos-bundle.sh"
 
 usage() {
-  echo "usage: $0 [--rehearsal [--version X.Y.Z] [--port N]] --notes <发布说明.txt>" >&2
+  echo "usage: $0 [--rehearsal [--version X.Y.Z] [--port N]] --notes <发布说明.txt> [--delta-from <旧版 .app.tar.gz>]…" >&2
   exit 2
 }
 
@@ -40,12 +43,16 @@ REHEARSAL=0
 NOTES_FILE=""
 VERSION_OVERRIDE=""
 PORT=8765
+DELTA_FROM=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rehearsal) REHEARSAL=1; shift ;;
     --notes) NOTES_FILE="${2:-}"; shift 2 ;;
     --version) VERSION_OVERRIDE="${2:-}"; shift 2 ;;
     --port) PORT="${2:-}"; shift 2 ;;
+    --delta-from)
+      [[ -f "${2:-}" ]] || { echo "找不到旧版更新包：${2:-（没给）}" >&2; exit 1; }
+      DELTA_FROM+=("$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift 2 ;;
     *) usage ;;
   esac
 done
@@ -133,6 +140,9 @@ BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_BUNDLE/Contents/Info.plist" >/dev/null 2>&1 \
   || { echo "打出来的包没有应用图标：检查 tauri.conf.json 的 bundle.icon" >&2; exit 1; }
 
+# Tauri 把这个 crate 的每个 [[bin]] 都放进包里；导出绑定那几个只给开发用，留着每次更新要多下载 32 MB。
+find "$APP_BUNDLE/Contents/MacOS" -type f ! -name luna-app -delete
+
 # 「创作」接 YouTube 要在构建时注入 Google 客户端标识（ADR-196 ⑧）；没有它，这个包里整项功能不出现。
 # shortcut: 没给标识只提示、不拦发版；第一个带标识的包发出之后改成必须有——之后的包少了它，已连接的人就没处断开，数字到期也不删
 if [[ -n "${LUNARCA_YOUTUBE_CLIENT_ID:-}" ]]; then
@@ -175,11 +185,39 @@ cp "$ROOT_DIR/src-tauri/icons/icon.icns" "$MOUNT/.VolumeIcon.icns"
 /usr/bin/hdiutil convert -quiet "$RW_DMG" -format UDZO -o "$DMG" -ov
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$DMG"
 
-MANIFEST_ARGS=(--archive "$ARCHIVE" --sig "$ARCHIVE.sig" --version "$VERSION" --notes "$NOTES_FILE"
+MANIFEST_ARGS=(--archive "$ARCHIVE" --version "$VERSION" --notes "$NOTES_FILE"
   --base-url "$BASE_URL" --out "$OUT_DIR/latest.json" --pubkey "$PUBKEY")
+SUMMED=("$STEM.dmg" "$STEM.app.tar.gz")
+
+# 差量补丁（crates/luna-delta）：客户端用装着的旧版加补丁还原出「还原包」，再验它的签名、照常安装。
+if [[ ${#DELTA_FROM[@]} -gt 0 ]]; then
+  DELTA_DIR="$(mktemp -d)"
+  trap 'rm -rf "$STAGING" "$RW_DMG" "$MOUNT" "$DELTA_DIR"' EXIT
+  REBUILT="$DELTA_DIR/$STEM.rebuilt"
+  node --input-type=module -e '
+    import { readFileSync, writeFileSync } from "node:fs";
+    import { rebuiltPackage } from "./scripts/release-manifest.mjs";
+    const [archive, out] = process.argv.slice(1);
+    writeFileSync(out, rebuiltPackage(readFileSync(archive)));' "$ARCHIVE" "$REBUILT"
+  "${TAURI[@]}" signer sign -f "$KEY_FILE" "$REBUILT" >/dev/null
+  MANIFEST_ARGS+=(--rebuilt "$REBUILT")
+  for old in "${DELTA_FROM[@]}"; do
+    rm -rf "$DELTA_DIR/old" && mkdir "$DELTA_DIR/old"
+    tar -xzf "$old" -C "$DELTA_DIR/old"
+    OLD_APP="$DELTA_DIR/old/$APP_NAME.app"
+    OLD_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OLD_APP/Contents/Info.plist")"
+    PATCH_NAME="${APP_NAME}_${OLD_VERSION}_to_${VERSION}_aarch64.patch"
+    cargo run --release --locked --quiet -p luna-delta -- "$OLD_APP" "$REBUILT" "$DIST/$PATCH_NAME"
+    "${TAURI[@]}" signer sign -f "$KEY_FILE" "$DIST/$PATCH_NAME" >/dev/null
+    MANIFEST_ARGS+=(--patch "$OLD_VERSION=$DIST/$PATCH_NAME")
+    SUMMED+=("$PATCH_NAME")
+  done
+else
+  echo "提示：没有给 --delta-from，这一版所有人都要下载完整更新包" >&2
+fi
 node "$ROOT_DIR/scripts/release-manifest.mjs" "${MANIFEST_ARGS[@]}"
 
-(cd "$DIST" && shasum -a 256 "$STEM.dmg" "$STEM.app.tar.gz" > SHA256SUMS)
+(cd "$DIST" && shasum -a 256 "${SUMMED[@]}" > SHA256SUMS)
 COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 git -C "$ROOT_DIR" diff --quiet HEAD -- || COMMIT="$COMMIT+dirty"
 echo "$COMMIT" > "$DIST/COMMIT"

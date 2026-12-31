@@ -4244,7 +4244,7 @@ impl Vault {
         self.index.list_by_type(note_type, limit, cursor)
     }
 
-    /// 按录音创建顺序返回会议标识及当前路径。只在正文或元数据变化时重新解析，
+    /// 按录音创建顺序返回会议标识及当前路径，正在录、还没有音频的也在内。只在正文或元数据变化时重新解析，
     /// 复用索引已有的全文指纹，避免日历翻页重读录音或要求全库重建。
     pub fn meeting_recordings(&self) -> Result<Vec<(String, String)>> {
         let mut cache = self
@@ -4258,10 +4258,12 @@ impl Vault {
                 id.clone()
             } else {
                 let Ok(doc) = self.read(&path) else { continue };
+                // 正文刚写下、索引没跟上（正在录）：标识照认，只是不记进缓存。
                 if ContentHash::of(doc.content.as_bytes()).as_str() != hash {
+                    rows.extend(doc.meta.meeting_id.map(|id| (id, path)));
                     continue;
                 }
-                doc.meta.meeting_id.filter(|_| !doc.meta.media.is_empty())
+                doc.meta.meeting_id
             };
             if let Some(id) = &meeting {
                 rows.push((id.clone(), path));
@@ -5213,6 +5215,15 @@ impl Vault {
             }
             _ => false,
         });
+        // 或是点了别处一篇的名，而比字面时看不出来（「年会」不算实词）；正在聊的地方也有这个名字的，留下。
+        let names = crate::retrieve::name_terms(question);
+        let titled = |inside: bool| {
+            paths.iter().any(|path| {
+                crate::retrieve::named_by(&names, &luna_sync_core::links::title_of(path))
+                    && crate::retrieve::in_scope(path, &[], &subject) == inside
+            })
+        };
+        let elsewhere = elsewhere || (titled(false) && !titled(true));
         Ok(if elsewhere { Vec::new() } else { subject })
     }
 
@@ -9249,6 +9260,52 @@ mod tests {
             ask("总预算是多少？", &moss, vec![]),
             ["项目/青苔/立项说明.md"]
         );
+    }
+
+    /// 「会」是功能字，「年会」照样是名字：漏认了它，「年会预算」就只剩「预算」，被当成在聊《年度预算》。
+    #[test]
+    fn a_name_with_a_function_character_still_names_its_note() {
+        let (_dir, v) = open_vault();
+        for (path, text) in [
+            ("活动/年会", "# 年会\n\n场地定在礼堂，预算 8 万元。"),
+            ("财务/年度预算", "# 年度预算\n\n全年预算 320 万。"),
+            ("行政/办公室搬迁", "# 办公室搬迁\n\n10 月 18 日搬。"),
+            ("青苔/周会", "# 周会\n\n上线推迟一周。"),
+            ("渡口/周会", "# 周会\n\n上线提前一周。"),
+            ("青苔/立项", "总预算 48 万。"),
+            ("会议/澄江客户会议", "会议上定了预算 9 万。"),
+        ] {
+            seed_note(&v, path, NoteType::Note, text);
+        }
+        let ask = |question: &str, earlier: &[&str]| -> Vec<String> {
+            let options = RetrieveOptions {
+                earlier: earlier.iter().map(|q| (*q).to_owned()).collect(),
+                ..RetrieveOptions::default()
+            };
+            let found = v.retrieve(question, &options).unwrap();
+            found.passages.into_iter().map(|p| p.path).collect()
+        };
+        let party = "活动/年会.md".to_owned();
+        for (question, earlier) in [
+            ("年会预算多少？", vec!["几点发布？", "年会预算多少？"]),
+            ("年会预算多少？", vec!["年度预算是多少？"]),
+            ("年会呢？", vec!["办公室什么时候搬迁？"]),
+        ] {
+            let found = ask(question, &earlier);
+            assert!(found.contains(&party), "{question} {earlier:?}：{found:?}");
+        }
+        // 点了它的名，追问就留在它那里。
+        assert_eq!(ask("预算多少？", &["年会在哪儿办？"]), [party]);
+        // 正在聊的地方自己有这个名字，不跑到别处同名的那篇去。
+        let found = ask("周会上说上线怎么样？", &["青苔的总预算是多少？"]);
+        assert!(found.contains(&"青苔/周会.md".into()), "{found:?}");
+        assert!(!found.contains(&"渡口/周会.md".into()), "{found:?}");
+        // 点了文件夹的名，就不再把别处同名的周会算进来。
+        let earlier = ["青苔周会说了什么？"];
+        assert_eq!(ask("上线推迟多久？", &earlier), ["青苔/周会.md"]);
+        // 「会议上」是泛说，不是点了「会议」那个文件夹或《澄江客户会议》的名：接着问的还是青苔。
+        let earlier = ["会议上定了什么？", "青苔的总预算是多少？"];
+        assert_eq!(ask("总预算是多少？", &earlier), ["青苔/立项.md"]);
     }
 
     #[test]

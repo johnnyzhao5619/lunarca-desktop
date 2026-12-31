@@ -46,7 +46,7 @@
   },
   "flag": {
     "truncated": "上下文过长，较早的消息已被截断",
-    "stopped": "已停止，保留已生成内容"
+    "stopped": "已停止"
   },
   "notice": {
     "copied": "已复制",
@@ -95,13 +95,12 @@
     "drop": "这次不要这篇",
     "dropOne": "不要《{{title}}》，换一批依据重答",
     "includeChat": "把 AI 对话记录也算作依据",
-    "includeChatHint": "对话是 AI 写的，默认不作依据；想用就整理成知识笔记。",
+    "includeChatHint": "对话是 AI 写的，默认不作依据。",
     "draft": "来自待整理",
     "draftSnippet": "来自待整理 · {{snippet}}",
     "marker": "出处 {{index}}：{{title}}",
     "markerDraft": "出处 {{index}}：{{title}}，来自待整理",
     "excludeDrafts": "这次只用已定稿的内容",
-    "excludeDraftsHint": "只对这一次提问生效，不改设置。",
     "openOutcome": {
       "moved": "《{{title}}》的原句挪了位置，已定位到新位置。",
       "heading_only": "《{{title}}》的原句已改动，已定位到原来的小节。",
@@ -145,7 +144,7 @@
       "textLabel": "记成",
       "original": "原话",
       "fromChat": "出自对话「{{title}}」",
-      "fromInput": "出自输入框，没有可打开的出处",
+      "fromInput": "出自输入框，没有出处",
       "confirmRemember": "记住",
       "cancel": "取消",
       "forgetTitle": "忘掉这些记忆？",
@@ -182,5 +181,18 @@
     "heading": "在哪里找",
     "all": "整个库",
     "searchAll": "在整个库里找"
+  },
+  "strict": {
+    "label": "只照资料答",
+    "outside": "点名的内容不在这个空间，没用上",
+    "trimmed": "去掉了没出处的部分",
+    "unsure": "资料里没找到，请核对：{{items}}",
+    "english": "英文",
+    "englishFailed": "英文没译成，重试",
+    "learn": "问到了，记下来",
+    "question": "问题",
+    "answer": "问来的答案",
+    "toldBy": "谁说的（选填）",
+    "save": "存进库里"
   }
 }

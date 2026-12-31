@@ -1,6 +1,8 @@
+import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 
 import { t } from "../i18n/i18n-test-fixture";
+import enCloud from "../i18n/locales/en-US/cloud.json";
 import type { UsageEstimateDto } from "../ipc/bindings";
 import { estimateLine, shortfallFailureCode, shortfallText } from "./task-estimate";
 
@@ -26,22 +28,31 @@ describe("预估的那一句话", () => {
     expect(line).toContain("约");
   });
 
-  it("文本生成：逐维列出（维度名走用量那套文案），订阅够时说从订阅扣", () => {
+  it("文本生成：先说多少再说是什么；没有专门说法的计量项用它在用量页的名字", () => {
     const line = estimateLine(
       {
         amounts: [
           { unit: "dimension", dimension: "tokens_in", amount: 12000 },
           { unit: "dimension", dimension: "tokens_out", amount: 3000 },
+          { unit: "dimension", dimension: "requests", amount: 1 },
         ],
         outcome: { state: "subscription" },
       },
       t,
       "zh-CN",
     );
-    expect(line).toContain(t("cloud:usage.dimension.tokens_in"));
-    expect(line).toContain(t("cloud:usage.dimension.tokens_out"));
-    expect(line).toContain("12,000");
-    expect(line).toContain(t("cloud:estimate.from_subscription"));
+    expect(line).toBe("约消耗 12,000 个输入 token、3,000 个输出 token、请求数 1，从订阅额度扣");
+  });
+
+  it("英文：计量项的名字放在数字后面时不大写开头", async () => {
+    const en = createInstance();
+    await en.init({ lng: "en-US", resources: { "en-US": { cloud: enCloud } }, interpolation: { escapeValue: false } });
+    const line = estimateLine(
+      { amounts: [{ unit: "dimension", dimension: "tokens_in", amount: 7759 }], outcome: { state: "subscription" } },
+      (key, options) => en.t(key, options),
+      "en-US",
+    );
+    expect(line).toBe("Uses about 7,759 input tokens, from your subscription quota");
   });
 
   it("不够或服务端没列出消耗：这一句不说（不足另有提示）", () => {

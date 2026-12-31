@@ -268,6 +268,7 @@ mod folder_import;
 mod interop;
 mod recipes;
 mod reference;
+mod strict;
 mod template_insert;
 use recipes::*;
 pub(crate) mod oauth_approval;
@@ -4200,6 +4201,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             vault_spaces,
             note_type_dirs_elsewhere,
             set_vault_space,
+            set_strict_space,
             add_spaces,
             stop_asking_purpose,
             set_current_space,
@@ -4240,6 +4242,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             apps_check_updates,
             app_update,
             app_release_check,
+            app_release_pending,
             app_release_install,
             workspace_rail_layout,
             set_workspace_space_visible,
@@ -4486,6 +4489,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat_set_space,
             chat_set_retrieval_overrides,
             chat_save_message_to_note,
+            chat_save_learned,
+            chat_answer_in_english,
             memory_preview_remember,
             memory_remember_apply,
             memory_open_page,
@@ -4511,6 +4516,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             sync_large_files_anyway,
             sync_materialize,
             sync_evict,
+            sync_undo_merge,
             sync_set_vault_paused,
             sync_pause_all,
             sync_resume_all,

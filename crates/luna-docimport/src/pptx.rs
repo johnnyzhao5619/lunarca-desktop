@@ -9,13 +9,9 @@ use quick_xml::events::BytesStart;
 
 use crate::ooxml::{
     attr, escape_attr, escape_text, for_each_node, image_tag, render, resolve_part, to_markdown,
-    Block, ImageSink, Node, Package, Para, Rel,
+    Block, ImageSink, Node, Package, Para, Rel, BULLETED, ORDERED,
 };
 use crate::{push_warning, ConvertHost, Converted, DocImportError, DocWarning};
-
-/// 列表的编号键（[`Block::Para`] 的 `list`）：演示文稿没有编号表，直接写明有序还是无序。
-const ORDERED: &str = "ol";
-const BULLETED: &str = "ul";
 
 pub(crate) fn convert(
     bytes: &[u8],

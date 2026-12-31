@@ -913,6 +913,7 @@
     "checking": "Checking…",
     "up_to_date": "You’re on the latest version.",
     "available": "Version {{version}} is available",
+    "more_notes": "{{count}} more",
     "install": "Download and install",
     "installing": "Downloading and installing. Lunarca will restart when it’s done…",
     "error": {

@@ -145,6 +145,8 @@ describe("chatSourcesLayout（PRD-16-011：归档重载必须恢复出处芯片�
       withheld_local_only: false,
       space: null,
       entire_library: false,
+      strict: false,
+      outside: false,
     };
     expect(chatSourcesLayout(retrieval, [source(1, "甲")])).toEqual({
       transparency: true,

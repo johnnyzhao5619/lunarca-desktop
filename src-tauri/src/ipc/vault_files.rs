@@ -743,31 +743,7 @@ pub(crate) fn save_ai_result_to_note(
     }
     let settings = state.landing_settings("main");
     let rel = ai_artifact_rel_path(&settings, &format!("result-{}", luna_core::JobId::new()));
-    let intent = knowledge::prepare_knowledge_write(&app, &rel, &body, "chat_writeback", false)?;
-    let write_result = (|| -> Result<NoteDoc, String> {
-        let guard = state.vault.lock().map_err(|_| "Vault 锁中毒".to_string())?;
-        let vault = guard.as_ref().ok_or_else(|| state.vault_not_open())?;
-        vault
-            .create(
-                &rel,
-                NoteType::Note,
-                &luna_vault::TemplateVars {
-                    body: body.clone(),
-                    ..luna_vault::TemplateVars::default()
-                },
-            )
-            .map_err(vault_err)
-    })();
-    let doc = match write_result {
-        Ok(doc) => doc,
-        Err(error) => {
-            knowledge::abandon_knowledge_write(&app, intent);
-            return Err(error);
-        }
-    };
-    emit_vault_changed(&app, &doc.path, false);
-    knowledge::commit_knowledge_write(&app, intent)?;
-    Ok(doc.into())
+    knowledge::write_back_note(&app, &state, &rel, &body)
 }
 
 /// 将译境捕捉的原文与译文保存为普通笔记；保存目录只由 Vault 设置决定，前端不拼路径。

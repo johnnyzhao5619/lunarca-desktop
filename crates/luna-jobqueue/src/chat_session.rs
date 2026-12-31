@@ -39,6 +39,8 @@ pub struct TransientContext<'a> {
     /// 各轮的检索材料（ADR-026 ⑤）：`(那条用户消息在 messages 里的下标, 材料)`，发出时拼在它前面。
     /// 前几轮的位置和内容都不动，引擎就能沿用已经算过的前缀，追问只算新增的那一截。
     pub materials: &'a [(usize, String)],
+    /// 同一问每次答得一样：不随机采样（ADR-199）。
+    pub steady: bool,
 }
 
 /// 一次提交前组装好的上下文。
@@ -156,16 +158,31 @@ impl ChatSession {
         transient: TransientContext<'_>,
         sink: &S,
     ) -> Result<ChatTurn, ChatSessionError> {
+        self.drop_last_answer();
+        if !self.messages.iter().any(|m| m.role == ChatRole::User) {
+            return Err(ChatSessionError::NoUserTurn);
+        }
+        Ok(self.submit_current_context(transient, sink))
+    }
+
+    /// 记下这一问但不提交任务：回答由调用方经 [`Self::absorb`] 给（库里没有依据时，ADR-199 ③）。
+    /// `question` 为 `None` = 重答，丢掉最后那条回答，同 [`Self::regenerate`]。
+    pub fn skip_model(&mut self, question: Option<String>) {
+        match question {
+            Some(question) => self
+                .messages
+                .push(ChatMessage::new(ChatRole::User, question)),
+            None => self.drop_last_answer(),
+        }
+    }
+
+    fn drop_last_answer(&mut self) {
         if matches!(
             self.messages.last().map(|m| m.role),
             Some(ChatRole::Assistant)
         ) {
             self.messages.pop();
         }
-        if !self.messages.iter().any(|m| m.role == ChatRole::User) {
-            return Err(ChatSessionError::NoUserTurn);
-        }
-        Ok(self.submit_current_context(transient, sink))
     }
 
     fn submit_current_context<S: JobSink>(
@@ -184,6 +201,7 @@ impl ChatSession {
         job.priority = Priority::Interactive;
         job.routing = self.routing.clone();
         job.options.streaming = true;
+        job.options.temperature = transient.steady.then_some(0.0);
         let handle = sink.submit(job);
         ChatTurn {
             handle,

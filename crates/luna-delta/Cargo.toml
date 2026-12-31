@@ -1,0 +1,15 @@
+[package]
+name = "luna-delta"
+description = "应用更新的差量补丁（TDD-13 §5）：发版时出补丁、客户端用装着的应用还原，两边同一份代码"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# zstd 的「以旧内容为前缀」压缩；只用它的安全封装，随 crate 编译 C 源码（BSD-3-Clause），不依赖系统库。
+zstd-safe = { version = "7", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

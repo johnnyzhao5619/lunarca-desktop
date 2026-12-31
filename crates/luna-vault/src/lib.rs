@@ -88,7 +88,7 @@ pub use chunk::{
     chunk_note, Chunk, EmbeddingChunkPolicy, BGE_M3_CHUNK_POLICY, CHUNK_HARD_MAX_CHARS,
     CHUNK_MIN_CHARS, CHUNK_TARGET_CHARS,
 };
-pub use conflicts::{ConflictCopy, ConflictKind};
+pub use conflicts::{own_conflict_copies, ConflictCopy, ConflictKind};
 pub use creator::{
     display_column, first_visible_stage, next_action, resolve_publish_date, BoardLayout,
     NextAction, OverviewGroup, OverviewItem, ProjectCard, ProjectChild, ProjectLayout,
@@ -167,9 +167,9 @@ pub use pathutil::markdown_link;
 pub use pinyin_keys::pinyin_keys;
 pub use presets::{parse_pack_preset, AiPreset};
 pub use retrieve::{
-    allows_grounding, asks_across, has_content_words, in_scope, question_terms, resolve_anchor,
-    retrieval_query, Anchor, AnchorHit, ClaimNotices, Passage, PassageDate, QueryTerms, Retrieval,
-    RetrieveOptions, RetrieveScope, DEFAULT_CHAR_BUDGET,
+    allows_grounding, asks_across, has_content_words, in_scope, names_note, question_terms,
+    resolve_anchor, retrieval_query, Anchor, AnchorHit, ClaimNotices, Passage, PassageDate,
+    QueryTerms, Retrieval, RetrieveOptions, RetrieveScope, DEFAULT_CHAR_BUDGET,
 };
 pub use script::{
     broll_shots, insert_retake_marks, move_section, narration_passages, normalize_pasted_script,

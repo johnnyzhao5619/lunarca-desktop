@@ -315,6 +315,11 @@
   color: var(--color-text-muted);
 }
 
+/* 「问到了，记下来」：跟内容一样宽，不撑满整条回答 */
+.luna-chat-message__learn {
+  align-self: flex-start;
+}
+
 /* 消息级状态旗标：截断提示 / 已停止 */
 .luna-chat-message__flag {
   align-self: flex-start;

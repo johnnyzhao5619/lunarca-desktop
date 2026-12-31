@@ -393,6 +393,10 @@ impl Para {
     }
 }
 
+/// [`Block::Para`] 的 `list` 不指向编号表、直接写明有序还是无序时用的键（演示文稿没有编号表）。
+pub(crate) const ORDERED: &str = "ol";
+pub(crate) const BULLETED: &str = "ul";
+
 pub(crate) enum Block {
     Para {
         style: Option<String>,
@@ -429,7 +433,12 @@ pub(crate) fn render(
                 let depth = usize::from(*level) + 1;
                 close_lists(&mut out, &mut lists, depth);
                 if lists.len() == depth {
-                    out.push_str("</li>");
+                    // 同一级换了种类（圆点 ↔ 编号）就另起一个列表。
+                    if (lists[depth - 1] == "</ol>") == ordered(num_id, *level) {
+                        out.push_str("</li>");
+                    } else {
+                        close_lists(&mut out, &mut lists, depth - 1);
+                    }
                 }
                 while lists.len() < depth {
                     let lvl = u8::try_from(lists.len()).unwrap_or(u8::MAX);

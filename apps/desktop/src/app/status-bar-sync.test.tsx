@@ -43,7 +43,8 @@ async function click(vault: Partial<VaultSyncDto>) {
           remote_vault_id: "r",
           last_synced_ms: null,
           last_error: null,
-          conflict_copies: 0,
+          conflict_copies: [],
+          auto_merges: [],
           held_deletions: 0,
           too_large: [],
           display_path: "~/v",
@@ -69,21 +70,27 @@ it("同步出错：落到「云同步」那一节，不停在账户页顶部", a
   expect(routes).toEqual(["settings://account/sync"]);
 });
 
-it("有冲突：打开第一篇 Lunarca 自己留的副本，不是别的同步盘那篇", async () => {
+it("只有一篇冲突副本：直接打开它，不数别的同步盘那篇", async () => {
   setCommandReply("conflictCopies", {
     status: "ok",
     data: [
       copy("周报 (Pat's conflicted copy 2026-10-05).md", "dropbox"),
       copy("周报 (冲突副本 2026-10-05).md", "lunarca"),
-      copy("周报 (冲突 网页 2026-10-06).md", "lunarca"),
     ],
   });
-  await click({ conflict_copies: 2 });
+  await click({ conflict_copies: ["周报 (冲突副本 2026-10-05).md"] });
   expect(routes).toEqual(["notes://周报 (冲突副本 2026-10-05).md"]);
+});
+
+it("不止一篇：落到「云同步」那一节的冲突清单", async () => {
+  const paths = ["周报 (冲突副本 2026-10-05).md", "周报 (冲突 网页 2026-10-06).md"];
+  setCommandReply("conflictCopies", { status: "ok", data: paths.map((path) => copy(path, "lunarca")) });
+  await click({ conflict_copies: paths });
+  expect(routes).toEqual(["settings://account/sync"]);
 });
 
 it("副本不在打开着的这个库里：落到「云同步」那一节", async () => {
   setCommandReply("conflictCopies", { status: "ok", data: [] });
-  await click({ conflict_copies: 1 });
+  await click({ conflict_copies: ["a (冲突副本 2026-10-05).md"] });
   expect(routes).toEqual(["settings://account/sync"]);
 });

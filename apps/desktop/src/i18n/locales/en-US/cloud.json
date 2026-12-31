@@ -387,6 +387,7 @@
   "estimate": {
     "amount_minutes": "{{minutes}} min",
     "amount_dimension": "{{dimension}}: {{amount}}",
+    "amount_tokens": "{{amount}} {{dimension}}",
     "amount_separator": ", ",
     "consumption": "Uses about {{amounts}}",
     "from_subscription": "from your subscription quota",
@@ -412,7 +413,9 @@
   "sync": {
     "title": "Sync",
     "held_deletions": "{{count}} file deletions are waiting for your confirmation (sync stops first when many files are deleted at once).",
-    "conflict_copies": "The last round created {{count}} conflict copies. Both versions are kept.",
+    "conflict_copies": "Conflict copies: {{count}}. Both versions are kept.",
+    "auto_merged": "Merged automatically: {{count}}",
+    "undo_merge": "Undo",
     "too_large": "{{count}} files are too large to sync: {{names}}. Everything else keeps syncing.",
     "now": "Sync now",
     "phase": {
@@ -480,6 +483,8 @@
       "sync_local_looks_empty": "The local vault suddenly looks empty (an external drive may not be mounted). Sync is paused and nothing in the cloud was touched.",
       "sync_remote_looks_empty": "The cloud vault suddenly looks empty. Sync is paused and nothing was deleted locally.",
       "sync_local_io": "Error reading or writing local files. Retrying next round.",
+      "sync_merge_changed": "Edited after the merge, so it was not undone.",
+      "sync_running": "Sync is running. Undo again in a moment.",
       "sync_epoch_changed": "The cloud vault was just reset. The next round will reconcile.",
       "sync_cursor_expired": "Offline for too long. The next round will reconcile.",
       "sync_read_only": "The cloud vault is read-only: downloads work, uploads are paused.",
@@ -636,6 +641,7 @@
     "incoming": "Join \"{{name}}\": enter your email to continue.",
     "strict_local": "Strict local mode blocks all network access. Turn it off in Privacy settings to sign in.",
     "signing_in_to": "Signing in to {{name}}",
+    "invite_only": "{{name}} is invite-only for now. If you were invited, choose “I have a one-time code”.",
     "sso": "Sign in with {{name}}",
     "google": "Continue with Google",
     "facebook": "Continue with Facebook",

@@ -34,9 +34,11 @@ import {
   type VaultSyncDto,
 } from "../../ipc/bindings";
 import { formatBytes } from "@lunarca/editor-core/format-bytes";
+import { afterEditorsSaved } from "../../lib/editor-save-guard";
 import { formatDate, formatDateTime } from "../../lib/format-datetime";
 import { CloudVaultList } from "./CloudVaultList";
 import { syncErrorText } from "./sync-error";
+import { SyncConflicts } from "./SyncConflicts";
 import { SyncPreferences } from "./SyncPreferences";
 import { SyncRestoreDialog } from "./SyncRestoreDialog";
 import { SyncSetupDialog } from "./SyncSetupDialog";
@@ -97,6 +99,13 @@ const PAUSE_CHOICES: ReadonlyArray<{ hours: number | null; label: string }> = [
 ];
 
 type Result = { status: string; error?: string };
+
+/** 撤回会改写正文：先让开着的编辑器存好；存不下就当它改过，不撤回。 */
+const undoMerge = (fileId: string) =>
+  afterEditorsSaved<Result>(
+    () => commands.syncUndoMerge(fileId),
+    () => ({ status: "error", error: "sync_merge_changed" }),
+  );
 
 /**
  * 容量徽标文案。档位是服务端用量里同步存储那一维的 `alert`（协议 v12，与用量表同一份判定）；
@@ -477,10 +486,8 @@ export function SyncSection() {
                       {t("sync.drive_risk.notice", { drive: vault.sync_drive })}
                     </p>
                   ) : null}
-                  {selected && vault.conflict_copies > 0 ? (
-                    <p className="cloud-sync__notice" data-tone="muted" role="status">
-                      {t("sync.conflict_copies", { count: vault.conflict_copies })}
-                    </p>
+                  {selected ? (
+                    <SyncConflicts vault={vault} onUndo={(id) => void act(() => undoMerge(id))} />
                   ) : null}
                   {selected && vault.too_large.length > 0 ? (
                     <p className="cloud-sync__notice" data-tone="warning" role="status">

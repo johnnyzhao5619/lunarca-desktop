@@ -22,6 +22,8 @@ const retrieval = {
   withheld_local_only: false,
   space: null,
   entire_library: true,
+  strict: false,
+  outside: false,
 } as RetrievalInfoDto;
 
 describe("记忆透明行的重答快照", () => {

@@ -1,5 +1,5 @@
 {
-  "manifest_version": 18,
+  "manifest_version": 19,
   "scopes": [
     {
       "scope": "common",
@@ -322,6 +322,14 @@
         {
           "name": "cite",
           "since": 18
+        },
+        {
+          "name": "strict",
+          "since": 19
+        },
+        {
+          "name": "strict_cite",
+          "since": 19
         },
         {
           "name": "reference",

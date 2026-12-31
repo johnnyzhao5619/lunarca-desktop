@@ -52,6 +52,8 @@ import {
 import { AnswerSegments, ChatMarkdown } from "./ChatMarkdown";
 import { ChatSources, citationTextRenderer, useSourceOpener } from "./ChatSources";
 import { ChatSpacePicker } from "./ChatSpacePicker";
+import { EnglishPassage, LearnedForm, StrictNotes } from "./StrictAnswer";
+import { useVaultSpaces } from "../../hooks/use-vault-spaces";
 import { reaskBase, skipMemoryOverrides } from "./ChatMemory";
 import { MemoryTransparency } from "../../components/MemoryTransparency";
 import { ChatMemoryCard } from "./ChatMemoryCard";
@@ -156,8 +158,11 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
 
   const lastMessage = session.messages[session.messages.length - 1];
   const contentKey = `${session.messages.length}:${lastMessage?.content.length ?? 0}:${lastMessage?.status ?? ""}`;
-  const { pinned, scrollToBottom } = useStickToBottom(messagesRef, contentKey);
+  const { pinned, scrollToBottom, follow } = useStickToBottom(messagesRef, contentKey);
 
+  const spaces = useVaultSpaces();
+  /** 这段对话所在的空间只照资料答（ADR-199）：知识库关不掉，也不能放宽。 */
+  const strict = session.space !== null && spaces.state.strict.includes(session.space);
   const showNotice = useCallback((text: string, kind: "success" | "error" = "success") => {
     setNotice({ text, kind });
     if (noticeTimerRef.current !== null) {
@@ -268,8 +273,10 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
     const scoped = mentions;
     setMentions([]);
     setMentionQuery(null);
+    // 往上翻着看时提问，也要看得到新的回答。
+    scrollToBottom();
     await session.sendWithScope(message, scoped);
-  }, [aiGap, input, mentions, prefill, session]);
+  }, [aiGap, input, mentions, prefill, scrollToBottom, session]);
 
   const copyText = useCallback(
     async (text: string) => {
@@ -350,6 +357,19 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
         path ? t("notice.saved_knowledge", { title: noteStem(path) }) : t("notice.save_failed"),
         path ? "success" : "error",
       );
+    },
+    [session, showNotice, t],
+  );
+
+  /** 「问到了，记下来」（PRD-16-081）：没存成返回 `false`，表单留着。 */
+  const saveLearned = useCallback(
+    async (question: string, answer: string, toldBy: string) => {
+      const path = await session.saveLearned(question, answer, toldBy);
+      showNotice(
+        path ? t("notice.saved_knowledge", { title: noteStem(path) }) : t("notice.save_failed"),
+        path ? "success" : "error",
+      );
+      return path !== null;
     },
     [session, showNotice, t],
   );
@@ -783,6 +803,17 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
                 aiMissing={aiGap !== null}
                 onCopy={copyText}
                 onSave={() => saveMessage(index)}
+                strict={
+                  strict
+                    ? {
+                        question: session.messages[index - 1]?.content ?? "",
+                        index,
+                        translate: session.answerInEnglish,
+                        onEnglish: follow,
+                        onLearn: saveLearned,
+                      }
+                    : null
+                }
                 onRemember={
                   // 临时对话没有落盘的原话可作出处（ADR-185 ③），不给入口。
                   session.temporary ? undefined : () => void rememberMessage(index)
@@ -937,14 +968,21 @@ export function ChatView({ controller, panel = false }: ChatViewProps) {
           <button
             type="button"
             className="luna-chat__grounding-chip"
-            aria-pressed={session.grounding}
-            title={session.grounding ? t("grounding.on_hint") : t("grounding.off_hint")}
+            aria-pressed={strict || session.grounding}
+            disabled={strict}
+            title={strict ? undefined : session.grounding ? t("grounding.on_hint") : t("grounding.off_hint")}
             onClick={() => void session.setGrounding(!session.grounding)}
           >
             <BookOpenIcon size={12} />
-            <span>{t("grounding.label")}</span>
+            <span>{t(strict ? "strict.label" : "grounding.label")}</span>
           </button>
-          {session.grounding ? <ChatSpacePicker session={session} /> : null}
+          {strict || session.grounding ? (
+            <ChatSpacePicker
+              session={session}
+              spaces={spaces}
+              onError={(message) => showNotice(message, "error")}
+            />
+          ) : null}
           {/* `@` 的用法在 `@` 被敲出来时才说（ADR-111 ⑤⑷）；平时这一格只负责把发送键推到右边。 */}
           <span className="luna-chat__composer-hint">
             {mentionQuery !== null ? tw("mention.hint") : null}
@@ -1005,6 +1043,14 @@ interface ChatMessageRowProps {
   onCopy: (text: string) => Promise<void>;
   /** 「存为笔记」（PRD-16-010）：整条存下来，出处由 Rust 写。 */
   onSave: () => Promise<void>;
+  /** 在「只照资料答」的空间里时，答案下的英文与「问到了，记下来」（ADR-199）；否则为空。 */
+  strict: {
+    question: string;
+    index: number;
+    translate: (messageIndex: number) => Promise<string | null>;
+    onEnglish: () => void;
+    onLearn: (question: string, answer: string, toldBy: string) => Promise<boolean>;
+  } | null;
   /** 「记住这条」（只在用户消息上；临时对话不给）。 */
   onRemember?: () => void;
   /** 透明行条目旁的「忘掉」。 */
@@ -1023,16 +1069,20 @@ function ChatMessageRow({
   aiMissing,
   onCopy,
   onSave,
+  strict,
   onRemember,
   onForgetMemory,
   onReask,
   onQuote,
   onRegenerate,
 }: ChatMessageRowProps) {
-  const { t } = useTranslation("chat");
+  const { t, i18n } = useTranslation("chat");
   const { t: tCommon } = useTranslation("common");
   const contextMenu = useContextMenu();
   const [copied, setCopied] = useState(false);
+  const [learning, setLearning] = useState(false);
+  /** 问回来的答案已经存过的那一版回答；重答过就是另一版，按钮再给。 */
+  const [learned, setLearned] = useState<ChatUiMessage | null>(null);
   // 失败呈现走唯一注册表（common:failure.* + FailureCard，ADR-111 ④ 批 E2）；
   // 未知码由注册表的 generic 兜底，这里不再改写码。
   const failure =
@@ -1064,6 +1114,8 @@ function ChatMessageRow({
   // 分段为空 = 边界未知（Phase 10 之前的旧归档）：原样渲染正文，既不冒充有依据分段，
   // 也不把它改判成「模型补充」。
   const segments = message.answerMeta?.segments ?? [];
+  const strictAnswer = message.answerMeta?.strict ?? null;
+  const missing = strictAnswer?.missing ?? [];
   const renderText =
     markerSources.length > 0 ? citationTextRenderer(markerSources, openSource, t) : undefined;
 
@@ -1176,6 +1228,39 @@ function ChatMessageRow({
           streaming={message.status === "running"}
           renderText={renderText}
         />
+      ) : null}
+      {strictAnswer ? <StrictNotes strict={strictAnswer} /> : null}
+      {strict && message.status === "done" ? (
+        <>
+          {cited.length > 0 && !i18n.language.startsWith("en") ? (
+            <EnglishPassage
+              auto={strictAnswer !== null}
+              index={strict.index}
+              translate={strict.translate}
+              onShown={strict.onEnglish}
+              onCopy={onCopy}
+            />
+          ) : null}
+          {learning ? (
+            <LearnedForm
+              question={missing.length > 0 ? missing.join("；") : strict.question}
+              onSave={async (question, answer, toldBy) => {
+                const saved = await strict.onLearn(question, answer, toldBy);
+                if (saved) setLearned(message);
+                return saved;
+              }}
+              onClose={() => setLearning(false)}
+            />
+          ) : learned !== message && (cited.length === 0 || strictAnswer?.incomplete) ? (
+            <button
+              type="button"
+              className="luna-btn luna-btn--secondary luna-btn--sm luna-chat-message__learn"
+              onClick={() => setLearning(true)}
+            >
+              {t("strict.learn")}
+            </button>
+          ) : null}
+        </>
       ) : null}
       {/* 条件不能只看 `retrieval`：透明信息是本轮运行态、从不入档，而出处芯片是
           `PRD-16-011` 要求「重新载入后恢复」的事实。只看它，历史会话里芯片永远挂不上。 */}

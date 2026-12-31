@@ -19,16 +19,19 @@ export function shortfallFailureCode(reason: EstimateShortfallDto): "QUOTA_EXHAU
 /** 「约消耗 90 分钟」。 */
 export function estimateNeed(estimate: UsageEstimateDto, t: Translate, locale: string): string {
   const amounts = estimate.amounts
-    .map((item) =>
-      item.unit === "minutes"
-        ? t("cloud:estimate.amount_minutes", { minutes: formatCount(item.minutes ?? 0, locale) })
-        : t("cloud:estimate.amount_dimension", {
-            dimension: t(`cloud:usage.dimension.${item.dimension}`, {
-              defaultValue: t("cloud:usage.dimension_other"),
-            }),
-            amount: formatCount(item.amount ?? 0, locale),
-          }),
-    )
+    .map((item) => {
+      if (item.unit === "minutes") {
+        return t("cloud:estimate.amount_minutes", { minutes: formatCount(item.minutes ?? 0, locale) });
+      }
+      const amount = formatCount(item.amount ?? 0, locale);
+      const dimension = t(`cloud:usage.dimension.${item.dimension}`, {
+        defaultValue: t("cloud:usage.dimension_other"),
+      });
+      // 「12,000 个输入 token」；其余计量项没有合适的量词，照用量页的写法。英文名在那边是行首大写的。
+      return item.dimension?.startsWith("tokens_")
+        ? t("cloud:estimate.amount_tokens", { amount, dimension: dimension.toLowerCase() })
+        : t("cloud:estimate.amount_dimension", { amount, dimension });
+    })
     .join(t("cloud:estimate.amount_separator"));
   return t("cloud:estimate.consumption", { amounts });
 }

@@ -150,7 +150,7 @@ struct BundledPrompts {
 /// `prompts/manifest.json` 必须与代码一致）。它回答的是「客户端这一版要哪些模板」——
 /// 服务端发布校验按它要求齐备，客户端装载覆盖时按它判「这份目录齐备到第几版」
 /// （[`PromptRegistry::install_overlay`]）。
-pub const PROMPT_MANIFEST_VERSION: u32 = 18;
+pub const PROMPT_MANIFEST_VERSION: u32 = 19;
 
 /// 每个域**必须**齐备的模板名，以及各自**自哪一版 manifest 起成为必备**（`since`）。
 ///
@@ -278,6 +278,8 @@ pub const REQUIRED_TEMPLATES: &[(PromptScope, &[(&str, u32)])] = &[
             ("grounding", 2),
             // v18：跟在问答摘录后面的一句，再说一遍要标编号（ADR-026 ⑤）。
             ("cite", 18),
+            ("strict", 19),
+            ("strict_cite", 19),
             // v18：写进笔记的内容从笔记库带参考（ADR-026 ⑤、PRD-16-078）。
             ("reference", 18),
             // v13：记忆层常驻消息的说明头（ADR-185 ⑥）。

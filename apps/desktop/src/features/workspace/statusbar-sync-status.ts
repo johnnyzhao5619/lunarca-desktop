@@ -52,7 +52,7 @@ export function projectStatusBarSync(overview: SyncOverviewDto | null): StatusBa
   if (overview.account_erasing) return of("account_erasing");
   // 断网会自己恢复，不占底栏；别的错误要说。
   if (selected.some((v) => v.phase === "error" && v.last_error !== "network")) return of("error");
-  const conflicts = sum(selected, (v) => v.conflict_copies);
+  const conflicts = sum(selected, (v) => v.conflict_copies.length);
   if (conflicts > 0) return of("conflicts", conflicts);
   const drive = selected.find((v) => v.sync_drive !== null)?.sync_drive;
   if (drive) return { ...of("sync_drive"), drive };

@@ -1567,6 +1567,8 @@ export const commands = {
 	noteTypeDirsElsewhere: (noteType: NoteTypeDto) => __TAURI_INVOKE<string[]>("note_type_dirs_elsewhere", { noteType }),
 	/**  把一个顶层文件夹指定为空间，或取消；不动任何文件。 */
 	setVaultSpace: (path: string, on: boolean) => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("set_vault_space", { path, on })),
+	/**  打开或关掉一个空间的「只照资料答」（ADR-199）；从下一问起生效。 */
+	setStrictSpace: (space: string, on: boolean) => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("set_strict_space", { space, on })),
 	/**  加几个空间：在库顶层各建一个同名文件夹，已有的直接用；`enter` = 把第一个设为当前空间。 */
 	addSpaces: (names: string[], enter: boolean) => typedError<VaultSpacesDto, string>(__TAURI_INVOKE("add_spaces", { names, enter })),
 	/**  关掉空库的「用来放什么」：这个库在这台设备上不再出现。 */
@@ -1776,10 +1778,20 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	appReleaseCheck: () => typedError<{
 	version: string,
 	current_version: string,
-	notes: string | null,
-	/**  发布日期（RFC 3339）；清单没写就是 `None`。 */
-	date: string | null,
+	/**  界面语言那一段的发布说明，一条一项；发布者写的纯文本，界面按文本显示。 */
+	notes: string[],
+	/**  发布时间（毫秒）；清单没写就是 `None`。 */
+	published_ms: number | null,
 } | null, string>(__TAURI_INVOKE("app_release_check")),
+	/**  已经查到、还没装的那一版（启动时查到的也算）。不联网：从「有新版本」的通知点进来，直接看到说明和安装按钮。 */
+	appReleasePending: () => __TAURI_INVOKE<{
+	version: string,
+	current_version: string,
+	/**  界面语言那一段的发布说明，一条一项；发布者写的纯文本，界面按文本显示。 */
+	notes: string[],
+	/**  发布时间（毫秒）；清单没写就是 `None`。 */
+	published_ms: number | null,
+} | null>("app_release_pending"),
 	/**
 	 *  **下载并安装**刚查到的那一版，全部编辑窗口保存成功后才安装并重启。验签不过、下载失败都不装；
 	 *  保存不成功就留在当前应用，这一版继续留着，处理完可以再点一次。
@@ -3124,6 +3136,10 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	 *  （前端消息列表里的位置），映射回会话下标的口径与 `project_messages` 同源。
 	 */
 	chatSaveMessageToNote: (scope: ChatScope, messageIndex: number) => typedError<NoteDocDto, string>(__TAURI_INVOKE("chat_save_message_to_note", { scope, messageIndex })),
+	/**  把用户问回来的答案存进这段对话所在的空间（PRD-16-081）：内容全由用户填写，点了才写。 */
+	chatSaveLearned: (scope: ChatScope, question: string, answer: string, toldBy: string) => typedError<NoteDocDto, string>(__TAURI_INVOKE("chat_save_learned", { scope, question, answer, toldBy })),
+	/**  一条回答的英文（PRD-16-080）：把核对过的正文交给翻译，去掉编号；译过的直接给。 */
+	chatAnswerInEnglish: (scope: ChatScope, messageIndex: number) => typedError<string, string>(__TAURI_INVOKE("chat_answer_in_english", { scope, messageIndex })),
 	/**  「记住这条」：对话里用户自己的一条消息（PRD-16-069）。AI 回答与临时对话由 Rust 拒绝。 */
 	memoryPreviewRemember: (scope: ChatScope, messageIndex: number) => typedError<MemoryRememberPreviewDto, string>(__TAURI_INVOKE("memory_preview_remember", { scope, messageIndex })),
 	/**  确认「记住」：校验出处是用户那一轮原话（ADR-185 ③）后按指纹写入。 */
@@ -3207,6 +3223,8 @@ needs_switch: boolean; action: VaultLinkActionDto } | { kind: "rejected"; reason
 	syncMaterialize: (path: string) => typedError<OnDemandDto, string>(__TAURI_INVOKE("sync_materialize", { path })),
 	/**  释放本机空间：本机这份与云端一致时移除本机副本，变回只在云端（ADR-156；不进回收站）。 */
 	syncEvict: (path: string) => typedError<OnDemandDto, string>(__TAURI_INVOKE("sync_evict", { path })),
+	/**  撤回打开的库里的一次自动合并：本机那份回到原处，另一台设备那份存成冲突副本（ADR-148 ②）。 */
+	syncUndoMerge: (fileId: string) => typedError<null, string>(__TAURI_INVOKE("sync_undo_merge", { fileId })),
 	/**  单库暂停 / 继续（ADR-151 ③；跨重启保持）。 */
 	syncSetVaultPaused: (vaultPath: string, paused: boolean) => typedError<null, string>(__TAURI_INVOKE("sync_set_vault_paused", { vaultPath, paused })),
 	/**  全部暂停（ADR-151 ③）：`hours` 给了就到点自动恢复，`None` = 直到用户恢复。跨重启保持。 */
@@ -3344,6 +3362,8 @@ export type AnswerMetaDto = {
 	segments: AnswerSegmentDto[],
 	sources: RetrievalSourceDto[],
 	grounding_outcome: GroundingOutcome,
+	/**  在「只照资料答」的空间里答的；历史对话与其余回答为空。 */
+	strict: StrictAnswerDto | null,
 };
 
 export type AnswerSegmentDto = {
@@ -3514,13 +3534,14 @@ export type AppReady = {
 	version: string,
 };
 
-/**  一个可装的新版本（发给界面）。发布说明是发布者写的纯文本，界面按文本显示。 */
+/**  一个可装的新版本（发给界面）。 */
 export type AppReleaseDto = {
 	version: string,
 	current_version: string,
-	notes: string | null,
-	/**  发布日期（RFC 3339）；清单没写就是 `None`。 */
-	date: string | null,
+	/**  界面语言那一段的发布说明，一条一项；发布者写的纯文本，界面按文本显示。 */
+	notes: string[],
+	/**  发布时间（毫秒）；清单没写就是 `None`。 */
+	published_ms: number | null,
 };
 
 /**  商店文案的 i18n 键（TDD-18 §6.1「商店展示」）：前端只按它渲染，不按应用写分支。 */
@@ -3573,6 +3594,15 @@ export type AuthorizationRequestView = {
 	/**  上限（[`crate::MAX_ACTIVE_CREDENTIALS`]）。 */
 	max_connected: number,
 	expires_at: string,
+};
+
+/**  一次还撤得回的自动合并。 */
+export type AutoMergeDto = {
+	file_id: string,
+	/**  笔记现在的库相对路径。 */
+	path: string,
+	/**  合并的时刻（Unix 毫秒）。 */
+	at_ms: number | null,
 };
 
 export type BookingAction = "arm" | "arm_meeting" | "skip" | "pause" | "resume" | "take_over" | "extend";
@@ -5595,7 +5625,9 @@ export type GraphRescanProgress = {
 };
 
 /**  终局 grounding 事实。`None` 仍有语义：本轮未开启库内检索，不被误读为模型回答。 */
-export type GroundingOutcome = "grounded_only" | "mixed" | "model_only" | "legacy_unclassified";
+export type GroundingOutcome = "grounded_only" | "mixed" | "model_only" | "legacy_unclassified" |
+/**  「只照资料答」的空间里没有依据（ADR-199）；正文是 Rust 给的那句话，没有分段。 */
+"not_found";
 
 /**  中文字形变体（PRD-11-013；映射 `luna_export::HanVariant`）。 */
 export type HanVariantDto =
@@ -6925,7 +6957,9 @@ export type PendingTaskDto =
 /**  整理一个范围里待整理的全部资料（批量确认卡，PRD-06-044）。 */
 { kind: "distill_scope"; scope: string | null; full_text: boolean | null } |
 /**  整理这几篇（右键单篇 / 多选 / 徽标，PRD-06-054）。 */
-{ kind: "distill_notes"; note_rels: string[]; full_text: boolean | null };
+{ kind: "distill_notes"; note_rels: string[]; full_text: boolean | null } |
+/**  在服务端建完这个库还缺的语义索引（PRD-16-028）。 */
+{ kind: "build_index" };
 
 /**  权限缺失时的降级动作（前端据此提示 + 引导）。 */
 export type PermissionDegradation =
@@ -8024,6 +8058,10 @@ export type RetrievalInfoDto = {
 	excluded: string[],
 	/**  只在这个空间里找的（PRD-06-066）；`null` = 没限定，或这一条用 `@` 另定了范围。 */
 	space: string | null,
+	/**  这个空间只照资料答（ADR-199）：范围不能放宽。 */
+	strict: boolean,
+	/**  `@` 点了这个空间以外的内容，没有去取。 */
+	outside: boolean,
 	/**  这一问是用户点了「在整个库里找」（PRD-06-066）；再调整依据重答时照旧。 */
 	entire_library: boolean,
 	/**  候选触顶——结果不完整，UI 须如实提示。 */
@@ -8719,6 +8757,18 @@ export type StorageRelocationProgress = {
 	total_bytes: number | null,
 	to: string,
 	error: string | null,
+};
+
+/**  「只照资料答」的回答多出来的几件事（只在这次运行里有，不进归档）。 */
+export type StrictAnswerDto = {
+	/**  问题里资料没写的部分；正文末尾已写成一句话，这里给「问到了，记下来」用。 */
+	missing: string[],
+	/**  问题没有答全；模型只说缺、没写缺哪件时，`missing` 是空的。 */
+	incomplete: boolean,
+	/**  去掉过没有出处的段。 */
+	trimmed: boolean,
+	/**  在所引的资料里找不到的数字、日期、星期。 */
+	unsure: string[],
 };
 
 /**
@@ -10242,6 +10292,8 @@ export type VaultSectionDto =
 /**  空间名单与当前空间。 */
 export type VaultSpacesDto = {
 	spaces: string[],
+	/**  其中只照资料答的那几个（ADR-199）。 */
+	strict: string[],
 	/**  新内容存进哪个空间；`null` = 不分空间（存进库顶层的类型文件夹）。 */
 	current: string | null,
 	/**  空库、没有空间、也没关掉过：空白标签上问一句用来放什么。 */
@@ -10300,8 +10352,10 @@ export type VaultSyncDto = {
 	last_synced_ms: number | null,
 	/**  上一轮失败的稳定码。 */
 	last_error: string | null,
-	/**  上一轮生成的冲突副本数。 */
-	conflict_copies: number,
+	/**  还没处理的冲突副本（官方同步留下的，库相对路径）：每轮照磁盘上的现状重数，处理掉才消失。 */
+	conflict_copies: string[],
+	/**  还撤得回的自动合并（新的在前，ADR-148 ②）。 */
+	auto_merges: AutoMergeDto[],
 	/**  被批量删除熔断拦下、等用户确认的文件数。 */
 	held_deletions: number,
 	/**  上一轮因为太大没有上传的文件（库相对路径）；其余文件照常同步（ADR-156）。 */

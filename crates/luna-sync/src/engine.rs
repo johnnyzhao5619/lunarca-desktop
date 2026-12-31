@@ -31,7 +31,9 @@ use crate::core::{
 use crate::ports::{
     Expect, LocalError, LocalVault, Remote, RemoteEntry, RemoteError, Staged, WriteOutcome,
 };
-use crate::state::{path_key, Activity, BaseChange, BaseFile, Cursor, StateError, SyncState};
+use crate::state::{
+    path_key, Activity, AutoMerge, BaseChange, BaseFile, Cursor, StateError, SyncState,
+};
 use luna_sync_core::chunk::{pad, stream_chunks, unpad, WHOLE_FILE_MAX};
 use luna_sync_core::commit::{self, CommitChange, CommitItem, CommitResult};
 use luna_sync_core::crypto::{CryptoError, KeyRing};
@@ -491,7 +493,7 @@ impl Engine<'_> {
                 self.defer(&view, &mut ledger);
                 continue;
             }
-            self.execute(vault, view, action, note, &mut ledger, &mut taken)
+            self.execute(state, vault, view, action, note, &mut ledger, &mut taken)
                 .await?;
         }
         // 账户被冻结（纵切 3 C3）：服务端拒绝一切写入、读取照常。这不是一轮失败——云端的改动
@@ -520,9 +522,9 @@ impl Engine<'_> {
 
         let cursor = (!ledger.remote_incomplete).then_some(pulled.cursor);
         state.commit_round(&ledger.changes, cursor)?;
-        // 只解没有任何基线还在用的钉住：内容相同的两个文件共用同一个指纹。
-        let still: HashSet<String> = state.bases()?.into_iter().filter_map(|b| b.pin).collect();
-        for pin in ledger.unpins.iter().filter(|p| !still.contains(*p)) {
+        // 只解没有谁还在用的钉住：内容相同的两个文件共用同一个指纹。
+        let in_use = state.pins_in_use()?;
+        for pin in ledger.unpins.iter().filter(|p| !in_use.contains(*p)) {
             let _ = self.local.unpin(pin);
         }
         for (kind, file_id) in &ledger.activity {
@@ -885,8 +887,10 @@ impl Engine<'_> {
 
     // ─── 执行 ─────────────────────────────────────────────────────────────────
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
+        state: &mut SyncState,
         vault: Uuid,
         view: FileView,
         action: Action,
@@ -987,7 +991,7 @@ impl Engine<'_> {
                 }
                 self.advance_base(&view, ledger)?;
             }
-            Action::Merge => self.merge(vault, &view, ledger, taken).await?,
+            Action::Merge => self.merge(state, vault, &view, ledger, taken).await?,
             Action::ConflictCopy => {
                 let entry = remote_entry(&view);
                 let theirs = match self.download(vault, entry).await? {
@@ -1379,6 +1383,7 @@ impl Engine<'_> {
 
     async fn merge(
         &self,
+        state: &mut SyncState,
         vault: Uuid,
         view: &FileView,
         ledger: &mut Ledger,
@@ -1441,7 +1446,14 @@ impl Engine<'_> {
         } else {
             entry.path.clone()
         };
-        // 合并结果覆盖本地之前，给本地那份（还没提交的编辑）留个版本：合并可撤回。
+        // 覆盖本地之前两边都留版本；结果哪边都不是时，再把两份原文钉住，合并就撤得回（ADR-148 ②）。
+        let combined = bytes != ours && bytes != theirs;
+        let undo = if combined {
+            self.local.keep_version(&file.path, &theirs)?;
+            Some((self.local.pin(&ours)?, self.local.pin(&theirs)?))
+        } else {
+            None
+        };
         self.local.keep_version(&file.path, &ours)?;
         if path != file.path
             && (taken.held_by_other(&path, view.file_id)
@@ -1464,6 +1476,37 @@ impl Engine<'_> {
                 }
                 ledger.report.merged += 1;
                 ledger.activity.push(("merged", Some(view.file_id)));
+                // 当场记，不等这一轮落账：结果已经在磁盘上了，推送失败也要撤得回。
+                if let Some((ours, theirs)) = undo {
+                    // 基线同时跟到云端那份：合并里已经有它，只剩本机的改动要推。否则推送失败后，
+                    // 下一轮会再合并一次，把撤回盖掉。路径记文件现在的位置，下一轮才认得回它；那个
+                    // 位置在基线里还归别的文件（改名互换）时先不动。
+                    if let Some(base) = base_file {
+                        ledger.unpins.extend(base.pin.clone());
+                        let free =
+                            live_base(state, &path)?.is_none_or(|b| b.file_id == base.file_id);
+                        let caught_up = BaseFile {
+                            path: if free {
+                                path.clone()
+                            } else {
+                                base.path.clone()
+                            },
+                            rev: view.remote.as_ref().and_then(|r| r.rev).unwrap_or(base.rev),
+                            content_hash: entry.content_hash.clone(),
+                            pin: Some(theirs.clone()),
+                            ..base.clone()
+                        };
+                        state.commit_round(&[BaseChange::Upsert(caught_up)], None)?;
+                    }
+                    ledger.unpins.extend(state.record_merge(&AutoMerge {
+                        file_id: view.file_id,
+                        at_ms: self.config.now_ms,
+                        path: path.clone(),
+                        ours,
+                        theirs,
+                        merged: content_hash(&bytes),
+                    })?);
+                }
                 ledger.pushes.push(PendingPush {
                     file_id: view.file_id,
                     base_rev: view.remote.as_ref().and_then(|r| r.rev),
@@ -1476,7 +1519,12 @@ impl Engine<'_> {
                     replaces: None,
                 });
             }
-            WriteOutcome::Changed => self.defer(view, ledger),
+            WriteOutcome::Changed => {
+                ledger
+                    .unpins
+                    .extend(undo.into_iter().flat_map(|(ours, theirs)| [ours, theirs]));
+                self.defer(view, ledger);
+            }
         }
         Ok(())
     }

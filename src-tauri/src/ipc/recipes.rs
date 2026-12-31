@@ -197,16 +197,29 @@ fn render_export(format: &str, value: &Value) -> Result<(String, &'static str), 
 }
 
 /// 跑一个只回文字的 Job（交互泳道；`local_only` 时只走本机）。
-async fn run_text_job(
+pub(super) async fn run_text_job(
     app: &tauri::AppHandle,
     kind: JobKind,
     local_only: bool,
 ) -> Result<String, String> {
-    let state = app.state::<AppState>();
-    let mut job = Job::new(kind, JobOrigin::FloatingMenu);
-    job.priority = Priority::Interactive;
-    job.routing.local_only = local_only;
-    let mut handle = state.queue.submit(job);
+    run_text(&app.state::<AppState>().queue, kind, local_only).await
+}
+
+async fn run_text(
+    queue: &luna_jobqueue::JobQueue,
+    kind: JobKind,
+    local_only: bool,
+) -> Result<String, String> {
+    let submit = |kind: JobKind, local_only: bool, provider: Option<&str>| {
+        let mut job = Job::new(kind, JobOrigin::FloatingMenu);
+        job.priority = Priority::Interactive;
+        job.routing.local_only = local_only;
+        job.routing.preferred_provider = provider.map(Into::into);
+        queue.submit(job)
+    };
+    // 翻译模型内存放不下时，在本机改由对话模型译一次。
+    let mut again = matches!(kind, JobKind::Translate { .. }).then(|| kind.clone());
+    let mut handle = submit(kind, local_only, None);
     while let Some(event) = handle.recv().await {
         match event {
             JobEvent::Finished(result) => {
@@ -216,6 +229,12 @@ async fn run_text_job(
                 };
             }
             JobEvent::Failed(error) => {
+                if matches!(error, luna_core::JobError::ResourceExhausted { .. }) {
+                    if let Some(kind) = again.take() {
+                        handle = submit(kind, true, Some(luna_provider::LOCAL_LLM_PROVIDER_ID));
+                        continue;
+                    }
+                }
                 eprintln!("[recipe] step failed code={}", error.code());
                 return Err(format!("RECIPE_STEP_FAILED: {}", error.code()));
             }
@@ -424,6 +443,62 @@ mod tests {
             confidence: None,
             words: None,
         }
+    }
+
+    /// 翻译模型内存放不下时由对话模型译；两个都放不下才算没译成，也不因此发到设备外。
+    #[tokio::test]
+    async fn the_chat_model_translates_when_the_translation_model_does_not_fit() {
+        use luna_core::{Capability, JobError, ModelSlot, ProviderLocation};
+        use luna_provider::{capability_set, MockProvider, MockScript};
+        let refused = || {
+            MockScript::Fail(JobError::ResourceExhausted {
+                detail: String::new(),
+            })
+        };
+        let translate = |chat: Option<MockScript>| {
+            let registry = luna_provider::ProviderRegistry::new();
+            let provider = |id: &str, location, dedicated, script| {
+                let mut caps = capability_set(&[Capability::Translate], location);
+                caps.explicit_only = dedicated;
+                registry.register(Arc::new(MockProvider::new(id, caps, script)));
+            };
+            provider(
+                "translator",
+                ProviderLocation::LocalService,
+                true,
+                refused(),
+            );
+            provider(
+                "cloud",
+                ProviderLocation::Cloud,
+                false,
+                MockScript::TextResult("cloud".into()),
+            );
+            if let Some(chat) = chat {
+                let id = luna_provider::LOCAL_LLM_PROVIDER_ID;
+                provider(id, ProviderLocation::LocalService, false, chat);
+            }
+            registry.assign_slot(ModelSlot::RealtimeLlm, Some("translator".into()));
+            let queue = luna_jobqueue::JobQueue::new(
+                Arc::new(registry),
+                luna_jobqueue::AdmissionCapacity::for_capture_tracks(1),
+            );
+            async move {
+                let kind = JobKind::Translate {
+                    text: TextRef::Inline("九点开门".into()),
+                    source: None,
+                    target: Lang::new("en-US"),
+                    instruction: None,
+                    template: None,
+                };
+                run_text(&queue, kind, false).await
+            }
+        };
+        let done = translate(Some(MockScript::TextResult("Opens at nine.".into()))).await;
+        assert_eq!(done.as_deref(), Ok("Opens at nine."));
+        let failed = translate(Some(refused())).await.unwrap_err();
+        assert_eq!(failed, "RECIPE_STEP_FAILED: RESOURCE_EXHAUSTED");
+        assert!(translate(None).await.is_err(), "没有对话模型也不改走云端");
     }
 
     /// 没有说话声的录音已经转写完了，不能叫用户「转写完成后再运行」。

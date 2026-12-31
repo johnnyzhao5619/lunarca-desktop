@@ -59,6 +59,7 @@ mod secrets;
 pub mod startup;
 mod transcript_text;
 pub mod tts;
+mod update_delta;
 pub mod usage;
 mod vault_lists;
 mod vault_location;

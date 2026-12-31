@@ -926,7 +926,7 @@ fn estimate_output_tokens(text: &str, full_text: bool, budget: DistillBudget) ->
 
 /// 一段文字约合多少 token（任务前预估用，PRD-13-040 ②）：中日韩字符一字一个，其余四个字符一个。
 /// 粗估，只用来回答「约消耗多少」——它不是闸，服务端预留才是。
-fn rough_tokens(text: &str) -> u64 {
+pub(super) fn rough_tokens(text: &str) -> u64 {
     let (wide, other) = text.chars().fold((0u64, 0u64), |(wide, other), c| {
         if matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{F900}'..='\u{FAFF}')
         {

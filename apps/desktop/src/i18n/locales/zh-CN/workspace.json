@@ -25,6 +25,8 @@
     "defaults": "会议默认设置",
     "changed": "日历有变化，请重新打开再试。",
     "invalid": "请检查日期、时间和会议设置。",
+    "ruleStuck": "重复规则不能拖到这里，请点「编辑」修改。",
+    "recordedStay": "录过音的几次不能挪，请拖之后的一次。",
     "unavailable": "日历暂不可用。",
     "empty": "没有日程",
     "invalidTime": "请检查时区",
@@ -1171,7 +1173,7 @@
     "transcripts": {
       "available": "还有 {{count}} 篇转写好的录音可以作为来源。",
       "ask": "允许使用录音与转写…",
-      "impact": "允许后，转写好的文稿也会用来找可添加的内容。写入的标为「转写记载」、带时间出处，只表示说过，不代表已核实。",
+      "impact": "允许后也从转写稿里找可添加的内容。写入的标为「转写记载」、带时间出处，只表示说过，未经核实。",
       "scope": "只在这台电脑上对这个库有效，不随库同步，可随时撤回。",
       "allow": "允许",
       "notNow": "暂不",
@@ -1853,7 +1855,7 @@
         "saved": "已写进「{{note}}」的「{{section}}」一节。",
         "issue": {
           "titleCount": "标题备选要三个，现在是 {{count}} 个。",
-          "titleTooLong": "第 {{title}} 个标题超出 {{max}} 字的上限，多了 {{over}} 个字。",
+          "titleTooLong": "第 {{title}} 个标题超出 {{max}} 字上限 {{over}} 字。",
           "descriptionTooLong": "简介超出 {{max}} 字的上限，多了 {{over}} 个字。",
           "tooManyTags": "最多 {{max}} 个标签，现在是 {{count}} 个。",
           "tagTooLong": "第 {{tag}} 个标签超出 {{max}} 字的上限，多了 {{over}} 个字。",
@@ -1999,9 +2001,9 @@
       "target": "{{channel}} · {{kind}}",
       "issues": "「{{title}}」超出渠道上限的地方",
       "issue": {
-        "post": "第 {{post}} 条超出 {{max}} 字的上限，多了 {{over}} 个字。",
-        "title": "标题超出 {{max}} 字的上限，多了 {{over}} 个字。",
-        "body": "全文超出 {{max}} 字的上限，多了 {{over}} 个字。",
+        "post": "第 {{post}} 条超出 {{max}} 字上限 {{over}} 字。",
+        "title": "标题超出 {{max}} 字上限 {{over}} 字。",
+        "body": "全文超出 {{max}} 字上限 {{over}} 字。",
         "postWeighted": "第 {{post}} 条超出 {{max}} 的上限，多了 {{over}}（中日韩文字算两个）。"
       }
     },
@@ -2387,7 +2389,7 @@
     "teleprompter": {
       "name": "提词器",
       "summary": "贴着镜头显示稿子，跟着你说话滚动；库里的笔记都能直接念。",
-      "description": "稿子放在镜头旁的浮动窗里，不抢录屏软件的焦点，改稿保存就生效。打开「跟读」后，在本机识别你念到哪里并跟着滚动。",
+      "description": "稿子放在镜头旁的浮动窗里，不抢录屏软件的焦点，改稿保存就生效。「跟读」在本机识别你念到哪里并跟着滚动。",
       "contribution": {
         "space": "活动栏上的「提词器」，命令面板里的「提词器：」一组",
         "windows": "提词器浮窗（与「创作」共用同一扇）",
@@ -2542,7 +2544,7 @@
       "formatHint": "支持 Lunarca 主题包（TOML），只含配色。",
       "disabled": {
         "title": "已停用",
-        "lede": "服务器因安全原因封禁了这些主题，已在本机停用并换回 Lunarca 主题。解除封禁后自动恢复。",
+        "lede": "这些主题因安全原因被封禁，已停用并换回 Lunarca 主题。解除后自动恢复。",
         "reason": "停用原因：{{reason}}"
       },
       "market": {
@@ -2622,7 +2624,7 @@
             "distill_template": "整理模板"
           }
         },
-        "disabled": "已停用：{{reason}}。它的模板与工作流暂时隐藏，解除封禁后自动恢复；复制进库的不受影响。",
+        "disabled": "已停用：{{reason}}。模板与工作流暂时隐藏，解除后自动恢复；复制进库的不受影响。",
         "unreviewed": "没有经过 Lunarca 审核，只导入你信任的来源。",
         "confirmTitle": "导入模板包「{{name}}」？",
         "confirm": "导入",

@@ -25,19 +25,24 @@ use super::AppState;
 use crate::notifications::{
     NotificationCenter, NotificationEvent, NotificationKind, NotificationTarget,
 };
+use crate::update_delta;
 
 /// 启动后多久做那一次检查：让开冷启动最忙的那几秒，也不和首屏抢网络。
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(20);
 
-/// 一个可装的新版本（发给界面）。发布说明是发布者写的纯文本，界面按文本显示。
+/// 一个可装的新版本（发给界面）。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct AppReleaseDto {
     pub version: String,
     pub current_version: String,
-    pub notes: Option<String>,
-    /// 发布日期（RFC 3339）；清单没写就是 `None`。
-    pub date: Option<String>,
+    /// 界面语言那一段的发布说明，一条一项；发布者写的纯文本，界面按文本显示。
+    pub notes: Vec<String>,
+    /// 发布时间（毫秒）；清单没写就是 `None`。
+    pub published_ms: Option<f64>,
 }
+
+/// 发布说明里三种语言各自的标题行；`scripts/release-manifest.mjs` 发版时按同一份核对。
+const NOTE_HEADINGS: [&str; 3] = ["中文", "English", "Français"];
 
 /// 问没问过「启动时检查更新」的内部键：空 = 还没问，非空 = 问过了。
 const PROMPT_KEY: &str = "update.startup_check_prompt";
@@ -46,12 +51,41 @@ const PROMPT_KEY: &str = "update.startup_check_prompt";
 #[derive(Default)]
 pub(crate) struct PendingRelease(Mutex<Option<Update>>);
 
-fn dto(update: &Update) -> AppReleaseDto {
+/// `text` 里给这种界面语言看的那几条：中文界面取中文段，其余取英文段；没分语言就整篇都要。
+fn notes_in(text: &str, language: &str) -> Vec<String> {
+    let wanted = if language.starts_with("zh") {
+        "中文"
+    } else {
+        "English"
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == wanted)
+        .map_or(0, |at| at + 1);
+    lines[start..]
+        .iter()
+        .take_while(|line| !NOTE_HEADINGS.contains(line))
+        .map(|line| line.strip_prefix("- ").unwrap_or(line).to_owned())
+        .collect()
+}
+
+fn dto(update: &Update, state: &AppState) -> AppReleaseDto {
+    let language = state
+        .backend_copy_arc()
+        .map(|copy| copy.language())
+        .unwrap_or_default();
     AppReleaseDto {
         version: update.version.clone(),
         current_version: update.current_version.clone(),
-        notes: update.body.clone(),
-        date: update.date.map(|date| date.to_string()),
+        notes: notes_in(update.body.as_deref().unwrap_or_default(), &language),
+        published_ms: update
+            .date
+            .map(|date| (date.unix_timestamp() * 1000) as f64),
     }
 }
 
@@ -76,7 +110,7 @@ pub(crate) async fn app_release_check(
 ) -> Result<Option<AppReleaseDto>, String> {
     super::apps::refuse_if_strict_local(&app, &state)?;
     let update = fetch(&app).await?;
-    let view = update.as_ref().map(dto);
+    let view = update.as_ref().map(|update| dto(update, &state));
     if let Some(pending) = app.try_state::<PendingRelease>() {
         *pending
             .0
@@ -84,6 +118,21 @@ pub(crate) async fn app_release_check(
             .unwrap_or_else(std::sync::PoisonError::into_inner) = update;
     }
     Ok(view)
+}
+
+/// 已经查到、还没装的那一版（启动时查到的也算）。不联网：从「有新版本」的通知点进来，直接看到说明和安装按钮。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn app_release_pending(
+    pending: tauri::State<'_, PendingRelease>,
+    state: tauri::State<'_, AppState>,
+) -> Option<AppReleaseDto> {
+    pending
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|update| dto(update, &state))
 }
 
 const CODE_INSTALL_FAILED: &str = "update_install_failed";
@@ -124,14 +173,15 @@ async fn install_and_restart(app: &tauri::AppHandle, state: &AppState, update: &
     if restart_guard::capture_blocks_restart(state) {
         return CODE_BLOCKED_CAPTURE.to_owned();
     }
-    let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
+    let Ok((update, bytes)) = update_delta::download(update, update_delta::installed_app()).await
+    else {
         return CODE_INSTALL_FAILED.to_owned();
     };
     let clearance = match restart_guard::clear_for_restart(app, state).await {
         Ok(clearance) => clearance,
         Err(code) => return code.to_owned(),
     };
-    if install_update(update, bytes).await.is_err() {
+    if install_update(&update, bytes).await.is_err() {
         clearance.abandon(app);
         return CODE_INSTALL_FAILED.to_owned();
     }
@@ -229,6 +279,31 @@ fn publish(app: &tauri::AppHandle, context: Option<&str>, target: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NOTES: &str = "中文\n\n- 新增空间\n- 修好了同步卡顿\n\nEnglish\n\n- New: Spaces\n- Fixed sync stalls\n\nFrançais\n\n- Nouveau : espaces\n";
+
+    /// 一份说明写三种语言，界面只该看到自己那一种；没有法语界面，别的语言一律给英文。
+    #[test]
+    fn notes_show_only_the_interface_language() {
+        assert_eq!(notes_in(NOTES, "zh-CN"), ["新增空间", "修好了同步卡顿"]);
+        for language in ["en-US", "fr-FR", ""] {
+            assert_eq!(
+                notes_in(NOTES, language),
+                ["New: Spaces", "Fixed sync stalls"],
+                "{language}"
+            );
+        }
+    }
+
+    /// 没分语言的说明照样看得到，不能因为缺标题就变成空白。
+    #[test]
+    fn notes_without_language_headings_are_shown_whole() {
+        assert_eq!(
+            notes_in("修好了同步卡顿\n\n- 新增 Google 登录\n", "zh-CN"),
+            ["修好了同步卡顿", "新增 Google 登录"]
+        );
+        assert!(notes_in(" \n", "zh-CN").is_empty());
+    }
 
     /// 装更新只经 `install_update`：绕开它装上的新版拿不到主密钥，重启就弹密码框。
     #[test]

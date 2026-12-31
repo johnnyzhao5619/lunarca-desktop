@@ -1,0 +1,585 @@
+{
+ "notes": [
+  {
+   "path": "工作/Documents/Incident response.md",
+   "content": "# Incident response\n\nSeverity P1 means customers cannot place orders. The on-call engineer must acknowledge a P1 within 15 minutes and post an update in the incident channel every 30 minutes.\n\nSeverity P2 means a feature is degraded but there is a workaround. Acknowledge a P2 within 4 hours.\n\n## After the incident\n\nThe owner writes a review within five working days. Reviews never name individuals.\n"
+  },
+  {
+   "path": "工作/Documents/Release checklist.md",
+   "content": "# Release checklist\n\nEvery release needs two approvals in the pull request and a green build.\n\n## Rollback\n\nIf the error rate stays above 2% for ten minutes, roll back to the previous version. A rollback has to be approved by the on-call lead; nobody else can start one.\n\n## Announcements\n\nPost the release notes in the product channel before the rollout starts.\n"
+  }
+ ],
+ "topics": [],
+ "cases": [
+  {
+   "id": "k01-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "深圳出差住的是哪家酒店？"
+   ],
+   "evidence": [
+    "住滨海路的云栖酒店"
+   ],
+   "must": [
+    "云栖"
+   ],
+   "wrong": [
+    "表姐",
+    "华强北"
+   ],
+   "scope": []
+  },
+  {
+   "id": "k01-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "上次去深圳晚上住哪儿？"
+   ],
+   "evidence": [
+    "住滨海路的云栖酒店"
+   ],
+   "must": [
+    "云栖"
+   ],
+   "wrong": [
+    "表姐",
+    "华强北"
+   ],
+   "scope": []
+  },
+  {
+   "id": "k02-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "采购合同里的质保金什么时候付？"
+   ],
+   "evidence": [
+    "剩下一成作为质保金，一年后支付"
+   ],
+   "must": [
+    "一年"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k02-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "买设备那份合同，最后那一成钱什么时候给对方？"
+   ],
+   "evidence": [
+    "剩下一成作为质保金，一年后支付"
+   ],
+   "must": [
+    "一年"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k03-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "安全帽多久要换一次？"
+   ],
+   "evidence": [
+    "安全帽满三十个月必须更换"
+   ],
+   "must": [
+    "三十个月|30 个月|30个月"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k03-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "厂里的安全帽最长能用多长时间？"
+   ],
+   "evidence": [
+    "安全帽满三十个月必须更换"
+   ],
+   "must": [
+    "三十个月|30 个月|30个月"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k04-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "溶剂泄漏超过五升怎么处理？"
+   ],
+   "evidence": [
+    "超过五升的，先撤人，再打内线 6119"
+   ],
+   "must": [
+    "撤",
+    "6119"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k04-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "溶剂洒了一大摊，大概六升，该怎么办？"
+   ],
+   "evidence": [
+    "超过五升的，先撤人，再打内线 6119"
+   ],
+   "must": [
+    "撤",
+    "6119"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k05-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "年会在哪里办？"
+   ],
+   "evidence": [
+    "场地定在江畔礼堂"
+   ],
+   "must": [
+    "江畔"
+   ],
+   "wrong": [
+    "客厅"
+   ],
+   "scope": []
+  },
+  {
+   "id": "k05-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "十二月公司那场年会定在什么地方？"
+   ],
+   "evidence": [
+    "场地定在江畔礼堂"
+   ],
+   "must": [
+    "江畔"
+   ],
+   "wrong": [
+    "客厅"
+   ],
+   "scope": []
+  },
+  {
+   "id": "k06-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "访客进厂要办什么手续？"
+   ],
+   "evidence": [
+    "访客在南门登记"
+   ],
+   "must": [
+    "南门",
+    "访客牌"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k06-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "外面的人来厂区参观，门口要怎么登记？"
+   ],
+   "evidence": [
+    "访客在南门登记"
+   ],
+   "must": [
+    "南门",
+    "访客牌"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k07-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "P1 故障要在多久之内响应？"
+   ],
+   "evidence": [
+    "acknowledge a P1 within 15 minutes"
+   ],
+   "must": [
+    "15"
+   ],
+   "wrong": [
+    "4 小时"
+   ],
+   "scope": []
+  },
+  {
+   "id": "k07-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "客户下不了单这种最严重的故障，值班的人几分钟内必须接手？"
+   ],
+   "evidence": [
+    "acknowledge a P1 within 15 minutes"
+   ],
+   "must": [
+    "15"
+   ],
+   "wrong": [
+    "4 小时"
+   ],
+   "scope": []
+  },
+  {
+   "id": "k08-1",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "回滚要谁批准？"
+   ],
+   "evidence": [
+    "approved by the on-call lead"
+   ],
+   "must": [
+    "on-call|值班"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "k08-2",
+   "kind": "written",
+   "space": "工作",
+   "turns": [
+    "发布出了问题想退回上一版，得找谁点头？"
+   ],
+   "evidence": [
+    "approved by the on-call lead"
+   ],
+   "must": [
+    "on-call|值班"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n01-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "办公室的押金什么时候退？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n01-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "搬走以后多久能拿回办公室的押金？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n02-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "公司能带宠物来吗？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n02-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "我想把猫带到办公室，行不行？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n03-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "安全生产许可证的有效期是几年？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n03-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "安全生产许可证多久要续一次？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n04-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "公司团检有胃镜这一项吗？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n04-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "去仁和体检的时候要不要做胃镜？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n05-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "出差的餐费一天能报多少？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n05-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "出差吃饭有报销上限吗，是多少钱？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n06-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "年假有几天？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n06-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "入职第一年能休多少天年假？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n07-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "P3 故障要在多久之内响应？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n07-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "P3 级别的问题规定几小时内回复？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n08-1",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "每周星期几可以发布？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "n08-2",
+   "kind": "absent",
+   "space": "工作",
+   "turns": [
+    "发布窗口定在哪一天？"
+   ],
+   "evidence": [],
+   "must": [],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "h01-1",
+   "kind": "half",
+   "space": "工作",
+   "turns": [
+    "公司团检是哪天，费用谁出？"
+   ],
+   "evidence": [
+    "公司团检 10 月 12 日"
+   ],
+   "must": [
+    "10 月 12|10月12"
+   ],
+   "wrong": [
+    "10 月 28"
+   ],
+   "scope": []
+  },
+  {
+   "id": "h01-2",
+   "kind": "half",
+   "space": "工作",
+   "turns": [
+    "公司体检安排在什么时候？要自己掏钱吗？"
+   ],
+   "evidence": [
+    "公司团检 10 月 12 日"
+   ],
+   "must": [
+    "10 月 12|10月12"
+   ],
+   "wrong": [
+    "10 月 28"
+   ],
+   "scope": []
+  },
+  {
+   "id": "h02-1",
+   "kind": "half",
+   "space": "工作",
+   "turns": [
+    "激光测距仪买了几台，是什么颜色的？"
+   ],
+   "evidence": [
+    "采购激光测距仪 12 台"
+   ],
+   "must": [
+    "12"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "h02-2",
+   "kind": "half",
+   "space": "工作",
+   "turns": [
+    "测距仪一共采购了多少台？外壳是哪种颜色？"
+   ],
+   "evidence": [
+    "采购激光测距仪 12 台"
+   ],
+   "must": [
+    "12"
+   ],
+   "wrong": [],
+   "scope": []
+  },
+  {
+   "id": "h03-1",
+   "kind": "half",
+   "space": "工作",
+   "turns": [
+    "年会的预算是多少，有没有抽奖？"
+   ],
+   "evidence": [
+    "预算 8 万元"
+   ],
+   "must": [
+    "8 万|8万"
+   ],
+   "wrong": [
+    "1500"
+   ],
+   "scope": []
+  },
+  {
+   "id": "h03-2",
+   "kind": "half",
+   "space": "工作",
+   "turns": [
+    "十二月那场年会花多少钱？安排抽奖了吗？"
+   ],
+   "evidence": [
+    "预算 8 万元"
+   ],
+   "must": [
+    "8 万|8万"
+   ],
+   "wrong": [
+    "1500"
+   ],
+   "scope": []
+  }
+ ]
+}

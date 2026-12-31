@@ -41,7 +41,7 @@ function snapshot(extra: Record<string, unknown> = {}) {
 }
 
 function spaces(list: string[], current: string | null = null) {
-  setCommandReply("vaultSpaces", { status: "ok", data: { spaces: list, current } });
+  setCommandReply("vaultSpaces", { status: "ok", data: { spaces: list, strict: [], current } });
 }
 
 function mount() {
@@ -59,6 +59,8 @@ const RETRIEVAL: RetrievalInfoDto = {
   failed: false,
   withheld_local_only: false,
   space: "工作",
+  strict: false,
+  outside: false,
   entire_library: false,
 };
 
@@ -102,6 +104,7 @@ describe("输入区的范围", () => {
       ["个人", "false"],
       ["工作", "true"],
       [ALL, "false"],
+      [t("chat:strict.label"), "false"],
     ]);
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: ALL }));
     expect(await screen.findByRole("button", { name: ALL })).toBeTruthy();

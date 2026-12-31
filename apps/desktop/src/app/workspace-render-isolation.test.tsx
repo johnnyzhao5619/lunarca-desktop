@@ -134,7 +134,8 @@ function vault(overrides: Partial<VaultSyncDto> = {}): VaultSyncDto {
     remote_vault_id: "remote-v",
     last_synced_ms: 1,
     last_error: null,
-    conflict_copies: 0,
+    conflict_copies: [],
+    auto_merges: [],
     held_deletions: 0,
     too_large: [],
     local_bytes: 2048,
@@ -247,7 +248,7 @@ describe.each(SURFACES)("高频广播只重渲染底栏那一颗（$name）", ({
     act(() => emitEvent("syncStatus", overview([vault({ local_bytes: 4096, last_synced_ms: 2 })])));
     act(() => emitEvent("syncStatus", overview([vault({ phase: "syncing" })])));
     expect(label()).toBeNull();
-    act(() => emitEvent("syncStatus", overview([vault({ conflict_copies: 2 })])));
+    act(() => emitEvent("syncStatus", overview([vault({ conflict_copies: ["a.md", "b.md"] })])));
     expect(label()).toBe(t("workspace:statusbar.sync.conflicts", { count: 2 }));
     expect(snapshot(content)).toEqual(before);
   });

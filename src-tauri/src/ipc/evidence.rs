@@ -60,6 +60,23 @@ impl Evidence {
             .flat_map(|g| std::iter::once(&g.passage.path).chain(&g.passage.quoted))
     }
 
+    /// 只留出自这个空间的（ADR-199 ②）：打开「只照资料答」之前 `@` 过别处，那些不再作数。
+    pub fn keep_within(&mut self, space: &str) {
+        self.given
+            .retain(|g| luna_vault::scope_covers(space, &g.passage.path));
+    }
+
+    /// 编号对应的那段摘录：路径、小节、正文。
+    pub fn passage_text(&self, index: u32) -> Option<String> {
+        let passage = &self.given.iter().find(|g| g.index == index)?.passage;
+        Some(format!(
+            "{}\n{}\n{}",
+            passage.path,
+            passage.section.join("\n"),
+            passage.text
+        ))
+    }
+
     /// 撤掉不再作数的：笔记删了、改过或进了排除路径、对话存档（只在用户点了「纳入」的那一轮算数）、
     /// 记忆已关掉时的「人与项目」。
     ///
@@ -93,7 +110,8 @@ impl Evidence {
         budget: usize,
         cap: usize,
     ) -> Vec<u32> {
-        if !luna_vault::has_content_words(question) {
+        let named = |p: &Passage| luna_vault::names_note(question, &p.title);
+        if !luna_vault::has_content_words(question) && !found.iter().any(named) {
             self.restore(found);
             if !self.given.is_empty() {
                 return found.iter().filter_map(|p| self.holding(p)).collect();
@@ -196,6 +214,11 @@ impl Evidence {
             zh.then_some("zh-CN"),
             &[],
         );
+        self.materials_with(&cite, zh)
+    }
+
+    /// 同上，每轮摘录后面跟的那句话由调用方给。
+    pub fn materials_with(&self, cite: &str, zh: bool) -> Vec<(usize, String)> {
         self.given
             .chunk_by(|a, b| a.at == b.at)
             .map(|turn| {
@@ -326,6 +349,23 @@ mod tests {
     }
 
     #[test]
+    fn only_what_belongs_to_the_space_is_kept_and_can_be_checked() {
+        let mut evidence = Evidence::default();
+        let mine = Passage {
+            section: vec!["预算".to_owned()],
+            ..passage("工作/立项.md", "总预算 48 万。")
+        };
+        evidence.admit(1, &[passage("个人/账.md", "存了 9 万。"), mine], 300, 9_000);
+        evidence.keep_within("工作");
+        assert_eq!(evidence.notes().collect::<Vec<_>>(), ["工作/立项.md"]);
+        assert_eq!(evidence.passage_text(1), None);
+        let text = evidence.passage_text(2).unwrap();
+        assert!(["工作/立项.md", "预算", "48 万"]
+            .iter()
+            .all(|part| text.contains(part)));
+    }
+
+    #[test]
     fn follow_ups_only_add_what_was_not_given_before() {
         let mut evidence = Evidence::default();
         let plan = passage("立项.md", "总预算 48 万，设计 8 万。");
@@ -443,6 +483,9 @@ mod tests {
         // 自己说了要找什么的，照常。
         evidence.take("上线为什么推迟？", 3, &found, 900, 9_000);
         assert_eq!(evidence.materials(true).len(), 2);
+        // 「年会呢？」点了一篇的名，就是要找它。
+        let party = [found[2].clone(), passage("年会.md", "在礼堂办。")];
+        assert_eq!(evidence.take("年会呢？", 5, &party, 900, 9_000).len(), 2);
         // 还没给过材料时没有「刚才那几段」，找到什么都算。
         evidence.clear();
         assert_eq!(evidence.take("为什么？", 5, &found, 900, 9_000).len(), 3);

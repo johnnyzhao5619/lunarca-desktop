@@ -153,6 +153,33 @@
   color: var(--color-text-primary);
 }
 
+/* 冲突清单：一行一篇，名字占满、按钮靠右；多了在里面滚。 */
+.cloud-sync__conflicts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  max-block-size: 16rem;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.cloud-sync__conflicts > li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+}
+
+.cloud-sync__conflicts > li > span {
+  flex: 1;
+  min-inline-size: var(--space-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── 账户容量卡片（ADR-152）────────────────────────────────────────────────
    标题与「已用 / 上限」同一行，进度条占满整行，说明在下——与系统设置的存储条同形。 */
 .cloud-sync__card {

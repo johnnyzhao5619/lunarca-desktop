@@ -55,15 +55,16 @@ export function useStickToBottom(containerRef: RefObject<HTMLElement | null>, co
     };
   }, [containerRef]);
 
-  // 内容变化（新消息/流式 token）→ 仅在贴底时跟随。
-  useEffect(() => {
-    if (pinnedRef.current) {
-      const el = containerRef.current;
-      if (el) {
-        el.scrollTop = el.scrollHeight;
-      }
+  /** 内容长高了：贴底时跟随。答完之后才补上的（英文）由补的那一处叫一声。 */
+  const follow = useCallback(() => {
+    const el = containerRef.current;
+    if (pinnedRef.current && el) {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [containerRef, contentKey]);
+  }, [containerRef]);
 
-  return { pinned, scrollToBottom };
+  // 内容变化（新消息/流式 token）→ 仅在贴底时跟随。
+  useEffect(() => follow(), [follow, contentKey]);
+
+  return { pinned, scrollToBottom, follow };
 }

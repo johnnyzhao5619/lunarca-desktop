@@ -140,6 +140,20 @@ struct Book {
 }
 
 impl Book {
+    /// 系列在 `last` 之后拆成了新的一条（`next`）：之后各次的预约跟过去，时间没变的照常有效。
+    fn follow_split(&mut self, id: &str, next: &str, last: &str) {
+        for (key, mut plan) in std::mem::take(&mut self.plans) {
+            let moved = plan.request.id == id && plan.request.occurrence_date.as_str() > last;
+            let key = if moved {
+                plan.request.id = next.to_owned();
+                occurrence_id(next, &plan.request.occurrence_date)
+            } else {
+                key
+            };
+            self.plans.insert(key, plan);
+        }
+    }
+
     fn claim(
         &mut self,
         id: &str,
@@ -603,6 +617,22 @@ pub(crate) fn calendar_automation(
 }
 
 // 日程变更在同一把日历写锁内撤销不再匹配的授权，恢复旧时间也不得恢复采音。
+/// 见 [`Book::follow_split`]；要在 [`invalidate_changed`] 之前。
+pub(super) fn follow_split(
+    app: &tauri::AppHandle,
+    id: &str,
+    next: &str,
+    last: &str,
+) -> Result<(), String> {
+    let Some(s) = app.try_state::<Scheduler>() else {
+        return Ok(());
+    };
+    s.commit(|book| {
+        book.follow_split(id, next, last);
+        Ok(())
+    })
+}
+
 pub(super) fn invalidate_changed(
     app: &tauri::AppHandle,
     calendar: &Calendar,
@@ -1104,6 +1134,27 @@ mod tests {
     }
 
     /// 改了时间，约好的那次就不作数；卡上得说出来，不能悄悄变回「可预约」。
+    /// 系列拆成两条后，之后各次的预约跟到新的那条；之前的不动。
+    #[test]
+    fn bookings_after_a_split_follow_the_new_series() {
+        let mut b = Book::default();
+        for day in ["2026-12-09", "2026-12-16"] {
+            let mut plan = booking().plans.remove("occurrence").unwrap();
+            plan.request.occurrence_date = day.into();
+            b.plans.insert(occurrence_id("local", day), plan);
+        }
+        b.follow_split("local", "new", "2026-12-09");
+        assert_eq!(b.plans.len(), 2);
+        assert_eq!(
+            b.plans[&occurrence_id("local", "2026-12-09")].request.id,
+            "local"
+        );
+        assert_eq!(
+            b.plans[&occurrence_id("new", "2026-12-16")].request.id,
+            "new"
+        );
+    }
+
     #[test]
     fn a_booking_withdrawn_by_an_edit_says_so_until_it_is_booked_again() {
         let mut plan = booking().plans.remove("occurrence").unwrap();

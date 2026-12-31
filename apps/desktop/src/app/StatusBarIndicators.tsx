@@ -30,16 +30,16 @@ import { goTo } from "../lib/navigate";
 import { DELETION_ROUTE } from "../features/account/AccountData";
 
 /**
- * 点同步指示去哪：正在注销去注销进度（TDD-18 §4.4）；有冲突去打开着的库里第一篇冲突副本（先挑
- * Lunarca 自己留的）；其余、以及副本不在这个库里时，去账户页「云同步」一节。
+ * 点同步指示去哪：正在注销去注销进度（TDD-18 §4.4）；打开着的库里只有一篇冲突副本就直接打开它；
+ * 其余去账户页「云同步」一节，冲突清单也在那里。
  */
 async function openSyncState(kind: StatusBarSyncKind) {
   if (kind === "account_erasing") return goTo(DELETION_ROUTE);
   if (kind === "conflicts") {
     const result = await commands.conflictCopies();
     const copies = result.status === "ok" ? result.data : [];
-    const first = copies.find((copy) => copy.kind === "lunarca") ?? copies[0];
-    if (first) return goTo(`notes://${first.path}`);
+    const [only, more] = copies.filter((copy) => copy.kind === "lunarca");
+    if (only && !more) return goTo(`notes://${only.path}`);
   }
   goTo("settings://account/sync");
 }

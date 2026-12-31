@@ -12,7 +12,8 @@ function vault(overrides: Partial<VaultSyncDto> = {}): VaultSyncDto {
     remote_vault_id: "r1",
     last_synced_ms: 1_700_000_000_000,
     last_error: null,
-    conflict_copies: 0,
+    conflict_copies: [],
+    auto_merges: [],
     held_deletions: 0,
     too_large: [],
     display_path: "~/v/a",
@@ -62,7 +63,7 @@ describe("projectStatusBarSync", () => {
   it("连在另一个账户下的库不算选中：不占底栏、不计数（ADR-151 修订 2026-10-15）", () => {
     const elsewhere = vault({ path: "/v/home", phase: "other_account", bound_account: { label: "jo***@gmail.com", server_host: "api.lunarca.app", server_official: true } });
     expect(projectStatusBarSync(overview([elsewhere])).kind).toBe("hidden");
-    const conflicted = { ...elsewhere, conflict_copies: 3 };
+    const conflicted = { ...elsewhere, conflict_copies: ["a.md", "b.md", "c.md"] };
     expect(projectStatusBarSync(overview([vault(), conflicted])).kind).toBe("hidden");
   });
 
@@ -113,13 +114,13 @@ describe("projectStatusBarSync", () => {
   it("别的同步盘也在同步这个库（ADR-148 ⑨）：一直写着是哪个盘，排在更急的事之后；没开同步的库不算", () => {
     const both = vault({ sync_drive: "iCloud" });
     expect(projectStatusBarSync(overview([vault(), both]))).toEqual({ kind: "sync_drive", count: 0, drive: "iCloud" });
-    expect(projectStatusBarSync(overview([{ ...both, conflict_copies: 2 }])).kind).toBe("conflicts");
+    expect(projectStatusBarSync(overview([{ ...both, conflict_copies: ["a.md", "b.md"] }])).kind).toBe("conflicts");
     expect(projectStatusBarSync(overview([vault(), { ...both, phase: "off" }])).kind).toBe("hidden");
   });
 
   it("冲突副本跨库合计", () => {
     expect(
-      projectStatusBarSync(overview([vault({ conflict_copies: 2 }), vault({ conflict_copies: 1 })])),
+      projectStatusBarSync(overview([vault({ conflict_copies: ["a.md", "b.md"] }), vault({ conflict_copies: ["c.md"] })])),
     ).toEqual({ kind: "conflicts", count: 3 });
   });
 });

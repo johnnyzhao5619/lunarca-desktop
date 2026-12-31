@@ -13,7 +13,7 @@
 
 use super::*;
 
-use luna_cloud::usage::{EstimateQuantity, UsageEstimateDto};
+use luna_cloud::usage::{EstimateAmountDto, EstimateQuantity, UsageEstimateDto};
 
 /// 一件待开始的任务（界面在「开始」之前把它原样交来）。
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -33,6 +33,8 @@ pub(crate) enum PendingTaskDto {
         note_rels: Vec<String>,
         full_text: Option<bool>,
     },
+    /// 在服务端建完这个库还缺的语义索引（PRD-16-028）。
+    BuildIndex,
 }
 
 /// 问一次预估最多等多久。**超时即当「不知道」，照常开始**（理由同蒸馏余量预检那一趟：
@@ -43,6 +45,7 @@ const ESTIMATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const TRANSCRIBE_CAPABILITY: &str = "transcribe";
 /// 蒸馏走 `JobKind::Summarize`（distill 模块头注）。
 const DISTILL_CAPABILITY: &str = "summarize";
+const EMBED_CAPABILITY: &str = "embed";
 /// 总结归「对话与总结」那一类（ADR-187 ②）。
 const DISTILL_TASK: luna_core::ComputeTask = luna_core::ComputeTask::Interactive;
 
@@ -156,6 +159,18 @@ async fn plan(
             distill_quantity(true, distill_token_need(app, &note_rels, full_text))
                 .map(|q| (DISTILL_CAPABILITY, q))
         }
+        PendingTaskDto::BuildIndex => {
+            let app = app.clone();
+            let input = tauri::async_runtime::spawn_blocking(move || {
+                super::embed::rebuild_tokens(&app.state::<AppState>())
+            })
+            .await
+            .ok()??;
+            (input > 0).then_some((
+                EMBED_CAPABILITY,
+                EstimateQuantity::Tokens { input, output: 0 },
+            ))
+        }
     }
 }
 
@@ -172,6 +187,7 @@ pub(crate) async fn task_estimate(
         task,
         PendingTaskDto::Retranscribe { .. } | PendingTaskDto::ImportMedia { .. }
     );
+    let indexing = matches!(task, PendingTaskDto::BuildIndex);
     let (capability, quantity) = plan(&app, task).await?;
     let client = app
         .try_state::<luna_cloud::commands::CloudState>()
@@ -183,6 +199,14 @@ pub(crate) async fn task_estimate(
     .await
     .ok()?
     .ok()?;
+    if indexing {
+        // 建整个库要发很多次请求，这里按一笔问的，请求数不能照报。额度用完也不改由本机接着建
+        // （换一方算就是另一套向量，ADR-193 ③），`on_device` 不填。
+        estimate.amounts.retain(|item| {
+            !matches!(item, EstimateAmountDto::Dimension { dimension, .. } if dimension == "requests")
+        });
+        return Some(estimate);
+    }
     // 云端额度不够的部分由这台电脑接着做（ADR-193 ③）：做得了就不拦，只说清楚。
     if let luna_cloud::usage::EstimateOutcomeDto::Insufficient { on_device, .. } =
         &mut estimate.outcome

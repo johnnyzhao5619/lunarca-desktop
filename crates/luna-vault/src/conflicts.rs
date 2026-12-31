@@ -64,6 +64,31 @@ fn split_dir(path: &str) -> (&str, &str) {
     }
 }
 
+/// 库里 Lunarca 自己留的冲突副本（排好序），附件也算。只看文件名：不打开库、不占库锁；原文已经
+/// 不在的不算，`.luna/` 里的也不算——用户看不到它们。
+///
+/// # Errors
+/// 库根读不了。
+pub fn own_conflict_copies(root: &Path) -> Result<Vec<String>> {
+    let is_copy = |path: &str| {
+        let (dir, file) = split_dir(path);
+        let (stem, ext) = match file.rfind('.') {
+            Some(at) if at > 0 => file.split_at(at),
+            _ => (file, ""),
+        };
+        stem.strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .is_some_and(|(base, inner)| {
+                is_own_copy(inner) && root.join(format!("{dir}{base}{ext}")).is_file()
+            })
+    };
+    Ok(crate::sync_scope_files(root)?
+        .into_iter()
+        .map(|file| file.rel)
+        .filter(|path| !path.starts_with(".luna/") && is_copy(path))
+        .collect())
+}
+
 /// 按文件名能确定的副本：（来源, 原文路径）。iCloud 的「名字 2.md」只给候选，要再验。
 #[must_use]
 pub fn conflict_by_name(path: &str) -> Option<(ConflictKind, String)> {
@@ -249,6 +274,33 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同步自己留的副本：附件也算；原文不在了、别家的副本、录音边车都不算。
+    #[test]
+    fn own_copies_include_attachments_and_need_their_original() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [
+            "a/图.png",
+            "a/图 (冲突副本 2026-10-09).png",
+            "周报.md",
+            "周报 (conflict copy 2026-10-09 2).md",
+            "周报 (Pat's conflicted copy 2026-10-09).md",
+            "孤 (冲突副本 2026-10-09).pdf",
+            ".luna/sidecars/x.json",
+            ".luna/sidecars/x (冲突副本 2026-10-09).json",
+        ] {
+            let abs = dir.path().join(path);
+            std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            std::fs::write(abs, b"x").unwrap();
+        }
+        assert_eq!(
+            own_conflict_copies(dir.path()).unwrap(),
+            [
+                "a/图 (冲突副本 2026-10-09).png",
+                "周报 (conflict copy 2026-10-09 2).md"
+            ]
+        );
+    }
 
     #[test]
     fn names_from_each_sync_tool_point_back_to_the_original() {

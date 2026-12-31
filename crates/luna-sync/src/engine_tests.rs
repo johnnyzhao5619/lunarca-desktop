@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::engine::{Engine, EngineConfig, RoundReport, SyncAbort};
+use crate::engine::{Engine, EngineConfig, OnDemand, RoundReport, SyncAbort};
 use crate::ports::RemoteError;
 use crate::state::{Binding, SyncState};
 use crate::testing::{FakeServer, MemVault};
+use crate::undo::undo_merge;
 use luna_sync_core::crypto::{Cmk, KeyRing};
 
 const LOCAL_ID: &str = "0190f0f0-0000-7000-8000-00000000abcd";
@@ -161,6 +162,152 @@ async fn non_overlapping_edits_merge_and_converge() {
     assert_eq!(text(&a, "a.md").as_deref(), Some(merged));
     assert_eq!(text(&b, "a.md").as_deref(), Some(merged));
     assert_eq!(a.vault.snapshot(), b.vault.snapshot());
+}
+
+const BASE: &str = "line 1\nline 2\nline 3\n";
+const OURS: &str = "line 1\nline 2\nline 3 (B)\n";
+const THEIRS: &str = "line 1 (A)\nline 2\nline 3\n";
+const MERGED: &str = "line 1 (A)\nline 2\nline 3 (B)\n";
+const COPY: &str = "a (冲突副本 2026-10-09).md";
+
+/// 两台设备各改一处；A 已经推上去，B 还没同步。
+async fn about_to_merge(world: &World) -> (Device, Device) {
+    let (mut a, mut b) = (world.device(), world.device());
+    a.vault.put("a.md", BASE.as_bytes());
+    world.sync(&mut a).await;
+    world.sync(&mut b).await;
+    a.vault.put("a.md", THEIRS.as_bytes());
+    b.vault.put("a.md", OURS.as_bytes());
+    world.sync(&mut a).await;
+    (a, b)
+}
+
+fn undo(device: &Device) -> OnDemand {
+    let merges = device.state.merges().unwrap();
+    assert_eq!(merges.len(), 1, "合并过的这一篇记着、可以撤回");
+    let id = merges[0].file_id;
+    undo_merge(&device.vault, &device.state, id, "冲突副本", "2026-10-09").unwrap()
+}
+
+/// 撤回自动合并：本机那份回到原处，另一台那份存成冲突副本，两台随后一致——谁的内容都没少。
+#[tokio::test]
+async fn an_automatic_merge_can_be_undone_without_losing_either_side() {
+    let world = World::new();
+    let (mut a, mut b) = about_to_merge(&world).await;
+    world.sync(&mut b).await;
+    world.sync(&mut a).await;
+    assert_eq!(text(&a, "a.md").as_deref(), Some(MERGED));
+    // 合并前两边的版本都进了版本历史。
+    for version in [OURS, THEIRS] {
+        assert!(b
+            .vault
+            .versions()
+            .contains(&("a.md".to_owned(), version.as_bytes().to_vec())));
+    }
+
+    assert_eq!(undo(&b), OnDemand::Done);
+    assert_eq!(text(&b, "a.md").as_deref(), Some(OURS));
+    assert_eq!(text(&b, COPY).as_deref(), Some(THEIRS));
+    assert!(b.state.merges().unwrap().is_empty());
+    world.sync(&mut b).await;
+    world.sync(&mut a).await;
+    assert_eq!(text(&a, "a.md").as_deref(), Some(OURS));
+    assert_eq!(text(&a, COPY).as_deref(), Some(THEIRS));
+    assert_eq!(a.vault.snapshot(), b.vault.snapshot());
+}
+
+/// 合并之后又写了东西：撤回会盖掉它，所以不动，也不留下多余的副本。
+#[tokio::test]
+async fn a_merged_note_edited_since_is_never_overwritten_by_undo() {
+    let world = World::new();
+    let (_a, mut b) = about_to_merge(&world).await;
+    world.sync(&mut b).await;
+    b.vault
+        .put("a.md", format!("{MERGED}new line\n").as_bytes());
+    let before = b.vault.snapshot();
+    assert_eq!(undo(&b), OnDemand::Changed);
+    assert_eq!(b.vault.snapshot(), before);
+}
+
+/// 合并已经写到本机、推送那一步断了：这一次合并照样记着、撤得回。
+#[tokio::test]
+async fn a_merge_stays_undoable_when_the_upload_fails() {
+    let world = World::new();
+    let (_a, mut b) = about_to_merge(&world).await;
+    world.server.lose_next_commit_reply();
+    assert!(world.try_sync(&mut b, false).await.is_err());
+    assert_eq!(text(&b, "a.md").as_deref(), Some(MERGED));
+    assert_eq!(undo(&b), OnDemand::Done);
+    assert_eq!(text(&b, COPY).as_deref(), Some(THEIRS));
+}
+
+/// 合并没推上去就撤回：下一轮推的是撤回后的那份，不会又合并一次、再多一份副本。
+#[tokio::test]
+async fn an_undone_merge_that_never_reached_the_server_is_not_merged_again() {
+    for reply_lost in [true, false] {
+        let world = World::new();
+        let (mut a, mut b) = about_to_merge(&world).await;
+        if reply_lost {
+            world.server.lose_next_commit_reply();
+            assert!(world.try_sync(&mut b, false).await.is_err());
+        } else {
+            world.server.set_frozen(true);
+            world.sync(&mut b).await;
+        }
+        assert_eq!(text(&b, "a.md").as_deref(), Some(MERGED));
+        assert_eq!(undo(&b), OnDemand::Done);
+        world.server.set_frozen(false);
+        world.sync(&mut b).await;
+        world.sync(&mut a).await;
+        for device in [&a, &b] {
+            assert_eq!(text(device, "a.md").as_deref(), Some(OURS), "{reply_lost}");
+            assert_eq!(text(device, COPY).as_deref(), Some(THEIRS));
+            assert_eq!(device.vault.snapshot().len(), 2);
+        }
+    }
+}
+
+/// 另一台既改名又改内容，合并后没推上去：再来时仍是同一篇，不当成删了旧的、新建一篇。
+#[tokio::test]
+async fn a_merge_that_followed_a_rename_stays_the_same_note_when_the_upload_fails() {
+    let world = World::new();
+    let (mut a, mut b) = about_to_merge(&world).await;
+    a.vault.rename("a.md", "b.md");
+    world.sync(&mut a).await;
+    world.server.set_frozen(true);
+    world.sync(&mut b).await;
+    assert_eq!(text(&b, "b.md").as_deref(), Some(MERGED));
+    let note = b.state.merges().unwrap()[0].file_id;
+    assert_eq!(undo(&b), OnDemand::Done);
+    world.server.set_frozen(false);
+    world.sync(&mut b).await;
+    world.sync(&mut a).await;
+    assert!(world.server.entries().iter().all(|entry| !entry.deleted));
+    for device in [&a, &b] {
+        assert_eq!(device.state.base(note).unwrap().unwrap().path, "b.md");
+        assert_eq!(text(device, "b.md").as_deref(), Some(OURS));
+        assert_eq!(device.vault.snapshot().len(), 2);
+    }
+}
+
+/// 原文钉着，之后几轮同步不会把它清掉；笔记改了名也找得到。
+#[tokio::test]
+async fn later_rounds_and_a_rename_keep_the_merge_undoable() {
+    let world = World::new();
+    let (_a, mut b) = about_to_merge(&world).await;
+    world.sync(&mut b).await;
+    for body in [OURS, THEIRS, MERGED] {
+        b.vault.put("a.md", body.as_bytes());
+        world.sync(&mut b).await;
+    }
+    b.vault.rename("a.md", "b.md");
+    world.sync(&mut b).await;
+    assert_eq!(undo(&b), OnDemand::Done);
+    assert_eq!(text(&b, "b.md").as_deref(), Some(OURS));
+    assert_eq!(
+        text(&b, "b (冲突副本 2026-10-09).md").as_deref(),
+        Some(THEIRS)
+    );
 }
 
 #[tokio::test]

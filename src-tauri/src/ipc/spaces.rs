@@ -21,6 +21,8 @@ const SHARED_DIRS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct VaultSpacesDto {
     pub spaces: Vec<String>,
+    /// 其中只照资料答的那几个（ADR-199）。
+    pub strict: Vec<String>,
     /// 新内容存进哪个空间；`null` = 不分空间（存进库顶层的类型文件夹）。
     pub current: Option<String>,
     /// 空库、没有空间、也没关掉过：空白标签上问一句用来放什么。
@@ -115,6 +117,16 @@ impl AppState {
         (spaces, current)
     }
 
+    /// 只照资料答的空间。名单读不了时当作全是：宁可少答，不能不声不响放宽。会锁库。
+    pub(crate) fn strict_spaces(&self) -> Vec<String> {
+        self.with_vault("main", |vault| {
+            Ok(vault
+                .strict_spaces()
+                .unwrap_or_else(|_| vault.spaces().unwrap_or_default()))
+        })
+        .unwrap_or_default()
+    }
+
     /// 主库此刻的当前空间；没选、或它已不是空间，都是 `None`。会锁库。
     pub(crate) fn current_space(&self) -> Option<String> {
         self.spaces_now().1
@@ -195,7 +207,7 @@ impl AppState {
 
     fn spaces_dto(&self, window_label: &str) -> Result<VaultSpacesDto, String> {
         let main = !Self::is_secondary_window(window_label);
-        let (spaces, ask_purpose) = self.with_vault(window_label, |vault| {
+        let (spaces, strict, ask_purpose) = self.with_vault(window_label, |vault| {
             let spaces = vault.spaces().map_err(vault_err)?;
             let told_not_to = || {
                 self.device_state
@@ -203,11 +215,13 @@ impl AppState {
                     .unwrap_or(false)
             };
             let ask = main && spaces.is_empty() && !told_not_to() && vault.has_no_files();
-            Ok((spaces, ask))
+            let strict = vault.strict_spaces().map_err(vault_err)?;
+            Ok((spaces, strict, ask))
         })?;
         let current = main.then(|| self.current_space()).flatten();
         Ok(VaultSpacesDto {
             spaces,
+            strict,
             current,
             ask_purpose,
         })
@@ -330,6 +344,23 @@ pub(crate) fn set_vault_space(
     on: bool,
 ) -> Result<VaultSpacesDto, String> {
     state.set_space(window.label(), &path, on)?;
+    emit_vault_changed(&app, SPACES_REL, false);
+    state.spaces_dto(window.label())
+}
+
+/// 打开或关掉一个空间的「只照资料答」（ADR-199）；从下一问起生效。
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn set_strict_space(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    space: String,
+    on: bool,
+) -> Result<VaultSpacesDto, String> {
+    state.with_vault("main", |vault| {
+        vault.set_strict_space(&space, on).map_err(vault_err)
+    })?;
     emit_vault_changed(&app, SPACES_REL, false);
     state.spaces_dto(window.label())
 }
@@ -535,11 +566,28 @@ pub(super) mod tests {
             state.spaces_dto("main").unwrap(),
             VaultSpacesDto {
                 spaces: vec!["个人".to_owned()],
+                strict: vec![],
                 current: None,
                 ask_purpose: false,
             }
         );
         assert!(state.switch_space(Some("公司".to_owned())).is_err());
+    }
+
+    /// 名单坏了当作每个空间都只照资料答：不能不声不响放宽（ADR-199）。
+    #[tokio::test]
+    async fn an_unreadable_strict_list_never_loosens_a_space() {
+        let (dir, state) = state_with_spaces();
+        assert!(state.strict_spaces().is_empty());
+        state
+            .with_vault("main", |vault| {
+                vault.set_strict_space("工作", true).map_err(vault_err)
+            })
+            .unwrap();
+        assert_eq!(state.strict_spaces(), ["工作"]);
+        assert_eq!(state.spaces_dto("main").unwrap().strict, ["工作"]);
+        std::fs::write(dir.path().join("vault/.luna/strict_spaces.json"), "{坏了").unwrap();
+        assert_eq!(state.strict_spaces().len(), 2);
     }
 
     #[tokio::test]
@@ -781,6 +829,7 @@ pub(super) mod tests {
             state.spaces_dto("main").unwrap(),
             VaultSpacesDto {
                 spaces: vec!["工作".into(), "个人".into()],
+                strict: vec![],
                 current: Some("工作".into()),
                 ask_purpose: false,
             }

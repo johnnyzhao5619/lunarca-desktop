@@ -56,7 +56,8 @@ function signupAllowed({ methods }: Ready): boolean {
 
 type Step =
   | { kind: "email" }
-  | { kind: "ready"; ready: Ready }
+  /** `signupClosed` = 点了「创建账户」，但这台服务器只收受邀的人。 */
+  | { kind: "ready"; ready: Ready; signupClosed?: boolean }
   | { kind: "code"; ready: Ready; purpose: CodePurpose }
   | { kind: "set_password"; ready: Ready }
   | { kind: "trust"; trust: TrustStatusDto; resume: () => void };
@@ -106,6 +107,7 @@ export function SignInFlow({
   onOpenOrgConfig?: () => void;
   initialChoice?: ServerChoice;
 }) {
+  const { t } = useTranslation("cloud");
   const compute = useComputeStatus();
   const strictLocal = compute?.location === "strict_local";
   const [step, setStep] = useState<Step>({ kind: "email" });
@@ -150,6 +152,11 @@ export function SignInFlow({
       return (
         <div className="cloud-account__stack">
           {exitNotice}
+          {step.signupClosed ? (
+            <p className="luna-settings-panel__desc" role="status">
+              {t("signin.invite_only", { name: serverName(step.ready.server, t) })}
+            </p>
+          ) : null}
           <PasswordStep
             ready={step.ready}
             strictLocal={strictLocal}
@@ -194,7 +201,9 @@ export function SignInFlow({
             onReady={(ready, signup) => {
               setLimitExit(null);
               setStep(
-                signup && signupAllowed(ready) ? { kind: "code", ready, purpose: "signup" } : { kind: "ready", ready },
+                signup && signupAllowed(ready)
+                  ? { kind: "code", ready, purpose: "signup" }
+                  : { kind: "ready", ready, signupClosed: signup },
               );
             }}
             onTrust={(trust, retry) => setStep({ kind: "trust", trust, resume: retry })}

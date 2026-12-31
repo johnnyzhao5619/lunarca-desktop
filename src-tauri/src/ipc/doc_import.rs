@@ -459,7 +459,7 @@ async fn fill_document_note(
             i18n.translate_args("doc-import-notice", &[("file", original_link.clone())])
         })
         .unwrap_or(original_link)];
-    notice.extend(converted.warnings.iter().map(|w| warning_text(copy, w)));
+    notice.extend(conversion_notes(copy, format, &converted.warnings));
 
     let (frontmatter, body, heading) = if format == DocFormat::Markdown {
         let body = luna_vault::body_of(&converted.markdown);
@@ -613,6 +613,25 @@ pub(crate) fn unique_asset(root: &Path, asset_dir: &str, stem: &str, ext: &str) 
         }
         index += 1;
     }
+}
+
+/// 笔记顶部「哪些没带进来」的几行。系统转换的格式丢了什么不会报出来，所以固定写一行（ADR-164 ⑨）。
+fn conversion_notes(
+    copy: super::backend_copy::BackendCopy<'_>,
+    format: DocFormat,
+    warnings: &[DocWarning],
+) -> Vec<String> {
+    let system = format.needs_system_html().then(|| {
+        backend_text_with(
+            copy,
+            "doc-import-system-converted",
+            "这种格式由 macOS 转换：图片和脚注不会带进来，列表和标题可能走样，修订里删掉的文字可能还在。另存为 .docx 再导入会更完整。",
+        )
+    });
+    system
+        .into_iter()
+        .chain(warnings.iter().map(|w| warning_text(copy, w)))
+        .collect()
 }
 
 pub(crate) fn warning_text(
@@ -939,6 +958,29 @@ mod tests {
                 "Charts, SmartArt, media, equations or embedded objects were not brought in (slide 3, 7)."
             ]
         );
+    }
+
+    /// 系统转换的那三种格式说不出自己丢了什么，所以固定写明；别的格式只写转换时真碰到的。
+    #[test]
+    fn formats_converted_by_the_system_always_say_what_may_be_missing() {
+        let notes = |language: &str, format| {
+            conversion_notes(
+                Some(&crate::i18n::BackendI18n::new(language)),
+                format,
+                &[DocWarning::TableFlattened],
+            )
+        };
+        for format in [DocFormat::Doc, DocFormat::Rtf, DocFormat::Odt] {
+            assert_eq!(
+                notes("zh-CN", format),
+                [
+                    "这种格式由 macOS 转换：图片和脚注不会带进来，列表和标题可能走样，修订里删掉的文字可能还在。另存为 .docx 再导入会更完整。",
+                    "合并单元格或嵌套表格被拆平了。"
+                ]
+            );
+            assert!(notes("en-US", format)[0].starts_with("macOS converted this format:"));
+        }
+        assert_eq!(notes("zh-CN", DocFormat::Docx).len(), 1);
     }
 
     /// 扫描件的提示点名是哪几页，连着的页合成一段。

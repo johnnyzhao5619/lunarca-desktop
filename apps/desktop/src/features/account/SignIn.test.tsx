@@ -120,7 +120,7 @@ describe("登录 · 第一站只问邮箱", () => {
     expect((screen.getByLabelText(t("cloud:signin.server_choice.label")) as HTMLSelectElement).value).toBe("default");
   });
 
-  it("第一屏就能创建账户：直接到发注册码那一步；不开放注册的服务器落到密码页", async () => {
+  it("第一屏就能创建账户：直接到发注册码那一步；不开放注册的服务器落到密码页，并说明仅限受邀", async () => {
     setCommandReply("accountSignInBegin", ready({ methods: { ...methods, admission: "open" } }));
     mount();
     const create = () => screen.getByRole("button", { name: t("cloud:password.create_account") }) as HTMLButtonElement;
@@ -136,6 +136,12 @@ describe("登录 · 第一站只问邮箱", () => {
     fireEvent.change(screen.getByLabelText(t("cloud:password.email")), { target: { value: "a@b.c" } });
     fireEvent.click(create());
     expect(await screen.findByLabelText(t("cloud:password.password"))).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(t("cloud:signin.invite_only", { name: corpName() }));
+    cleanup();
+
+    // 点「继续」是来登录的，不提注册。
+    await toPassword();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("登录到别的服务器、或带着邀请链接时，第一屏不给「创建账户」", () => {

@@ -471,6 +471,11 @@ pub(crate) async fn run_processing_worker(app: tauri::AppHandle) {
         if unsuccessful {
             record_queue_outcome(&app, id);
         }
+        if completed {
+            for row in processing.clear_superseded(id) {
+                forget_queue_history(&app, Some(row));
+            }
+        }
         emit_processing_queue(&app);
         if let Some(operation_id) = applied_plan.as_deref() {
             // 应用是同步写盘，取消只可能在它之前或之后到达；文件已写成就按成功清理，
@@ -1223,7 +1228,7 @@ async fn process_import(
             // 转译整批停 → 任务落**失败**终态并带稳定码，但**笔记留着、不回滚**：
             // 转写是这件导入的主产物，它已经完整落盘了（ADR-083 ⑧）。上面那些跟着转写
             // 落定的动作也都已经做完——它们与译文出没出来无关。
-            crate::pipeline::translate_outcome_into_result(&translated)?;
+            translate_outcome_into_result(backend_copy_arc(app).as_deref(), &translated)?;
             Ok(Some(note_rel))
         }
         Err(err) => {
@@ -1873,8 +1878,26 @@ async fn process_retranscribe(
     // 折终态放在最后：上面那些跟着的是**转写**的落定（刷新前端 / 关系标签 / 语义索引 /
     // 蒸馏），与译文出没出来无关；用一个 `?` 顺手跳过它们，表现是笔记正文更新了而界面
     // 不知道、索引也不跟（ADR-083 ⑧）。
-    crate::pipeline::translate_outcome_into_result(&translated)?;
+    translate_outcome_into_result(backend_copy_arc(app).as_deref(), &translated)?;
     Ok(Some(note_rel))
+}
+
+/// 把一次批量转译的结局折成任务终态：`Stopped` → 带稳定码的失败，其余 → 成功。
+///
+/// **调用点必须先把「转写已经落定」的后续都做完再折**（刷新关系标签 / 语义索引 /
+/// 通知前端刷新…）：那些跟着的是**转写**的落定，与译文出没出来无关，用一个 `?` 顺手跳过
+/// 它们，表现是笔记正文更新了而界面不知道、索引也不跟。
+fn translate_outcome_into_result(
+    i18n: BackendCopy<'_>,
+    outcome: &luna_jobqueue::BatchTranslateOutcome,
+) -> Result<(), String> {
+    use luna_jobqueue::BatchTranslateOutcome;
+    match outcome {
+        BatchTranslateOutcome::Stopped { code } => {
+            Err(coded_error_with(i18n, code, "translate-stopped"))
+        }
+        BatchTranslateOutcome::Completed | BatchTranslateOutcome::Cancelled => Ok(()),
+    }
 }
 
 /// 处理单件**二次翻译**：清旧译 → 逐句转译（报告分句进度）→ 权威写回，点亮回放译文/双语。
@@ -1940,7 +1963,7 @@ async fn process_translate(
     )
     .await?;
     emit_vault_changed(app, &note_rel, false);
-    crate::pipeline::translate_outcome_into_result(&outcome)?;
+    translate_outcome_into_result(backend_copy_arc(app).as_deref(), &outcome)?;
     Ok(Some(note_rel))
 }
 
@@ -2283,6 +2306,21 @@ pub(crate) fn model_display_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 翻译没做完的说明跟着界面语言走；前面的码不变，「能不能重试」靠它判断。
+    #[test]
+    fn a_stopped_translation_is_explained_in_the_ui_language() {
+        use luna_jobqueue::BatchTranslateOutcome::Stopped;
+        let stopped = Stopped {
+            code: "PROVIDER_NOT_CONFIGURED",
+        };
+        for (language, said) in [("en-US", "transcript"), ("zh-CN", "转写")] {
+            let i18n = crate::i18n::BackendI18n::new(language);
+            let error = super::translate_outcome_into_result(Some(&i18n), &stopped).unwrap_err();
+            assert!(error.starts_with("PROVIDER_NOT_CONFIGURED: "), "{error}");
+            assert!(error.contains(said), "{language}: {error}");
+        }
+    }
+
     /// 这个文件自己选的语言压过设置，「自动检测」也算一种选择；没选才跟随设置。
     /// 空转写结果：完成通知说没听到说话声，不说文稿已就绪、也不提整理。
     #[test]

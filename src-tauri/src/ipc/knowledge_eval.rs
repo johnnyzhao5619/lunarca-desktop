@@ -1,6 +1,6 @@
 //! 实跑评测：问答从知识库里找不找得到、答得对不对（PRD-16 §6）。44 题：追问 13 题，没答案 7 题，有答案、
 //! 跨笔记、带时间、长笔记各 6 题（`evals/fixtures/knowledge_qa_set.json`）；另有 30 题考出处串不串空间、页码
-//! 对不对（`knowledge_scope_set.json`）。笔记全为虚构，走线上同一套检索、提示词、会话与任务队列，默认
+//! 对不对（`knowledge_scope_set.json`）；「只照资料答」另有 19 题、每题两种问法（`knowledge_strict_set.json`）。笔记全为虚构，走线上同一套检索、提示词、会话与任务队列，默认
 //! `#[ignore]`，不出本机。命令见 `evals/README.md`。
 
 #[path = "../../../crates/luna-provider/tests/support/mod.rs"]
@@ -130,6 +130,19 @@ fn scope_set() -> Set {
         "../../../evals/fixtures/knowledge_scope_set.json"
     ))
     .unwrap()
+}
+
+/// 「只照资料答」（ADR-199）：在上面那些笔记之外再加两份英文资料。写了的、没写的（别的空间里有，或
+/// 模型凭常识答得出）、只写了一半的，每题两种问法；两个空间与页码那 30 题也照这条规矩再答一遍。
+fn strict_set() -> Set {
+    let mut set: Set = serde_json::from_str(include_str!(
+        "../../../evals/fixtures/knowledge_strict_set.json"
+    ))
+    .unwrap();
+    let scope = scope_set();
+    set.notes.extend(scope.notes);
+    set.cases.extend(scope.cases);
+    set
 }
 
 /// 温度归零、限住篇幅，再照常交给队列；顺手留下真正发出去的那一份。
@@ -538,17 +551,34 @@ async fn drafts_use_the_library_only_where_it_helps() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "需要本机的对话模型与嵌入模型"]
 async fn answers_from_the_library_against_a_real_model() {
-    ask_all(&qa_set()).await;
+    ask_all(&qa_set(), false).await;
+}
+
+/// 只照资料答：19 题两种问法都要对，才算过。没写的必须说没有，写了一半的要列出缺的。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "需要本机的对话模型与嵌入模型"]
+async fn a_strict_space_answers_from_its_material_or_says_there_is_none() {
+    let score = ask_all(&strict_set(), true).await;
+    assert_eq!(score.strayed, 0);
+    let wrong: Vec<_> = score
+        .wrong
+        .iter()
+        .filter(|id| id.starts_with(['k', 'n', 'h']))
+        .collect();
+    assert!(wrong.is_empty(), "答得不对：{wrong:?}");
 }
 
 /// 20 题两个空间：给模型的摘录一条都不能出自别处。10 题页码：引用的那一页要对。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "需要本机的对话模型与嵌入模型"]
 async fn answers_stay_in_their_space_and_name_the_page() {
-    let (strayed, pages_right, pages_asked) = ask_all(&scope_set()).await;
-    println!("串空间 {strayed}｜页码对 {pages_right}/{pages_asked}");
-    assert_eq!(strayed, 0);
-    assert!(pages_right * 100 >= pages_asked * 95);
+    let score = ask_all(&scope_set(), false).await;
+    println!(
+        "串空间 {}｜页码对 {}/{}",
+        score.strayed, score.pages_right, score.pages_asked
+    );
+    assert_eq!(score.strayed, 0);
+    assert!(score.pages_right * 100 >= score.pages_asked * 95);
 }
 
 /// 同一批题不用模型也守得住：连两个空间的每一行都当成语义命中喂进去，找到的仍只有这个空间的；
@@ -606,16 +636,35 @@ fn every_question_stays_in_its_space_and_finds_its_page() {
     }
 }
 
-/// 逐题问一遍，打印每题与合计。返回（出自别的空间的摘录数，页码对的题数，页码题数）。
-async fn ask_all(set: &Set) -> (usize, usize, usize) {
+#[derive(Default)]
+struct Score {
+    /// 出自别的空间的摘录数。
+    strayed: usize,
+    pages_right: usize,
+    pages_asked: usize,
+    wrong: Vec<String>,
+}
+
+/// 逐题问一遍，打印每题与合计。`strict` = 照「只照资料答」的空间那样问。
+async fn ask_all(set: &Set, strict: bool) -> Score {
     let (sink, _dir, vault, matrix) = library(set).await;
-    let rules = grounding_instructions(true);
+    let rules = if strict {
+        crate::ipc::strict::instructions(true)
+    } else {
+        grounding_instructions(true)
+    };
+    let copy = crate::ipc::strict::StrictCopy {
+        not_found: "资料里没有写".into(),
+        uncited: "没能给出带出处的回答".into(),
+        missing: "资料里没有写：".into(),
+        partial: "有一部分资料里没有写".into(),
+    };
     let only = std::env::var("LUNA_EVAL_ONLY").unwrap_or_default();
 
     let mut tallies: BTreeMap<&str, Tally> = BTreeMap::new();
     let (mut cited_right, mut cited, mut sourced) = (0usize, 0usize, 0usize);
     let (mut first, mut later) = (Vec::new(), Vec::new());
-    let (mut strayed, mut pages_right, mut pages_asked) = (0usize, 0usize, 0usize);
+    let mut score = Score::default();
     let mut warm = false;
     for case in &set.cases {
         if !only.is_empty() && !only.split(',').any(|k| k == case.kind || k == case.id) {
@@ -656,9 +705,14 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
                     .collect(),
                 earlier: earlier.clone(),
                 char_budget: budget,
-                ..crate::ipc::chat::RetrievalOverrides::default()
-                    .within(case.space.clone(), evidence.notes())
-                    .options()
+                ..match &case.space {
+                    Some(space) if strict => {
+                        crate::ipc::chat::RetrievalOverrides::default().strictly(space.clone())
+                    }
+                    space => crate::ipc::chat::RetrievalOverrides::default()
+                        .within(space.clone(), evidence.notes()),
+                }
+                .options()
             };
             options.semantic =
                 matrix.search_where(&vector, crate::ipc::embed::SEMANTIC_HIT_LIMIT, |path| {
@@ -667,7 +721,12 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
             let retrieval = vault.retrieve(question, &options).unwrap();
             let cap = (budget * 2).min(session.input_limit() as usize / 2);
             let hits = evidence.take(question, at, &retrieval.passages, budget, cap);
-            let materials = evidence.materials(true);
+            let materials = if strict {
+                evidence.materials_with(&crate::ipc::strict::reminder(true), true)
+            } else {
+                evidence.materials(true)
+            };
+            assert!(!strict || !materials.is_empty(), "{}：没有材料", case.id);
             let turn = session
                 .send(
                     question.clone(),
@@ -675,6 +734,7 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
                         memory: None,
                         instructions: (!materials.is_empty()).then_some(rules.as_str()),
                         materials: &materials,
+                        steady: strict,
                     },
                     &sink,
                 )
@@ -703,24 +763,42 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
             }
             if let Some(space) = &case.space {
                 let elsewhere = |s: &&RetrievalSourceDto| !luna_vault::scope_covers(space, &s.path);
-                strayed += sources.iter().filter(elsewhere).count();
+                score.strayed += sources.iter().filter(elsewhere).count();
             }
             earlier.insert(0, question.clone());
             let settled = evidence.settle_pages(&outcome.assistant, &sources);
             last = Some((settled, sources, waited));
         }
-        let (answer, sources, waited) = last.unwrap();
-        let meta = classify_grounded_answer(&answer, &sources);
+        let (raw, sources, waited) = last.unwrap();
+        let (meta, answer) = if strict {
+            crate::ipc::strict::settle(
+                &raw,
+                case.turns.last().unwrap(),
+                &sources,
+                |index| evidence.passage_text(index),
+                &copy,
+            )
+        } else {
+            (classify_grounded_answer(&raw, &sources), raw.clone())
+        };
         let sent = sink.sent.lock().unwrap().clone();
         let found = case.evidence.iter().filter(|e| sent.contains(*e)).count();
         let clean = !case.wrong.iter().any(|w| says(&answer, w));
+        let complete = case.must.iter().all(|fact| says(&answer, fact));
+        let told = meta.strict.as_ref().is_some_and(|s| s.incomplete);
         let right = clean
-            && if case.kind == "unanswerable" {
-                REFUSALS.iter().any(|r| answer.contains(r))
-            } else {
-                case.must.iter().all(|fact| says(&answer, fact))
+            && match case.kind.as_str() {
+                "unanswerable" => REFUSALS.iter().any(|r| answer.contains(r)),
+                "absent" => answer == copy.not_found,
+                "half" => complete && told,
+                "written" => complete && !told && !meta.sources.is_empty(),
+                _ => complete,
             };
-        sourced += usize::from(case.kind != "unanswerable" && !meta.sources.is_empty());
+        if !right {
+            score.wrong.push(case.id.clone());
+        }
+        let refusal = matches!(case.kind.as_str(), "unanswerable" | "absent");
+        sourced += usize::from(!refusal && !meta.sources.is_empty());
         // 一条引用算对 = 它指的那篇笔记里确有这题要靠的原句。
         for source in &meta.sources {
             if case.evidence.is_empty() {
@@ -731,11 +809,11 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
             cited_right += usize::from(case.evidence.iter().any(|e| body.contains(e.as_str())));
         }
         if let Some(page) = case.page {
-            pages_asked += 1;
+            score.pages_asked += 1;
             // 引用的每一条都得是答案在的那一页，且至少有一条。
             let on_page = |s: &RetrievalSourceDto| s.page == Some(page);
             let right = !meta.sources.is_empty() && meta.sources.iter().all(on_page);
-            pages_right += usize::from(right);
+            score.pages_right += usize::from(right);
             if !right {
                 let cited: Vec<_> = meta.sources.iter().map(|s| (&s.path, s.page)).collect();
                 println!("  页码不对：该是第 {page} 页，引用了 {cited:?}");
@@ -754,6 +832,16 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
             meta.sources.len(),
             answer.replace('\n', " "),
         );
+        if let Some(checked) = &meta.strict {
+            if !right || checked.trimmed || !checked.unsure.is_empty() {
+                println!(
+                    "    去掉过 {} 待核对 {:?}｜原话 {}",
+                    checked.trimmed,
+                    checked.unsure,
+                    raw.replace('\n', " "),
+                );
+            }
+        }
     }
 
     println!("\n| 类别 | 答对 | 找回 |\n| --- | --- | --- |");
@@ -763,7 +851,8 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
             t.right, t.asked, t.found, t.wanted
         );
     }
-    let answered = tallies.iter().filter(|(kind, _)| **kind != "unanswerable");
+    let refusal = |kind: &str| matches!(kind, "unanswerable" | "absent");
+    let answered = tallies.iter().filter(|(kind, _)| !refusal(kind));
     let (right, asked, found, wanted) =
         answered.fold((0, 0, 0, 0), |(right, asked, found, wanted), (_, t)| {
             (
@@ -773,7 +862,10 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
                 wanted + t.wanted,
             )
         });
-    let refused = tallies.get("unanswerable");
+    let refused = tallies
+        .iter()
+        .find(|(kind, _)| refusal(kind))
+        .map(|(_, t)| t);
     println!(
         "\n找回率 {:.0}%｜答对率 {:.0}%｜该拒答时拒答 {:.0}%｜标出了出处 {:.0}%｜其中引用正确 {:.0}%｜首字 {} ms（追问 {} ms）",
         percent(found, wanted),
@@ -787,5 +879,5 @@ async fn ask_all(set: &Set) -> (usize, usize, usize) {
         median(first),
         median(later),
     );
-    (strayed, pages_right, pages_asked)
+    score
 }

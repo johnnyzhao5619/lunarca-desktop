@@ -151,6 +151,10 @@ pub(crate) struct RetrievalInfoDto {
     pub excluded: Vec<String>,
     /// 只在这个空间里找的（PRD-06-066）；`null` = 没限定，或这一条用 `@` 另定了范围。
     pub space: Option<String>,
+    /// 这个空间只照资料答（ADR-199）：范围不能放宽。
+    pub strict: bool,
+    /// `@` 点了这个空间以外的内容，没有去取。
+    pub outside: bool,
     /// 这一问是用户点了「在整个库里找」（PRD-06-066）；再调整依据重答时照旧。
     pub entire_library: bool,
     /// 候选触顶——结果不完整，UI 须如实提示。
@@ -161,6 +165,13 @@ pub(crate) struct RetrievalInfoDto {
     pub failed: bool,
     /// 点名的笔记标了「只在本机处理」，而这次由服务端回答，所以没有纳入（ADR-042 ①）。
     pub withheld_local_only: bool,
+}
+
+impl RetrievalInfoDto {
+    /// 查全了：按意思查也跑成了，候选也都看过。没查全时「没找到」不等于「没写」。
+    pub(crate) fn complete(&self) -> bool {
+        self.semantic == super::embed::SemanticState::Ready && !self.truncated && !self.failed
+    }
 }
 
 /// 回答中一段内容的依据类别。终局只由 Rust 归类，前端不从 Markdown 猜测。
@@ -185,6 +196,8 @@ pub(crate) enum GroundingOutcome {
     Mixed,
     ModelOnly,
     LegacyUnclassified,
+    /// 「只照资料答」的空间里没有依据（ADR-199）；正文是 Rust 给的那句话，没有分段。
+    NotFound,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -192,6 +205,8 @@ pub(crate) struct AnswerMetaDto {
     pub segments: Vec<AnswerSegmentDto>,
     pub sources: Vec<RetrievalSourceDto>,
     pub grounding_outcome: GroundingOutcome,
+    /// 在「只照资料答」的空间里答的；历史对话与其余回答为空。
+    pub strict: Option<super::strict::StrictAnswerDto>,
 }
 
 /// 对终局回答逐段做 fail-closed 分类（TDD-06 §3.7.2）：没标出处的段宁可归模型补充，绝不标成
@@ -299,6 +314,7 @@ pub(crate) fn classify_grounded_answer(
         } else {
             GroundingOutcome::GroundedOnly
         },
+        strict: None,
     }
 }
 
@@ -436,6 +452,7 @@ fn model_only_meta(text: &str, _sources: &[RetrievalSourceDto]) -> AnswerMetaDto
         // 支撑了回答。
         sources: Vec::new(),
         grounding_outcome: GroundingOutcome::ModelOnly,
+        strict: None,
     }
 }
 
@@ -837,6 +854,38 @@ pub(crate) struct PreparedKnowledgeWrite {
     aggregate: bool,
 }
 
+/// 用户点了保存：把一段内容写成 `rel` 这篇普通笔记，连同知识生命周期的登记。会锁库。
+pub(crate) fn write_back_note(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    rel: &str,
+    body: &str,
+) -> Result<NoteDocDto, String> {
+    let intent = prepare_knowledge_write(app, rel, body, "chat_writeback", false)?;
+    let written = state.with_vault("main", |vault| {
+        vault
+            .create(
+                rel,
+                NoteType::Note,
+                &luna_vault::TemplateVars {
+                    body: body.to_owned(),
+                    ..luna_vault::TemplateVars::default()
+                },
+            )
+            .map_err(vault_err)
+    });
+    let doc = match written {
+        Ok(doc) => doc,
+        Err(error) => {
+            abandon_knowledge_write(app, intent);
+            return Err(error);
+        }
+    };
+    emit_vault_changed(app, &doc.path, false);
+    commit_knowledge_write(app, intent)?;
+    Ok(doc.into())
+}
+
 /// 在 Markdown 写盘前持久化知识生命周期意图。`body` 必须是最终写入后的正文（不含
 /// frontmatter）；worker 也按 Vault 的 `body_fingerprint` 校验同一口径。
 ///
@@ -1219,6 +1268,8 @@ pub(crate) async fn retrieve_passages(
             exclude_drafts: options.exclude_drafts,
             excluded: options.excluded,
             space: options.space,
+            strict: overrides.strict(),
+            outside: overrides.outside(),
             entire_library: overrides.entire_library(),
             truncated: retrieval.truncated,
             semantic: semantic_state,
@@ -2128,7 +2179,7 @@ pub(crate) fn locator_anchor(
 mod knowledge_eval;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -2547,7 +2598,37 @@ mod tests {
         }
     }
 
-    fn source(index: u32, title: &str, path: &str) -> RetrievalSourceDto {
+    /// 只按关键词查、候选没看完、检索出错，都不算查全。
+    #[test]
+    fn a_lookup_is_complete_only_when_nothing_was_skipped() {
+        use crate::ipc::embed::SemanticState;
+        let info = |semantic, truncated, failed| RetrievalInfoDto {
+            scanned: 0,
+            sources: Vec::new(),
+            include_chat: false,
+            exclude_drafts: false,
+            excluded: Vec::new(),
+            space: None,
+            strict: true,
+            outside: false,
+            entire_library: false,
+            truncated,
+            semantic,
+            failed,
+            withheld_local_only: false,
+        };
+        assert!(info(SemanticState::Ready, false, false).complete());
+        for cut in [
+            info(SemanticState::QueryFailed, false, false),
+            info(SemanticState::NotInstalled, false, false),
+            info(SemanticState::Ready, true, false),
+            info(SemanticState::Ready, false, true),
+        ] {
+            assert!(!cut.complete());
+        }
+    }
+
+    pub(in crate::ipc) fn source(index: u32, title: &str, path: &str) -> RetrievalSourceDto {
         RetrievalSourceDto {
             index,
             path: path.to_string(),

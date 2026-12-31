@@ -22,6 +22,7 @@ pub mod ports;
 pub mod preview;
 pub mod restore;
 pub mod state;
+pub mod undo;
 
 #[cfg(test)]
 mod engine_tests;

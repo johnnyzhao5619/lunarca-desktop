@@ -25,6 +25,8 @@
     "defaults": "Meeting defaults",
     "changed": "Calendar changed. Reopen and try again.",
     "invalid": "Check the dates, times and meeting settings.",
+    "ruleStuck": "This repeat rule can't move there. Change it in Edit.",
+    "recordedStay": "Recorded meetings can't move. Drag a later one.",
     "unavailable": "Calendar is unavailable.",
     "empty": "No events",
     "invalidTime": "Check time zone",
